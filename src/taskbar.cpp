@@ -146,7 +146,14 @@ Taskbar::Taskbar(QWidget *parent)
         auto *btn = new TaskbarAppButton(p.icon, p.tip, m_centerBox);
         const QString appId = p.id;
         connect(btn, &QPushButton::clicked, this, [this, appId] {
-            // If a window of this app is already open, toggle/focus it; otherwise launch it
+            // 1. Check external X11 windows mapped to this pinned app (e.g. Firefox, Terminal)
+            for (const auto &ew : m_externalWindows) {
+                if (ew.mappedAppId == appId) {
+                    emit externalWindowClicked(ew.xid);
+                    return;
+                }
+            }
+            // 2. Check internal WinWindow instances
             int existingId = -1;
             for (auto it = m_windowAppId.cbegin(); it != m_windowAppId.cend(); ++it) {
                 if (it.value() == appId) {
@@ -270,17 +277,69 @@ void Taskbar::setLanguageLabel(const QString &label)
     m_langBtn->setText(label);
 }
 
+void Taskbar::setExternalWindows(const QList<ExternalWindow> &windows, unsigned long activeXid)
+{
+    m_externalWindows = windows;
+    m_activeExternalXid = activeXid;
+
+    // Sync dynamic buttons for unmapped external windows (e.g. Wine .exe apps, Steam, etc.)
+    QList<unsigned long> aliveUnmapped;
+    for (const auto &ew : m_externalWindows) {
+        if (!ew.mappedAppId.isEmpty())
+            continue;
+        aliveUnmapped << ew.xid;
+        if (!m_dynamicExtButtons.contains(ew.xid)) {
+            auto *btn = new TaskbarAppButton(WinIcons::thisPc(26), ew.title, m_centerBox);
+            const unsigned long xid = ew.xid;
+            connect(btn, &QPushButton::clicked, this, [this, xid] { emit externalWindowClicked(xid); });
+            m_dynamicExtButtons.insert(ew.xid, btn);
+            m_centerLayout->addWidget(btn);
+        } else {
+            m_dynamicExtButtons[ew.xid]->setToolTip(ew.title);
+        }
+    }
+
+    for (auto it = m_dynamicExtButtons.begin(); it != m_dynamicExtButtons.end(); ) {
+        if (!aliveUnmapped.contains(it.key())) {
+            m_centerLayout->removeWidget(it.value());
+            it.value()->deleteLater();
+            it = m_dynamicExtButtons.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    refreshAppIndicators();
+    layoutItems();
+}
+
 void Taskbar::refreshAppIndicators()
 {
-    const QString activeApp = m_windowAppId.value(m_activeId);
+    const QString activeInternalApp = m_windowAppId.value(m_activeId);
     for (auto it = m_pinnedButtons.cbegin(); it != m_pinnedButtons.cend(); ++it) {
         const QString &appId = it.key();
         bool isOpen = false;
+        bool isActive = (m_activeId != -1 && activeInternalApp == appId && m_activeExternalXid == 0);
         for (const QString &openApp : m_windowAppId) {
             if (openApp == appId) { isOpen = true; break; }
         }
-        const bool isActive = (m_activeId != -1 && activeApp == appId);
+        for (const auto &ew : m_externalWindows) {
+            if (ew.mappedAppId == appId) {
+                isOpen = true;
+                if (ew.xid == m_activeExternalXid && !ew.minimized)
+                    isActive = true;
+            }
+        }
         it.value()->setAppState(isOpen, isActive);
+    }
+
+    for (auto it = m_dynamicExtButtons.cbegin(); it != m_dynamicExtButtons.cend(); ++it) {
+        bool isActive = (it.key() == m_activeExternalXid);
+        for (const auto &ew : m_externalWindows) {
+            if (ew.xid == it.key() && ew.minimized)
+                isActive = false;
+        }
+        it.value()->setAppState(true, isActive);
     }
 }
 

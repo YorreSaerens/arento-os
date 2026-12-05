@@ -6,6 +6,7 @@
 #include "settings.h"
 #include "popups.h"
 #include "icons.h"
+#include "x11tracker.h"
 #include <QKeyEvent>
 #include <QContextMenuEvent>
 #include <QApplication>
@@ -105,6 +106,10 @@ Desktop::Desktop(QWidget *parent)
     connect(m_taskbar, &Taskbar::clockClicked, this, &Desktop::toggleCalendar);
     connect(m_taskbar, &Taskbar::showDesktopClicked, this, &Desktop::toggleShowDesktop);
     connect(m_taskbar, &Taskbar::windowClicked, this, &Desktop::onTaskbarWindowClicked);
+
+    m_x11 = new X11WindowTracker(this);
+    connect(m_x11, &X11WindowTracker::windowsChanged, m_taskbar, &Taskbar::setExternalWindows);
+    connect(m_taskbar, &Taskbar::externalWindowClicked, m_x11, &X11WindowTracker::toggleWindow);
 
     connect(m_startMenu, &StartMenu::shutdownRequested, qApp, &QApplication::quit);
     connect(m_startMenu, &StartMenu::openAppRequested, this, &Desktop::launchPinnedApp);
@@ -537,6 +542,8 @@ void Desktop::showTaskView()
 void Desktop::toggleShowDesktop()
 {
     hidePopups();
+    if (m_x11)
+        m_x11->minimizeAll();
     bool anyVisible = false;
     for (auto *w : m_windows) {
         if (w->isVisible()) { anyVisible = true; break; }

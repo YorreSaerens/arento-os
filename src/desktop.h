@@ -13,6 +13,7 @@ class SearchPopup;
 class KeyboardPopup;
 class TrayOverflowPopup;
 class WidgetsPopup;
+class X11WindowTracker;
 class QToolButton;
 
 class Desktop : public QWidget
@@ -64,6 +65,7 @@ private:
     KeyboardPopup *m_langPopup = nullptr;
     QuickSettingsPopup *m_quickSettings = nullptr;
     NotificationCalendarPopup *m_calendarPopup = nullptr;
+    X11WindowTracker *m_x11 = nullptr;
     QWidget *m_iconArea;
     QList<QToolButton *> m_desktopIcons;
     QMap<int, WinWindow *> m_windows;

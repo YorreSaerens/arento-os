@@ -1,7 +1,8 @@
 #pragma once
 #include <QWidget>
 #include <QMap>
-#include <QSet>
+#include <QList>
+#include "x11tracker.h"
 
 class QPushButton;
 class QLabel;
@@ -19,6 +20,7 @@ public:
     void removeWindow(int id);
     void setActiveWindow(int id);
     void updateWindowTitle(int id, const QString &title);
+    void setExternalWindows(const QList<ExternalWindow> &windows, unsigned long activeXid);
     void setLanguageLabel(const QString &label);
 
 signals:
@@ -33,6 +35,7 @@ signals:
     void clockClicked();
     void showDesktopClicked();
     void windowClicked(int id);
+    void externalWindowClicked(unsigned long xid);
 
 protected:
     void resizeEvent(QResizeEvent *e) override;
@@ -63,7 +66,10 @@ private:
     QPushButton *m_showDesktopBtn;
     QTimer *m_timer;
 
-    // Track open window IDs per appId
+    // Track open internal & external windows
     QMap<int, QString> m_windowAppId;
     int m_activeId = -1;
+    QList<ExternalWindow> m_externalWindows;
+    unsigned long m_activeExternalXid = 0;
+    QMap<unsigned long, TaskbarAppButton *> m_dynamicExtButtons;
 };

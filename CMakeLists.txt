@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
+find_package(X11 REQUIRED)
 
 add_executable(arento
     src/main.cpp
@@ -25,5 +26,7 @@ add_executable(arento
     src/icons.h
     src/popups.cpp
     src/popups.h
+    src/x11tracker.cpp
+    src/x11tracker.h
 )
-target_link_libraries(arento PRIVATE Qt6::Widgets)
+target_link_libraries(arento PRIVATE Qt6::Widgets X11::X11)

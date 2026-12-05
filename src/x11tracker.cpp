@@ -1,0 +1,214 @@
+#include "x11tracker.h"
+#include <QTimer>
+#include <X11/Xlib.h>
+#include <X11/Xatom.h>
+#include <X11/Xutil.h>
+#include <cstring>
+
+struct X11WindowTracker::Impl
+{
+    Display *display = nullptr;
+    Window root = 0;
+    Atom netClientList = None;
+    Atom netActiveWindow = None;
+    Atom netWmName = None;
+    Atom utf8String = None;
+    Atom netWmState = None;
+    Atom netWmStateHidden = None;
+    Atom netWmWindowType = None;
+    Atom typeDesktop = None;
+    Atom typeDock = None;
+};
+
+namespace {
+QString readWindowTitle(Display *dpy, Window w, Atom netWmName, Atom utf8String)
+{
+    Atom actualType = None;
+    int actualFormat = 0;
+    unsigned long nitems = 0, bytesAfter = 0;
+    unsigned char *prop = nullptr;
+
+    if (XGetWindowProperty(dpy, w, netWmName, 0, 1024, False, utf8String,
+                           &actualType, &actualFormat, &nitems, &bytesAfter, &prop) == Success && prop) {
+        QString s = QString::fromUtf8(reinterpret_cast<const char *>(prop), int(nitems));
+        XFree(prop);
+        if (!s.isEmpty())
+            return s;
+    }
+
+    char *name = nullptr;
+    if (XFetchName(dpy, w, &name) && name) {
+        QString s = QString::fromLocal8Bit(name);
+        XFree(name);
+        return s;
+    }
+    return QString();
+}
+
+QString readWmClass(Display *dpy, Window w)
+{
+    XClassHint hint;
+    if (XGetClassHint(dpy, w, &hint)) {
+        QString cls;
+        if (hint.res_class) cls = QString::fromLocal8Bit(hint.res_class);
+        else if (hint.res_name) cls = QString::fromLocal8Bit(hint.res_name);
+        if (hint.res_name) XFree(hint.res_name);
+        if (hint.res_class) XFree(hint.res_class);
+        return cls.toLower();
+    }
+    return QString();
+}
+
+bool hasAtom(Display *dpy, Window w, Atom propAtom, Atom targetAtom)
+{
+    Atom actualType = None;
+    int actualFormat = 0;
+    unsigned long nitems = 0, bytesAfter = 0;
+    unsigned char *prop = nullptr;
+    bool found = false;
+    if (XGetWindowProperty(dpy, w, propAtom, 0, 64, False, XA_ATOM,
+                           &actualType, &actualFormat, &nitems, &bytesAfter, &prop) == Success && prop) {
+        auto *atoms = reinterpret_cast<Atom *>(prop);
+        for (unsigned long i = 0; i < nitems; ++i) {
+            if (atoms[i] == targetAtom) { found = true; break; }
+        }
+        XFree(prop);
+    }
+    return found;
+}
+
+QString mapClassToAppId(const QString &cls)
+{
+    if (cls.contains("firefox") || cls.contains("chrom") || cls.contains("brave") || cls.contains("opera"))
+        return "browser";
+    if (cls.contains("terminal") || cls.contains("xterm") || cls.contains("konsole") || cls.contains("alacritty"))
+        return "terminal";
+    return QString();
+}
+} // namespace
+
+X11WindowTracker::X11WindowTracker(QObject *parent)
+    : QObject(parent)
+    , d(new Impl)
+{
+    d->display = XOpenDisplay(nullptr);
+    if (!d->display)
+        return;
+
+    d->root = DefaultRootWindow(d->display);
+    d->netClientList = XInternAtom(d->display, "_NET_CLIENT_LIST", False);
+    d->netActiveWindow = XInternAtom(d->display, "_NET_ACTIVE_WINDOW", False);
+    d->netWmName = XInternAtom(d->display, "_NET_WM_NAME", False);
+    d->utf8String = XInternAtom(d->display, "UTF8_STRING", False);
+    d->netWmState = XInternAtom(d->display, "_NET_WM_STATE", False);
+    d->netWmStateHidden = XInternAtom(d->display, "_NET_WM_STATE_HIDDEN", False);
+    d->netWmWindowType = XInternAtom(d->display, "_NET_WM_WINDOW_TYPE", False);
+    d->typeDesktop = XInternAtom(d->display, "_NET_WM_WINDOW_TYPE_DESKTOP", False);
+    d->typeDock = XInternAtom(d->display, "_NET_WM_WINDOW_TYPE_DOCK", False);
+
+    auto *timer = new QTimer(this);
+    connect(timer, &QTimer::timeout, this, &X11WindowTracker::poll);
+    timer->start(500);
+    poll();
+}
+
+X11WindowTracker::~X11WindowTracker()
+{
+    if (d->display)
+        XCloseDisplay(d->display);
+    delete d;
+}
+
+void X11WindowTracker::poll()
+{
+    if (!d->display)
+        return;
+
+    unsigned long activeXid = 0;
+    {
+        Atom actualType = None;
+        int actualFormat = 0;
+        unsigned long nitems = 0, bytesAfter = 0;
+        unsigned char *prop = nullptr;
+        if (XGetWindowProperty(d->display, d->root, d->netActiveWindow, 0, 1, False, XA_WINDOW,
+                               &actualType, &actualFormat, &nitems, &bytesAfter, &prop) == Success && prop) {
+            if (nitems >= 1)
+                activeXid = *reinterpret_cast<Window *>(prop);
+            XFree(prop);
+        }
+    }
+
+    QList<ExternalWindow> result;
+    {
+        Atom actualType = None;
+        int actualFormat = 0;
+        unsigned long nitems = 0, bytesAfter = 0;
+        unsigned char *prop = nullptr;
+        if (XGetWindowProperty(d->display, d->root, d->netClientList, 0, 256, False, XA_WINDOW,
+                               &actualType, &actualFormat, &nitems, &bytesAfter, &prop) == Success && prop) {
+            auto *wins = reinterpret_cast<Window *>(prop);
+            for (unsigned long i = 0; i < nitems; ++i) {
+                Window w = wins[i];
+                if (hasAtom(d->display, w, d->netWmWindowType, d->typeDesktop) ||
+                    hasAtom(d->display, w, d->netWmWindowType, d->typeDock))
+                    continue;
+                const QString cls = readWmClass(d->display, w);
+                if (cls == "arento" || cls == "winshell" || cls == "windrop")
+                    continue;
+                ExternalWindow ew;
+                ew.xid = static_cast<unsigned long>(w);
+                ew.wmClass = cls;
+                ew.title = readWindowTitle(d->display, w, d->netWmName, d->utf8String);
+                if (ew.title.isEmpty())
+                    ew.title = cls.isEmpty() ? "App" : cls;
+                ew.mappedAppId = mapClassToAppId(cls);
+                ew.minimized = hasAtom(d->display, w, d->netWmState, d->netWmStateHidden);
+                result << ew;
+            }
+            XFree(prop);
+        }
+    }
+
+    if (result != m_lastWindows || activeXid != m_lastActive) {
+        m_lastWindows = result;
+        m_lastActive = activeXid;
+        emit windowsChanged(result, activeXid);
+    }
+}
+
+void X11WindowTracker::toggleWindow(unsigned long xid)
+{
+    if (!d->display || xid == 0)
+        return;
+
+    const Window w = static_cast<Window>(xid);
+    const bool isHidden = hasAtom(d->display, w, d->netWmState, d->netWmStateHidden);
+    if (xid == m_lastActive && !isHidden) {
+        XIconifyWindow(d->display, w, DefaultScreen(d->display));
+        XFlush(d->display);
+        return;
+    }
+
+    XEvent ev;
+    std::memset(&ev, 0, sizeof(ev));
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = w;
+    ev.xclient.message_type = d->netActiveWindow;
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = 2; // pager / taskbar request
+    ev.xclient.data.l[1] = CurrentTime;
+    XSendEvent(d->display, d->root, False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    XMapRaised(d->display, w);
+    XFlush(d->display);
+}
+
+void X11WindowTracker::minimizeAll()
+{
+    if (!d->display)
+        return;
+    for (const auto &ew : m_lastWindows) {
+        if (!ew.minimized)
+            XIconifyWindow(d->display, static_cast<Window>(ew.xid), DefaultScreen(d->display));
+    }
+    XFlush(d->display);
+}
