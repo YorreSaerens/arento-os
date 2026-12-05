@@ -39,6 +39,8 @@ signals:
     void windowClicked(int id);
     void closeWindowRequested(int id);
     void externalWindowClicked(unsigned long xid);
+    void appHovered(const QString &appId, const QPoint &globalTopCenter);
+    void appHoverLeft();
 
 protected:
     void resizeEvent(QResizeEvent *e) override;

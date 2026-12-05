@@ -158,6 +158,17 @@ Desktop::Desktop(QWidget *parent)
     connect(m_taskbar, &Taskbar::showDesktopClicked, this, &Desktop::toggleShowDesktop);
     connect(m_taskbar, &Taskbar::windowClicked, this, &Desktop::onTaskbarWindowClicked);
     connect(m_taskbar, &Taskbar::closeWindowRequested, this, &Desktop::closeWindow);
+    connect(m_taskbar, &Taskbar::appHovered, this, &Desktop::showAppPreview);
+    connect(m_taskbar, &Taskbar::appHoverLeft, this, [this] {
+        if (m_previewHideTimer) m_previewHideTimer->start();
+    });
+
+    m_previewHideTimer = new QTimer(this);
+    m_previewHideTimer->setSingleShot(true);
+    m_previewHideTimer->setInterval(260);
+    connect(m_previewHideTimer, &QTimer::timeout, this, &Desktop::hideAppPreview);
+
+    applyGlobalTheme(m_dark);
 
     m_x11 = new X11WindowTracker(this);
     connect(m_x11, &X11WindowTracker::windowsChanged, m_taskbar, &Taskbar::setExternalWindows);
@@ -271,6 +282,22 @@ void Desktop::applyGlobalTheme(bool dark)
 {
     m_dark = dark;
     m_taskbar->setDarkTheme(dark);
+    if (m_startMenu) m_startMenu->setDarkTheme(dark);
+    if (m_searchPopup) m_searchPopup->setDarkTheme(dark);
+    if (m_widgetsPanel) m_widgetsPanel->setDarkTheme(dark);
+    if (m_chevronPopup) m_chevronPopup->setDarkTheme(dark);
+    if (m_langPopup) m_langPopup->setDarkTheme(dark);
+    if (m_quickSettings) m_quickSettings->setDarkTheme(dark);
+    if (m_calendarPopup) m_calendarPopup->setDarkTheme(dark);
+    if (m_toast) {
+        m_toast->setStyleSheet(dark
+            ? "QWidget#toastCard { background: rgba(34, 34, 38, 248); border: 1px solid #44444a; border-radius: 10px; }"
+            : "QWidget#toastCard { background: rgba(248, 249, 251, 248); border: 1px solid #d4d4d8; border-radius: 10px; }");
+        m_toastTitle->setStyleSheet(dark ? "font-size: 13px; font-weight: bold; color: #ffffff;"
+                                         : "font-size: 13px; font-weight: bold; color: #1a1a1a;");
+        m_toastBody->setStyleSheet(dark ? "font-size: 12px; color: #b4b4b4;"
+                                        : "font-size: 12px; color: #52525b;");
+    }
     for (auto *win : m_windows) {
         win->setDarkTheme(dark);
         if (auto *ex = qobject_cast<Explorer *>(win->contentWidget()))
@@ -386,13 +413,15 @@ void Desktop::showClipboardHistory()
     if (m_clipHistory.isEmpty()) {
         list->addItem("(Klembordgeschiedenis is nog leeg)");
     } else {
-        for (const QString &s : m_clipHistory)
-            list->addItem(s.left(90));
+        for (const QString &s : m_clipHistory) {
+            auto *it = new QListWidgetItem(s.left(90), list);
+            it->setData(Qt::UserRole, s);
+        }
     }
     connect(list, &QListWidget::itemClicked, &dlg, [&](QListWidgetItem *it) {
-        const int row = list->row(it);
-        if (row >= 0 && row < m_clipHistory.size()) {
-            QApplication::clipboard()->setText(m_clipHistory[row]);
+        const QVariant v = it->data(Qt::UserRole);
+        if (v.isValid()) {
+            QApplication::clipboard()->setText(v.toString());
             showToast("Klembord", "Gekopieerd naar klembord.");
             dlg.accept();
         }
@@ -673,6 +702,12 @@ void Desktop::raiseOverlays()
         m_calendarPopup->raise();
     if (m_toast && m_toast->isVisible())
         m_toast->raise();
+    if (m_vdeskBar && m_vdeskBar->isVisible())
+        m_vdeskBar->raise();
+    if (m_altTabOverlay && m_altTabOverlay->isVisible())
+        m_altTabOverlay->raise();
+    if (m_previewPopup && m_previewPopup->isVisible())
+        m_previewPopup->raise();
 }
 
 void Desktop::hidePopups()
@@ -684,6 +719,9 @@ void Desktop::hidePopups()
     if (m_langPopup) m_langPopup->hide();
     if (m_quickSettings) m_quickSettings->hide();
     if (m_calendarPopup) m_calendarPopup->hide();
+    if (m_vdeskBar) m_vdeskBar->hide();
+    if (m_altTabOverlay) m_altTabOverlay->hide();
+    hideAppPreview();
 }
 
 void Desktop::openWindow(const QString &appId, const QString &title, QWidget *content, const QSize &initialSize)
@@ -701,6 +739,8 @@ void Desktop::openWindow(const QString &appId, const QString &title, QWidget *co
     win->move(x, y);
 
     m_windows.insert(id, win);
+    m_windowAppIds.insert(id, appId);
+    m_windowDesktop.insert(id, m_currentDesktop);
     m_taskbar->addWindow(id, appId, win->title());
 
     connect(win, &WinWindow::activated, this, &Desktop::activateWindow);
@@ -743,6 +783,8 @@ void Desktop::minimizeWindow(int id)
 void Desktop::closeWindow(int id)
 {
     if (auto *win = m_windows.take(id)) {
+        m_windowAppIds.remove(id);
+        m_windowDesktop.remove(id);
         m_taskbar->removeWindow(id);
         if (m_activeWindowId == id) {
             m_activeWindowId = -1;
@@ -797,22 +839,237 @@ void Desktop::toggleWidgets()
 
 void Desktop::showTaskView()
 {
+    const bool alreadyOpen = (m_vdeskBar && m_vdeskBar->isVisible());
     hidePopups();
-    if (m_windows.isEmpty())
+    if (alreadyOpen)
         return;
-    const int n = m_windows.size();
-    const int workH = height() - m_taskbar->height();
-    const int colW = qMax(460, (width() - 48) / n);
-    int i = 0;
-    for (auto it = m_windows.begin(); it != m_windows.end(); ++it, ++i) {
-        auto *w = it.value();
-        if (w->isMaximizedState())
-            w->toggleMaximize();
-        w->setGeometry(24 + i * colW, 48, colW - 16, workH - 96);
-        w->show();
-        w->raise();
+
+    QList<WinWindow *> curWins;
+    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+        if (m_windowDesktop.value(it.key(), 0) == m_currentDesktop)
+            curWins << it.value();
+    }
+    if (!curWins.isEmpty()) {
+        const int n = curWins.size();
+        const int workH = height() - m_taskbar->height() - 108;
+        const int colW = qMax(460, (width() - 48) / n);
+        for (int i = 0; i < n; ++i) {
+            auto *w = curWins[i];
+            if (w->isMaximizedState())
+                w->toggleMaximize();
+            w->setGeometry(24 + i * colW, 36, colW - 16, qMax(320, workH - 48));
+            w->show();
+            w->raise();
+        }
+    }
+
+    rebuildVirtualDesktopBar();
+    if (m_vdeskBar) {
+        m_vdeskBar->show();
+        m_vdeskBar->raise();
     }
     raiseOverlays();
+}
+
+void Desktop::rebuildVirtualDesktopBar()
+{
+    if (m_vdeskBar) {
+        m_vdeskBar->deleteLater();
+        m_vdeskBar = nullptr;
+    }
+    m_vdeskBar = new QWidget(this);
+    m_vdeskBar->setObjectName("vdeskBar");
+    m_vdeskBar->setFixedHeight(88);
+    m_vdeskBar->setStyleSheet(m_dark
+        ? "QWidget#vdeskBar { background: rgba(28, 28, 32, 242); border-top: 1px solid #3f3f46; }"
+          "QPushButton#deskCard { background: #2d2d34; color: #f3f3f3; border: 2px solid #44444d; border-radius: 8px; padding: 8px 16px; font-size: 12px; }"
+          "QPushButton#deskCard[active='true'] { border-color: #60cdff; background: #1e3a5f; font-weight: bold; }"
+        : "QWidget#vdeskBar { background: rgba(240, 240, 244, 246); border-top: 1px solid #d4d4d8; }"
+          "QPushButton#deskCard { background: #ffffff; color: #1a1a1a; border: 2px solid #d4d4d8; border-radius: 8px; padding: 8px 16px; font-size: 12px; }"
+          "QPushButton#deskCard[active='true'] { border-color: #0067c0; background: #e5f1fb; font-weight: bold; }");
+
+    auto *hl = new QHBoxLayout(m_vdeskBar);
+    hl->setContentsMargins(24, 14, 24, 14);
+    hl->setSpacing(12);
+    hl->addStretch();
+
+    for (int i = 0; i < m_desktopCount; ++i) {
+        int winCount = 0;
+        for (auto it = m_windowDesktop.cbegin(); it != m_windowDesktop.cend(); ++it) {
+            if (it.value() == i) ++winCount;
+        }
+        auto *b = new QPushButton(QString("Bureaublad %1\n%2 venster(s)").arg(i + 1).arg(winCount), m_vdeskBar);
+        b->setObjectName("deskCard");
+        b->setProperty("active", i == m_currentDesktop);
+        b->setFixedSize(160, 60);
+        b->setFocusPolicy(Qt::NoFocus);
+        connect(b, &QPushButton::clicked, this, [this, i] { switchVirtualDesktop(i); });
+        hl->addWidget(b);
+    }
+
+    auto *addBtn = new QPushButton("+ Nieuw bureaublad", m_vdeskBar);
+    addBtn->setObjectName("deskCard");
+    addBtn->setFixedSize(185, 60);
+    addBtn->setFocusPolicy(Qt::NoFocus);
+    connect(addBtn, &QPushButton::clicked, this, [this] {
+        ++m_desktopCount;
+        switchVirtualDesktop(m_desktopCount - 1);
+    });
+    hl->addWidget(addBtn);
+    hl->addStretch();
+
+    m_vdeskBar->setGeometry(0, height() - m_taskbar->height() - 88, width(), 88);
+}
+
+void Desktop::switchVirtualDesktop(int desktopIndex)
+{
+    m_currentDesktop = qBound(0, desktopIndex, m_desktopCount - 1);
+    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+        const bool onThis = (m_windowDesktop.value(it.key(), 0) == m_currentDesktop);
+        it.value()->setVisible(onThis);
+    }
+    if (m_vdeskBar)
+        m_vdeskBar->hide();
+    showToast("Virtueel bureaublad", QString("Overgeschakeld naar Bureaublad %1").arg(m_currentDesktop + 1));
+    raiseOverlays();
+}
+
+void Desktop::showAltTabOverlay()
+{
+    QList<int> ids;
+    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+        if (m_windowDesktop.value(it.key(), 0) == m_currentDesktop)
+            ids << it.key();
+    }
+    if (ids.isEmpty())
+        return;
+
+    m_altTabIdx = (m_altTabIdx + 1) % ids.size();
+    if (m_altTabOverlay) {
+        m_altTabOverlay->deleteLater();
+        m_altTabOverlay = nullptr;
+    }
+    m_altTabOverlay = new QWidget(this);
+    m_altTabOverlay->setObjectName("altTab");
+    m_altTabOverlay->setStyleSheet(m_dark
+        ? "QWidget#altTab { background: rgba(30, 30, 34, 245); border: 1px solid #4a4a52; border-radius: 14px; }"
+          "QPushButton { background: #26262c; color: #f3f3f3; border: 2px solid transparent; border-radius: 8px; padding: 8px; font-size: 12px; }"
+          "QPushButton[sel='true'] { border-color: #60cdff; background: #1e3a5f; }"
+        : "QWidget#altTab { background: rgba(244, 244, 248, 248); border: 1px solid #d4d4d8; border-radius: 14px; }"
+          "QPushButton { background: #ffffff; color: #1a1a1a; border: 2px solid transparent; border-radius: 8px; padding: 8px; font-size: 12px; }"
+          "QPushButton[sel='true'] { border-color: #0067c0; background: #e5f1fb; }");
+
+    auto *hl = new QHBoxLayout(m_altTabOverlay);
+    hl->setContentsMargins(18, 16, 18, 16);
+    hl->setSpacing(14);
+    for (int i = 0; i < ids.size(); ++i) {
+        const int wid = ids[i];
+        auto *win = m_windows.value(wid);
+        auto *card = new QPushButton(m_altTabOverlay);
+        card->setProperty("sel", i == m_altTabIdx);
+        card->setFixedSize(210, 156);
+        auto *cl = new QVBoxLayout(card);
+        cl->setContentsMargins(6, 6, 6, 6);
+        auto *ttl = new QLabel(win->title(), card);
+        ttl->setStyleSheet("font-weight: bold; font-size: 11px;");
+        ttl->setAttribute(Qt::WA_TransparentForMouseEvents);
+        auto *thumb = new QLabel(card);
+        thumb->setAlignment(Qt::AlignCenter);
+        thumb->setPixmap(win->grab().scaled(190, 112, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        thumb->setAttribute(Qt::WA_TransparentForMouseEvents);
+        cl->addWidget(ttl);
+        cl->addWidget(thumb, 1);
+        connect(card, &QPushButton::clicked, this, [this, wid] {
+            if (m_altTabOverlay) m_altTabOverlay->hide();
+            activateWindow(wid);
+        });
+        hl->addWidget(card);
+    }
+    m_altTabOverlay->adjustSize();
+    m_altTabOverlay->move((width() - m_altTabOverlay->width()) / 2, (height() - m_altTabOverlay->height()) / 2);
+    m_altTabOverlay->show();
+    m_altTabOverlay->raise();
+    activateWindow(ids[m_altTabIdx]);
+    m_altTabOverlay->show();
+    m_altTabOverlay->raise();
+}
+
+void Desktop::showAppPreview(const QString &appId, const QPoint &globalTopCenter)
+{
+    if (m_previewHideTimer)
+        m_previewHideTimer->stop();
+
+    int matchId = -1;
+    for (auto it = m_windowAppIds.cbegin(); it != m_windowAppIds.cend(); ++it) {
+        if (it.value() == appId && m_windows.contains(it.key())
+            && m_windowDesktop.value(it.key(), 0) == m_currentDesktop) {
+            matchId = it.key();
+            break;
+        }
+    }
+    if (matchId == -1) {
+        hideAppPreview();
+        return;
+    }
+
+    auto *win = m_windows.value(matchId);
+    if (m_previewPopup) {
+        m_previewPopup->deleteLater();
+        m_previewPopup = nullptr;
+    }
+    m_previewPopup = new QWidget(this);
+    m_previewPopup->setObjectName("previewCard");
+    m_previewPopup->setFixedSize(224, 162);
+    m_previewPopup->setStyleSheet(m_dark
+        ? "QWidget#previewCard { background: rgba(34, 34, 38, 250); border: 1px solid #484850; border-radius: 10px; }"
+          "QLabel { color: #f3f3f3; background: transparent; }"
+          "QPushButton { background: transparent; border: none; color: #f3f3f3; border-radius: 4px; }"
+          "QPushButton:hover { background: #c42b1c; color: white; }"
+        : "QWidget#previewCard { background: rgba(248, 249, 251, 252); border: 1px solid #d4d4d8; border-radius: 10px; }"
+          "QLabel { color: #1a1a1a; background: transparent; }"
+          "QPushButton { background: transparent; border: none; color: #1a1a1a; border-radius: 4px; }"
+          "QPushButton:hover { background: #c42b1c; color: white; }");
+
+    auto *vl = new QVBoxLayout(m_previewPopup);
+    vl->setContentsMargins(10, 8, 10, 10);
+    vl->setSpacing(6);
+
+    auto *hdr = new QHBoxLayout();
+    auto *ttl = new QLabel(win->title(), m_previewPopup);
+    ttl->setStyleSheet("font-size: 11px; font-weight: bold;");
+    auto *cls = new QPushButton("\u2715", m_previewPopup);
+    cls->setFixedSize(20, 20);
+    connect(cls, &QPushButton::clicked, this, [this, matchId] {
+        hideAppPreview();
+        closeWindow(matchId);
+    });
+    hdr->addWidget(ttl, 1);
+    hdr->addWidget(cls);
+    vl->addLayout(hdr);
+
+    auto *thumbBtn = new QPushButton(m_previewPopup);
+    thumbBtn->setFlat(true);
+    thumbBtn->setIcon(QIcon(win->grab().scaled(200, 114, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+    thumbBtn->setIconSize(QSize(200, 114));
+    thumbBtn->setStyleSheet("QPushButton { background: transparent; border: none; }");
+    connect(thumbBtn, &QPushButton::clicked, this, [this, matchId] {
+        hideAppPreview();
+        activateWindow(matchId);
+    });
+    vl->addWidget(thumbBtn, 1);
+
+    const QPoint localCenter = mapFromGlobal(globalTopCenter);
+    const int px = qBound(10, localCenter.x() - m_previewPopup->width() / 2, width() - m_previewPopup->width() - 10);
+    const int py = height() - m_taskbar->height() - m_previewPopup->height() - 10;
+    m_previewPopup->move(px, py);
+    m_previewPopup->show();
+    m_previewPopup->raise();
+}
+
+void Desktop::hideAppPreview()
+{
+    if (m_previewPopup)
+        m_previewPopup->hide();
 }
 
 void Desktop::toggleShowDesktop()
@@ -953,12 +1210,15 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         else if (e->key() == Qt::Key_R) openRunDialog();
         else if (e->key() == Qt::Key_V) showClipboardHistory();
         else if (e->key() == Qt::Key_Period) showEmojiPicker();
+        else if (e->key() == Qt::Key_Tab) showTaskView();
         else if (e->key() == Qt::Key_Left && m_windows.contains(m_activeWindowId))
             m_windows[m_activeWindowId]->snapTo(WinWindow::SnapLeft);
         else if (e->key() == Qt::Key_Right && m_windows.contains(m_activeWindowId))
             m_windows[m_activeWindowId]->snapTo(WinWindow::SnapRight);
         else if (e->key() == Qt::Key_Up && m_windows.contains(m_activeWindowId) && !m_windows[m_activeWindowId]->isMaximizedState())
             m_windows[m_activeWindowId]->toggleMaximize();
+    } else if ((mods & Qt::AltModifier) && e->key() == Qt::Key_Tab) {
+        showAltTabOverlay();
     } else if ((mods & Qt::AltModifier) && e->key() == Qt::Key_F4 && m_windows.contains(m_activeWindowId)) {
         closeWindow(m_activeWindowId);
     } else if (e->key() == Qt::Key_Meta || e->key() == Qt::Key_Super_L) {

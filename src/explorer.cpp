@@ -1315,15 +1315,26 @@ void Explorer::showProperties()
 void Explorer::extractArchive(const QString &path)
 {
     const QFileInfo fi(path);
-    const QString outDir = QDir(fi.absolutePath()).filePath(fi.completeBaseName());
+    QString outDir = QDir(fi.absolutePath()).filePath(fi.completeBaseName());
+    int suffix = 1;
+    while (QFileInfo::exists(outDir))
+        outDir = QDir(fi.absolutePath()).filePath(QString("%1_%2").arg(fi.completeBaseName()).arg(suffix++));
     QDir().mkpath(outDir);
+
     const QString lower = path.toLower();
+    QProcess proc;
     if (lower.endsWith(".zip"))
-        QProcess::execute("unzip", {"-o", path, "-d", outDir});
+        proc.start("unzip", {"-n", path, "-d", outDir});
     else
-        QProcess::execute("tar", {"-xf", path, "-C", outDir});
+        proc.start("tar", {"-xf", path, "-C", outDir});
+
+    const bool finished = proc.waitForFinished(30000);
+    const bool ok = finished && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
     refreshView();
-    m_status->setText("Uitgepakt naar " + outDir);
+    if (ok)
+        m_status->setText("Uitgepakt naar " + outDir);
+    else
+        m_status->setText("Uitpakken mislukt (controleer of unzip/tar geïnstalleerd is)");
 }
 
 void Explorer::compressSelected()
@@ -1349,13 +1360,18 @@ void Explorer::emptyTrash()
             "Weet je zeker dat je alle items in de Prullenbak definitief wilt verwijderen?",
             QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
         return;
+    int failed = 0;
     for (const auto &e : QDir(trashFilesDir()).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot)) {
-        if (e.isDir()) QDir(e.absoluteFilePath()).removeRecursively();
-        else QFile::remove(e.absoluteFilePath());
+        const bool removed = e.isDir() ? QDir(e.absoluteFilePath()).removeRecursively()
+                                       : QFile::remove(e.absoluteFilePath());
+        if (removed)
+            QFile::remove(QDir(trashInfoDir()).filePath(e.fileName() + ".trashinfo"));
+        else
+            ++failed;
     }
-    for (const auto &e : QDir(trashInfoDir()).entryInfoList(QDir::Files | QDir::Hidden))
-        QFile::remove(e.absoluteFilePath());
     refreshView();
+    if (failed > 0)
+        m_status->setText(QString("%1 item(s) konden niet uit de Prullenbak worden verwijderd").arg(failed));
 }
 
 void Explorer::restoreFromTrash()

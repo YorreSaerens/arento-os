@@ -15,6 +15,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QProcess>
 #include <QInputDialog>
 #include <QMessageBox>
@@ -599,12 +600,40 @@ void TaskManager::toggleStartupItem()
     const QString usrDirPath = QDir::homePath() + "/.config/autostart";
     QDir().mkpath(usrDirPath);
     const QString target = QDir(usrDirPath).filePath(desktopFile);
-    QFile f(target);
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-        const QString body = QString("[Desktop Entry]\nType=Application\nName=%1\nHidden=%2\n")
-            .arg(m_startupTable->item(r, 0)->text(), currentlyDisabled ? "false" : "true");
-        f.write(body.toUtf8());
-        f.close();
+    const QString sysSrc = QDir("/etc/xdg/autostart").filePath(desktopFile);
+
+    // Read existing user override or system desktop file to preserve Exec=, Icon=, etc.
+    QStringList lines;
+    const QString srcPath = QFile::exists(target) ? target : sysSrc;
+    QFile in(srcPath);
+    if (in.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        lines = QString::fromUtf8(in.readAll()).split('\n');
+        in.close();
+    } else {
+        lines << "[Desktop Entry]" << "Type=Application"
+              << QString("Name=%1").arg(m_startupTable->item(r, 0)->text());
+    }
+
+    const QString hiddenLine = currentlyDisabled ? "Hidden=false" : "Hidden=true";
+    bool foundHidden = false;
+    QStringList outLines;
+    for (const QString &ln : lines) {
+        if (ln.startsWith("Hidden=")) {
+            outLines << hiddenLine;
+            foundHidden = true;
+        } else if (ln.startsWith("X-GNOME-Autostart-enabled=")) {
+            outLines << (currentlyDisabled ? "X-GNOME-Autostart-enabled=true" : "X-GNOME-Autostart-enabled=false");
+        } else {
+            outLines << ln;
+        }
+    }
+    if (!foundHidden)
+        outLines << hiddenLine;
+
+    QSaveFile f(target);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        f.write((outLines.join('\n') + '\n').toUtf8());
+        f.commit();
     }
     refreshStartup();
 }

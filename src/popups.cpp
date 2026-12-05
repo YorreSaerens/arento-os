@@ -1047,3 +1047,124 @@ WidgetsPopup::WidgetsPopup(QWidget *parent)
     hl->addWidget(rail);
     hl->addWidget(board, 1);
 }
+
+void QuickSettingsPopup::setDarkTheme(bool dark)
+{
+    if (dark) {
+        setStyleSheet(
+            "QWidget#qsRoot { background-color: rgba(34, 34, 38, 252); border: 1px solid rgba(255,255,255,24); border-radius: 12px; }"
+            "QLabel { color: #f3f3f3; background: transparent; }"
+            "QWidget#qsFooter { background-color: #1c1c20; border-top: 1px solid #303036; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
+            "QPushButton#qsLink { color: #f3f3f3; background: transparent; border: none; font-size: 12px; padding: 6px 8px; border-radius: 6px; text-align: left; }"
+            "QPushButton#qsLink:hover { background: rgba(255,255,255,14); }"
+            "QPushButton#qsTile[active='true'] { background: #60cdff; color: #000000; border: none; border-radius: 6px; font-size: 13px; font-weight: bold; }"
+            "QPushButton#qsTile[active='false'] { background: #2d2d32; color: #f3f3f3; border: 1px solid #3f3f46; border-radius: 6px; font-size: 13px; }"
+            "QPushButton#qsTile[active='false']:hover { background: #383840; }"
+            "QPushButton#qsArrow { background: #2d2d32; color: #f3f3f3; border: 1px solid #3f3f46; border-left: none; border-top-right-radius: 6px; border-bottom-right-radius: 6px; font-size: 13px; }"
+            "QPushButton#qsArrow:hover { background: #383840; }");
+    } else {
+        setStyleSheet(
+            "QWidget#qsRoot { background-color: rgba(238, 238, 241, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
+            "QLabel { color: #1a1a1a; background: transparent; }"
+            "QWidget#qsFooter { background-color: #e3e3e7; border-top: 1px solid #d4d4d8; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
+            "QPushButton#qsLink { color: #1a1a1a; background: transparent; border: none; font-size: 12px; padding: 6px 8px; border-radius: 6px; text-align: left; }"
+            "QPushButton#qsLink:hover { background: rgba(0,0,0,10); }"
+            "QPushButton#qsTile[active='true'] { background: #0067c0; color: white; border: none; border-radius: 6px; font-size: 13px; font-weight: bold; }"
+            "QPushButton#qsTile[active='true']:hover { background: #1975c5; }"
+            "QPushButton#qsTile[active='false'] { background: #fbfbfb; color: #1a1a1a; border: 1px solid #d8d8dc; border-radius: 6px; font-size: 13px; }"
+            "QPushButton#qsTile[active='false']:hover { background: #f2f2f5; }"
+            "QPushButton#qsArrow { background: #fbfbfb; color: #1a1a1a; border: 1px solid #d8d8dc; border-left: none; border-top-right-radius: 6px; border-bottom-right-radius: 6px; font-size: 13px; }"
+            "QPushButton#qsArrow:hover { background: #efefef; }");
+    }
+}
+
+void NotificationCalendarPopup::setDarkTheme(bool dark)
+{
+    if (dark) {
+        setStyleSheet(
+            "QWidget#notifCard, QWidget#calCard { background-color: rgba(34, 34, 38, 252); border: 1px solid rgba(255,255,255,24); border-radius: 12px; }"
+            "QLabel { color: #f3f3f3; background: transparent; }"
+            "QPushButton { background: #2d2d32; color: #f3f3f3; border: 1px solid #404048; border-radius: 6px; padding: 4px 10px; font-size: 12px; }"
+            "QPushButton:hover { background: #383842; }"
+            "QCalendarWidget QWidget { background: #222226; color: #f3f3f3; alternate-background-color: #28282e; }"
+            "QCalendarWidget QAbstractItemView:enabled { selection-background-color: #60cdff; selection-color: #000000; }");
+    } else {
+        setStyleSheet(
+            "QWidget#notifCard, QWidget#calCard { background-color: rgba(240, 240, 243, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
+            "QLabel { color: #1a1a1a; background: transparent; }"
+            "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 4px 10px; font-size: 12px; }"
+            "QPushButton:hover { background: #f0f0f4; }"
+            "QCalendarWidget QWidget { background: #f8f8fa; color: #1a1a1a; alternate-background-color: #f0f0f4; }"
+            "QCalendarWidget QAbstractItemView:enabled { selection-background-color: #0067c0; selection-color: #ffffff; }");
+    }
+}
+
+void SearchPopup::setDarkTheme(bool dark)
+{
+    if (dark) {
+        setStyleSheet(
+            "SearchPopup { background-color: rgba(34, 34, 38, 252); border: 1px solid rgba(255,255,255,24); border-radius: 12px; }"
+            "QLabel { color: #f3f3f3; background: transparent; }"
+            "QLineEdit { background: #202020; color: #ffffff; border: 1px solid #404040; border-bottom: 2px solid #60cdff; border-radius: 17px; padding: 8px 14px; font-size: 13px; }"
+            "QPushButton { color: #f3f3f3; background: transparent; border: none; border-radius: 6px; padding: 8px 12px; text-align: left; font-size: 13px; }"
+            "QPushButton:hover { background: rgba(255,255,255,14); }");
+    } else {
+        setStyleSheet(
+            "SearchPopup { background-color: rgba(242, 242, 245, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
+            "QLabel { color: #1a1a1a; background: transparent; }"
+            "QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-bottom: 2px solid #0067c0; border-radius: 17px; padding: 8px 14px; font-size: 13px; }"
+            "QPushButton { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; padding: 8px 12px; text-align: left; font-size: 13px; }"
+            "QPushButton:hover { background: rgba(0,0,0,10); }");
+    }
+}
+
+void KeyboardPopup::setDarkTheme(bool dark)
+{
+    if (dark) {
+        setStyleSheet(
+            "KeyboardPopup { background-color: rgba(34, 34, 38, 252); border: 1px solid rgba(255,255,255,24); border-radius: 12px; }"
+            "QLabel { color: #f3f3f3; background: transparent; }"
+            "QPushButton { color: #f3f3f3; background: transparent; border: none; border-radius: 6px; padding: 8px 12px; text-align: left; }"
+            "QPushButton:hover { background: rgba(255,255,255,14); }");
+    } else {
+        setStyleSheet(
+            "KeyboardPopup { background-color: rgba(242, 242, 245, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
+            "QLabel { color: #1a1a1a; background: transparent; }"
+            "QPushButton { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; padding: 8px 12px; text-align: left; }"
+            "QPushButton:hover { background: rgba(0,0,0,10); }");
+    }
+}
+
+void TrayOverflowPopup::setDarkTheme(bool dark)
+{
+    if (dark) {
+        setStyleSheet(
+            "TrayOverflowPopup { background-color: rgba(34, 34, 38, 252); border: 1px solid rgba(255,255,255,24); border-radius: 10px; }"
+            "QPushButton { background: transparent; border: none; border-radius: 6px; }"
+            "QPushButton:hover { background: rgba(255,255,255,16); }");
+    } else {
+        setStyleSheet(
+            "TrayOverflowPopup { background-color: rgba(242, 242, 245, 252); border: 1px solid rgba(0,0,0,26); border-radius: 10px; }"
+            "QPushButton { background: transparent; border: none; border-radius: 6px; }"
+            "QPushButton:hover { background: rgba(0,0,0,12); }");
+    }
+}
+
+void WidgetsPopup::setDarkTheme(bool dark)
+{
+    if (dark) {
+        setStyleSheet(
+            "WidgetsPopup { background-color: rgba(30, 30, 34, 250); border: 1px solid rgba(255,255,255,24); border-radius: 12px; }"
+            "QWidget#rail { background: #1e1e22; border-right: 1px solid #303036; border-top-left-radius: 12px; border-bottom-left-radius: 12px; }"
+            "QWidget#wCard { background: #28282e; border: 1px solid #3a3a42; border-radius: 10px; }"
+            "QLabel { color: #f3f3f3; background: transparent; }"
+            "QPlainTextEdit { background: #1e1e22; color: #f3f3f3; border: 1px solid #3a3a42; border-radius: 6px; padding: 6px; font-size: 12px; }");
+    } else {
+        setStyleSheet(
+            "WidgetsPopup { background-color: rgba(240, 240, 245, 250); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
+            "QWidget#rail { background: #e8e8ee; border-right: 1px solid #d4d4dc; border-top-left-radius: 12px; border-bottom-left-radius: 12px; }"
+            "QWidget#wCard { background: #ffffff; border: 1px solid #e0e0e6; border-radius: 10px; }"
+            "QLabel { color: #1a1a1a; background: transparent; }"
+            "QPlainTextEdit { background: #f8f8fa; color: #1a1a1a; border: 1px solid #d4d4dc; border-radius: 6px; padding: 6px; font-size: 12px; }");
+    }
+}

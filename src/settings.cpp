@@ -349,7 +349,7 @@ QWidget *SettingsApp::createHomePage()
     auto *pcCol = new QVBoxLayout();
     pcCol->setSpacing(2);
     auto *pcNameLbl = new QLabel(QString("<b style='font-size:15px;'>%1</b>").arg(QSysInfo::machineHostName()), page);
-    auto *pcSubLbl = new QLabel("<span style='color:#71717a;'>Arento OS v0.5-alpha • Gratis geactiveerd</span>", page);
+    auto *pcSubLbl = new QLabel("<span style='color:#71717a;'>Arento OS v0.6-alpha • Gratis geactiveerd</span>", page);
     auto *renameBtn = new QPushButton("Naam wijzigen", page);
     renameBtn->setFocusPolicy(Qt::NoFocus);
     renameBtn->setCursor(Qt::PointingHandCursor);
@@ -479,7 +479,7 @@ QWidget *SettingsApp::createSystemPage()
     layout->addWidget(diskCard);
 
     layout->addWidget(makeInfoCard("Apparaatnaam", QSysInfo::machineHostName(), page));
-    layout->addWidget(makeInfoCard("Besturingssysteem", "Arento OS v0.5-alpha (Debian Linux)", page));
+    layout->addWidget(makeInfoCard("Besturingssysteem", "Arento OS v0.6-alpha (Debian Linux)", page));
     layout->addWidget(makeInfoCard("Kernel", QString("%1 %2").arg(QSysInfo::kernelType(), QSysInfo::kernelVersion()), page));
     layout->addWidget(makeInfoCard("Architectuur & CPU-kernen", QString("%1 (%2 kernen)").arg(QSysInfo::currentCpuArchitecture()).arg(QThread::idealThreadCount()), page));
     layout->addWidget(makeInfoCard("Geheugen (RAM)", readTotalRam(), page));
@@ -754,9 +754,42 @@ QWidget *SettingsApp::createPrivacyPage()
     layout->setSpacing(8);
     layout->addWidget(makePageHeading("Privacy en beveiliging", page));
     layout->addWidget(makeInfoCard("Arento-beveiliging", "Geen telemetrie, geen advertentie-ID's, 100% lokaal", page));
-    layout->addWidget(makeSettingToggleCard("Firewall (UFW)", "Inkomend netwerkverkeer beschermen", false, page, [](bool on) {
-        QProcess::startDetached("pkexec", {"ufw", on ? "enable" : "disable"});
-    }));
+    auto *fwCard = new QWidget(page);
+    fwCard->setObjectName("card");
+    auto *fwl = new QHBoxLayout(fwCard);
+    fwl->setContentsMargins(16, 12, 16, 12);
+    auto *fwLbl = new QLabel("<b>Firewall (UFW)</b><br><span style='color:#71717a;font-size:11px;'>Status controleren...</span>", fwCard);
+    auto *fwBtn = new QPushButton("Inschakelen", fwCard);
+    fwBtn->setObjectName("secondaryBtn");
+    auto refreshUfw = [fwLbl, fwBtn]() {
+        QProcess p;
+        p.start("ufw", {"status"});
+        if (p.waitForFinished(1200) && p.exitCode() == 0) {
+            const QString out = QString::fromUtf8(p.readAllStandardOutput()).toLower();
+            const bool active = out.contains("status: active");
+            fwLbl->setText(QString("<b>Firewall (UFW)</b><br><span style='color:%1;font-size:11px;'>%2</span>")
+                               .arg(active ? "#16a34a" : "#71717a", active ? "Actief" : "Uitgeschakeld"));
+            fwBtn->setText(active ? "Uitschakelen" : "Inschakelen");
+            fwBtn->setProperty("ufwActive", active);
+        } else {
+            fwLbl->setText("<b>Firewall (UFW)</b><br><span style='color:#71717a;font-size:11px;'>Beheerdersrechten vereist of niet geïnstalleerd</span>");
+            fwBtn->setText("Inschakelen");
+            fwBtn->setProperty("ufwActive", false);
+        }
+    };
+    refreshUfw();
+    connect(fwBtn, &QPushButton::clicked, this, [this, fwBtn, refreshUfw] {
+        const bool active = fwBtn->property("ufwActive").toBool();
+        auto *proc = new QProcess(this);
+        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [proc, refreshUfw](int, QProcess::ExitStatus) {
+            refreshUfw();
+            proc->deleteLater();
+        });
+        proc->start("pkexec", {"ufw", active ? "disable" : "enable"});
+    });
+    fwl->addWidget(fwLbl, 1);
+    fwl->addWidget(fwBtn);
+    layout->addWidget(fwCard);
     layout->addWidget(makeSettingToggleCard("Locatietoegang", "Apps toestaan uw locatie te gebruiken", false, page));
     layout->addWidget(makeSettingToggleCard("Camera", "Apps toegang geven tot de camera", true, page));
     layout->addWidget(makeSettingToggleCard("Microfoon", "Apps toegang geven tot de microfoon", true, page));
@@ -792,7 +825,7 @@ QWidget *SettingsApp::createUpdatePage()
             statusLbl->setText(QString("<b>%1 update(s) beschikbaar</b><br><span style='color:#71717a;'>Klik op 'Updates installeren' om bij te werken.</span>").arg(avail));
     });
     connect(installBtn, &QPushButton::clicked, this, [] {
-        QProcess::startDetached("x-terminal-emulator", {"-e", "sudo apt update && sudo apt upgrade -y; read -p 'Klaar. Druk op Enter...'"});
+        QProcess::startDetached("x-terminal-emulator", {"-e", "sudo apt update && sudo apt upgrade -y && echo 'Updates voltooid!' || echo 'Update geannuleerd of mislukt.'; read -p 'Druk op Enter...'"});
     });
 
     btnRow->addWidget(checkBtn);
@@ -801,7 +834,7 @@ QWidget *SettingsApp::createUpdatePage()
 
     layout->addWidget(statusLbl);
     layout->addLayout(btnRow);
-    layout->addWidget(makeInfoCard("Huidige versie", "Arento OS v0.5-alpha (GNU GPLv3)", page));
+    layout->addWidget(makeInfoCard("Huidige versie", "Arento OS v0.6-alpha (GNU GPLv3)", page));
     layout->addStretch();
     return page;
 }

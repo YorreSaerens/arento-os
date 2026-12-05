@@ -9,6 +9,7 @@ class StartMenu : public QWidget
 public:
     explicit StartMenu(QWidget *parent = nullptr);
     void focusSearch();
+    void setDarkTheme(bool dark);
 
 signals:
     void openAppRequested(const QString &appId);
@@ -17,4 +18,6 @@ signals:
 
 private:
     QLineEdit *m_search;
+    QWidget *m_mainPanel = nullptr;
+    QWidget *m_phonePanel = nullptr;
 };

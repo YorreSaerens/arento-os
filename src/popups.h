@@ -13,6 +13,7 @@ class QuickSettingsPopup : public QWidget
 public:
     explicit QuickSettingsPopup(QWidget *parent = nullptr);
     void resetToMain();
+    void setDarkTheme(bool dark);
 
 signals:
     void openSettingsRequested();
@@ -41,6 +42,7 @@ class NotificationCalendarPopup : public QWidget
     Q_OBJECT
 public:
     explicit NotificationCalendarPopup(QWidget *parent = nullptr);
+    void setDarkTheme(bool dark);
 
 private:
     void updateFocusLabel();
@@ -59,6 +61,7 @@ class SearchPopup : public QWidget
 public:
     explicit SearchPopup(QWidget *parent = nullptr);
     void focusInput();
+    void setDarkTheme(bool dark);
 
 signals:
     void openAppRequested(const QString &appId);
@@ -72,6 +75,7 @@ class KeyboardPopup : public QWidget
     Q_OBJECT
 public:
     explicit KeyboardPopup(QWidget *parent = nullptr);
+    void setDarkTheme(bool dark);
 
 signals:
     void layoutSelected(const QString &shortLabel, const QString &xkbCode);
@@ -88,6 +92,7 @@ class TrayOverflowPopup : public QWidget
     Q_OBJECT
 public:
     explicit TrayOverflowPopup(QWidget *parent = nullptr);
+    void setDarkTheme(bool dark);
 
 signals:
     void openAppRequested(const QString &appId);
@@ -98,6 +103,7 @@ class WidgetsPopup : public QWidget
     Q_OBJECT
 public:
     explicit WidgetsPopup(QWidget *parent = nullptr);
+    void setDarkTheme(bool dark);
 
 signals:
     void openSettingsRequested();
