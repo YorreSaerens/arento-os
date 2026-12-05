@@ -1,8 +1,10 @@
 #pragma once
 #include <QWidget>
 #include <QStringList>
+#include <memory>
 
 class QFileSystemModel;
+class QFileIconProvider;
 class QListView;
 class QLineEdit;
 class QPushButton;
@@ -15,6 +17,7 @@ class Explorer : public QWidget
     Q_OBJECT
 public:
     explicit Explorer(const QString &startPath = QString(), QWidget *parent = nullptr);
+    ~Explorer() override;
 
 private:
     struct TabState {
@@ -46,7 +49,9 @@ private:
 
     QTabBar *m_tabs;
     QList<TabState> m_tabStates;
+    std::unique_ptr<QFileIconProvider> m_iconProvider;
     QFileSystemModel *m_model;
+    QWidget *m_homePills = nullptr;
     QListView *m_view;
     QLineEdit *m_pathEdit;
     QLineEdit *m_searchEdit;

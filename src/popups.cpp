@@ -562,7 +562,7 @@ QWidget *QuickSettingsPopup::buildSoundOutputSubpage()
     badge->setStyleSheet("color: #52525b; background: #ffffff; border: 1px solid #cccccc; border-radius: 4px; padding: 2px 6px; font-size: 10px;");
     vl->addWidget(makeSubHeader("Geluidsuitvoer", m_stack, body, badge));
     vl->addWidget(new QLabel("<b>Uitvoerapparaat</b>", body));
-    for (const QString &out : {"Standaard geluidsapparaat (PulseAudio / PipeWire)", "VirtualBox HD Audio"}) {
+    for (const char *out : {"Standaard geluidsapparaat (PulseAudio / PipeWire)", "VirtualBox HD Audio"}) {
         auto *b = new QPushButton(out, body);
         b->setStyleSheet("QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #e2e2e6; border-left: 3px solid #0067c0; border-radius: 6px; padding: 10px 12px; text-align: left; font-size: 12px; }"
                          "QPushButton:hover { background: #f2f2f5; }");

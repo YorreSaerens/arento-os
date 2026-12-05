@@ -129,12 +129,32 @@ SettingsApp::SettingsApp(QWidget *parent)
         "QScrollBar::handle:vertical { background: #c4c4cc; border-radius: 4px; }"
         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }");
 
-    // Left sidebar with User Header + Search + ALL 12 Windows 11 Settings sections
+    // Top centered Windows 11 search header (matches screenshot 2!)
+    auto *topBar = new QWidget(this);
+    topBar->setFixedHeight(48);
+    topBar->setStyleSheet("background: #f3f3f3; border-bottom: 1px solid #e5e5e8;");
+    auto *tbl = new QHBoxLayout(topBar);
+    tbl->setContentsMargins(16, 6, 16, 6);
+    auto *backBtn = new QPushButton("\u2190  Instellingen", topBar);
+    backBtn->setFocusPolicy(Qt::NoFocus);
+    backBtn->setStyleSheet("QPushButton { background: transparent; border: none; color: #1a1a1a; font-size: 13px; padding: 4px 8px; border-radius: 6px; }"
+                           "QPushButton:hover { background: rgba(0,0,0,10); }");
+    connect(backBtn, &QPushButton::clicked, this, [this] { m_nav->setCurrentRow(0); });
+    m_search->setParent(topBar);
+    m_search->setFixedWidth(420);
+    m_search->setPlaceholderText("Instelling zoeken");
+    m_search->setStyleSheet("QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-bottom: 2px solid #0067c0; border-radius: 16px; padding: 6px 14px; font-size: 13px; }");
+    tbl->addWidget(backBtn);
+    tbl->addStretch();
+    tbl->addWidget(m_search);
+    tbl->addStretch();
+
+    // Left sidebar with User Header + ALL 12 Windows 11 Settings sections
     auto *leftCol = new QWidget(this);
     leftCol->setFixedWidth(250);
     leftCol->setStyleSheet("background: #f3f3f3; border-right: 1px solid #e5e5e8;");
     auto *ll = new QVBoxLayout(leftCol);
-    ll->setContentsMargins(12, 14, 12, 12);
+    ll->setContentsMargins(12, 12, 12, 12);
     ll->setSpacing(10);
 
     auto *userRow = new QHBoxLayout;
@@ -148,11 +168,6 @@ SettingsApp::SettingsApp(QWidget *parent)
     userRow->addSpacing(8);
     userRow->addWidget(ut, 1);
     ll->addLayout(userRow);
-
-    m_search->setParent(leftCol);
-    m_search->setPlaceholderText("Instelling zoeken");
-    m_search->setStyleSheet("QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-bottom: 2px solid #0067c0; border-radius: 6px; padding: 6px 10px; font-size: 12px; }");
-    ll->addWidget(m_search);
 
     struct NavItem { const char *name; QIcon icon; };
     const NavItem navItems[] = {
@@ -192,11 +207,17 @@ SettingsApp::SettingsApp(QWidget *parent)
     m_pages->addWidget(wrapScroll(createPrivacyPage()));         // 10
     m_pages->addWidget(wrapScroll(createUpdatePage()));          // 11
 
-    auto *root = new QHBoxLayout(this);
-    root->setContentsMargins(0, 0, 0, 0);
-    root->setSpacing(0);
-    root->addWidget(leftCol);
-    root->addWidget(m_pages, 1);
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+    outer->addWidget(topBar);
+
+    auto *bodyRow = new QHBoxLayout;
+    bodyRow->setContentsMargins(0, 0, 0, 0);
+    bodyRow->setSpacing(0);
+    bodyRow->addWidget(leftCol);
+    bodyRow->addWidget(m_pages, 1);
+    outer->addLayout(bodyRow, 1);
 
     connect(m_nav, &QListWidget::currentRowChanged, m_pages, &QStackedWidget::setCurrentIndex);
     connect(m_search, &QLineEdit::textChanged, this, [this](const QString &t) {
@@ -236,7 +257,7 @@ QWidget *SettingsApp::createHomePage()
     if (QFile::exists("/usr/local/share/arento/wallpaper.jpg"))
         thumb->setPixmap(QPixmap("/usr/local/share/arento/wallpaper.jpg").scaled(106, 62, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
 
-    auto *pcInfo = new QLabel(QString("<b style='font-size:15px;'>%1</b><br><span style='color:#666;'>Arento OS v0.3-alpha • Gratis geactiveerd</span>").arg(QSysInfo::machineHostName()), page);
+    auto *pcInfo = new QLabel(QString("<b style='font-size:15px;'>%1</b><br><span style='color:#666;'>Arento OS v0.4-alpha • Gratis geactiveerd</span><br><span style='color:#0067c0;font-size:12px;'>Naam wijzigen</span>").arg(QSysInfo::machineHostName()), page);
     auto *wifiInfo = new QLabel("<b>Netwerk</b><br><span style='color:#16a34a;'>Verbonden</span>", page);
     auto *updInfo = new QLabel("<b>Arento Update</b><br><span style='color:#666;'>Up-to-date</span>", page);
     topRow->addWidget(thumb);
@@ -582,7 +603,7 @@ QWidget *SettingsApp::createUpdatePage()
     });
     layout->addWidget(statusLbl);
     layout->addWidget(checkBtn);
-    layout->addWidget(makeInfoCard("Huidige versie", "Arento OS v0.3-alpha (GNU GPLv3)", page));
+    layout->addWidget(makeInfoCard("Huidige versie", "Arento OS v0.4-alpha (GNU GPLv3)", page));
     layout->addStretch();
     return page;
 }
