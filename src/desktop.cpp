@@ -187,7 +187,7 @@ void Desktop::createTrayPopups()
 
 void Desktop::openExplorerAt(const QString &path)
 {
-    openWindow("explorer", "Verkenner", new Explorer(path), QSize(960, 600));
+    openWindow("explorer", "Verkenner", new Explorer(path), QSize(1020, 620));
 }
 
 void Desktop::openSettings()
@@ -196,12 +196,12 @@ void Desktop::openSettings()
     connect(s, &SettingsApp::backgroundColorChanged, this, &Desktop::setBackgroundColor);
     connect(s, &SettingsApp::wallpaperChanged, this, &Desktop::setWallpaper);
     connect(s, &SettingsApp::themeChanged, m_taskbar, &Taskbar::setDarkTheme);
-    openWindow("settings", "Instellingen", s, QSize(860, 560));
+    openWindow("settings", "Instellingen", s, QSize(1000, 620));
 }
 
 void Desktop::openTaskManager()
 {
-    openWindow("taskmgr", "Taakbeheer", new TaskManager, QSize(760, 520));
+    openWindow("taskmgr", "Taakbeheer", new TaskManager, QSize(960, 600));
 }
 
 void Desktop::openNotepad()

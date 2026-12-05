@@ -3,6 +3,7 @@
 
 class QListWidget;
 class QStackedWidget;
+class QLineEdit;
 
 class SettingsApp : public QWidget
 {
@@ -16,12 +17,21 @@ signals:
     void themeChanged(bool darkMode);
 
 private:
+    QWidget *wrapScroll(QWidget *content);
     QWidget *createHomePage();
-    QWidget *createPersonalizationPage();
     QWidget *createSystemPage();
-    QWidget *createDisplaySoundPage();
-    QWidget *createAboutPage();
+    QWidget *createBluetoothPage();
+    QWidget *createNetworkPage();
+    QWidget *createPersonalizationPage();
+    QWidget *createAppsPage();
+    QWidget *createAccountsPage();
+    QWidget *createTimeLanguagePage();
+    QWidget *createGamingPage();
+    QWidget *createAccessibilityPage();
+    QWidget *createPrivacyPage();
+    QWidget *createUpdatePage();
 
+    QLineEdit *m_search;
     QListWidget *m_nav;
     QStackedWidget *m_pages;
 };
