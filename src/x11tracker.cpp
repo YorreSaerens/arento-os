@@ -21,10 +21,40 @@ struct X11WindowTracker::Impl
 };
 
 namespace {
-int ignoreX11Error(Display *, XErrorEvent *)
+Display *g_guardedDisplay = nullptr;
+XErrorHandler g_prevX11Handler = nullptr;
+
+int scopedX11ErrorHandler(Display *dpy, XErrorEvent *ev)
 {
-    return 0; // Safely ignore transient BadWindow when an external app closes mid-poll
+    if (dpy == g_guardedDisplay && ev && (ev->error_code == BadWindow || ev->error_code == BadDrawable))
+        return 0; // Ignore transient BadWindow/BadDrawable when an external app closes mid-poll
+    if (g_prevX11Handler)
+        return g_prevX11Handler(dpy, ev);
+    return 0;
 }
+
+class ScopedX11ErrorGuard
+{
+public:
+    explicit ScopedX11ErrorGuard(Display *dpy) : m_dpy(dpy)
+    {
+        if (m_dpy) {
+            g_guardedDisplay = m_dpy;
+            g_prevX11Handler = XSetErrorHandler(scopedX11ErrorHandler);
+        }
+    }
+    ~ScopedX11ErrorGuard()
+    {
+        if (m_dpy) {
+            XSync(m_dpy, False);
+            XSetErrorHandler(g_prevX11Handler);
+            g_guardedDisplay = nullptr;
+            g_prevX11Handler = nullptr;
+        }
+    }
+private:
+    Display *m_dpy;
+};
 
 QString readWindowTitle(Display *dpy, Window w, Atom netWmName, Atom utf8String)
 {
@@ -99,7 +129,6 @@ X11WindowTracker::X11WindowTracker(QObject *parent)
     d->display = XOpenDisplay(nullptr);
     if (!d->display)
         return;
-    XSetErrorHandler(ignoreX11Error);
 
     d->root = DefaultRootWindow(d->display);
     d->netClientList = XInternAtom(d->display, "_NET_CLIENT_LIST", False);
@@ -129,6 +158,7 @@ void X11WindowTracker::poll()
 {
     if (!d->display)
         return;
+    ScopedX11ErrorGuard guard(d->display);
 
     unsigned long activeXid = 0;
     {
@@ -186,6 +216,7 @@ void X11WindowTracker::toggleWindow(unsigned long xid)
 {
     if (!d->display || xid == 0)
         return;
+    ScopedX11ErrorGuard guard(d->display);
 
     const Window w = static_cast<Window>(xid);
     const bool isHidden = hasAtom(d->display, w, d->netWmState, d->netWmStateHidden);
@@ -212,6 +243,7 @@ void X11WindowTracker::minimizeAll()
 {
     if (!d->display)
         return;
+    ScopedX11ErrorGuard guard(d->display);
     for (const auto &ew : m_lastWindows) {
         if (!ew.minimized)
             XIconifyWindow(d->display, static_cast<Window>(ew.xid), DefaultScreen(d->display));
