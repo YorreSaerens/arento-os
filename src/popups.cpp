@@ -17,6 +17,7 @@
 #include <QDate>
 #include <QLocale>
 #include <QStyle>
+#include <QInputDialog>
 #include <functional>
 
 namespace {
@@ -135,7 +136,7 @@ QWidget *QuickSettingsPopup::buildMainPage()
     bl->setContentsMargins(16, 16, 10, 14);
     bl->setSpacing(14);
 
-    auto makeSplitTile = [&](std::function<QIcon(int, const QColor &)> iconFn, const QString &caption, bool initialOn, int subPageIdx, QWidget *parent) {
+    auto makeSplitTile = [&](std::function<QIcon(int, const QColor &)> iconFn, const QString &caption, bool initialOn, int subPageIdx, QWidget *parent, std::function<void(bool)> onToggle = nullptr) {
         auto *wrap = new QWidget(parent);
         auto *vl = new QVBoxLayout(wrap);
         vl->setContentsMargins(0, 0, 0, 0);
@@ -150,12 +151,14 @@ QWidget *QuickSettingsPopup::buildMainPage()
         mainBtn->setFocusPolicy(Qt::NoFocus);
         mainBtn->setProperty("active", initialOn);
         mainBtn->setIcon(iconFn(20, initialOn ? QColor("#ffffff") : QColor("#1a1a1a")));
-        connect(mainBtn, &QPushButton::clicked, wrap, [mainBtn, iconFn] {
+        connect(mainBtn, &QPushButton::clicked, wrap, [mainBtn, iconFn, onToggle] {
             const bool next = !mainBtn->property("active").toBool();
             mainBtn->setProperty("active", next);
             mainBtn->setIcon(iconFn(20, next ? QColor("#ffffff") : QColor("#1a1a1a")));
             mainBtn->style()->unpolish(mainBtn);
             mainBtn->style()->polish(mainBtn);
+            if (onToggle)
+                onToggle(next);
         });
         row->addWidget(mainBtn, 1);
 
@@ -165,6 +168,8 @@ QWidget *QuickSettingsPopup::buildMainPage()
             arr->setFixedSize(28, 46);
             arr->setFocusPolicy(Qt::NoFocus);
             connect(arr, &QPushButton::clicked, this, [this, subPageIdx] {
+                if (subPageIdx == 1) refreshWifiList();
+                if (subPageIdx == 2) refreshBluetoothList();
                 m_stack->setCurrentIndex(subPageIdx);
             });
             row->addWidget(arr);
@@ -178,17 +183,25 @@ QWidget *QuickSettingsPopup::buildMainPage()
         return wrap;
     };
 
-    // Grid Page 1 (exact Fluent icons matching screenshot 2)
+    // Grid Page 1 with real hardware backends (nmcli, bluetoothctl, xrandr)
     auto *p1 = new QWidget(m_gridPages);
     auto *g1 = new QGridLayout(p1);
     g1->setContentsMargins(0, 0, 0, 0);
     g1->setHorizontalSpacing(10);
     g1->setVerticalSpacing(12);
-    g1->addWidget(makeSplitTile(WinIcons::network,       "Wi-Fi",            false, 1, p1), 0, 0);
-    g1->addWidget(makeSplitTile(WinIcons::bluetooth,     "Niet verbonden",   true,  2, p1), 0, 1);
-    g1->addWidget(makeSplitTile(WinIcons::airplane,      "Vliegtuigstand",   false, 0, p1), 0, 2);
-    g1->addWidget(makeSplitTile(WinIcons::nightLight,    "Nachtlamp",        false, 0, p1), 1, 0);
-    g1->addWidget(makeSplitTile(WinIcons::hotspot,       "Mobiele hotspot",  false, 0, p1), 1, 1);
+    g1->addWidget(makeSplitTile(WinIcons::network, "Wi-Fi", true, 1, p1, [](bool on) {
+        QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"});
+    }), 0, 0);
+    g1->addWidget(makeSplitTile(WinIcons::bluetooth, "Bluetooth", true, 2, p1, [](bool on) {
+        QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"});
+    }), 0, 1);
+    g1->addWidget(makeSplitTile(WinIcons::airplane, "Vliegtuigstand", false, 0, p1, [](bool on) {
+        QProcess::startDetached("nmcli", {"radio", "all", on ? "off" : "on"});
+    }), 0, 2);
+    g1->addWidget(makeSplitTile(WinIcons::nightLight, "Nachtlamp", false, 0, p1, [this](bool on) {
+        setNightLight(on);
+    }), 1, 0);
+    g1->addWidget(makeSplitTile(WinIcons::hotspot, "Mobiele hotspot", false, 0, p1), 1, 1);
     g1->addWidget(makeSplitTile(WinIcons::accessibility, "Toegankelijkheid", false, 3, p1), 1, 2);
 
     // Grid Page 2 (exact Fluent icons matching screenshot 8)
@@ -279,6 +292,105 @@ QWidget *QuickSettingsPopup::buildMainPage()
     return page;
 }
 
+void QuickSettingsPopup::setNightLight(bool on)
+{
+    const QString gamma = on ? "1.0:0.85:0.65" : "1.0:1.0:1.0";
+    QProcess::startDetached("/bin/sh", {"-c",
+        QString("OUT=$(xrandr --query | awk '/ connected/{print $1; exit}'); [ -n \"$OUT\" ] && xrandr --output \"$OUT\" --gamma %1").arg(gamma)});
+}
+
+void QuickSettingsPopup::refreshWifiList()
+{
+    if (!m_wifiListBox)
+        return;
+    auto *vl = qobject_cast<QVBoxLayout *>(m_wifiListBox->layout());
+    while (QLayoutItem *it = vl->takeAt(0)) {
+        if (it->widget()) it->widget()->deleteLater();
+        delete it;
+    }
+
+    QProcess proc;
+    proc.start("nmcli", {"-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list"});
+    proc.waitForFinished(2500);
+    const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
+    int count = 0;
+    if (!out.isEmpty()) {
+        for (const QString &line : out.split('\n', Qt::SkipEmptyParts)) {
+            const auto parts = line.split(':');
+            if (parts.isEmpty() || parts[0].isEmpty()) continue;
+            const QString ssid = parts[0];
+            const QString sig = parts.size() > 1 ? parts[1] + "%" : "";
+            auto *btn = new QPushButton(QString("  %1   (%2)").arg(ssid, sig), m_wifiListBox);
+            btn->setIcon(WinIcons::network(16));
+            btn->setStyleSheet("QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #e2e2e6; border-radius: 6px; padding: 9px 10px; text-align: left; font-size: 12px; }"
+                               "QPushButton:hover { background: #eef4fb; }");
+            connect(btn, &QPushButton::clicked, this, [this, ssid] {
+                bool ok = false;
+                const QString pw = QInputDialog::getText(this, "Wi-Fi verbinden",
+                    QString("Wachtwoord voor %1:").arg(ssid), QLineEdit::Password, QString(), &ok);
+                if (ok) {
+                    if (pw.isEmpty())
+                        QProcess::startDetached("nmcli", {"dev", "wifi", "connect", ssid});
+                    else
+                        QProcess::startDetached("nmcli", {"dev", "wifi", "connect", ssid, "password", pw});
+                }
+            });
+            vl->addWidget(btn);
+            if (++count >= 6) break;
+        }
+    }
+    if (count == 0) {
+        auto *lbl = new QLabel("Bekabeld netwerk actief (geen Wi-Fi-adapter gedetecteerd).", m_wifiListBox);
+        lbl->setWordWrap(true);
+        lbl->setStyleSheet("color: #52525b; font-size: 12px; padding: 6px;");
+        vl->addWidget(lbl);
+    }
+    vl->addStretch();
+}
+
+void QuickSettingsPopup::refreshBluetoothList()
+{
+    if (!m_btListBox)
+        return;
+    auto *vl = qobject_cast<QVBoxLayout *>(m_btListBox->layout());
+    while (QLayoutItem *it = vl->takeAt(0)) {
+        if (it->widget()) it->widget()->deleteLater();
+        delete it;
+    }
+
+    QProcess proc;
+    proc.start("bluetoothctl", {"devices"});
+    proc.waitForFinished(1500);
+    const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
+    int count = 0;
+    if (!out.isEmpty()) {
+        for (const QString &line : out.split('\n', Qt::SkipEmptyParts)) {
+            if (!line.startsWith("Device ")) continue;
+            const QString rest = line.mid(7);
+            const int sp = rest.indexOf(' ');
+            if (sp <= 0) continue;
+            const QString mac = rest.left(sp);
+            const QString name = rest.mid(sp + 1);
+            auto *b = new QPushButton(QString("  %1 (%2)").arg(name, mac), m_btListBox);
+            b->setIcon(WinIcons::bluetooth(16));
+            b->setStyleSheet("QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #e2e2e6; border-radius: 6px; padding: 9px 10px; text-align: left; font-size: 12px; }"
+                             "QPushButton:hover { background: #eef4fb; }");
+            connect(b, &QPushButton::clicked, this, [mac] {
+                QProcess::startDetached("bluetoothctl", {"connect", mac});
+            });
+            vl->addWidget(b);
+            if (++count >= 5) break;
+        }
+    }
+    if (count == 0) {
+        auto *lbl = new QLabel("Geen gekoppelde Bluetooth-apparaten gevonden.", m_btListBox);
+        lbl->setWordWrap(true);
+        lbl->setStyleSheet("color: #52525b; font-size: 12px; padding: 6px;");
+        vl->addWidget(lbl);
+    }
+    vl->addStretch();
+}
+
 QWidget *QuickSettingsPopup::buildWifiSubpage()
 {
     auto *page = new QWidget(this);
@@ -286,18 +398,22 @@ QWidget *QuickSettingsPopup::buildWifiSubpage()
     outer->setContentsMargins(0, 0, 0, 0);
     auto *body = new QWidget(page);
     auto *vl = new QVBoxLayout(body);
-    vl->setContentsMargins(16, 14, 16, 14);
-    vl->setSpacing(10);
-    vl->addWidget(makeSubHeader("Wi-Fi", m_stack, body));
-    vl->addWidget(makeToggleRow("Wi-Fi-verbinding", "Verbonden met lokaal netwerk", true, body));
-    auto *sub = new QLabel("Wi-Fi opnieuw inschakelen", body);
-    sub->setStyleSheet("color: #3f3f46; font-size: 12px; margin-top: 6px;");
-    vl->addWidget(sub);
-    auto *combo = new QComboBox(body);
-    combo->addItems({"Handmatig", "Over 1 uur", "Over 4 uur", "Over 1 dag"});
-    combo->setStyleSheet("QComboBox { background: #ffffff; color: #1a1a1a; border: 1px solid #cccccc; border-radius: 6px; padding: 6px 10px; }");
-    vl->addWidget(combo);
-    vl->addStretch();
+    vl->setContentsMargins(16, 14, 16, 10);
+    vl->setSpacing(8);
+
+    auto *refreshBtn = new QPushButton("\u21BB", body);
+    refreshBtn->setFixedSize(30, 30);
+    refreshBtn->setToolTip("Opnieuw scannen");
+    refreshBtn->setStyleSheet("QPushButton { background: transparent; border: none; border-radius: 6px; font-size: 15px; }"
+                              "QPushButton:hover { background: rgba(0,0,0,12); }");
+    connect(refreshBtn, &QPushButton::clicked, this, &QuickSettingsPopup::refreshWifiList);
+    vl->addWidget(makeSubHeader("Wi-Fi", m_stack, body, refreshBtn));
+
+    m_wifiListBox = new QWidget(body);
+    auto *wvl = new QVBoxLayout(m_wifiListBox);
+    wvl->setContentsMargins(0, 0, 0, 0);
+    wvl->setSpacing(6);
+    vl->addWidget(m_wifiListBox, 1);
 
     auto *footer = new QWidget(page);
     footer->setObjectName("qsFooter");
@@ -322,22 +438,22 @@ QWidget *QuickSettingsPopup::buildBluetoothSubpage()
     outer->setContentsMargins(0, 0, 0, 0);
     auto *body = new QWidget(page);
     auto *vl = new QVBoxLayout(body);
-    vl->setContentsMargins(16, 14, 16, 14);
+    vl->setContentsMargins(16, 14, 16, 10);
     vl->setSpacing(8);
-    vl->addWidget(makeSubHeader("Bluetooth", m_stack, body));
-    vl->addWidget(new QLabel("<b>Uw apparaten</b>", body));
-    for (const QString &dev : {"Hoofdtelefoon — Niet verbonden", "Luidspreker — Niet verbonden"}) {
-        auto *b = new QPushButton(dev, body);
-        b->setStyleSheet("QPushButton { background: #f8f8fa; color: #1a1a1a; border: 1px solid #e2e2e6; border-radius: 8px; padding: 12px; text-align: left; font-size: 12px; }"
-                         "QPushButton:hover { background: #ffffff; }");
-        vl->addWidget(b);
-    }
-    vl->addSpacing(6);
-    vl->addWidget(new QLabel("<b>Nieuwe apparaten</b>", body));
-    auto *scan = new QLabel("Zoeken naar apparaten in de buurt...", body);
-    scan->setStyleSheet("color: #666666; font-size: 12px;");
-    vl->addWidget(scan);
-    vl->addStretch();
+
+    auto *refreshBtn = new QPushButton("\u21BB", body);
+    refreshBtn->setFixedSize(30, 30);
+    refreshBtn->setToolTip("Opnieuw scannen");
+    refreshBtn->setStyleSheet("QPushButton { background: transparent; border: none; border-radius: 6px; font-size: 15px; }"
+                              "QPushButton:hover { background: rgba(0,0,0,12); }");
+    connect(refreshBtn, &QPushButton::clicked, this, &QuickSettingsPopup::refreshBluetoothList);
+    vl->addWidget(makeSubHeader("Bluetooth", m_stack, body, refreshBtn));
+
+    m_btListBox = new QWidget(body);
+    auto *bvl = new QVBoxLayout(m_btListBox);
+    bvl->setContentsMargins(0, 0, 0, 0);
+    bvl->setSpacing(6);
+    vl->addWidget(m_btListBox, 1);
 
     auto *footer = new QWidget(page);
     footer->setObjectName("qsFooter");
@@ -657,6 +773,7 @@ SearchPopup::SearchPopup(QWidget *parent)
         {"Terminal",     "App",     "terminal",   WinIcons::terminal(26)},
         {"Kladblok",     "App",     "notepad",    WinIcons::notepad(26)},
         {"Rekenmachine", "App",     "calculator", WinIcons::calculator(26)},
+        {"Taakbeheer",   "Systeem", "taskmgr",    WinIcons::settings(26)},
         {"Deze pc",      "Systeem", "thispc",     WinIcons::thisPc(26)},
         {"Prullenbak",   "Systeem", "trash",      WinIcons::trash(26)},
     };

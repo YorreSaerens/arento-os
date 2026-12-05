@@ -28,5 +28,7 @@ add_executable(arento
     src/popups.h
     src/x11tracker.cpp
     src/x11tracker.h
+    src/taskmanager.cpp
+    src/taskmanager.h
 )
 target_link_libraries(arento PRIVATE Qt6::Widgets X11::X11)

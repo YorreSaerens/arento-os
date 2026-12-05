@@ -7,6 +7,7 @@
 #include "popups.h"
 #include "icons.h"
 #include "x11tracker.h"
+#include "taskmanager.h"
 #include <QKeyEvent>
 #include <QContextMenuEvent>
 #include <QApplication>
@@ -77,6 +78,7 @@ Desktop::Desktop(QWidget *parent)
     m_startMenu->hide();
 
     QSettings cfg("Arento", "ArentoOS");
+    m_taskbar->setDarkTheme(cfg.value("theme/dark", false).toBool());
     m_bgColor = cfg.value("desktop/color", "#0b5cad").toString();
     const QString savedWp = cfg.value("desktop/wallpaper").toString();
     if (!savedWp.isEmpty() && QFile::exists(savedWp)) {
@@ -193,7 +195,13 @@ void Desktop::openSettings()
     auto *s = new SettingsApp;
     connect(s, &SettingsApp::backgroundColorChanged, this, &Desktop::setBackgroundColor);
     connect(s, &SettingsApp::wallpaperChanged, this, &Desktop::setWallpaper);
+    connect(s, &SettingsApp::themeChanged, m_taskbar, &Taskbar::setDarkTheme);
     openWindow("settings", "Instellingen", s, QSize(860, 560));
+}
+
+void Desktop::openTaskManager()
+{
+    openWindow("taskmgr", "Taakbeheer", new TaskManager, QSize(760, 520));
 }
 
 void Desktop::openNotepad()
@@ -310,6 +318,8 @@ void Desktop::launchPinnedApp(const QString &appId)
         openNotepad();
     else if (appId == "calculator")
         openCalculator();
+    else if (appId == "taskmgr")
+        openTaskManager();
     else if (appId == "browser")
         QProcess::startDetached("xdg-open", {"https://www.google.com"});
     else if (appId == "terminal")
@@ -626,6 +636,7 @@ void Desktop::contextMenuEvent(QContextMenuEvent *e)
     menu.addAction("Openen in Terminal", this, [] {
         QProcess::startDetached("x-terminal-emulator", {});
     });
+    menu.addAction("Taakbeheer", this, &Desktop::openTaskManager);
     menu.addSeparator();
     menu.addAction("Persoonlijke instellingen", this, &Desktop::openSettings);
     menu.exec(e->globalPos());
@@ -633,7 +644,10 @@ void Desktop::contextMenuEvent(QContextMenuEvent *e)
 
 void Desktop::keyPressEvent(QKeyEvent *e)
 {
-    if (e->key() == Qt::Key_Meta || e->key() == Qt::Key_Super_L)
+    if ((e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) == (Qt::ControlModifier | Qt::ShiftModifier)
+        && e->key() == Qt::Key_Escape) {
+        openTaskManager();
+    } else if (e->key() == Qt::Key_Meta || e->key() == Qt::Key_Super_L)
         toggleStartMenu();
     else if (e->key() == Qt::Key_Escape)
         hidePopups();

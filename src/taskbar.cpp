@@ -277,6 +277,43 @@ void Taskbar::setLanguageLabel(const QString &label)
     m_langBtn->setText(label);
 }
 
+void Taskbar::setDarkTheme(bool dark)
+{
+    if (dark) {
+        setStyleSheet(
+            "Taskbar { background-color: rgba(28, 28, 32, 242); border-top: 1px solid rgba(255, 255, 255, 24); }"
+            "QPushButton#winPill { background: transparent; border: none; border-radius: 6px; padding: 0 8px; color: white; }"
+            "QPushButton#winPill:hover { background: rgba(255, 255, 255, 22); }"
+            "QPushButton#iconBtn { background: transparent; border: none; border-radius: 6px; padding: 4px; }"
+            "QPushButton#iconBtn:hover { background: rgba(255, 255, 255, 22); }"
+            "QPushButton#searchPill { background-color: rgba(255, 255, 255, 20); color: #e4e4e7; border: 1px solid rgba(255, 255, 255, 28); border-radius: 16px; padding: 0 14px; text-align: left; font-size: 13px; }"
+            "QPushButton#searchPill:hover { background-color: rgba(255, 255, 255, 30); }"
+            "QPushButton#langBtn { background: transparent; border: none; border-radius: 6px; color: #e4e4e7; font-size: 10px; padding: 2px 6px; }"
+            "QPushButton#langBtn:hover { background: rgba(255, 255, 255, 22); }"
+            "QPushButton#showDesktop { background: transparent; border: none; border-left: 1px solid rgba(255, 255, 255, 28); }"
+            "QPushButton#showDesktop:hover { background: rgba(255, 255, 255, 35); }");
+        m_clockLabel->setStyleSheet("color: white; font-size: 11px; background: transparent;");
+    } else {
+        setStyleSheet(
+            "Taskbar { background-color: rgba(243, 243, 243, 244); border-top: 1px solid rgba(0, 0, 0, 22); }"
+            "QPushButton#winPill { background: transparent; border: none; border-radius: 6px; padding: 0 8px; color: #1a1a1a; }"
+            "QPushButton#winPill:hover { background: rgba(0, 0, 0, 14); }"
+            "QPushButton#iconBtn { background: transparent; border: none; border-radius: 6px; padding: 4px; }"
+            "QPushButton#iconBtn:hover { background: rgba(0, 0, 0, 14); }"
+            "QPushButton#searchPill { background-color: #ffffff; color: #52525b; border: 1px solid rgba(0, 0, 0, 28); border-radius: 16px; padding: 0 14px; text-align: left; font-size: 13px; }"
+            "QPushButton#searchPill:hover { background-color: #fafafa; border: 1px solid rgba(0, 0, 0, 42); }"
+            "QPushButton#langBtn { background: transparent; border: none; border-radius: 6px; color: #1a1a1a; font-size: 10px; padding: 2px 6px; }"
+            "QPushButton#langBtn:hover { background: rgba(0, 0, 0, 14); }"
+            "QPushButton#showDesktop { background: transparent; border: none; border-left: 1px solid rgba(0, 0, 0, 24); }"
+            "QPushButton#showDesktop:hover { background: rgba(0, 0, 0, 16); }");
+        m_clockLabel->setStyleSheet("color: #1a1a1a; font-size: 11px; background: transparent;");
+    }
+    const QColor ink = dark ? QColor("#e4e4e7") : QColor("#1a1a1a");
+    m_search->setIcon(WinIcons::search(16, ink));
+    m_taskView->setIcon(WinIcons::taskView(22, ink));
+    m_chevronBtn->setIcon(WinIcons::chevronUp(14, ink));
+}
+
 void Taskbar::setExternalWindows(const QList<ExternalWindow> &windows, unsigned long activeXid)
 {
     m_externalWindows = windows;

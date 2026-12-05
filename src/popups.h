@@ -24,9 +24,14 @@ private:
     QWidget *buildAccessibilitySubpage();
     QWidget *buildPowerSubpage();
     QWidget *buildSoundOutputSubpage();
+    void refreshWifiList();
+    void refreshBluetoothList();
+    void setNightLight(bool on);
 
     QStackedWidget *m_stack;
     QStackedWidget *m_gridPages;
+    QWidget *m_wifiListBox = nullptr;
+    QWidget *m_btListBox = nullptr;
     QPushButton *m_dot1 = nullptr;
     QPushButton *m_dot2 = nullptr;
 };

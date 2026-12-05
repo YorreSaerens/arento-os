@@ -47,6 +47,7 @@ private:
     void openSettings();
     void openNotepad();
     void openCalculator();
+    void openTaskManager();
     void launchPinnedApp(const QString &appId);
     void openWindow(const QString &appId, const QString &title, QWidget *content, const QSize &initialSize);
     void activateWindow(int id);

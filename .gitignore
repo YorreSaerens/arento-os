@@ -1,4 +1,7 @@
 build/
+build-iso-bin/
+iso-work/
+*.iso
 cmake-build-*/
 *.o
 *.obj

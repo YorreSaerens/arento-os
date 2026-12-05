@@ -13,6 +13,7 @@ public:
 signals:
     void backgroundColorChanged(const QString &hexColor);
     void wallpaperChanged(const QString &imagePath);
+    void themeChanged(bool darkMode);
 
 private:
     QWidget *createHomePage();

@@ -233,6 +233,30 @@ QWidget *SettingsApp::createPersonalizationPage()
     wpRow->addStretch();
     layout->addLayout(wpRow);
 
+    auto *themeLbl = new QLabel("Kleurmodus (Taakbalk & Thema)", page);
+    themeLbl->setStyleSheet("color: #52525b; font-size: 13px; margin-top: 8px;");
+    layout->addWidget(themeLbl);
+
+    auto *themeRow = new QHBoxLayout;
+    auto *lightBtn = new QPushButton("Licht (Windows 11)", page);
+    lightBtn->setObjectName("secondaryBtn");
+    auto *darkBtn = new QPushButton("Donker", page);
+    darkBtn->setObjectName("secondaryBtn");
+    connect(lightBtn, &QPushButton::clicked, this, [this] {
+        QSettings cfg("Arento", "ArentoOS");
+        cfg.setValue("theme/dark", false);
+        emit themeChanged(false);
+    });
+    connect(darkBtn, &QPushButton::clicked, this, [this] {
+        QSettings cfg("Arento", "ArentoOS");
+        cfg.setValue("theme/dark", true);
+        emit themeChanged(true);
+    });
+    themeRow->addWidget(lightBtn);
+    themeRow->addWidget(darkBtn);
+    themeRow->addStretch();
+    layout->addLayout(themeRow);
+
     layout->addStretch();
     return page;
 }
@@ -314,7 +338,7 @@ QWidget *SettingsApp::createAboutPage()
     heading->setStyleSheet("font-size: 22px; font-weight: bold; margin-bottom: 6px;");
     layout->addWidget(heading);
 
-    layout->addWidget(makeCard("Versie", "0.1-alpha", page));
+    layout->addWidget(makeCard("Versie", "0.2-alpha", page));
     layout->addWidget(makeCard("UI-framework", QString("Qt %1 (C++17)").arg(qVersion()), page));
     layout->addWidget(makeCard("Licentie", "GNU GPLv3 (altijd gratis & open source)", page));
     layout->addWidget(makeCard("Auteur", "Yorre Saerens", page));

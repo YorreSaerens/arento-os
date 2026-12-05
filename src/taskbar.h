@@ -22,6 +22,7 @@ public:
     void updateWindowTitle(int id, const QString &title);
     void setExternalWindows(const QList<ExternalWindow> &windows, unsigned long activeXid);
     void setLanguageLabel(const QString &label);
+    void setDarkTheme(bool dark);
 
 signals:
     void widgetsClicked();

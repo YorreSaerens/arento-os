@@ -75,6 +75,7 @@ StartMenu::StartMenu(QWidget *parent)
         {"Terminal",     "terminal",   WinIcons::terminal(34)},
         {"Rekenmachine", "calculator", WinIcons::calculator(34)},
         {"Kladblok",     "notepad",    WinIcons::notepad(34)},
+        {"Taakbeheer",   "taskmgr",    WinIcons::settings(34)},
         {"Deze pc",      "thispc",     WinIcons::thisPc(34)},
         {"Prullenbak",   "trash",      WinIcons::trash(34)},
     };
