@@ -24,9 +24,8 @@ QString readTotalRam()
     QFile f("/proc/meminfo");
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
         return "Onbekend";
-    QTextStream in(&f);
-    while (!in.atEnd()) {
-        const QString line = in.readLine();
+    const QString content = QString::fromUtf8(f.readAll());
+    for (const QString &line : content.split('\n')) {
         if (line.startsWith("MemTotal:")) {
             const auto parts = line.simplified().split(' ');
             if (parts.size() >= 2) {

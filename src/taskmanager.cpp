@@ -37,9 +37,8 @@ QList<ProcInfo> readProcesses()
             continue;
         ProcInfo info;
         info.pid = pid;
-        QTextStream in(&f);
-        while (!in.atEnd()) {
-            const QString line = in.readLine();
+        const QString content = QString::fromUtf8(f.readAll());
+        for (const QString &line : content.split('\n')) {
             if (line.startsWith("Name:"))
                 info.name = line.mid(5).trimmed();
             else if (line.startsWith("State:"))
@@ -167,9 +166,8 @@ void TaskManager::refresh()
     QFile mf("/proc/meminfo");
     if (mf.open(QIODevice::ReadOnly | QIODevice::Text)) {
         double memTotalKb = 0, memAvailKb = 0;
-        QTextStream in(&mf);
-        while (!in.atEnd()) {
-            const QString line = in.readLine();
+        const QString content = QString::fromUtf8(mf.readAll());
+        for (const QString &line : content.split('\n')) {
             if (line.startsWith("MemTotal:")) memTotalKb = line.simplified().split(' ')[1].toDouble();
             else if (line.startsWith("MemAvailable:")) memAvailKb = line.simplified().split(' ')[1].toDouble();
         }
