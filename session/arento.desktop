@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Arento OS
+Comment=Gratis open-source desktopomgeving bovenop Linux
+Exec=/usr/local/bin/arento-session
+Type=Application
+DesktopNames=Arento

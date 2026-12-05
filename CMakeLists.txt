@@ -1,0 +1,29 @@
+cmake_minimum_required(VERSION 3.16)
+project(ArentoOS LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+
+add_executable(arento
+    src/main.cpp
+    src/desktop.cpp
+    src/desktop.h
+    src/taskbar.cpp
+    src/taskbar.h
+    src/startmenu.cpp
+    src/startmenu.h
+    src/explorer.cpp
+    src/explorer.h
+    src/winwindow.cpp
+    src/winwindow.h
+    src/settings.cpp
+    src/settings.h
+    src/icons.cpp
+    src/icons.h
+    src/popups.cpp
+    src/popups.h
+)
+target_link_libraries(arento PRIVATE Qt6::Widgets)
