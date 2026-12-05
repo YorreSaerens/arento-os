@@ -96,7 +96,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     auto *tsl = new QHBoxLayout(tabStrip);
     tsl->setContentsMargins(6, 0, 8, 0);
     tsl->setSpacing(4);
-    m_tabs->setTabsClosable(true);
+    m_tabs->setTabsClosable(false);
     m_tabs->setExpanding(false);
     m_tabs->setDrawBase(false);
     auto *addTabBtn = new QPushButton("+", tabStrip);
@@ -152,9 +152,12 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     auto *btnCopy = makeCmd("\u2750", "Kopiëren");
     auto *btnPaste = makeCmd("\U0001F4CB", "Plakken");
     auto *btnRen = makeCmd("A|", "Naam wijzigen");
+    auto *btnShare = makeCmd("\u21AA", "Delen (pad kopiëren)");
     auto *btnDel = makeCmd("\U0001F5D1", "Verwijderen");
     auto *btnSort = makeCmd("\u21C5 Sorteren \u2304", "Sorteren");
     auto *btnView = makeCmd("\u2261 Weergeven \u2304", "Weergave");
+    auto *btnFilter = makeCmd("\u25BD Filter \u2304", "Filteren op type");
+    auto *btnMore = makeCmd("\u2022\u2022\u2022", "Meer opties");
     auto *btnDetails = makeCmd("\u25AD Details", "Detailvenster tonen/verbergen");
 
     cl->addWidget(btnNew);
@@ -162,10 +165,13 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     cl->addWidget(btnCopy);
     cl->addWidget(btnPaste);
     cl->addWidget(btnRen);
+    cl->addWidget(btnShare);
     cl->addWidget(btnDel);
     cl->addSpacing(8);
     cl->addWidget(btnSort);
     cl->addWidget(btnView);
+    cl->addWidget(btnFilter);
+    cl->addWidget(btnMore);
     cl->addStretch();
     cl->addWidget(btnDetails);
 
@@ -179,7 +185,25 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     connect(btnCopy, &QPushButton::clicked, this, [this] { copySelected(false); });
     connect(btnPaste, &QPushButton::clicked, this, &Explorer::pasteClipboard);
     connect(btnRen, &QPushButton::clicked, this, &Explorer::renameSelected);
+    connect(btnShare, &QPushButton::clicked, this, [this] { copySelected(false); });
     connect(btnDel, &QPushButton::clicked, this, &Explorer::deleteSelected);
+    connect(btnFilter, &QPushButton::clicked, this, [this, btnFilter] {
+        QMenu m(this);
+        m.addAction("Alle bestanden", this, [this] { m_model->setNameFilters({}); });
+        m.addAction("Afbeeldingen (*.png, *.jpg)", this, [this] { m_model->setNameFilters({"*.png", "*.jpg", "*.jpeg", "*.webp"}); });
+        m.addAction("Documenten (*.txt, *.md, *.pdf)", this, [this] { m_model->setNameFilters({"*.txt", "*.md", "*.pdf"}); });
+        m.exec(btnFilter->mapToGlobal(QPoint(0, btnFilter->height())));
+    });
+    connect(btnMore, &QPushButton::clicked, this, [this, btnMore] {
+        QMenu m(this);
+        m.addAction("Alles selecteren", m_view, &QListView::selectAll);
+        m.addAction("Verborgen bestanden aan/uit", this, [this] {
+            const auto f = m_model->filter();
+            m_model->setFilter((f & QDir::Hidden) ? (QDir::AllEntries | QDir::NoDotAndDotDot)
+                                                  : (QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot));
+        });
+        m.exec(btnMore->mapToGlobal(QPoint(0, btnMore->height())));
+    });
     connect(btnSort, &QPushButton::clicked, this, [this, btnSort] {
         QMenu m(this);
         m.addAction("Naam (A-Z)", this, [this] { m_model->sort(0, Qt::AscendingOrder); });
@@ -198,7 +222,8 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     connect(btnDetails, &QPushButton::clicked, this, &Explorer::toggleDetailsPane);
 
     // 4. File model & view
-    m_model->setIconProvider(new WinFileIconProvider);
+    m_iconProvider = std::make_unique<WinFileIconProvider>();
+    m_model->setIconProvider(m_iconProvider.get());
     m_model->setRootPath(QDir::rootPath());
     m_model->setNameFilterDisables(false);
     m_view->setModel(m_model);
@@ -249,10 +274,43 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     dl->addStretch();
     m_detailsPane->hide();
 
+    // Right center container with Windows 11 Thuis pill bar (Recente / Favorieten / Gedeeld)
+    auto *centerWrap = new QWidget(this);
+    auto *cwl = new QVBoxLayout(centerWrap);
+    cwl->setContentsMargins(0, 0, 0, 0);
+    cwl->setSpacing(0);
+
+    m_homePills = new QWidget(centerWrap);
+    m_homePills->setStyleSheet("background: #ffffff; border-bottom: 1px solid #f0f0f4;");
+    auto *hpl = new QHBoxLayout(m_homePills);
+    hpl->setContentsMargins(16, 10, 16, 8);
+    hpl->setSpacing(8);
+    auto makePill = [&](const QString &txt, bool active) {
+        auto *b = new QPushButton(txt, m_homePills);
+        b->setFocusPolicy(Qt::NoFocus);
+        b->setStyleSheet(active
+            ? "QPushButton { background: #0067c0; color: white; border: none; border-radius: 14px; padding: 5px 14px; font-size: 12px; font-weight: bold; }"
+            : "QPushButton { background: #f3f3f6; color: #1a1a1a; border: 1px solid #e2e2e6; border-radius: 14px; padding: 5px 14px; font-size: 12px; }"
+              "QPushButton:hover { background: #e8e8ee; }");
+        return b;
+    };
+    auto *pRec = makePill("Recente", true);
+    auto *pFav = makePill("Favorieten", false);
+    auto *pShr = makePill("Gedeeld", false);
+    connect(pRec, &QPushButton::clicked, this, [this] { m_model->sort(3, Qt::DescendingOrder); });
+    connect(pFav, &QPushButton::clicked, this, [this] { m_model->sort(0, Qt::AscendingOrder); });
+    connect(pShr, &QPushButton::clicked, this, [this] { navigate(QDir::homePath()); });
+    hpl->addWidget(pRec);
+    hpl->addWidget(pFav);
+    hpl->addWidget(pShr);
+    hpl->addStretch();
+    cwl->addWidget(m_homePills);
+    cwl->addWidget(m_view, 1);
+
     auto *split = new QSplitter(this);
     split->setHandleWidth(1);
     split->addWidget(m_places);
-    split->addWidget(m_view);
+    split->addWidget(centerWrap);
     split->addWidget(m_detailsPane);
     split->setStretchFactor(1, 1);
     split->setSizes({200, 840, 230});
@@ -293,11 +351,27 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     addTab(startPath.isEmpty() ? QDir::homePath() : startPath);
 }
 
+Explorer::~Explorer() = default;
+
 void Explorer::addTab(const QString &path)
 {
     TabState st;
     m_tabStates << st;
     const int idx = m_tabs->addTab(WinIcons::folder(16), "Thuis");
+    auto *closeBtn = new QPushButton("\u2715", m_tabs);
+    closeBtn->setFixedSize(18, 18);
+    closeBtn->setFocusPolicy(Qt::NoFocus);
+    closeBtn->setStyleSheet("QPushButton { color: #52525b; background: transparent; border: none; border-radius: 4px; font-size: 10px; padding: 0; }"
+                            "QPushButton:hover { background: rgba(0,0,0,16); color: #1a1a1a; }");
+    connect(closeBtn, &QPushButton::clicked, this, [this, closeBtn] {
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            if (m_tabs->tabButton(i, QTabBar::RightSide) == closeBtn) {
+                closeTab(i);
+                return;
+            }
+        }
+    });
+    m_tabs->setTabButton(idx, QTabBar::RightSide, closeBtn);
     m_tabs->setCurrentIndex(idx);
     navigate(path, true);
 }
@@ -339,7 +413,10 @@ void Explorer::navigate(const QString &path, bool addToHistory)
     }
     m_view->setRootIndex(m_model->index(p));
     m_pathEdit->setText(p);
-    const QString name = (p == QDir::homePath()) ? "Thuis" : (QFileInfo(p).fileName().isEmpty() ? "Deze pc" : QFileInfo(p).fileName());
+    const bool isHome = (p == QDir::homePath());
+    if (m_homePills)
+        m_homePills->setVisible(isHome);
+    const QString name = isHome ? "Thuis" : (QFileInfo(p).fileName().isEmpty() ? "Deze pc" : QFileInfo(p).fileName());
     m_tabs->setTabText(ti, name);
     m_searchEdit->setPlaceholderText(QString("Zoeken in %1").arg(name));
     setWindowTitle(QString("%1 — Verkenner").arg(name));

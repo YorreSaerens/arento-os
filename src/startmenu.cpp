@@ -259,7 +259,7 @@ StartMenu::StartMenu(QWidget *parent)
     pl->addWidget(phTitle);
     pl->addSpacing(8);
 
-    for (const QString &feat : {"\U0001F4AC  Berichten", "\U0001F4DE  Oproepen", "\U0001F4C4  Bestanden verzenden"}) {
+    for (const char *feat : {"\U0001F4AC  Berichten", "\U0001F4DE  Oproepen", "\U0001F4C4  Bestanden verzenden"}) {
         auto *flbl = new QLabel(feat, phonePanel);
         flbl->setStyleSheet("color: #3f3f46; font-size: 12px;");
         pl->addWidget(flbl);

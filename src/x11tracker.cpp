@@ -21,6 +21,11 @@ struct X11WindowTracker::Impl
 };
 
 namespace {
+int ignoreX11Error(Display *, XErrorEvent *)
+{
+    return 0; // Safely ignore transient BadWindow when an external app closes mid-poll
+}
+
 QString readWindowTitle(Display *dpy, Window w, Atom netWmName, Atom utf8String)
 {
     Atom actualType = None;
@@ -94,6 +99,7 @@ X11WindowTracker::X11WindowTracker(QObject *parent)
     d->display = XOpenDisplay(nullptr);
     if (!d->display)
         return;
+    XSetErrorHandler(ignoreX11Error);
 
     d->root = DefaultRootWindow(d->display);
     d->netClientList = XInternAtom(d->display, "_NET_CLIENT_LIST", False);
