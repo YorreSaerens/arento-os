@@ -3,6 +3,9 @@
 #include <QMap>
 #include <QPixmap>
 #include <QList>
+#include <QStringList>
+#include <QPoint>
+#include <QRect>
 
 class Taskbar;
 class StartMenu;
@@ -15,6 +18,8 @@ class TrayOverflowPopup;
 class WidgetsPopup;
 class X11WindowTracker;
 class QToolButton;
+class QLabel;
+class QTimer;
 
 class Desktop : public QWidget
 {
@@ -26,6 +31,8 @@ protected:
     void paintEvent(QPaintEvent *e) override;
     void resizeEvent(QResizeEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
     void contextMenuEvent(QContextMenuEvent *e) override;
     void keyPressEvent(QKeyEvent *e) override;
 
@@ -41,13 +48,19 @@ private:
     void toggleShowDesktop();
     void hidePopups();
     void placeChildren();
-    void createDesktopIcons();
+    void rebuildDesktopIcons();
     void createTrayPopups();
     void openExplorerAt(const QString &path = QString());
     void openSettings();
     void openNotepad();
     void openCalculator();
     void openTaskManager();
+    void openArentoStore();
+    void openRunDialog();
+    void showClipboardHistory();
+    void showEmojiPicker();
+    void takeScreenshot();
+    void showToast(const QString &title, const QString &message);
     void launchPinnedApp(const QString &appId);
     void openWindow(const QString &appId, const QString &title, QWidget *content, const QSize &initialSize);
     void activateWindow(int id);
@@ -55,6 +68,7 @@ private:
     void closeWindow(int id);
     void onTaskbarWindowClicked(int id);
     void raiseOverlays();
+    void applyGlobalTheme(bool dark);
     void setBackgroundColor(const QString &hexColor);
     void setWallpaper(const QString &imagePath);
 
@@ -72,6 +86,19 @@ private:
     QMap<int, WinWindow *> m_windows;
     int m_nextWindowId = 1;
     int m_activeWindowId = -1;
+    bool m_dark = false;
     QString m_bgColor = "#0b5cad";
     QPixmap m_wallpaper;
+
+    // Rubber-band desktop selection
+    bool m_selecting = false;
+    QPoint m_selOrigin;
+    QRect m_selRect;
+
+    // Clipboard history & Toast notification
+    QStringList m_clipHistory;
+    QWidget *m_toast = nullptr;
+    QLabel *m_toastTitle = nullptr;
+    QLabel *m_toastBody = nullptr;
+    QTimer *m_toastTimer = nullptr;
 };

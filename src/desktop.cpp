@@ -9,8 +9,12 @@
 #include "x11tracker.h"
 #include "taskmanager.h"
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QContextMenuEvent>
 #include <QApplication>
+#include <QGuiApplication>
+#include <QScreen>
+#include <QClipboard>
 #include <QPainter>
 #include <QPainterPath>
 #include <QLinearGradient>
@@ -18,23 +22,27 @@
 #include <QSettings>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QGridLayout>
+#include <QScrollArea>
 #include <QMenu>
+#include <QDialog>
+#include <QListWidget>
 #include <QProcess>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QStandardPaths>
 #include <QInputDialog>
-#include <QCalendarWidget>
-#include <QSlider>
 #include <QPushButton>
 #include <QLabel>
-#include <QHBoxLayout>
-#include <QGridLayout>
 #include <QPlainTextEdit>
-#include <QDate>
+#include <QDateTime>
 #include <QFileDialog>
 #include <QTextStream>
-#include <QStyle>
+#include <QTimer>
 #include <functional>
 
 namespace {
@@ -46,12 +54,12 @@ public:
     {
         setText(text);
         setIcon(icon);
-        setIconSize(QSize(52, 52));
+        setIconSize(QSize(48, 48));
         setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-        setFixedSize(102, 96);
+        setFixedSize(102, 94);
         setFocusPolicy(Qt::NoFocus);
         setStyleSheet(
-            "QToolButton { color: white; background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 6px 4px; font-size: 13px; }"
+            "QToolButton { color: white; background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 6px 4px; font-size: 12px; }"
             "QToolButton:hover { background: rgba(255, 255, 255, 34); border: 1px solid rgba(255, 255, 255, 55); }"
             "QToolButton:pressed { background: rgba(76, 194, 255, 70); border: 1px solid rgba(76, 194, 255, 150); }");
     }
@@ -73,12 +81,19 @@ Desktop::Desktop(QWidget *parent)
     , m_taskbar(new Taskbar(this))
     , m_startMenu(new StartMenu(this))
     , m_iconArea(new QWidget(this))
+    , m_toastTimer(new QTimer(this))
 {
     setAttribute(Qt::WA_StyledBackground, true);
     m_startMenu->hide();
 
     QSettings cfg("Arento", "ArentoOS");
-    m_taskbar->setDarkTheme(cfg.value("theme/dark", false).toBool());
+    m_dark = cfg.value("theme/dark", false).toBool();
+    m_taskbar->setDarkTheme(m_dark);
+    m_taskbar->setCentered(cfg.value("taskbar/centered", true).toBool());
+    const QString savedKb = cfg.value("input/keyboard").toString();
+    if (!savedKb.isEmpty())
+        QProcess::startDetached("setxkbmap", {savedKb});
+
     m_bgColor = cfg.value("desktop/color", "#0b5cad").toString();
     const QString savedWp = cfg.value("desktop/wallpaper").toString();
     if (!savedWp.isEmpty() && QFile::exists(savedWp)) {
@@ -94,8 +109,42 @@ Desktop::Desktop(QWidget *parent)
         }
     }
 
-    createDesktopIcons();
+    m_iconArea->setAttribute(Qt::WA_TranslucentBackground);
+    rebuildDesktopIcons();
     createTrayPopups();
+
+    // Floating Windows 11 Toast notification widget
+    m_toast = new QWidget(this);
+    m_toast->setObjectName("toastCard");
+    m_toast->setFixedWidth(330);
+    m_toast->setStyleSheet(
+        "QWidget#toastCard { background: rgba(248, 249, 251, 248); border: 1px solid #d4d4d8; border-radius: 10px; }");
+    auto *tl = new QVBoxLayout(m_toast);
+    tl->setContentsMargins(14, 12, 14, 12);
+    tl->setSpacing(4);
+    m_toastTitle = new QLabel(m_toast);
+    m_toastTitle->setStyleSheet("font-size: 13px; font-weight: bold; color: #1a1a1a;");
+    m_toastBody = new QLabel(m_toast);
+    m_toastBody->setWordWrap(true);
+    m_toastBody->setStyleSheet("font-size: 12px; color: #52525b;");
+    tl->addWidget(m_toastTitle);
+    tl->addWidget(m_toastBody);
+    m_toast->hide();
+
+    m_toastTimer->setSingleShot(true);
+    m_toastTimer->setInterval(4000);
+    connect(m_toastTimer, &QTimer::timeout, m_toast, &QWidget::hide);
+
+    // Track clipboard history (Win+V)
+    connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [this] {
+        const QString txt = QApplication::clipboard()->text().trimmed();
+        if (!txt.isEmpty()) {
+            m_clipHistory.removeAll(txt);
+            m_clipHistory.prepend(txt);
+            while (m_clipHistory.size() > 20)
+                m_clipHistory.removeLast();
+        }
+    });
 
     connect(m_taskbar, &Taskbar::widgetsClicked, this, &Desktop::toggleWidgets);
     connect(m_taskbar, &Taskbar::startClicked, this, &Desktop::toggleStartMenu);
@@ -108,6 +157,7 @@ Desktop::Desktop(QWidget *parent)
     connect(m_taskbar, &Taskbar::clockClicked, this, &Desktop::toggleCalendar);
     connect(m_taskbar, &Taskbar::showDesktopClicked, this, &Desktop::toggleShowDesktop);
     connect(m_taskbar, &Taskbar::windowClicked, this, &Desktop::onTaskbarWindowClicked);
+    connect(m_taskbar, &Taskbar::closeWindowRequested, this, &Desktop::closeWindow);
 
     m_x11 = new X11WindowTracker(this);
     connect(m_x11, &X11WindowTracker::windowsChanged, m_taskbar, &Taskbar::setExternalWindows);
@@ -118,21 +168,31 @@ Desktop::Desktop(QWidget *parent)
     connect(m_startMenu, &StartMenu::openPathRequested, this, &Desktop::openExplorerAt);
 }
 
-void Desktop::createDesktopIcons()
+void Desktop::rebuildDesktopIcons()
 {
-    m_iconArea->setAttribute(Qt::WA_TranslucentBackground);
-    auto *layout = new QVBoxLayout(m_iconArea);
-    layout->setContentsMargins(16, 18, 16, 16);
-    layout->setSpacing(10);
+    for (auto *b : m_desktopIcons)
+        b->deleteLater();
+    m_desktopIcons.clear();
 
+    if (m_iconArea->layout())
+        delete m_iconArea->layout();
+
+    auto *grid = new QGridLayout(m_iconArea);
+    grid->setContentsMargins(16, 18, 16, 16);
+    grid->setSpacing(10);
+    grid->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+
+    int idx = 0;
+    const int maxRows = 6;
     auto addIcon = [&](const QString &label, const QIcon &icon, std::function<void()> action) {
         auto *btn = new DesktopIconButton(label, icon, m_iconArea);
         btn->onActivate = std::move(action);
-        layout->addWidget(btn);
+        grid->addWidget(btn, idx % maxRows, idx / maxRows);
         m_desktopIcons << btn;
+        ++idx;
     };
 
-    addIcon("Deze pc", WinIcons::thisPc(48), [this] { openExplorerAt(QDir::rootPath()); });
+    addIcon("Deze pc", WinIcons::thisPc(48), [this] { openExplorerAt("thispc://"); });
     addIcon("Prullenbak", WinIcons::trash(48), [this] {
         const QString trashDir = QDir::homePath() + "/.local/share/Trash/files";
         QDir().mkpath(trashDir);
@@ -143,8 +203,30 @@ void Desktop::createDesktopIcons()
         QProcess::startDetached("xdg-open", {"https://www.google.com"});
     });
     addIcon("Instellingen", WinIcons::settings(48), [this] { openSettings(); });
+    addIcon("Arento Store", WinIcons::taskView(48, QColor("#60cdff")), [this] { openArentoStore(); });
 
-    layout->addStretch();
+    // Also display real files & folders from ~/Desktop (~/Bureaublad)
+    const QString deskPath = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+    QDir deskDir(deskPath);
+    if (deskDir.exists()) {
+        const auto entries = deskDir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::DirsFirst | QDir::Name);
+        int shown = 0;
+        for (const QFileInfo &fi : entries) {
+            if (shown >= 12) break;
+            const QString p = fi.absoluteFilePath();
+            const QIcon ic = fi.isDir() ? WinIcons::folder(46) : WinIcons::fileDoc(46);
+            addIcon(fi.fileName(), ic, [this, p, isDir = fi.isDir()] {
+                if (isDir) {
+                    openExplorerAt(p);
+                } else if (p.endsWith(".exe", Qt::CaseInsensitive)) {
+                    QProcess::startDetached("wine", {p});
+                } else {
+                    QDesktopServices::openUrl(QUrl::fromLocalFile(p));
+                }
+            });
+            ++shown;
+        }
+    }
 }
 
 void Desktop::createTrayPopups()
@@ -185,23 +267,196 @@ void Desktop::createTrayPopups()
     m_calendarPopup->hide();
 }
 
+void Desktop::applyGlobalTheme(bool dark)
+{
+    m_dark = dark;
+    m_taskbar->setDarkTheme(dark);
+    for (auto *win : m_windows) {
+        win->setDarkTheme(dark);
+        if (auto *ex = qobject_cast<Explorer *>(win->contentWidget()))
+            ex->setDarkTheme(dark);
+        else if (auto *tm = qobject_cast<TaskManager *>(win->contentWidget()))
+            tm->setDarkTheme(dark);
+        else if (auto *sa = qobject_cast<SettingsApp *>(win->contentWidget()))
+            sa->setDarkTheme(dark);
+    }
+}
+
 void Desktop::openExplorerAt(const QString &path)
 {
-    openWindow("explorer", "Verkenner", new Explorer(path), QSize(1020, 620));
+    auto *ex = new Explorer(path);
+    ex->setDarkTheme(m_dark);
+    openWindow("explorer", "Verkenner", ex, QSize(1040, 640));
 }
 
 void Desktop::openSettings()
 {
     auto *s = new SettingsApp;
+    s->setDarkTheme(m_dark);
     connect(s, &SettingsApp::backgroundColorChanged, this, &Desktop::setBackgroundColor);
     connect(s, &SettingsApp::wallpaperChanged, this, &Desktop::setWallpaper);
-    connect(s, &SettingsApp::themeChanged, m_taskbar, &Taskbar::setDarkTheme);
-    openWindow("settings", "Instellingen", s, QSize(1000, 620));
+    connect(s, &SettingsApp::themeChanged, this, &Desktop::applyGlobalTheme);
+    connect(s, &SettingsApp::taskbarAlignmentChanged, m_taskbar, &Taskbar::setCentered);
+    openWindow("settings", "Instellingen", s, QSize(1020, 640));
 }
 
 void Desktop::openTaskManager()
 {
-    openWindow("taskmgr", "Taakbeheer", new TaskManager, QSize(960, 600));
+    auto *tm = new TaskManager;
+    tm->setDarkTheme(m_dark);
+    openWindow("taskmgr", "Taakbeheer", tm, QSize(1000, 640));
+}
+
+void Desktop::openArentoStore()
+{
+    auto *w = new QWidget;
+    w->setStyleSheet(
+        "QWidget { background: #f3f3f3; color: #1a1a1a; }"
+        "QWidget#storeCard { background: #ffffff; border: 1px solid #e2e2e6; border-radius: 10px; }"
+        "QPushButton#instBtn { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: bold; }"
+        "QPushButton#instBtn:hover { background: #1975c5; }");
+    auto *vl = new QVBoxLayout(w);
+    vl->setContentsMargins(24, 18, 24, 18);
+    vl->setSpacing(12);
+    auto *hdr = new QLabel("<b style='font-size:20px;'>Arento Store</b><br><span style='color:#666;font-size:12px;'>Installeer gratis open-source &amp; populaire apps met 1 klik (via APT)</span>", w);
+    vl->addWidget(hdr);
+
+    auto *grid = new QGridLayout;
+    grid->setSpacing(12);
+    struct StoreApp { const char *name; const char *desc; const char *pkg; };
+    const StoreApp apps[] = {
+        {"VLC Mediaspeler", "Video's en muziek afspelen in elk formaat", "vlc"},
+        {"GIMP",            "Krachtige afbeeldingsbewerker (Photoshop-alternatief)", "gimp"},
+        {"LibreOffice",     "Tekstverwerker, spreadsheets en presentaties", "libreoffice"},
+        {"Audacity",        "Audio opnemen en bewerken", "audacity"},
+        {"OBS Studio",      "Scherm opnemen en livestreamen", "obs-studio"},
+        {"Blender",         "3D-modelleren en animatie", "blender"},
+    };
+    int idx = 0;
+    for (const auto &a : apps) {
+        auto *card = new QWidget(w);
+        card->setObjectName("storeCard");
+        auto *cl = new QVBoxLayout(card);
+        cl->setContentsMargins(14, 12, 14, 12);
+        cl->addWidget(new QLabel(QString("<b>%1</b>").arg(a.name), card));
+        auto *d = new QLabel(a.desc, card);
+        d->setWordWrap(true);
+        d->setStyleSheet("color: #52525b; font-size: 11px;");
+        cl->addWidget(d, 1);
+        auto *btn = new QPushButton("Installeren", card);
+        btn->setObjectName("instBtn");
+        const QString pkg = a.pkg;
+        const QString name = a.name;
+        connect(btn, &QPushButton::clicked, this, [this, pkg, name] {
+            showToast("Arento Store", QString("%1 installeren via Terminal...").arg(name));
+            QProcess::startDetached("x-terminal-emulator", {"-e", QString("sudo apt update && sudo apt install -y %1; read -p 'Klaar. Druk op Enter...'").arg(pkg)});
+        });
+        cl->addWidget(btn, 0, Qt::AlignRight);
+        grid->addWidget(card, idx / 2, idx % 2);
+        ++idx;
+    }
+    vl->addLayout(grid, 1);
+    openWindow("store", "Arento Store", w, QSize(760, 520));
+}
+
+void Desktop::openRunDialog()
+{
+    bool ok = false;
+    const QString cmd = QInputDialog::getText(this, "Uitvoeren (Win + R)",
+        "Typ de naam van een programma, map, document of opdracht:", QLineEdit::Normal, "", &ok).trimmed();
+    if (!ok || cmd.isEmpty())
+        return;
+    if (cmd == "explorer" || cmd == "verkenner") openExplorerAt();
+    else if (cmd == "taskmgr" || cmd == "taakbeheer") openTaskManager();
+    else if (cmd == "notepad" || cmd == "kladblok") openNotepad();
+    else if (cmd == "calc" || cmd == "rekenmachine") openCalculator();
+    else if (cmd == "settings" || cmd == "instellingen") openSettings();
+    else if (QDir(cmd).exists()) openExplorerAt(cmd);
+    else QProcess::startDetached("/bin/sh", {"-c", cmd});
+}
+
+void Desktop::showClipboardHistory()
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle("Klembordgeschiedenis (Win + V)");
+    dlg.resize(340, 380);
+    auto *vl = new QVBoxLayout(&dlg);
+    vl->addWidget(new QLabel("<b>Klik op een item om opnieuw te kopiëren:</b>", &dlg));
+    auto *list = new QListWidget(&dlg);
+    if (m_clipHistory.isEmpty()) {
+        list->addItem("(Klembordgeschiedenis is nog leeg)");
+    } else {
+        for (const QString &s : m_clipHistory)
+            list->addItem(s.left(90));
+    }
+    connect(list, &QListWidget::itemClicked, &dlg, [&](QListWidgetItem *it) {
+        const int row = list->row(it);
+        if (row >= 0 && row < m_clipHistory.size()) {
+            QApplication::clipboard()->setText(m_clipHistory[row]);
+            showToast("Klembord", "Gekopieerd naar klembord.");
+            dlg.accept();
+        }
+    });
+    vl->addWidget(list, 1);
+    dlg.exec();
+}
+
+void Desktop::showEmojiPicker()
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle("Emoji-kiezer (Win + .)");
+    dlg.resize(340, 260);
+    auto *grid = new QGridLayout(&dlg);
+    const char *emojis[] = {
+        "\U0001F600", "\U0001F602", "\U0001F60D", "\U0001F60E", "\U0001F914", "\U0001F44D",
+        "\U0001F525", "\u2764\uFE0F", "\U0001F389", "\U0001F680", "\u2705", "\u274C",
+        "\U0001F4BB", "\U0001F4C1", "\U0001F3AE", "\U0001F3B5", "\u2600\uFE0F", "\u26A1",
+    };
+    int idx = 0;
+    for (const char *em : emojis) {
+        const QString s = QString::fromUtf8(em);
+        auto *b = new QPushButton(s, &dlg);
+        b->setFixedSize(46, 46);
+        b->setStyleSheet("QPushButton { font-size: 22px; border: 1px solid #d4d4d8; border-radius: 8px; background: #ffffff; }"
+                         "QPushButton:hover { background: #e5f1fb; }");
+        connect(b, &QPushButton::clicked, &dlg, [this, s, &dlg] {
+            QApplication::clipboard()->setText(s);
+            showToast("Emoji gekopieerd", QString("%1 staat op je klembord (Ctrl+V om te plakken).").arg(s));
+            dlg.accept();
+        });
+        grid->addWidget(b, idx / 6, idx % 6);
+        ++idx;
+    }
+    dlg.exec();
+}
+
+void Desktop::takeScreenshot()
+{
+    hidePopups();
+    QTimer::singleShot(150, this, [this] {
+        auto *scr = QGuiApplication::primaryScreen();
+        if (!scr) return;
+        const QPixmap pm = scr->grabWindow(0);
+        if (pm.isNull()) return;
+        QApplication::clipboard()->setPixmap(pm);
+        const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/Schermafbeeldingen";
+        QDir().mkpath(dir);
+        const QString file = dir + "/Schermafbeelding-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".png";
+        pm.save(file, "PNG");
+        showToast("Knipprogramma", "Schermafbeelding gekopieerd & opgeslagen in Afbeeldingen/Schermafbeeldingen.");
+    });
+}
+
+void Desktop::showToast(const QString &title, const QString &message)
+{
+    if (!m_toast) return;
+    m_toastTitle->setText(title);
+    m_toastBody->setText(message);
+    m_toast->adjustSize();
+    m_toast->move(width() - m_toast->width() - 16, height() - m_taskbar->height() - m_toast->height() - 14);
+    m_toast->show();
+    m_toast->raise();
+    m_toastTimer->start();
 }
 
 void Desktop::openNotepad()
@@ -307,7 +562,7 @@ void Desktop::launchPinnedApp(const QString &appId)
     if (appId == "explorer")
         openExplorerAt();
     else if (appId == "thispc")
-        openExplorerAt(QDir::rootPath());
+        openExplorerAt("thispc://");
     else if (appId == "trash") {
         const QString trashDir = QDir::homePath() + "/.local/share/Trash/files";
         QDir().mkpath(trashDir);
@@ -320,6 +575,10 @@ void Desktop::launchPinnedApp(const QString &appId)
         openCalculator();
     else if (appId == "taskmgr")
         openTaskManager();
+    else if (appId == "store")
+        openArentoStore();
+    else if (appId == "snip")
+        takeScreenshot();
     else if (appId == "browser")
         QProcess::startDetached("xdg-open", {"https://www.google.com"});
     else if (appId == "terminal")
@@ -351,23 +610,27 @@ void Desktop::paintEvent(QPaintEvent *)
     if (!m_wallpaper.isNull()) {
         const QPixmap scaled = m_wallpaper.scaled(size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
         p.drawPixmap((width() - scaled.width()) / 2, (height() - scaled.height()) / 2, scaled);
-        return;
+    } else {
+        const QColor base(m_bgColor);
+        QRadialGradient bg(width() * 0.5, height() * 0.45, qMax(width(), height()) * 0.85);
+        bg.setColorAt(0.0, base.lighter(135));
+        bg.setColorAt(0.45, base.darker(140));
+        bg.setColorAt(1.0, base.darker(290));
+        p.fillRect(rect(), bg);
     }
 
-    // Smooth full-bleed studio gradient fallback (no hard circle edges)
-    const QColor base(m_bgColor);
-    QRadialGradient bg(width() * 0.5, height() * 0.45, qMax(width(), height()) * 0.85);
-    bg.setColorAt(0.0, base.lighter(135));
-    bg.setColorAt(0.45, base.darker(140));
-    bg.setColorAt(1.0, base.darker(290));
-    p.fillRect(rect(), bg);
+    if (m_selecting && !m_selRect.isNull()) {
+        p.setPen(QPen(QColor(0, 120, 215, 220), 1));
+        p.setBrush(QColor(0, 120, 215, 65));
+        p.drawRect(m_selRect);
+    }
 }
 
 void Desktop::placeChildren()
 {
     const int h = m_taskbar->height();
     const QRect workArea(0, 0, width(), height() - h);
-    m_iconArea->setGeometry(0, 0, 140, workArea.height());
+    m_iconArea->setGeometry(0, 0, qMin(460, workArea.width()), workArea.height());
     m_taskbar->setGeometry(0, height() - h, width(), h);
     m_startMenu->move((width() - m_startMenu->width()) / 2,
                       height() - h - m_startMenu->height() - 10);
@@ -408,6 +671,8 @@ void Desktop::raiseOverlays()
         m_quickSettings->raise();
     if (m_calendarPopup && m_calendarPopup->isVisible())
         m_calendarPopup->raise();
+    if (m_toast && m_toast->isVisible())
+        m_toast->raise();
 }
 
 void Desktop::hidePopups()
@@ -425,6 +690,7 @@ void Desktop::openWindow(const QString &appId, const QString &title, QWidget *co
 {
     const int id = m_nextWindowId++;
     auto *win = new WinWindow(id, title, content, this);
+    win->setDarkTheme(m_dark);
     const QRect workArea(0, 0, width(), height() - m_taskbar->height());
     win->updateWorkArea(workArea);
     win->resize(initialSize);
@@ -610,18 +876,45 @@ void Desktop::mousePressEvent(QMouseEvent *e)
     for (auto *win : m_windows)
         win->setActive(false);
     m_taskbar->setActiveWindow(-1);
+    if (e->button() == Qt::LeftButton) {
+        m_selecting = true;
+        m_selOrigin = e->pos();
+        m_selRect = QRect(m_selOrigin, QSize());
+    }
     QWidget::mousePressEvent(e);
+}
+
+void Desktop::mouseMoveEvent(QMouseEvent *e)
+{
+    if (m_selecting) {
+        m_selRect = QRect(m_selOrigin, e->pos()).normalized();
+        update();
+    }
+    QWidget::mouseMoveEvent(e);
+}
+
+void Desktop::mouseReleaseEvent(QMouseEvent *e)
+{
+    if (m_selecting) {
+        m_selecting = false;
+        m_selRect = QRect();
+        update();
+    }
+    QWidget::mouseReleaseEvent(e);
 }
 
 void Desktop::contextMenuEvent(QContextMenuEvent *e)
 {
     QMenu menu(this);
-    menu.setStyleSheet(
-        "QMenu { background: #f8f8fa; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 8px; padding: 4px; }"
-        "QMenu::item { padding: 8px 20px; border-radius: 4px; }"
-        "QMenu::item:selected { background: #e5e5ea; }");
+    menu.setStyleSheet(m_dark
+        ? "QMenu { background: #262626; color: #f3f3f3; border: 1px solid #404040; border-radius: 8px; padding: 4px; }"
+          "QMenu::item { padding: 8px 20px; border-radius: 4px; }"
+          "QMenu::item:selected { background: #383838; }"
+        : "QMenu { background: #f8f8fa; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 8px; padding: 4px; }"
+          "QMenu::item { padding: 8px 20px; border-radius: 4px; }"
+          "QMenu::item:selected { background: #e5e5ea; }");
 
-    menu.addAction("Vernieuwen", this, [this] { update(); });
+    menu.addAction("Vernieuwen", this, [this] { rebuildDesktopIcons(); update(); });
     menu.addAction("Nieuwe map", this, [this] {
         bool ok = false;
         const QString name = QInputDialog::getText(this, "Nieuwe map", "Naam:",
@@ -630,13 +923,16 @@ void Desktop::contextMenuEvent(QContextMenuEvent *e)
             const QString desk = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
             QDir().mkpath(desk);
             QDir(desk).mkdir(name);
-            openExplorerAt(desk);
+            rebuildDesktopIcons();
         }
     });
+    menu.addAction("Knipprogramma (Schermafbeelding)", this, &Desktop::takeScreenshot);
+    menu.addAction("Uitvoeren... (Win + R)", this, &Desktop::openRunDialog);
     menu.addAction("Openen in Terminal", this, [] {
         QProcess::startDetached("x-terminal-emulator", {});
     });
     menu.addAction("Taakbeheer", this, &Desktop::openTaskManager);
+    menu.addAction("Arento Store", this, &Desktop::openArentoStore);
     menu.addSeparator();
     menu.addAction("Persoonlijke instellingen", this, &Desktop::openSettings);
     menu.exec(e->globalPos());
@@ -644,11 +940,30 @@ void Desktop::contextMenuEvent(QContextMenuEvent *e)
 
 void Desktop::keyPressEvent(QKeyEvent *e)
 {
-    if ((e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) == (Qt::ControlModifier | Qt::ShiftModifier)
+    const auto mods = e->modifiers();
+    if ((mods & (Qt::ControlModifier | Qt::ShiftModifier)) == (Qt::ControlModifier | Qt::ShiftModifier)
         && e->key() == Qt::Key_Escape) {
         openTaskManager();
-    } else if (e->key() == Qt::Key_Meta || e->key() == Qt::Key_Super_L)
+    } else if ((mods & Qt::MetaModifier) && (mods & Qt::ShiftModifier) && e->key() == Qt::Key_S) {
+        takeScreenshot();
+    } else if (mods & Qt::MetaModifier) {
+        if (e->key() == Qt::Key_E) openExplorerAt();
+        else if (e->key() == Qt::Key_I) openSettings();
+        else if (e->key() == Qt::Key_D) toggleShowDesktop();
+        else if (e->key() == Qt::Key_R) openRunDialog();
+        else if (e->key() == Qt::Key_V) showClipboardHistory();
+        else if (e->key() == Qt::Key_Period) showEmojiPicker();
+        else if (e->key() == Qt::Key_Left && m_windows.contains(m_activeWindowId))
+            m_windows[m_activeWindowId]->snapTo(WinWindow::SnapLeft);
+        else if (e->key() == Qt::Key_Right && m_windows.contains(m_activeWindowId))
+            m_windows[m_activeWindowId]->snapTo(WinWindow::SnapRight);
+        else if (e->key() == Qt::Key_Up && m_windows.contains(m_activeWindowId) && !m_windows[m_activeWindowId]->isMaximizedState())
+            m_windows[m_activeWindowId]->toggleMaximize();
+    } else if ((mods & Qt::AltModifier) && e->key() == Qt::Key_F4 && m_windows.contains(m_activeWindowId)) {
+        closeWindow(m_activeWindowId);
+    } else if (e->key() == Qt::Key_Meta || e->key() == Qt::Key_Super_L) {
         toggleStartMenu();
-    else if (e->key() == Qt::Key_Escape)
+    } else if (e->key() == Qt::Key_Escape) {
         hidePopups();
+    }
 }

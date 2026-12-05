@@ -1,16 +1,20 @@
 #pragma once
 #include <QWidget>
 #include <QStringList>
-#include <memory>
+#include <QModelIndexList>
 
 class QFileSystemModel;
-class QFileIconProvider;
 class QListView;
+class QTreeView;
+class QStackedWidget;
+class QScrollArea;
 class QLineEdit;
 class QPushButton;
 class QListWidget;
 class QLabel;
 class QTabBar;
+class QHBoxLayout;
+class QAbstractItemView;
 
 class Explorer : public QWidget
 {
@@ -18,6 +22,11 @@ class Explorer : public QWidget
 public:
     explicit Explorer(const QString &startPath = QString(), QWidget *parent = nullptr);
     ~Explorer() override;
+
+    void setDarkTheme(bool dark);
+
+protected:
+    void keyPressEvent(QKeyEvent *event) override;
 
 private:
     struct TabState {
@@ -38,21 +47,40 @@ private:
     void newFolder();
     void newTextFile();
     void copySelected(bool cut);
+    void shareSelected();
     void pasteClipboard();
     void deleteSelected();
     void renameSelected();
+    void showProperties();
+    void extractArchive(const QString &path);
+    void compressSelected();
+    void emptyTrash();
+    void restoreFromTrash();
     void setViewMode(int mode);
     void toggleDetailsPane();
+    void applyNameFilters();
+    void rebuildBreadcrumbs(const QString &path);
+    void rebuildThisPcPage();
+    void rebuildPlaces();
     void updateButtons();
     void updateStatus();
     void updateDetailsPane();
+    QAbstractItemView *activeView() const;
+    QModelIndexList selectedFileIndexes() const;
+    QString currentDirPath() const;
 
     QTabBar *m_tabs;
     QList<TabState> m_tabStates;
-    std::unique_ptr<QFileIconProvider> m_iconProvider;
     QFileSystemModel *m_model;
     QWidget *m_homePills = nullptr;
+    QWidget *m_trashBar = nullptr;
+    QStackedWidget *m_pathStack = nullptr;
+    QWidget *m_breadcrumbBar = nullptr;
+    QHBoxLayout *m_breadcrumbLayout = nullptr;
+    QStackedWidget *m_viewStack = nullptr;
     QListView *m_view;
+    QTreeView *m_treeView = nullptr;
+    QScrollArea *m_thisPcPage = nullptr;
     QLineEdit *m_pathEdit;
     QLineEdit *m_searchEdit;
     QPushButton *m_back;
@@ -66,6 +94,11 @@ private:
     QLabel *m_detMeta;
     QLabel *m_status;
 
+    QString m_currentPath;
+    QString m_searchQuery;
+    QStringList m_typeFilters;
+    int m_viewMode = 1; // 0=Large, 1=Medium, 2=List, 3=Details
+    bool m_dark = false;
     QStringList m_clipPaths;
     bool m_clipCut = false;
 };

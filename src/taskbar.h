@@ -23,6 +23,7 @@ public:
     void setExternalWindows(const QList<ExternalWindow> &windows, unsigned long activeXid);
     void setLanguageLabel(const QString &label);
     void setDarkTheme(bool dark);
+    void setCentered(bool centered);
 
 signals:
     void widgetsClicked();
@@ -36,6 +37,7 @@ signals:
     void clockClicked();
     void showDesktopClicked();
     void windowClicked(int id);
+    void closeWindowRequested(int id);
     void externalWindowClicked(unsigned long xid);
 
 protected:
@@ -43,11 +45,14 @@ protected:
 
 private:
     void updateClock();
+    void updateBatteryTooltip();
+    void fetchLiveWeather();
     void layoutItems();
     void refreshAppIndicators();
 
     // Left: Widgets / Weather pill
     QPushButton *m_widgetsBtn;
+    QLabel *m_weatherText = nullptr;
 
     // Center: Start, Search, Task View, Pinned/Running App Icons
     QWidget *m_centerBox;
@@ -62,8 +67,12 @@ private:
     QPushButton *m_chevronBtn;
     QPushButton *m_langBtn;
     QPushButton *m_qsPill;
+    QLabel *m_netIcon = nullptr;
+    QLabel *m_volIcon = nullptr;
+    QLabel *m_batIcon = nullptr;
     QPushButton *m_clockPill;
     QLabel *m_clockLabel;
+    QLabel *m_bellIcon = nullptr;
     QPushButton *m_showDesktopBtn;
     QTimer *m_timer;
 
@@ -73,4 +82,6 @@ private:
     QList<ExternalWindow> m_externalWindows;
     unsigned long m_activeExternalXid = 0;
     QMap<unsigned long, TaskbarAppButton *> m_dynamicExtButtons;
+    bool m_centered = true;
+    bool m_dark = false;
 };
