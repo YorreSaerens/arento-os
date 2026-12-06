@@ -44,6 +44,10 @@ private:
     void launchEntry(const StoreEntry &e);
     void installEntry(const StoreEntry &e, QProgressBar *bar, QLabel *statusLbl, QPushButton *actionBtn);
     void uninstallEntry(const StoreEntry &e, QProgressBar *bar, QLabel *statusLbl, QPushButton *actionBtn);
+    void enqueueInstall(const StoreEntry &e);
+    void processQueueNext();
+    void installLocalPackage();
+    void loadRemoteDetailsAsync(const StoreEntry &e, QLabel *metaLbl, QLabel *relLbl, QWidget *shotsRow);
 
     void selectNav(int idx);
     void showHomePage();
@@ -64,5 +68,10 @@ private:
     QScrollArea *m_scroll = nullptr;
     QString m_activeCategory = "Alles";
     int m_activeNav = 0;
+    QWidget *m_queueBanner = nullptr;
+    QLabel *m_queueLbl = nullptr;
+    QProgressBar *m_queueBar = nullptr;
+    QList<StoreEntry> m_queue;
+    bool m_queueRunning = false;
     bool m_dark = false;
 };

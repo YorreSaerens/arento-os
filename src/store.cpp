@@ -14,6 +14,14 @@
 #include <QAction>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QFileDialog>
+#include <QCheckBox>
+#include <QSettings>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QPointer>
 #include <QIcon>
 #include <QPixmap>
 
@@ -224,13 +232,40 @@ StoreAppV2::StoreAppV2(QWidget *parent)
     tbl->addStretch();
     tbl->addWidget(m_search);
     tbl->addStretch();
+    auto *localBtn = new QPushButton("+ Lokaal bestand", topBar);
+    localBtn->setObjectName("secBtn");
+    localBtn->setToolTip("Installeer een lokaal .deb, .AppImage, .exe of .msi pakket");
+    localBtn->setFocusPolicy(Qt::NoFocus);
+    connect(localBtn, &QPushButton::clicked, this, &StoreAppV2::installLocalPackage);
+    tbl->addWidget(localBtn);
 
     m_scroll = new QScrollArea(rightWrap);
     m_scroll->setWidgetResizable(true);
     m_scroll->setFrameShape(QFrame::NoFrame);
 
+    // Bottom Download Queue Banner (visible while queued/downloading)
+    m_queueBanner = new QWidget(rightWrap);
+    m_queueBanner->setFixedHeight(42);
+    m_queueBanner->setStyleSheet("QWidget { background: #0067c0; color: white; }");
+    auto *qbl = new QHBoxLayout(m_queueBanner);
+    qbl->setContentsMargins(16, 4, 16, 4);
+    qbl->setSpacing(12);
+    m_queueLbl = new QLabel("Downloadwachtrij...", m_queueBanner);
+    m_queueLbl->setStyleSheet("color: white; font-size: 12px; font-weight: bold; background: transparent;");
+    m_queueBar = new QProgressBar(m_queueBanner);
+    m_queueBar->setFixedWidth(180);
+    m_queueBar->setFixedHeight(8);
+    m_queueBar->setRange(0, 0);
+    m_queueBar->setTextVisible(false);
+    m_queueBar->setStyleSheet("QProgressBar { background: rgba(255,255,255,60); border: none; border-radius: 4px; }"
+                              "QProgressBar::chunk { background: white; border-radius: 4px; }");
+    qbl->addWidget(m_queueLbl, 1);
+    qbl->addWidget(m_queueBar);
+    m_queueBanner->hide();
+
     rwl->addWidget(topBar);
     rwl->addWidget(m_scroll, 1);
+    rwl->addWidget(m_queueBanner);
 
     outer->addWidget(rail);
     outer->addWidget(rightWrap, 1);
@@ -660,14 +695,53 @@ void StoreAppV2::showLibraryPage()
     auto *hdr = new QHBoxLayout();
     hdr->addWidget(new QLabel("<b style='font-size:20px;'>Bibliotheek (Geïnstalleerde apps)</b>", page));
     hdr->addStretch();
-    auto *updBtn = new QPushButton("Updates ophalen (Flathub)", page);
+    auto *localBtn = new QPushButton(".deb / AppImage / .exe installeren", page);
+    localBtn->setObjectName("secBtn");
+    connect(localBtn, &QPushButton::clicked, this, &StoreAppV2::installLocalPackage);
+    auto *updBtn = new QPushButton("Alles bijwerken (Flathub)", page);
     updBtn->setObjectName("primaryBtn");
-    connect(updBtn, &QPushButton::clicked, this, [this] {
-        emit toastRequested("Arento Store", "Flatpak-updates worden gecontroleerd...");
-        QProcess::startDetached("x-terminal-emulator", {"-e", "flatpak update -y --user; read -p 'Klaar. Druk op Enter...'"});
-    });
+    hdr->addWidget(localBtn);
     hdr->addWidget(updBtn);
     vl->addLayout(hdr);
+
+    // Auto-update setting + live update progress bar
+    auto *updCard = new QWidget(page);
+    updCard->setObjectName("detailCard");
+    auto *ucl = new QVBoxLayout(updCard);
+    ucl->setContentsMargins(16, 12, 16, 12);
+    ucl->setSpacing(6);
+    auto *autoUpd = new QCheckBox("Automatische app-updates op de achtergrond inschakelen", updCard);
+    autoUpd->setChecked(QSettings("Arento", "ArentoOS").value("store/autoUpdate", true).toBool());
+    connect(autoUpd, &QCheckBox::toggled, this, [](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("store/autoUpdate", on);
+    });
+    auto *updStatus = new QLabel("Alle geïnstalleerde Flatpak-apps kunnen met 1 klik in-app worden bijgewerkt.", updCard);
+    updStatus->setObjectName("muted");
+    auto *updBar = new QProgressBar(updCard);
+    updBar->setFixedHeight(6);
+    updBar->setTextVisible(false);
+    updBar->setRange(0, 0);
+    updBar->hide();
+    connect(updBtn, &QPushButton::clicked, this, [this, updBtn, updStatus, updBar] {
+        updBtn->setEnabled(false);
+        updBar->show();
+        updStatus->setText("Controleren op updates en bijwerken via Flathub...");
+        emit toastRequested("Arento Store", "Flatpak-updates worden op de achtergrond gecontroleerd...");
+        auto *proc = new QProcess(this);
+        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [this, proc, updBtn, updStatus, updBar](int code, QProcess::ExitStatus) {
+            updBar->hide();
+            updBtn->setEnabled(true);
+            updStatus->setText(code == 0 ? "Alle apps zijn volledig up-to-date!" : "Updates controleren afgerond.");
+            emit toastRequested("Arento Store", code == 0 ? "Alle apps zijn bijgewerkt!" : "Updatecontrole voltooid.");
+            proc->deleteLater();
+        });
+        proc->start("flatpak", {"update", "-y", "--user", "--noninteractive"});
+    });
+    ucl->addWidget(autoUpd);
+    ucl->addWidget(updStatus);
+    ucl->addWidget(updBar);
+    vl->addWidget(updCard);
 
     int count = 0;
     for (const auto &e : m_catalog) {
@@ -803,6 +877,13 @@ void StoreAppV2::showDetailPage(const StoreEntry &entry)
     });
     btnRow->addWidget(mainBtn);
 
+    if (!inst && !entry.flatpakId.isEmpty()) {
+        auto *qBtn = new QPushButton("+ In wachtrij", heroCard);
+        qBtn->setObjectName("secBtn");
+        connect(qBtn, &QPushButton::clicked, this, [this, entry] { enqueueInstall(entry); });
+        btnRow->addWidget(qBtn);
+    }
+
     if (inst) {
         auto *rmBtn = new QPushButton("Verwijderen", heroCard);
         rmBtn->setObjectName("dangerBtn");
@@ -813,25 +894,288 @@ void StoreAppV2::showDetailPage(const StoreEntry &entry)
     }
     btnRow->addStretch();
 
+    auto *metaLbl = new QLabel(entry.flatpakId.isEmpty() ? "Pakketbron: Debian APT" : "Versie & grootte laden vanaf Flathub...", heroCard);
+    metaLbl->setObjectName("muted");
+
     info->addSpacing(6);
     info->addLayout(btnRow);
     info->addWidget(progBar);
     info->addWidget(statusLbl);
+    info->addWidget(metaLbl);
     hl->addLayout(info, 1);
     vl->addWidget(heroCard);
+
+    // Screenshot Carousel Card (loaded asynchronously from Flathub AppStream API)
+    auto *shotsCard = new QWidget(page);
+    shotsCard->setObjectName("detailCard");
+    auto *scl = new QVBoxLayout(shotsCard);
+    scl->setContentsMargins(20, 16, 20, 16);
+    scl->setSpacing(10);
+    scl->addWidget(new QLabel("<b style='font-size:15px;'>Schermafbeeldingen</b>", shotsCard));
+    auto *shotsScroll = new QScrollArea(shotsCard);
+    shotsScroll->setFixedHeight(192);
+    shotsScroll->setWidgetResizable(true);
+    shotsScroll->setFrameShape(QFrame::NoFrame);
+    shotsScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto *shotsRow = new QWidget(shotsScroll);
+    auto *srl = new QHBoxLayout(shotsRow);
+    srl->setContentsMargins(0, 0, 0, 0);
+    srl->setSpacing(12);
+    auto *sLoad = new QLabel("Schermafbeeldingen ophalen van Flathub...", shotsRow);
+    sLoad->setObjectName("muted");
+    srl->addWidget(sLoad);
+    srl->addStretch();
+    shotsScroll->setWidget(shotsRow);
+    scl->addWidget(shotsScroll);
+    if (entry.flatpakId.isEmpty())
+        shotsCard->hide();
+    vl->addWidget(shotsCard);
 
     auto *descCard = new QWidget(page);
     descCard->setObjectName("detailCard");
     auto *dl = new QVBoxLayout(descCard);
     dl->setContentsMargins(24, 18, 24, 18);
     dl->setSpacing(8);
-    dl->addWidget(new QLabel("<b style='font-size:15px;'>Beschrijving</b>", descCard));
+    dl->addWidget(new QLabel("<b style='font-size:15px;'>Beschrijving &amp; Release Notes</b>", descCard));
     auto *body = new QLabel(entry.longDesc, descCard);
     body->setWordWrap(true);
     body->setStyleSheet("font-size: 13px; line-height: 1.4;");
+    auto *relLbl = new QLabel("", descCard);
+    relLbl->setWordWrap(true);
+    relLbl->setObjectName("muted");
     dl->addWidget(body);
+    dl->addWidget(relLbl);
     vl->addWidget(descCard);
-    vl->addStretch();
 
+    // Flatseal-style Sandbox Permissions Card for Flatpak apps
+    if (!entry.flatpakId.isEmpty()) {
+        auto *permCard = new QWidget(page);
+        permCard->setObjectName("detailCard");
+        auto *pl = new QVBoxLayout(permCard);
+        pl->setContentsMargins(24, 18, 24, 18);
+        pl->setSpacing(8);
+        pl->addWidget(new QLabel("<b style='font-size:15px;'>Permissies &amp; Privacy (Flatpak Sandbox)</b>", permCard));
+        auto *pGrid = new QGridLayout();
+        pGrid->setSpacing(8);
+        struct PermOpt { QString label; QString onFlag; QString offFlag; };
+        const QList<PermOpt> perms = {
+            {"Toegang tot Thuismap (bestanden)", "--filesystem=home", "--nofilesystem=home"},
+            {"Netwerk- en internettoegang",      "--share=network",   "--unshare=network"},
+            {"Audio & Microfoon (PulseAudio)",   "--socket=pulseaudio","--nosocket=pulseaudio"},
+            {"GPU-hardwareversnelling (DRI)",    "--device=dri",      "--nodevice=dri"},
+        };
+        const QString fid = entry.flatpakId;
+        for (int i = 0; i < perms.size(); ++i) {
+            auto *chk = new QCheckBox(perms[i].label, permCard);
+            chk->setChecked(true);
+            const QString onF = perms[i].onFlag;
+            const QString offF = perms[i].offFlag;
+            connect(chk, &QCheckBox::toggled, this, [this, fid, onF, offF](bool on) {
+                QProcess::startDetached("flatpak", {"override", "--user", on ? onF : offF, fid});
+                emit toastRequested("Permissies bijgewerkt", QString("%1: %2").arg(fid, on ? onF : offF));
+            });
+            pGrid->addWidget(chk, i / 2, i % 2);
+        }
+        pl->addLayout(pGrid);
+        vl->addWidget(permCard);
+
+        loadRemoteDetailsAsync(entry, metaLbl, relLbl, shotsRow);
+    }
+
+    vl->addStretch();
     setContentWidget(page);
+}
+
+void StoreAppV2::enqueueInstall(const StoreEntry &e)
+{
+    for (const auto &q : m_queue) {
+        if (q.id == e.id) return;
+    }
+    m_queue.append(e);
+    emit toastRequested("Downloadwachtrij", QString("%1 toegevoegd aan de wachtrij (%2 in totaal).").arg(e.name).arg(m_queue.size()));
+    if (!m_queueRunning)
+        processQueueNext();
+    else if (m_queueLbl)
+        m_queueLbl->setText(QString("Installeren... (%1 app(s) in wachtrij)").arg(m_queue.size()));
+}
+
+void StoreAppV2::processQueueNext()
+{
+    if (m_queue.isEmpty()) {
+        m_queueRunning = false;
+        if (m_queueBanner) m_queueBanner->hide();
+        refreshInstalledCache();
+        return;
+    }
+    m_queueRunning = true;
+    const StoreEntry cur = m_queue.takeFirst();
+    if (m_queueBanner && m_queueLbl) {
+        m_queueLbl->setText(QString("Installeren: %1  (nog %2 in wachtrij)").arg(cur.name).arg(m_queue.size()));
+        m_queueBanner->show();
+    }
+    auto *proc = new QProcess(this);
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, proc, cur](int code, QProcess::ExitStatus) {
+        proc->deleteLater();
+        refreshInstalledCache();
+        if (code == 0)
+            emit toastRequested("Arento Store", QString("%1 is geïnstalleerd!").arg(cur.name));
+        processQueueNext();
+    });
+    proc->start("flatpak", {"install", "-y", "--user", "--noninteractive", "flathub", cur.flatpakId});
+}
+
+void StoreAppV2::installLocalPackage()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, "Lokaal pakket installeren", QDir::homePath() + "/Downloads",
+        "Alle pakketten (*.deb *.AppImage *.exe *.msi);;Debian-pakket (*.deb);;AppImage (*.AppImage);;Windows-installer (*.exe *.msi)");
+    if (path.isEmpty()) return;
+
+    const QFileInfo fi(path);
+    const QString lower = path.toLower();
+    if (lower.endsWith(".appimage")) {
+        const QString appDir = QDir::homePath() + "/Applications";
+        QDir().mkpath(appDir);
+        const QString dst = QDir(appDir).filePath(fi.fileName());
+        QFile::remove(dst);
+        QFile::copy(path, dst);
+        QFile::setPermissions(dst, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner
+                                 | QFileDevice::ReadGroup | QFileDevice::ExeGroup);
+        // Auto-integrate into Start Menu (.desktop)
+        const QString deskDir = QDir::homePath() + "/.local/share/applications";
+        QDir().mkpath(deskDir);
+        QFile df(QDir(deskDir).filePath(fi.completeBaseName() + ".desktop"));
+        if (df.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            df.write(QString("[Desktop Entry]\nType=Application\nName=%1\nExec=\"%2\"\nTerminal=false\n")
+                         .arg(fi.completeBaseName(), dst).toUtf8());
+        }
+        QProcess::startDetached(dst, {});
+        emit toastRequested("AppImage geïntegreerd", QString("%1 is toegevoegd aan ~/Applications en gestart.").arg(fi.fileName()));
+    } else if (lower.endsWith(".deb")) {
+        emit toastRequested("Debian-pakket", QString("%1 installeren via APT...").arg(fi.fileName()));
+        QProcess::startDetached("x-terminal-emulator", {"-e", QString("sudo apt-get install -y \"%1\"; read -p 'Klaar. Druk op Enter...'").arg(path)});
+    } else if (lower.endsWith(".msi")) {
+        emit toastRequested("Windows-installer", QString("%1 openen via Wine...").arg(fi.fileName()));
+        QProcess::startDetached("wine", {"msiexec", "/i", path});
+    } else if (lower.endsWith(".exe")) {
+        emit toastRequested("Windows-app", QString("%1 starten via Wine...").arg(fi.fileName()));
+        QProcess::startDetached("wine", {path});
+    }
+}
+
+void StoreAppV2::loadRemoteDetailsAsync(const StoreEntry &e, QLabel *metaLbl, QLabel *relLbl, QWidget *shotsRow)
+{
+    QPointer<QLabel> pMeta(metaLbl);
+    QPointer<QLabel> pRel(relLbl);
+    QPointer<QWidget> pShots(shotsRow);
+    const QString fid = e.flatpakId;
+
+    // 1. Fetch version, download size & installed size via flatpak remote-info
+    auto *infoProc = new QProcess(this);
+    connect(infoProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [infoProc, pMeta](int, QProcess::ExitStatus) {
+        const QString out = QString::fromUtf8(infoProc->readAllStandardOutput());
+        infoProc->deleteLater();
+        if (!pMeta) return;
+        QString ver, dlSz, instSz;
+        for (const QString &ln : out.split('\n')) {
+            const QString t = ln.trimmed();
+            if (t.startsWith("Version:")) ver = t.mid(8).trimmed();
+            else if (t.startsWith("Download:")) dlSz = t.mid(9).trimmed();
+            else if (t.startsWith("Installed:")) instSz = t.mid(10).trimmed();
+        }
+        QStringList parts;
+        if (!ver.isEmpty()) parts << ("Versie: " + ver);
+        if (!dlSz.isEmpty()) parts << ("Download: " + dlSz);
+        if (!instSz.isEmpty()) parts << ("Geïnstalleerd: " + instSz);
+        pMeta->setText(parts.isEmpty() ? "Bron: Flathub (Flatpak)" : parts.join("  •  "));
+    });
+    infoProc->start("flatpak", {"remote-info", "--user", "flathub", fid});
+
+    // 2. Fetch screenshots & release notes from Flathub API v2
+    auto *apiProc = new QProcess(this);
+    connect(apiProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, apiProc, fid, pRel, pShots](int code, QProcess::ExitStatus) {
+        const QByteArray raw = apiProc->readAllStandardOutput();
+        apiProc->deleteLater();
+        if (code != 0 || raw.isEmpty()) return;
+        const auto obj = QJsonDocument::fromJson(raw).object();
+
+        // Release notes
+        if (pRel) {
+            const auto rels = obj.value("releases").toArray();
+            if (!rels.isEmpty()) {
+                const auto r0 = rels.first().toObject();
+                const QString rv = r0.value("version").toString();
+                if (!rv.isEmpty())
+                    pRel->setText(QString("Laatste release op Flathub: versie %1").arg(rv));
+            }
+        }
+
+        // Download up to 3 screenshots into ~/.cache/arento/store_shots/
+        if (!pShots) return;
+        const auto shots = obj.value("screenshots").toArray();
+        const QString cacheDir = QDir::homePath() + "/.cache/arento/store_shots";
+        QDir().mkpath(cacheDir);
+        int count = 0;
+        bool clearedPlaceholder = false;
+        for (const auto &sv : shots) {
+            if (count >= 3) break;
+            const auto sizes = sv.toObject().value("sizes").toArray();
+            QString imgUrl;
+            for (const auto &sz : sizes) {
+                const QString u = sz.toObject().value("src").toString();
+                if (!u.isEmpty()) { imgUrl = u; if (u.contains("752x")) break; }
+            }
+            if (imgUrl.isEmpty()) continue;
+            const QString localFile = QDir(cacheDir).filePath(QString("%1_%2.png").arg(fid).arg(count));
+            auto renderShot = [pShots, &clearedPlaceholder](const QString &file) {
+                if (!pShots) return;
+                auto *hl = qobject_cast<QHBoxLayout *>(pShots->layout());
+                if (!hl) return;
+                if (!clearedPlaceholder) {
+                    clearedPlaceholder = true;
+                    while (QLayoutItem *it = hl->takeAt(0)) {
+                        if (it->widget()) it->widget()->deleteLater();
+                        delete it;
+                    }
+                    hl->addStretch();
+                }
+                QPixmap pm(file);
+                if (!pm.isNull()) {
+                    auto *lbl = new QLabel(pShots);
+                    lbl->setPixmap(pm.scaled(290, 174, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                    lbl->setStyleSheet("border: 1px solid rgba(128,128,128,55); border-radius: 8px; padding: 2px;");
+                    hl->insertWidget(hl->count() - 1, lbl);
+                }
+            };
+            if (QFile::exists(localFile)) {
+                renderShot(localFile);
+            } else {
+                auto *dl = new QProcess(this);
+                connect(dl, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                        [dl, pShots, localFile](int dc, QProcess::ExitStatus) {
+                    dl->deleteLater();
+                    if (dc != 0 || !pShots || !QFile::exists(localFile)) return;
+                    auto *hl = qobject_cast<QHBoxLayout *>(pShots->layout());
+                    if (!hl) return;
+                    if (hl->count() >= 1 && qobject_cast<QLabel *>(hl->itemAt(0)->widget())
+                        && qobject_cast<QLabel *>(hl->itemAt(0)->widget())->text().startsWith("Schermafbeeldingen")) {
+                        hl->itemAt(0)->widget()->deleteLater();
+                    }
+                    QPixmap pm(localFile);
+                    if (!pm.isNull()) {
+                        auto *lbl = new QLabel(pShots);
+                        lbl->setPixmap(pm.scaled(290, 174, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                        lbl->setStyleSheet("border: 1px solid rgba(128,128,128,55); border-radius: 8px; padding: 2px;");
+                        hl->insertWidget(qMax(0, hl->count() - 1), lbl);
+                    }
+                });
+                dl->start("curl", {"-sL", "--max-time", "5", "-o", localFile, imgUrl});
+            }
+            ++count;
+        }
+    });
+    apiProc->start("curl", {"-sL", "--max-time", "4", "https://flathub.org/api/v2/appstream/" + fid});
 }
