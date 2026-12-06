@@ -22,6 +22,8 @@
 #include <QCryptographicHash>
 #include <QPainter>
 #include <QKeyEvent>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 namespace Gaming {
 
@@ -63,10 +65,36 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
 
         auto *chkDxvk = new QCheckBox("DXVK / VKD3D (DirectX \u2192 Vulkan) & Esync/Fsync inschakelen", &dlg);
         chkDxvk->setChecked(useDxvk);
+        const StackStatus st = probeGamingStack();
+        auto *chkProton = new QCheckBox(
+            st.hasUmu && st.hasProton
+                ? "GE-Proton / UMU-Launcher gebruiken (aanbevolen voor games)"
+                : "GE-Proton / UMU niet gevonden (systeem-Wine wordt gebruikt)",
+            &dlg);
+        chkProton->setEnabled(st.hasUmu && st.hasProton);
+        chkProton->setChecked(st.hasUmu && st.hasProton && cfg.value("gaming/preferProton", true).toBool());
         auto *chkShortcut = new QCheckBox("Snelkoppeling toevoegen aan Startmenu", &dlg);
         chkShortcut->setChecked(true);
         vl->addWidget(chkDxvk);
+        vl->addWidget(chkProton);
         vl->addWidget(chkShortcut);
+
+        if (st.hasWinetricks) {
+            auto *wtBtn = new QPushButton("Winetricks: DXVK, VKD3D, VC++ & Corefonts installeren", &dlg);
+            wtBtn->setStyleSheet("QPushButton { background: #27272a; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 6px; padding: 6px 10px; font-size: 11px; }");
+            QObject::connect(wtBtn, &QPushButton::clicked, &dlg, [prefixDir, wtBtn] {
+                wtBtn->setEnabled(false);
+                wtBtn->setText("Winetricks gestart op de achtergrond...");
+                QProcessEnvironment wenv = QProcessEnvironment::systemEnvironment();
+                wenv.insert("WINEPREFIX", prefixDir);
+                QProcess wp;
+                wp.setProgram("winetricks");
+                wp.setArguments({"-q", "dxvk", "vkd3d", "vcrun2022", "corefonts"});
+                wp.setProcessEnvironment(wenv);
+                wp.startDetached();
+            });
+            vl->addWidget(wtBtn);
+        }
 
         auto *row = new QHBoxLayout();
         row->addStretch();
@@ -83,6 +111,8 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
             return;
 
         cfg.setValue("gaming/dxvk", chkDxvk->isChecked());
+        if (chkProton->isEnabled())
+            cfg.setValue("gaming/preferProton", chkProton->isChecked());
         if (chkShortcut->isChecked()) {
             const QString deskDir = QDir::homePath() + "/.local/share/applications";
             QDir().mkpath(deskDir);
@@ -111,8 +141,17 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
     }
 
     const bool isMsi = fi.suffix().compare("msi", Qt::CaseInsensitive) == 0;
-    QString program = "wine";
-    QStringList args = isMsi ? QStringList{"msiexec", "/i", filePath} : QStringList{filePath};
+    const StackStatus st = probeGamingStack();
+    const bool useUmuProton = !isMsi && st.hasUmu && st.hasProton && cfg.value("gaming/preferProton", true).toBool();
+    QString program = useUmuProton ? "umu-run" : "wine";
+    QStringList args;
+    if (useUmuProton) {
+        env.insert("PROTONPATH", st.protonPath);
+        env.insert("GAMEID", "0");
+        args = QStringList{filePath};
+    } else {
+        args = isMsi ? QStringList{"msiexec", "/i", filePath} : QStringList{filePath};
+    }
 
     if (useMh) {
         args.prepend(program);
@@ -151,11 +190,33 @@ StackStatus probeGamingStack()
 {
     StackStatus st;
     st.hasWine = !QStandardPaths::findExecutable("wine").isEmpty();
+    st.hasUmu = !QStandardPaths::findExecutable("umu-run").isEmpty();
     st.hasVulkan = !QStandardPaths::findExecutable("vulkaninfo").isEmpty()
                 || QFile::exists("/usr/lib/x86_64-linux-gnu/libvulkan.so.1");
     st.hasGameMode = !QStandardPaths::findExecutable("gamemoderun").isEmpty();
     st.hasMangoHud = !QStandardPaths::findExecutable("mangohud").isEmpty();
     st.hasWinetricks = !QStandardPaths::findExecutable("winetricks").isEmpty();
+    st.hasGamescope = !QStandardPaths::findExecutable("gamescope").isEmpty();
+
+    // Locate GE-Proton or Valve Proton
+    const QStringList protonRoots = {
+        QDir::homePath() + "/.steam/root/compatibilitytools.d",
+        QDir::homePath() + "/.local/share/Steam/compatibilitytools.d",
+        QDir::homePath() + "/.local/share/Steam/steamapps/common",
+        QDir::homePath() + "/.var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d"
+    };
+    for (const QString &root : protonRoots) {
+        QDir d(root);
+        if (!d.exists()) continue;
+        for (const QString &sub : d.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            if (sub.contains("Proton", Qt::CaseInsensitive) && QFile::exists(d.filePath(sub + "/proton"))) {
+                st.hasProton = true;
+                st.protonPath = d.filePath(sub);
+                break;
+            }
+        }
+        if (st.hasProton) break;
+    }
 
     QProcess p;
     p.start("lspci", {});
@@ -170,6 +231,70 @@ StackStatus probeGamingStack()
     if (st.gpuName.isEmpty())
         st.gpuName = "Standaard Linux GPU / Mesa";
     return st;
+}
+
+QPair<QString, QString> parseSteamManifest(const QString &acfText)
+{
+    static const QRegularExpression reId("\"appid\"\\s+\"(\\d+)\"");
+    static const QRegularExpression reName("\"name\"\\s+\"([^\"]+)\"");
+    const auto mId = reId.match(acfText);
+    const auto mName = reName.match(acfText);
+    return {mId.hasMatch() ? mId.captured(1) : QString(),
+            mName.hasMatch() ? mName.captured(1) : QString()};
+}
+
+QList<GameEntry> scanInstalledGames()
+{
+    QList<GameEntry> games;
+    QSet<QString> seen;
+
+    // 1. Steam manifests (native + Flatpak)
+    const QStringList steamDirs = {
+        QDir::homePath() + "/.local/share/Steam/steamapps",
+        QDir::homePath() + "/.steam/steam/steamapps",
+        QDir::homePath() + "/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps"
+    };
+    for (const QString &sd : steamDirs) {
+        QDir d(sd);
+        if (!d.exists()) continue;
+        for (const QString &fn : d.entryList({"appmanifest_*.acf"}, QDir::Files)) {
+            QFile f(d.filePath(fn));
+            if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
+            const auto pair = parseSteamManifest(QString::fromUtf8(f.readAll()));
+            if (pair.first.isEmpty() || pair.second.isEmpty()) continue;
+            if (pair.second.contains("Proton", Qt::CaseInsensitive) || pair.second.contains("Steam Linux Runtime", Qt::CaseInsensitive))
+                continue;
+            const QString key = "steam:" + pair.first;
+            if (seen.contains(key)) continue;
+            seen.insert(key);
+            games.append({key, pair.second, "Steam", "xdg-open", {"steam://rungameid/" + pair.first}, sd});
+        }
+    }
+
+    // 2. Heroic Games Launcher (Epic / Legendary)
+    const QString heroicJson = QDir::homePath() + "/.config/heroic/legendaryConfig/legendary/installed.json";
+    QFile hf(heroicJson);
+    if (hf.open(QIODevice::ReadOnly)) {
+        const QJsonObject root = QJsonDocument::fromJson(hf.readAll()).object();
+        for (auto it = root.begin(); it != root.end(); ++it) {
+            const QJsonObject obj = it.value().toObject();
+            const QString title = obj.value("title").toString(it.key());
+            const QString key = "heroic:" + it.key();
+            if (seen.contains(key)) continue;
+            seen.insert(key);
+            games.append({key, title, "Heroic", "xdg-open", {"heroic://launch/" + it.key()}, obj.value("install_path").toString()});
+        }
+    }
+
+    // 3. Arento isolated Wine prefixes
+    QDir wdir(QDir::homePath() + "/.local/share/arento/wine-prefixes");
+    if (wdir.exists()) {
+        for (const QString &sub : wdir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            const QString key = "wine:" + sub;
+            games.append({key, sub.section('_', 0, 0), "Wine", "winecfg", {}, wdir.filePath(sub)});
+        }
+    }
+    return games;
 }
 
 } // namespace Gaming

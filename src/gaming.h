@@ -17,16 +17,32 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent = nullptr);
 // Detect connected game controllers (/dev/input/js* + sysfs names)
 QStringList detectControllers();
 
-// Query live gaming stack status (Wine, Vulkan, GameMode, MangoHud, Bottles)
+// Query live gaming stack status (Wine, Proton/UMU, Vulkan, GameMode, MangoHud, Gamescope)
 struct StackStatus {
     bool hasWine = false;
+    bool hasProton = false;
+    bool hasUmu = false;
     bool hasVulkan = false;
     bool hasGameMode = false;
     bool hasMangoHud = false;
     bool hasWinetricks = false;
+    bool hasGamescope = false;
+    QString protonPath;
     QString gpuName;
 };
 StackStatus probeGamingStack();
+
+// Unified game library entry across Steam, Heroic (Epic/GOG), and Arento Wine prefixes
+struct GameEntry {
+    QString id;
+    QString name;
+    QString source;      // "Steam", "Heroic", "Wine"
+    QString launchCmd;
+    QStringList launchArgs;
+    QString prefixPath;
+};
+QList<GameEntry> scanInstalledGames();
+QPair<QString, QString> parseSteamManifest(const QString &acfText); // returns {appid, name}
 
 } // namespace Gaming
 

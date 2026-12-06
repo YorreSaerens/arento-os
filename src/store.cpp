@@ -1,6 +1,8 @@
 #include "store.h"
 #include "icons.h"
+#include "asyncproc.h"
 #include <QPointer>
+#include <algorithm>
 #include "gaming.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -23,7 +25,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
-#include <QPointer>
+#include <QRegularExpression>
+#include <QVector>
 #include <QIcon>
 #include <QPixmap>
 
@@ -339,13 +342,53 @@ void StoreAppV2::setDarkTheme(bool dark)
 
 void StoreAppV2::refreshInstalledCache()
 {
-    m_installedFlatpaks.clear();
-    QProcess p;
-    p.start("flatpak", {"list", "--app", "--columns=application"});
-    if (p.waitForFinished(1500)) {
-        for (const QString &ln : QString::fromUtf8(p.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts))
-            m_installedFlatpaks.insert(ln.trimmed());
+    if (QStandardPaths::findExecutable("flatpak").isEmpty())
+        return;
+    QPointer<StoreAppV2> self(this);
+    AsyncProc::run("flatpak", {"list", "--app", "--columns=application"}, this,
+                   [self](int code, const QString &out, const QString &) {
+        if (!self || code != 0) return;
+        QSet<QString> next;
+        for (const QString &ln : out.split('\n', Qt::SkipEmptyParts))
+            next.insert(ln.trimmed());
+        if (next != self->m_installedFlatpaks) {
+            self->m_installedFlatpaks = next;
+            if (self->m_activeNav == 3) // refresh Library if currently visible
+                self->showLibraryPage();
+        }
+    });
+}
+
+bool StoreAppV2::fuzzyMatch(const QString &query, const QString &candidate)
+{
+    const QString q = query.trimmed().toLower();
+    const QString c = candidate.trimmed().toLower();
+    if (q.isEmpty()) return true;
+    if (c.contains(q)) return true;
+    if (q.size() < 3) return false;
+
+    auto editDist = [](const QString &a, const QString &b) -> int {
+        const int n = a.size(), m = b.size();
+        if (std::abs(n - m) > 2) return 3;
+        QVector<int> prev(m + 1), cur(m + 1);
+        for (int j = 0; j <= m; ++j) prev[j] = j;
+        for (int i = 1; i <= n; ++i) {
+            cur[0] = i;
+            for (int j = 1; j <= m; ++j) {
+                const int cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
+                cur[j] = std::min({prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost});
+            }
+            prev.swap(cur);
+        }
+        return prev[m];
+    };
+
+    const int maxDist = q.size() >= 5 ? 2 : 1;
+    for (const QString &word : c.split(QRegularExpression("[^a-z0-9]+"), Qt::SkipEmptyParts)) {
+        if (editDist(q, word) <= maxDist)
+            return true;
     }
+    return false;
 }
 
 bool StoreAppV2::isInstalled(const StoreEntry &e) const
@@ -680,6 +723,62 @@ void StoreAppV2::showGamingPage()
     bl->addWidget(new QLabel("Speel Windows-games en Linux-games via Steam Proton, Heroic (Epic/GOG), Bottles en Prism Launcher.", banner));
     vl->addWidget(banner);
 
+    // Live Gaming Stack Status + Unified Game Library (Steam / Heroic / Wine Prefixes)
+    const Gaming::StackStatus gst = Gaming::probeGamingStack();
+    auto *stackCard = new QWidget(page);
+    stackCard->setObjectName("detailCard");
+    auto *scl = new QVBoxLayout(stackCard);
+    scl->setContentsMargins(16, 12, 16, 12);
+    scl->setSpacing(6);
+    scl->addWidget(new QLabel("<b>Gaming-runtime & GPU</b>", stackCard));
+    auto *stLbl = new QLabel(
+        QString("GPU: %1  •  Wine: %2  •  GE-Proton/UMU: %3  •  Vulkan: %4  •  GameMode: %5")
+            .arg(gst.gpuName,
+                 gst.hasWine ? "OK" : "Niet geïnstalleerd",
+                 (gst.hasProton && gst.hasUmu) ? "Actief" : (gst.hasProton ? "Proton gevonden" : "Niet gedetecteerd"),
+                 gst.hasVulkan ? "OK" : "Nee",
+                 gst.hasGameMode ? "OK" : "Nee"),
+        stackCard);
+    stLbl->setWordWrap(true);
+    stLbl->setObjectName("muted");
+    scl->addWidget(stLbl);
+
+    const auto games = Gaming::scanInstalledGames();
+    if (!games.isEmpty()) {
+        scl->addWidget(new QLabel(QString("<b>Jouw verenigde gamebibliotheek (%1)</b>").arg(games.size()), stackCard));
+        for (const auto &g : games) {
+            auto *grow = new QHBoxLayout();
+            grow->addWidget(new QLabel(QString("<b>%1</b>  <span style='color:#71717a;'>[%2]</span>").arg(g.name.toHtmlEscaped(), g.source), stackCard), 1);
+            auto *playBtn = new QPushButton(g.source == "Wine" ? "Prefix openen" : "Spelen", stackCard);
+            playBtn->setObjectName("primaryBtn");
+            connect(playBtn, &QPushButton::clicked, this, [g] {
+                if (g.source == "Wine") {
+                    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+                    env.insert("WINEPREFIX", g.prefixPath);
+                    QProcess p;
+                    p.setProgram(g.launchCmd);
+                    p.setArguments(g.launchArgs);
+                    p.setProcessEnvironment(env);
+                    p.startDetached();
+                } else {
+                    QProcess::startDetached(g.launchCmd, g.launchArgs);
+                }
+            });
+            grow->addWidget(playBtn);
+            scl->addLayout(grow);
+        }
+    }
+
+    auto *compatLbl = new QLabel(
+        "<b>Eerlijke compatibiliteitsinfo:</b> Duizenden Windows-games draaien uitstekend via Proton/DXVK. "
+        "Games met kernel-level anti-cheat (zoals Valorant/Vanguard of Fortnite) werken niet op Linux — "
+        "controleer status op <b>areweanticheatyet.com</b>. Voor Microsoft Office/Adobe raden we ONLYOFFICE, Krita en Kdenlive aan.",
+        stackCard);
+    compatLbl->setWordWrap(true);
+    compatLbl->setObjectName("muted");
+    scl->addWidget(compatLbl);
+    vl->addWidget(stackCard);
+
     auto *grid = new QGridLayout();
     grid->setSpacing(12);
     int idx = 0;
@@ -723,28 +822,44 @@ void StoreAppV2::showLibraryPage()
     connect(autoUpd, &QCheckBox::toggled, this, [](bool on) {
         QSettings("Arento", "ArentoOS").setValue("store/autoUpdate", on);
     });
-    auto *updStatus = new QLabel("Alle geïnstalleerde Flatpak-apps kunnen met 1 klik in-app worden bijgewerkt.", updCard);
+    auto *updStatus = new QLabel("Controleren op beschikbare Flatpak-updates...", updCard);
     updStatus->setObjectName("muted");
     auto *updBar = new QProgressBar(updCard);
     updBar->setFixedHeight(6);
     updBar->setTextVisible(false);
     updBar->setRange(0, 0);
     updBar->hide();
-    connect(updBtn, &QPushButton::clicked, this, [this, updBtn, updStatus, updBar] {
-        updBtn->setEnabled(false);
-        updBar->show();
-        updStatus->setText("Controleren op updates en bijwerken via Flathub...");
-        emit toastRequested("Arento Store", "Flatpak-updates worden op de achtergrond gecontroleerd...");
-        auto *proc = new QProcess(this);
-        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                [this, proc, updBtn, updStatus, updBar](int code, QProcess::ExitStatus) {
-            updBar->hide();
-            updBtn->setEnabled(true);
-            updStatus->setText(code == 0 ? "Alle apps zijn volledig up-to-date!" : "Updates controleren afgerond.");
-            emit toastRequested("Arento Store", code == 0 ? "Alle apps zijn bijgewerkt!" : "Updatecontrole voltooid.");
-            proc->deleteLater();
+    QPointer<QLabel> safeUpdStatus(updStatus);
+    QPointer<QPushButton> safeUpdBtn(updBtn);
+    QPointer<QProgressBar> safeUpdBar(updBar);
+    if (!QStandardPaths::findExecutable("flatpak").isEmpty()) {
+        AsyncProc::run("flatpak", {"remote-ls", "--updates", "--app", "--columns=application,name"}, this,
+                       [safeUpdStatus](int code, const QString &out, const QString &) {
+            if (!safeUpdStatus) return;
+            if (code != 0) {
+                safeUpdStatus->setText("Alle geïnstalleerde Flatpak-apps kunnen met 1 klik in-app worden bijgewerkt.");
+                return;
+            }
+            const auto lines = out.split('\n', Qt::SkipEmptyParts);
+            if (lines.isEmpty())
+                safeUpdStatus->setText("Alle Flatpak-apps zijn volledig up-to-date.");
+            else
+                safeUpdStatus->setText(QString("%1 app-update(s) beschikbaar via Flathub.").arg(lines.size()));
         });
-        proc->start("flatpak", {"update", "-y", "--user", "--noninteractive"});
+    }
+    connect(updBtn, &QPushButton::clicked, this, [this, safeUpdBtn, safeUpdStatus, safeUpdBar] {
+        if (safeUpdBtn) safeUpdBtn->setEnabled(false);
+        if (safeUpdBar) safeUpdBar->show();
+        if (safeUpdStatus) safeUpdStatus->setText("Controleren op updates en bijwerken via Flathub...");
+        emit toastRequested("Arento Store", "Flatpak-updates worden op de achtergrond gecontroleerd...");
+        QPointer<StoreAppV2> self(this);
+        AsyncProc::run("flatpak", {"update", "-y", "--user", "--noninteractive"}, this,
+                       [self, safeUpdBtn, safeUpdStatus, safeUpdBar](int code, const QString &, const QString &) {
+            if (safeUpdBar) safeUpdBar->hide();
+            if (safeUpdBtn) safeUpdBtn->setEnabled(true);
+            if (safeUpdStatus) safeUpdStatus->setText(code == 0 ? "Alle apps zijn volledig up-to-date!" : "Updates controleren afgerond.");
+            if (self) emit self->toastRequested("Arento Store", code == 0 ? "Alle apps zijn bijgewerkt!" : "Updatecontrole voltooid.");
+        });
     });
     ucl->addWidget(autoUpd);
     ucl->addWidget(updStatus);
@@ -776,7 +891,7 @@ void StoreAppV2::showSearchPage(const QString &query)
     grid->setSpacing(12);
     int idx = 0;
     for (const auto &e : m_catalog) {
-        if (e.name.toLower().contains(q) || e.shortDesc.toLower().contains(q) || e.category.toLower().contains(q)) {
+        if (fuzzyMatch(q, e.name) || fuzzyMatch(q, e.shortDesc) || fuzzyMatch(q, e.category)) {
             grid->addWidget(makeAppCard(e, page), idx / 2, idx % 2);
             ++idx;
         }
@@ -813,9 +928,13 @@ void StoreAppV2::showSearchPage(const QString &query)
                 row->addWidget(new QLabel(QString("<b>%1</b> — <span style='color:#71717a;'>%2</span>").arg(name, desc.left(70)), flathubBox), 1);
                 auto *ib = new QPushButton("Installeren", flathubBox);
                 ib->setObjectName("primaryBtn");
-                connect(ib, &QPushButton::clicked, this, [this, name, appId] {
-                    emit toastRequested("Flathub", QString("%1 installeren...").arg(name));
-                    QProcess::startDetached("x-terminal-emulator", {"-e", QString("flatpak install -y --user flathub %1; read -p 'Klaar. Druk op Enter...'").arg(appId)});
+                connect(ib, &QPushButton::clicked, this, [this, name, desc, appId] {
+                    StoreEntry remote;
+                    remote.id = appId;
+                    remote.name = name;
+                    remote.shortDesc = desc;
+                    remote.flatpakId = appId;
+                    enqueueInstall(remote);
                 });
                 row->addWidget(ib);
                 fhResults->addLayout(row);

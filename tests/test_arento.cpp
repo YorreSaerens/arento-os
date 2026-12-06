@@ -23,6 +23,9 @@
 #include "taskbar.h"
 #include "appindex.h"
 #include "dbusnotify.h"
+#include "sysapps.h"
+#include "store.h"
+#include "gaming.h"
 #include <QEventLoop>
 
 #define ARENTO_ASSERT(cond, msg) \
@@ -171,6 +174,31 @@ int main(int argc, char *argv[])
         DbusNotificationServer::setAppMuted("SpamApp", true);
         ARENTO_ASSERT(DbusNotificationServer::isAppMuted("SpamApp"), "DbusNotificationServer persists per-app mute");
         DbusNotificationServer::setAppMuted("SpamApp", false);
+
+        // 10. Phase 8-10 Built-in Apps, Store Fuzzy Search & Gaming Hub unit tests
+        const QString sampleJournal =
+            "{\"__REALTIME_TIMESTAMP\":\"1733500000000000\",\"PRIORITY\":\"3\",\"SYSLOG_IDENTIFIER\":\"kernel\",\"MESSAGE\":\"GPU reset\"}\n"
+            "{\"__REALTIME_TIMESTAMP\":\"1733500001000000\",\"PRIORITY\":\"6\",\"_SYSTEMD_UNIT\":\"arento.service\",\"MESSAGE\":\"Shell ready\"}\n";
+        const auto recs = EventViewerApp::parseJournalJsonLines(sampleJournal);
+        ARENTO_ASSERT(recs.size() == 2 && recs[0].level == "Fout" && recs[0].unit == "kernel" && recs[1].level == "Info",
+                      "EventViewerApp parses journalctl NDJSON records & severity");
+
+        const auto evAct = AppIndex::matchSystemActions("logboeken");
+        const auto dmAct = AppIndex::matchSystemActions("apparaatbeheer");
+        ARENTO_ASSERT(!evAct.isEmpty() && evAct.first().id == "eventviewer" &&
+                      !dmAct.isEmpty() && dmAct.first().id == "devicemanager",
+                      "Universal Search resolves Logboeken & Apparaatbeheer");
+
+        ARENTO_ASSERT(StoreAppV2::fuzzyMatch("vlk", "VLC Mediaspeler") &&
+                      StoreAppV2::fuzzyMatch("krta", "Krita") &&
+                      StoreAppV2::fuzzyMatch("discrd", "Discord") &&
+                      !StoreAppV2::fuzzyMatch("xyzzy", "Krita"),
+                      "StoreAppV2::fuzzyMatch handles typo-tolerant search accurately");
+
+        const QString sampleAcf = "\"AppState\"\n{\n\t\"appid\"\t\t\"730\"\n\t\"name\"\t\t\"Counter-Strike 2\"\n}\n";
+        const auto steamPair = Gaming::parseSteamManifest(sampleAcf);
+        ARENTO_ASSERT(steamPair.first == "730" && steamPair.second == "Counter-Strike 2",
+                      "Gaming::parseSteamManifest extracts Steam AppID and title");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

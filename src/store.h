@@ -34,6 +34,7 @@ class StoreAppV2 : public QWidget
 public:
     explicit StoreAppV2(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
+    static bool fuzzyMatch(const QString &query, const QString &candidate);
 
 signals:
     void toastRequested(const QString &title, const QString &message);

@@ -209,8 +209,10 @@ QList<SystemActionEntry> matchSystemActions(const QString &query, int maxResults
         {"snip",        "Knipprogramma (Win+Shift+S)", "Maak een schermafbeelding of OCR-knipsel",         "knip screenshot schermfoto snip"},
         {"security",    "Arento Beveiliging openen",   "Firewall, ClamAV-scanner & LUKS2/TPM",             "beveiliging firewall virus clamav security"},
         {"drivers",     "Stuurprogrammabeheer openen", "GPU, Wi-Fi & Audio drivers beheren",               "driver stuurprogramma nvidia gpu hardware"},
-        {"taskmgr",     "Taakbeheer (Ctrl+Shift+Esc)", "CPU, geheugen en actieve processen bekijken",      "taakbeheer task manager cpu ram proces"},
-        {"oobe",        "Eerste configuratie (OOBE)",  "Start de 6-stappen instelwizard opnieuw",          "oobe welkom wizard configuratie"}
+        {"taskmgr",       "Taakbeheer (Ctrl+Shift+Esc)", "CPU, geheugen en actieve processen bekijken",      "taakbeheer task manager cpu ram proces"},
+        {"eventviewer",   "Logboeken openen",            "Systeemgebeurtenissen & fouten (systemd journal)", "logboeken event viewer journalctl logs fouten"},
+        {"devicemanager", "Apparaatbeheer openen",       "PCI, USB, schijven & invoerapparaten bekijken",    "apparaatbeheer device manager hardware pci usb"},
+        {"oobe",          "Eerste configuratie (OOBE)",  "Start de 6-stappen instelwizard opnieuw",          "oobe welkom wizard configuratie"}
     };
 
     QList<SystemActionEntry> out;

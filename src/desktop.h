@@ -87,6 +87,8 @@ private:
     void openCamera();
     void openDriverManager();
     void openSecurityCenter();
+    void openEventViewer();
+    void openDeviceManager();
     void openTerminal(const QString &dir = QString());
     void openSnippingTool(const QPixmap &initialSnip = QPixmap());
     void openOobeWizard();

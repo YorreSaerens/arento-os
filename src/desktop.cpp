@@ -14,6 +14,7 @@
 #include "snapoverlays.h"
 #include "dbusnotify.h"
 #include "winapps.h"
+#include "sysapps.h"
 #include "gaming.h"
 #include "hardware.h"
 #include "security.h"
@@ -533,8 +534,10 @@ void Desktop::createTrayPopups()
         else if (act == "snip")        takeScreenshot();
         else if (act == "security")    openSecurityCenter();
         else if (act == "drivers")     openDriverManager();
-        else if (act == "taskmgr")     openTaskManager();
-        else if (act == "oobe")        openOobeWizard();
+        else if (act == "taskmgr")       openTaskManager();
+        else if (act == "eventviewer")   openEventViewer();
+        else if (act == "devicemanager") openDeviceManager();
+        else if (act == "oobe")          openOobeWizard();
     });
 
     m_widgetsPanel = new WidgetsPopup(this);
@@ -633,6 +636,10 @@ void Desktop::applyGlobalTheme(bool dark)
             drv->setDarkTheme(dark);
         else if (auto *sec = qobject_cast<SecurityCenterApp *>(win->contentWidget()))
             sec->setDarkTheme(dark);
+        else if (auto *ev = qobject_cast<EventViewerApp *>(win->contentWidget()))
+            ev->setDarkTheme(dark);
+        else if (auto *devm = qobject_cast<DeviceManagerApp *>(win->contentWidget()))
+            devm->setDarkTheme(dark);
     }
 }
 
@@ -733,6 +740,8 @@ void Desktop::openRunDialog()
         return;
     if (cmd == "explorer" || cmd == "verkenner") openExplorerAt();
     else if (cmd == "taskmgr" || cmd == "taakbeheer") openTaskManager();
+    else if (cmd == "eventvwr" || cmd == "logboeken") openEventViewer();
+    else if (cmd == "devmgmt" || cmd == "devmgmt.msc" || cmd == "apparaatbeheer") openDeviceManager();
     else if (cmd == "notepad" || cmd == "kladblok") openNotepad();
     else if (cmd == "calc" || cmd == "rekenmachine") openCalculator();
     else if (cmd == "settings" || cmd == "instellingen") openSettings();
@@ -904,6 +913,20 @@ void Desktop::openSecurityCenter()
     openWindow("security", "Arento Beveiliging", sec, QSize(860, 580));
 }
 
+void Desktop::openEventViewer()
+{
+    auto *ev = new EventViewerApp;
+    ev->setDarkTheme(m_dark);
+    openWindow("eventviewer", "Logboeken", ev, QSize(880, 560));
+}
+
+void Desktop::openDeviceManager()
+{
+    auto *dm = new DeviceManagerApp;
+    dm->setDarkTheme(m_dark);
+    openWindow("devicemanager", "Apparaatbeheer", dm, QSize(780, 540));
+}
+
 void Desktop::openTerminal(const QString &dir)
 {
     auto *trm = new ArentoTerminalApp(dir);
@@ -957,6 +980,10 @@ void Desktop::launchPinnedApp(const QString &appId)
         openDriverManager();
     else if (appId == "security")
         openSecurityCenter();
+    else if (appId == "eventviewer")
+        openEventViewer();
+    else if (appId == "devicemanager")
+        openDeviceManager();
     else if (appId == "oobe")
         openOobeWizard();
     else if (appId == "lock")

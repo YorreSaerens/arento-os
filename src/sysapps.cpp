@@ -1,0 +1,377 @@
+#include "sysapps.h"
+#include "asyncproc.h"
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QSplitter>
+#include <QTableWidget>
+#include <QHeaderView>
+#include <QTreeWidget>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QLabel>
+#include <QTextEdit>
+#include <QPushButton>
+#include <QFileDialog>
+#include <QFile>
+#include <QDir>
+#include <QDateTime>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPointer>
+
+// ============================================================================
+// EventViewerApp — Windows Logboeken (journalctl)
+// ============================================================================
+EventViewerApp::EventViewerApp(QWidget *parent)
+    : QWidget(parent)
+{
+    setWindowTitle("Logboeken");
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(14, 12, 14, 12);
+    vl->setSpacing(10);
+
+    // Header & controls
+    auto *top = new QHBoxLayout();
+    auto *title = new QLabel("<b style='font-size:15px;'>Logboeken</b>  <span style='font-size:11px; color:#71717a;'>systemd journal</span>", this);
+    top->addWidget(title);
+    top->addStretch();
+
+    m_levelCombo = new QComboBox(this);
+    m_levelCombo->addItems({"Alle niveaus", "Fouten (Kritiek/Fout)", "Waarschuwingen", "Informatie"});
+    m_levelCombo->setFixedWidth(175);
+
+    m_searchEdit = new QLineEdit(this);
+    m_searchEdit->setPlaceholderText("Filter op service of melding...");
+    m_searchEdit->setFixedWidth(220);
+
+    auto *refreshBtn = new QPushButton("Vernieuwen", this);
+    auto *exportBtn = new QPushButton("Exporteren...", this);
+    top->addWidget(m_levelCombo);
+    top->addWidget(m_searchEdit);
+    top->addWidget(refreshBtn);
+    top->addWidget(exportBtn);
+    vl->addLayout(top);
+
+    auto *split = new QSplitter(Qt::Vertical, this);
+    m_table = new QTableWidget(0, 4, split);
+    m_table->setHorizontalHeaderLabels({"Niveau", "Datum en tijd", "Bron / Service", "Bericht"});
+    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_table->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_table->verticalHeader()->setVisible(false);
+    m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+
+    m_detail = new QTextEdit(split);
+    m_detail->setReadOnly(true);
+    m_detail->setPlaceholderText("Selecteer een logregel om de volledige details te bekijken...");
+    m_detail->setFixedHeight(110);
+
+    split->addWidget(m_table);
+    split->addWidget(m_detail);
+    split->setStretchFactor(0, 4);
+    split->setStretchFactor(1, 1);
+    vl->addWidget(split, 1);
+
+    m_status = new QLabel("Logboeken laden...", this);
+    m_status->setStyleSheet("font-size: 11px; color: #71717a;");
+    vl->addWidget(m_status);
+
+    connect(refreshBtn, &QPushButton::clicked, this, &EventViewerApp::refreshLogs);
+    connect(exportBtn, &QPushButton::clicked, this, &EventViewerApp::exportLogs);
+    connect(m_levelCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { refreshLogs(); });
+    connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString &) { applyFilter(); });
+    connect(m_table, &QTableWidget::currentCellChanged, this, [this](int row, int, int, int) {
+        if (row < 0 || row >= m_table->rowCount()) return;
+        const QString lvl = m_table->item(row, 0) ? m_table->item(row, 0)->text() : "";
+        const QString ts  = m_table->item(row, 1) ? m_table->item(row, 1)->text() : "";
+        const QString src = m_table->item(row, 2) ? m_table->item(row, 2)->text() : "";
+        const QString msg = m_table->item(row, 3) ? m_table->item(row, 3)->text() : "";
+        m_detail->setPlainText(QString("Niveau: %1\nTijdstip: %2\nBron: %3\n\n%4").arg(lvl, ts, src, msg));
+    });
+
+    setDarkTheme(false);
+    refreshLogs();
+}
+
+void EventViewerApp::setDarkTheme(bool dark)
+{
+    m_dark = dark;
+    if (dark) {
+        setStyleSheet(
+            "EventViewerApp { background: #1e1e22; color: #f3f3f3; }"
+            "QTableWidget, QTextEdit, QLineEdit, QComboBox { background: #26262c; color: #f3f3f3; border: 1px solid #3c3c46; border-radius: 6px; }"
+            "QHeaderView::section { background: #2c2c34; color: #e4e4e7; border: none; padding: 5px; }"
+            "QPushButton { background: #32323a; color: #f3f3f3; border: 1px solid #454550; border-radius: 6px; padding: 5px 12px; }"
+            "QPushButton:hover { background: #0067c0; color: white; }");
+    } else {
+        setStyleSheet(
+            "EventViewerApp { background: #f3f3f6; color: #1a1a1a; }"
+            "QTableWidget, QTextEdit, QLineEdit, QComboBox { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; }"
+            "QHeaderView::section { background: #ececf0; color: #1a1a1a; border: none; padding: 5px; }"
+            "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 5px 12px; }"
+            "QPushButton:hover { background: #0067c0; color: white; }");
+    }
+}
+
+QList<EventViewerApp::LogRecord> EventViewerApp::parseJournalJsonLines(const QString &ndjson)
+{
+    QList<LogRecord> out;
+    static const char *kLevelNames[] = {"Noodgeval", "Alarm", "Kritiek", "Fout", "Waarschuwing", "Melding", "Info", "Debug"};
+    for (const QString &line : ndjson.split('\n', Qt::SkipEmptyParts)) {
+        const QJsonDocument doc = QJsonDocument::fromJson(line.toUtf8());
+        if (!doc.isObject()) continue;
+        const QJsonObject o = doc.object();
+        LogRecord rec;
+        const qint64 usec = o.value("__REALTIME_TIMESTAMP").toString().toLongLong();
+        rec.timestamp = usec > 0
+            ? QDateTime::fromMSecsSinceEpoch(usec / 1000).toString("yyyy-MM-dd HH:mm:ss")
+            : "--";
+        const int prio = o.value("PRIORITY").toString("6").toInt();
+        rec.level = (prio >= 0 && prio <= 7) ? QString::fromUtf8(kLevelNames[prio]) : "Info";
+        rec.unit = o.value("SYSLOG_IDENTIFIER").toString();
+        if (rec.unit.isEmpty())
+            rec.unit = o.value("_SYSTEMD_UNIT").toString("systeem");
+        rec.message = o.value("MESSAGE").toString();
+        out.append(rec);
+    }
+    return out;
+}
+
+void EventViewerApp::refreshLogs()
+{
+    m_status->setText("Gebeurtenissen ophalen uit systemd journal...");
+    QStringList args = {"-n", "200", "-r", "--output=json", "--no-pager"};
+    const int idx = m_levelCombo->currentIndex();
+    if (idx == 1) args << "-p" << "err";
+    else if (idx == 2) args << "-p" << "warning..warning";
+    else if (idx == 3) args << "-p" << "info..notice";
+
+    QPointer<EventViewerApp> self(this);
+    AsyncProc::run("journalctl", args, this, [self](int, const QString &out, const QString &) {
+        if (!self) return;
+        self->m_records = parseJournalJsonLines(out);
+        self->applyFilter();
+    });
+}
+
+void EventViewerApp::applyFilter()
+{
+    const QString q = m_searchEdit->text().trimmed().toLower();
+    m_table->setRowCount(0);
+    int shown = 0;
+    for (const auto &r : m_records) {
+        if (!q.isEmpty() && !r.unit.toLower().contains(q) && !r.message.toLower().contains(q) && !r.level.toLower().contains(q))
+            continue;
+        const int row = m_table->rowCount();
+        m_table->insertRow(row);
+        auto *lvlItem = new QTableWidgetItem(r.level);
+        if (r.level == "Fout" || r.level == "Kritiek" || r.level == "Noodgeval")
+            lvlItem->setForeground(QColor("#ef4444"));
+        else if (r.level == "Waarschuwing")
+            lvlItem->setForeground(QColor("#f59e0b"));
+        m_table->setItem(row, 0, lvlItem);
+        m_table->setItem(row, 1, new QTableWidgetItem(r.timestamp));
+        m_table->setItem(row, 2, new QTableWidgetItem(r.unit));
+        m_table->setItem(row, 3, new QTableWidgetItem(r.message));
+        ++shown;
+    }
+    m_status->setText(QString("%1 van %2 gebeurtenissen weergegeven").arg(shown).arg(m_records.size()));
+}
+
+void EventViewerApp::exportLogs()
+{
+    const QString path = QFileDialog::getSaveFileName(this, "Logboek exporteren",
+        QDir::homePath() + "/arento-logboek.log", "Logbestanden (*.log *.txt)");
+    if (path.isEmpty()) return;
+    QFile f(path);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        for (const auto &r : m_records)
+            f.write(QString("[%1] [%2] %3: %4\n").arg(r.timestamp, r.level, r.unit, r.message).toUtf8());
+        m_status->setText("Geëxporteerd naar " + path);
+    }
+}
+
+// ============================================================================
+// DeviceManagerApp — Windows Apparaatbeheer
+// ============================================================================
+DeviceManagerApp::DeviceManagerApp(QWidget *parent)
+    : QWidget(parent)
+{
+    setWindowTitle("Apparaatbeheer");
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(14, 12, 14, 12);
+    vl->setSpacing(10);
+
+    auto *top = new QHBoxLayout();
+    top->addWidget(new QLabel("<b style='font-size:15px;'>Apparaatbeheer</b>  <span style='font-size:11px; color:#71717a;'>PCI / USB / Opslag / Invoer</span>", this));
+    top->addStretch();
+
+    m_filterEdit = new QLineEdit(this);
+    m_filterEdit->setPlaceholderText("Zoek apparaat...");
+    m_filterEdit->setFixedWidth(210);
+    auto *refBtn = new QPushButton("Zoeken naar gewijzigde apparaten", this);
+    top->addWidget(m_filterEdit);
+    top->addWidget(refBtn);
+    vl->addLayout(top);
+
+    m_tree = new QTreeWidget(this);
+    m_tree->setHeaderLabels({"Apparaat", "Status / Details"});
+    m_tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    vl->addWidget(m_tree, 1);
+
+    m_detailLbl = new QLabel("Selecteer een apparaat voor eigenschappen.", this);
+    m_detailLbl->setWordWrap(true);
+    m_detailLbl->setStyleSheet("font-size: 12px; padding: 6px;");
+    vl->addWidget(m_detailLbl);
+
+    m_status = new QLabel("Hardware scannen...", this);
+    m_status->setStyleSheet("font-size: 11px; color: #71717a;");
+    vl->addWidget(m_status);
+
+    connect(refBtn, &QPushButton::clicked, this, &DeviceManagerApp::refreshDevices);
+    connect(m_filterEdit, &QLineEdit::textChanged, this, [this](const QString &txt) {
+        const QString q = txt.trimmed().toLower();
+        for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
+            auto *cat = m_tree->topLevelItem(i);
+            bool anyChild = false;
+            for (int j = 0; j < cat->childCount(); ++j) {
+                auto *ch = cat->child(j);
+                const bool vis = q.isEmpty() || ch->text(0).toLower().contains(q) || ch->text(1).toLower().contains(q);
+                ch->setHidden(!vis);
+                if (vis) anyChild = true;
+            }
+            cat->setHidden(!q.isEmpty() && !anyChild);
+            if (!q.isEmpty() && anyChild) cat->setExpanded(true);
+        }
+    });
+    connect(m_tree, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *cur, QTreeWidgetItem *) {
+        if (!cur || !cur->parent()) {
+            m_detailLbl->setText("Selecteer een apparaat voor eigenschappen.");
+            return;
+        }
+        m_detailLbl->setText(QString("<b>%1</b> — Categorie: %2 | %3")
+            .arg(cur->text(0).toHtmlEscaped(), cur->parent()->text(0).toHtmlEscaped(), cur->text(1).toHtmlEscaped()));
+    });
+
+    setDarkTheme(false);
+    refreshDevices();
+}
+
+void DeviceManagerApp::setDarkTheme(bool dark)
+{
+    m_dark = dark;
+    if (dark) {
+        setStyleSheet(
+            "DeviceManagerApp { background: #1e1e22; color: #f3f3f3; }"
+            "QTreeWidget, QLineEdit { background: #26262c; color: #f3f3f3; border: 1px solid #3c3c46; border-radius: 6px; }"
+            "QHeaderView::section { background: #2c2c34; color: #e4e4e7; border: none; padding: 5px; }"
+            "QPushButton { background: #32323a; color: #f3f3f3; border: 1px solid #454550; border-radius: 6px; padding: 5px 12px; }"
+            "QPushButton:hover { background: #0067c0; color: white; }");
+    } else {
+        setStyleSheet(
+            "DeviceManagerApp { background: #f3f3f6; color: #1a1a1a; }"
+            "QTreeWidget, QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; }"
+            "QHeaderView::section { background: #ececf0; color: #1a1a1a; border: none; padding: 5px; }"
+            "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 5px 12px; }"
+            "QPushButton:hover { background: #0067c0; color: white; }");
+    }
+}
+
+void DeviceManagerApp::populateCategory(const QString &catName, const QList<QPair<QString, QString>> &items)
+{
+    if (items.isEmpty()) return;
+    QTreeWidgetItem *cat = nullptr;
+    for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
+        if (m_tree->topLevelItem(i)->text(0) == catName) {
+            cat = m_tree->topLevelItem(i);
+            break;
+        }
+    }
+    if (!cat) {
+        cat = new QTreeWidgetItem(m_tree, {catName, QString("%1 apparaat/apparaten").arg(items.size())});
+        QFont f = cat->font(0);
+        f.setBold(true);
+        cat->setFont(0, f);
+    }
+    for (const auto &it : items) {
+        new QTreeWidgetItem(cat, {it.first, it.second});
+    }
+    cat->setText(1, QString("%1 apparaat/apparaten").arg(cat->childCount()));
+    cat->setExpanded(true);
+}
+
+void DeviceManagerApp::refreshDevices()
+{
+    m_tree->clear();
+    m_status->setText("Apparaten scannen...");
+
+    // 1. Input devices from sysfs (fast local read)
+    QList<QPair<QString, QString>> inputs;
+    for (const QString &d : QDir("/sys/class/input").entryList({"input*"}, QDir::Dirs)) {
+        QFile nf("/sys/class/input/" + d + "/name");
+        if (nf.open(QIODevice::ReadOnly)) {
+            const QString nm = QString::fromUtf8(nf.readAll()).trimmed();
+            if (!nm.isEmpty())
+                inputs.append({nm, "Actief (" + d + ")"});
+        }
+    }
+    populateCategory("Invoerapparaten (Toetsenbord / Muis / HID)", inputs);
+
+    QPointer<DeviceManagerApp> self(this);
+    // 2. PCI devices via lspci
+    AsyncProc::run("lspci", {}, this, [self](int, const QString &out, const QString &) {
+        if (!self) return;
+        QList<QPair<QString, QString>> gpu, net, audio, other;
+        for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
+            const QString slot = ln.section(' ', 0, 0);
+            const QString rest = ln.section(' ', 1).trimmed();
+            const QString cls  = rest.section(':', 0, 0);
+            const QString name = rest.section(':', 1).trimmed();
+            if (cls.contains("VGA", Qt::CaseInsensitive) || cls.contains("3D", Qt::CaseInsensitive) || cls.contains("Display", Qt::CaseInsensitive))
+                gpu.append({name, "PCI " + slot + " • Actief"});
+            else if (cls.contains("Network", Qt::CaseInsensitive) || cls.contains("Ethernet", Qt::CaseInsensitive))
+                net.append({name, "PCI " + slot + " • Actief"});
+            else if (cls.contains("Audio", Qt::CaseInsensitive) || cls.contains("Multimedia", Qt::CaseInsensitive))
+                audio.append({name, "PCI " + slot + " • Actief"});
+            else
+                other.append({name.isEmpty() ? rest : name, cls + " (" + slot + ")"});
+        }
+        self->populateCategory("Beeldschermadapters", gpu);
+        self->populateCategory("Netwerkadapters", net);
+        self->populateCategory("Geluids-, video- en spelcontrollers", audio);
+        self->populateCategory("Systeemapparaten (PCI)", other);
+        self->m_status->setText("Hardware-scan voltooid.");
+    });
+
+    // 3. USB devices via lsusb
+    AsyncProc::run("lsusb", {}, this, [self](int, const QString &out, const QString &) {
+        if (!self) return;
+        QList<QPair<QString, QString>> usb;
+        for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
+            const QString id = ln.section("ID ", 1, 1).section(' ', 0, 0);
+            const QString nm = ln.section("ID ", 1, 1).section(' ', 1).trimmed();
+            usb.append({nm.isEmpty() ? ln : nm, "USB ID " + id});
+        }
+        self->populateCategory("USB-controllers en apparaten", usb);
+    });
+
+    // 4. Storage drives via lsblk
+    AsyncProc::run("lsblk", {"-dn", "-o", "NAME,MODEL,SIZE,TYPE"}, this, [self](int, const QString &out, const QString &) {
+        if (!self) return;
+        QList<QPair<QString, QString>> disks;
+        for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
+            const QStringList p = ln.simplified().split(' ');
+            if (p.size() >= 3) {
+                const QString dev = "/dev/" + p.first();
+                const QString size = p.at(p.size() - 2);
+                const QString type = p.last();
+                disks.append({dev + " (" + type + ")", "Grootte: " + size});
+            }
+        }
+        self->populateCategory("Schijfstations", disks);
+    });
+}
