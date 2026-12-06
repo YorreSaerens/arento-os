@@ -11,6 +11,7 @@
 #include <QDir>
 #include <QFile>
 #include <QPainter>
+#include <QRegularExpression>
 
 namespace Hardware {
 
@@ -42,7 +43,7 @@ QList<HardwareDevice> scanPciDevices()
                 cur.name = info.section(':', 1).trimmed();
                 if (cur.name.contains("NVIDIA", Qt::CaseInsensitive))
                     cur.recommendedPkg = "nvidia-driver";
-                else if (cur.name.contains("AMD", Qt::CaseInsensitive) || cur.name.contains("ATI", Qt::CaseInsensitive))
+                else if (cur.name.contains(QRegularExpression("\\b(AMD|ATI|Radeon)\\b", QRegularExpression::CaseInsensitiveOption)))
                     cur.recommendedPkg = "firmware-amd-graphics mesa-vulkan-drivers";
                 else if (cur.name.contains("Intel", Qt::CaseInsensitive))
                     cur.recommendedPkg = "mesa-vulkan-drivers intel-media-va-driver";
@@ -242,7 +243,7 @@ DriverManagerApp::DriverManagerApp(QWidget *parent)
         b->setFocusPolicy(Qt::NoFocus);
         connect(b, &QPushButton::clicked, this, [this, title, pkgs] {
             m_status->setText("Installeren: " + title + "...");
-            QProcess::startDetached("x-terminal-emulator", {"-e",
+            QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c",
                 QString("sudo apt-get update && sudo apt-get install -y %1; read -p 'Klaar. Druk op Enter...'").arg(pkgs)});
         });
         return b;
@@ -293,7 +294,7 @@ void DriverManagerApp::refreshDevices()
             const QString pkg = d.recommendedPkg;
             connect(ib, &QPushButton::clicked, this, [this, pkg] {
                 m_status->setText("Stuurprogramma installeren: " + pkg);
-                QProcess::startDetached("x-terminal-emulator", {"-e",
+                QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c",
                     QString("sudo apt-get update && sudo apt-get install -y %1; read -p 'Klaar. Druk op Enter...'").arg(pkg)});
             });
             hl->addWidget(ib);

@@ -1,4 +1,6 @@
 #include <QApplication>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QFileInfo>
 #include <QDir>
 #include <QImage>
@@ -26,6 +28,12 @@
 int main(int argc, char *argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
+    QTemporaryDir tmpHome;
+    if (tmpHome.isValid()) {
+        qputenv("HOME", tmpHome.path().toUtf8());
+        qputenv("XDG_CONFIG_HOME", (tmpHome.path() + "/.config").toUtf8());
+    }
+    QStandardPaths::setTestModeEnabled(true);
     QApplication app(argc, argv);
 
     // 1. Security SHA-256 PIN verification

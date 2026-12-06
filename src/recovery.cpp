@@ -117,19 +117,26 @@ void UpdateCenterWidget::checkAllUpdates()
 
     // 2. Check Flatpak remote updates
     auto *fpP = new QProcess(this);
-    connect(fpP, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, fpP] {
-        const auto lines = QString::fromUtf8(fpP->readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
-        fpP->deleteLater();
-        const int cnt = lines.size();
-        m_fpLbl->setText(cnt == 0 ? "\u2705 Alle Flathub-apps zijn up-to-date."
-                                  : QString("%1 app-update(s) beschikbaar via Flathub.").arg(cnt));
-        if (cnt > 0) m_instBtn->show();
+    auto finishCheck = [this](int cnt, bool ok) {
+        if (!ok) m_fpLbl->setText("Flatpak niet beschikbaar op dit systeem.");
+        else m_fpLbl->setText(cnt == 0 ? "\u2705 Alle Flathub-apps zijn up-to-date."
+                                       : QString("%1 app-update(s) beschikbaar via Flathub.").arg(cnt));
+        if (ok && cnt > 0) m_instBtn->show();
         m_bar->hide();
         m_checkBtn->setEnabled(true);
         m_headline->setText(m_instBtn->isVisible()
             ? "<b style='font-size:17px;'>Updates beschikbaar</b>"
             : "<b style='font-size:17px;'>U bent up-to-date</b>");
         QSettings("Arento", "ArentoOS").setValue("update/lastCheck", QDateTime::currentDateTime().toString("dd-MM-yyyy HH:mm"));
+    };
+    connect(fpP, &QProcess::errorOccurred, this, [fpP, finishCheck](QProcess::ProcessError) {
+        fpP->deleteLater();
+        finishCheck(0, false);
+    });
+    connect(fpP, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [fpP, finishCheck](int code, QProcess::ExitStatus st) {
+        const auto lines = QString::fromUtf8(fpP->readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
+        fpP->deleteLater();
+        finishCheck(lines.size(), st == QProcess::NormalExit && code == 0);
     });
     fpP->start("flatpak", {"remote-ls", "--updates", "--user", "--columns=application"});
 
@@ -147,24 +154,45 @@ void UpdateCenterWidget::installAllUpdates()
     m_instBtn->setEnabled(false);
     m_headline->setText("<b style='font-size:17px;'>Updates installeren...</b>");
 
-    // Update Flatpaks in-app
+    // 1. Honor auto-snapshot setting before installing system updates
+    const bool autoSnap = QSettings("Arento", "ArentoOS").value("update/autoSnapshot", true).toBool();
+    if (autoSnap && !QStandardPaths::findExecutable("timeshift").isEmpty()) {
+        m_headline->setText("<b style='font-size:17px;'>Herstelpunt (Timeshift) aanmaken vóór updates...</b>");
+        QString snapOut;
+        Security::runElevatedCommand("Automatisch herstelpunt vóór systeemupdate",
+                                     "timeshift", {"--create", "--comments", "Voor Arento Update"}, this, &snapOut, 180000);
+    }
+
+    // 2. System APT dist-upgrade via UAC (supports kernel upgrades & new dependencies)
+    QString out;
+    const bool aptOk = Security::runElevatedCommand(
+        "Arento OS Systeemupdates installeren (APT)",
+        "apt-get", {"dist-upgrade", "-y"}, this, &out, 300000);
+    m_aptLbl->setText(aptOk ? "\u2705 Systeempakketten en kernel bijgewerkt."
+                            : "Systeemupdate geannuleerd of mislukt.");
+
+    // 3. Update Flatpaks in-app
     auto *fp = new QProcess(this);
-    connect(fp, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, fp] {
-        fp->deleteLater();
-        m_fpLbl->setText("\u2705 Flathub-apps bijgewerkt.");
+    auto finishAll = [this, aptOk](bool fpOk) {
+        m_fpLbl->setText(fpOk ? "\u2705 Flathub-apps bijgewerkt." : "Flatpak-update niet uitgevoerd.");
         m_bar->hide();
         m_instBtn->setEnabled(true);
-        m_instBtn->hide();
-        m_headline->setText("<b style='font-size:17px;'>U bent up-to-date</b>");
+        if (aptOk && fpOk) {
+            m_instBtn->hide();
+            m_headline->setText("<b style='font-size:17px;'>U bent up-to-date</b>");
+        } else {
+            m_headline->setText("<b style='font-size:17px;'>Updates gedeeltelijk uitgevoerd</b>");
+        }
+    };
+    connect(fp, &QProcess::errorOccurred, this, [fp, finishAll](QProcess::ProcessError) {
+        fp->deleteLater();
+        finishAll(false);
+    });
+    connect(fp, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [fp, finishAll](int code, QProcess::ExitStatus st) {
+        fp->deleteLater();
+        finishAll(st == QProcess::NormalExit && code == 0);
     });
     fp->start("flatpak", {"update", "-y", "--user", "--noninteractive"});
-
-    // System APT upgrade via UAC
-    QString out;
-    if (Security::runElevatedCommand("Arento OS Systeemupdates installeren (APT)",
-                                     "apt-get", {"upgrade", "-y"}, this, &out)) {
-        m_aptLbl->setText("\u2705 Systeempakketten bijgewerkt.");
-    }
 }
 
 // ============================================================================
@@ -268,15 +296,24 @@ void RecoveryCenterWidget::runFileBackup()
     const QString dest = QFileDialog::getExistingDirectory(this, "Kies USB-schijf of back-upmap", QDir::homePath());
     if (dest.isEmpty()) return;
 
-    const QString target = QDir(dest).filePath("ArentoBackup_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmm"));
-    QDir().mkpath(target);
+    const QString destCanon = QFileInfo(dest).canonicalFilePath();
     QStringList sources;
     for (auto loc : {QStandardPaths::DocumentsLocation, QStandardPaths::PicturesLocation,
                      QStandardPaths::DesktopLocation, QStandardPaths::MusicLocation}) {
         const QString p = QStandardPaths::writableLocation(loc);
-        if (!p.isEmpty() && QDir(p).exists()) sources << p;
+        if (!p.isEmpty() && QDir(p).exists()) {
+            const QString srcCanon = QFileInfo(p).canonicalFilePath();
+            if (!destCanon.isEmpty() && (destCanon == srcCanon || destCanon.startsWith(srcCanon + "/"))) {
+                QMessageBox::warning(this, "Ongeldige back-upmap",
+                    "Kies een externe USB-schijf of een map buiten je persoonlijke bronmappen om oneindige kopieën te voorkomen.");
+                return;
+            }
+            sources << p;
+        }
     }
     if (sources.isEmpty()) return;
+    const QString target = QDir(dest).filePath("ArentoBackup_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmm"));
+    QDir().mkpath(target);
 
     m_backupBar->show();
     m_backupLbl->setText("Back-up wordt gemaakt naar " + target + "...");

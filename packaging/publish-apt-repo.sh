@@ -25,6 +25,7 @@ Description: Official OTA APT repository for Arento OS
 EOF
 
 echo "APT repository generated at: ${REPO_OUT}"
-echo "Client install snippet:"
-echo "  echo 'deb [trusted=yes] https://yorresaerens.github.io/arento-os/apt bookworm main' | sudo tee /etc/apt/sources.list.d/arento.list"
+echo "Sign Release with GPG (gpg --clearsign -o InRelease Release) before publishing."
+echo "Client install snippet (replace keyring path with your published public key):"
+echo "  echo 'deb [signed-by=/usr/share/keyrings/arento-archive-keyring.gpg] https://yorresaerens.github.io/arento-os/apt bookworm main' | sudo tee /etc/apt/sources.list.d/arento.list"
 echo "  sudo apt update && sudo apt install -y arento-os"

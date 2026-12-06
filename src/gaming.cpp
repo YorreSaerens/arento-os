@@ -19,6 +19,7 @@
 #include <QDateTime>
 #include <QStandardPaths>
 #include <QRegularExpression>
+#include <QCryptographicHash>
 #include <QPainter>
 #include <QKeyEvent>
 
@@ -33,8 +34,10 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
     QString slug = fi.completeBaseName().toLower();
     slug.replace(QRegularExpression("[^a-z0-9_-]"), "_");
     if (slug.isEmpty()) slug = "winapp";
+    const QString pathHash = QString::fromLatin1(
+        QCryptographicHash::hash(fi.canonicalFilePath().toUtf8(), QCryptographicHash::Sha1).toHex()).left(8);
 
-    const QString prefixDir = QDir::homePath() + "/.local/share/arento/wine-prefixes/" + slug;
+    const QString prefixDir = QDir::homePath() + "/.local/share/arento/wine-prefixes/" + slug + "_" + pathHash;
     QDir().mkpath(prefixDir);
 
     QSettings cfg("Arento", "ArentoOS");

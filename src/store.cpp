@@ -1,5 +1,6 @@
 #include "store.h"
 #include "icons.h"
+#include <QPointer>
 #include "gaming.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -374,17 +375,20 @@ void StoreAppV2::installEntry(const StoreEntry &e, QProgressBar *bar, QLabel *st
         actionBtn->setEnabled(false);
 
         auto *proc = new QProcess(this);
+        QPointer<QProgressBar> safeBar(bar);
+        QPointer<QLabel> safeLbl(statusLbl);
+        QPointer<QPushButton> safeBtn(actionBtn);
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                [this, proc, e, bar, statusLbl, actionBtn](int code, QProcess::ExitStatus st) {
-            bar->hide();
-            actionBtn->setEnabled(true);
+                [this, proc, e, safeBar, safeLbl, safeBtn](int code, QProcess::ExitStatus st) {
+            if (safeBar) safeBar->hide();
+            if (safeBtn) safeBtn->setEnabled(true);
             refreshInstalledCache();
             if (st == QProcess::NormalExit && code == 0) {
-                statusLbl->setText(QString("%1 is geïnstalleerd!").arg(e.name));
+                if (safeLbl) safeLbl->setText(QString("%1 is geïnstalleerd!").arg(e.name));
                 emit toastRequested("Arento Store", QString("%1 is geïnstalleerd en klaar voor gebruik.").arg(e.name));
-                showDetailPage(e);
+                if (safeBar) showDetailPage(e);
             } else {
-                statusLbl->setText("Installatie mislukt. Controleer je internetverbinding.");
+                if (safeLbl) safeLbl->setText("Installatie mislukt. Controleer je internetverbinding.");
             }
             proc->deleteLater();
         });
@@ -392,7 +396,7 @@ void StoreAppV2::installEntry(const StoreEntry &e, QProgressBar *bar, QLabel *st
     } else if (!e.aptPkg.isEmpty()) {
         statusLbl->setText(QString("%1 installeren via APT...").arg(e.name));
         emit toastRequested("Arento Store", QString("%1 installeren via APT...").arg(e.name));
-        QProcess::startDetached("x-terminal-emulator", {"-e", QString("sudo apt update && sudo apt install -y %1 && echo 'Klaar!' || echo 'Mislukt'; read -p 'Druk op Enter...'").arg(e.aptPkg)});
+        QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c", QString("sudo apt update && sudo apt install -y %1 && echo 'Klaar!' || echo 'Mislukt'; read -p 'Druk op Enter...'").arg(e.aptPkg)});
     }
 }
 
@@ -404,22 +408,25 @@ void StoreAppV2::uninstallEntry(const StoreEntry &e, QProgressBar *bar, QLabel *
         statusLbl->setText(QString("%1 verwijderen...").arg(e.name));
         actionBtn->setEnabled(false);
         auto *proc = new QProcess(this);
+        QPointer<QProgressBar> safeBar(bar);
+        QPointer<QLabel> safeLbl(statusLbl);
+        QPointer<QPushButton> safeBtn(actionBtn);
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                [this, proc, e, bar, statusLbl, actionBtn](int code, QProcess::ExitStatus st) {
-            bar->hide();
-            actionBtn->setEnabled(true);
+                [this, proc, e, safeBar, safeLbl, safeBtn](int code, QProcess::ExitStatus st) {
+            if (safeBar) safeBar->hide();
+            if (safeBtn) safeBtn->setEnabled(true);
             refreshInstalledCache();
             if (st == QProcess::NormalExit && code == 0) {
                 emit toastRequested("Arento Store", QString("%1 is verwijderd.").arg(e.name));
-                showDetailPage(e);
+                if (safeBar) showDetailPage(e);
             } else {
-                statusLbl->setText("Verwijderen mislukt.");
+                if (safeLbl) safeLbl->setText("Verwijderen mislukt.");
             }
             proc->deleteLater();
         });
         proc->start("flatpak", {"uninstall", "-y", "--user", e.flatpakId});
     } else if (!e.aptPkg.isEmpty()) {
-        QProcess::startDetached("x-terminal-emulator", {"-e", QString("sudo apt remove -y %1; read -p 'Druk op Enter...'").arg(e.aptPkg)});
+        QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c", QString("sudo apt remove -y %1; read -p 'Druk op Enter...'").arg(e.aptPkg)});
     }
 }
 

@@ -896,6 +896,11 @@ void Desktop::placeChildren()
 
 void Desktop::raiseOverlays()
 {
+    for (int pinId : m_pinnedOnTop) {
+        if (auto *pw = m_windows.value(pinId, nullptr)) {
+            if (pw->isVisible()) pw->raise();
+        }
+    }
     m_taskbar->raise();
     if (m_startMenu->isVisible())
         m_startMenu->raise();
@@ -1485,6 +1490,7 @@ void Desktop::syncExternalThemes(bool dark)
         "[Appearance]\n"
         "style=Fusion\n"
         "icon_theme=Adwaita\n"
+        "custom_palette=true\n"
         "color_scheme_path=%1\n")
         .arg(dark ? "/usr/share/qt6ct/colors/darker.conf" : "/usr/share/qt6ct/colors/airy.conf");
     for (const QString &sub : QStringList{"/.config/qt5ct/qt5ct.conf", "/.config/qt6ct/qt6ct.conf"}) {

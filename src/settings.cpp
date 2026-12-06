@@ -2026,7 +2026,7 @@ QWidget *SettingsApp::createGamingPage()
     instBtn->setFixedHeight(38);
     instBtn->setStyleSheet("QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 6px 16px; font-weight: bold; }");
     connect(instBtn, &QPushButton::clicked, this, [] {
-        QProcess::startDetached("x-terminal-emulator", {"-e",
+        QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c",
             "sudo apt-get update && sudo apt-get install -y gamemode mangohud mesa-vulkan-drivers vulkan-tools winetricks; read -p 'Klaar. Druk op Enter...'"});
     });
     vl->addWidget(instBtn, 0, Qt::AlignLeft);
@@ -2570,7 +2570,7 @@ QWidget *SettingsApp::createUserInfoSubpage()
     pwBtn->setObjectName("secondaryBtn");
     pwBtn->setFixedWidth(280);
     connect(pwBtn, &QPushButton::clicked, this, [] {
-        QProcess::startDetached("x-terminal-emulator", {"-e", "passwd; read -p 'Druk op Enter...'"});
+        QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c", "passwd; read -p 'Druk op Enter...'"});
     });
     vl->addWidget(pwBtn);
     vl->addStretch();

@@ -252,9 +252,15 @@ ImageResizerDialog::ImageResizerDialog(const QStringList &imagePaths, QWidget *p
             const Qt::AspectRatioMode mode = keepAspect->isChecked() ? Qt::KeepAspectRatio : Qt::IgnoreAspectRatio;
             const QImage scaled = img.scaled(wSpin->value(), hSpin->value(), mode, Qt::SmoothTransformation);
             QFileInfo fi(path);
-            const QString outPath = keepOrig->isChecked()
-                ? (fi.absolutePath() + "/" + fi.completeBaseName() + "_resized." + fi.suffix())
-                : path;
+            QString outPath = path;
+            if (keepOrig->isChecked()) {
+                outPath = fi.absolutePath() + "/" + fi.completeBaseName() + "_resized." + fi.suffix();
+                int seq = 2;
+                while (QFileInfo::exists(outPath)) {
+                    outPath = fi.absolutePath() + "/" + fi.completeBaseName()
+                            + QString("_resized_%1.").arg(seq++) + fi.suffix();
+                }
+            }
             if (scaled.save(outPath)) ++okCount;
         }
         QMessageBox::information(this, "Afbeeldingen schalen",

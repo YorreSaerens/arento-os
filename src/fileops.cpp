@@ -152,7 +152,7 @@ qint64 FileOpProgressDialog::computeTotalBytes(const QStringList &paths) const
     qint64 total = 0;
     for (const QString &p : paths) {
         const QFileInfo fi(p);
-        if (fi.isDir()) {
+        if (fi.isDir() && !fi.isSymLink()) {
             const auto entries = QDir(p).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
             QStringList sub;
             for (const auto &e : entries) sub << e.absoluteFilePath();
@@ -252,7 +252,12 @@ bool FileOpProgressDialog::copyFileChunked(const QString &src, const QString &ds
             return false;
         }
         const qint64 rd = in.read(buf.data(), kChunk);
-        if (rd <= 0) break;
+        if (rd < 0) {
+            out.close();
+            QFile::remove(dst);
+            return false;
+        }
+        if (rd == 0) break;
         if (out.write(buf.constData(), rd) != rd) {
             out.close();
             QFile::remove(dst);
@@ -273,8 +278,13 @@ bool FileOpProgressDialog::copyFileChunked(const QString &src, const QString &ds
             QApplication::processEvents();
         }
     }
-    out.flush();
-    return true;
+    if (in.error() != QFileDevice::NoError || !out.flush() || out.error() != QFileDevice::NoError) {
+        out.close();
+        QFile::remove(dst);
+        return false;
+    }
+    out.close();
+    return out.error() == QFileDevice::NoError;
 }
 
 bool FileOpProgressDialog::copyPathRecursive(const QString &src, const QString &dst,
@@ -284,7 +294,7 @@ bool FileOpProgressDialog::copyPathRecursive(const QString &src, const QString &
     m_fileLbl->setText(fi.fileName());
     QApplication::processEvents();
 
-    if (fi.isDir()) {
+    if (fi.isDir() && !fi.isSymLink()) {
         QDir().mkpath(dst);
         const auto entries = QDir(src).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
         bool ok = true;
@@ -315,7 +325,15 @@ FileOpResult FileOpProgressDialog::runOperation()
         const QFileInfo fi(src);
         QString dst = QDir(m_destDir).filePath(fi.fileName());
 
-        if (dst == src && !m_move) {
+        // Prevent moving/copying a directory into itself or any of its descendants
+        const QString srcCanon = fi.canonicalFilePath();
+        const QString destDirCanon = QFileInfo(m_destDir).canonicalFilePath();
+        if (fi.isDir() && !srcCanon.isEmpty() && !destDirCanon.isEmpty()
+            && (destDirCanon == srcCanon || destDirCanon.startsWith(srcCanon + "/"))) {
+            continue;
+        }
+        if (dst == src) {
+            if (m_move) continue; // Moving onto exact same path is a safe no-op
             // Copying into same directory -> auto "Kopie van ..."
             dst = QDir(m_destDir).filePath("Kopie van " + fi.fileName());
         }

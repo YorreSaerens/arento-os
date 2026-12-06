@@ -1,5 +1,6 @@
 #include "apps.h"
 #include "icons.h"
+#include "accessibility.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -1161,7 +1162,7 @@ OobeWizard::OobeWizard(QWidget *parent)
     langCombo->addItems({"Nederlands (België)", "Nederlands (Nederland)", "English (United States)", "Français (Belgique)"});
     connect(langCombo, &QComboBox::currentTextChanged, this, [selLang](const QString &t) {
         *selLang = t;
-        QSettings("Arento", "ArentoOS").setValue("locale/language", t);
+        Accessibility::setSystemLanguage(t);
     });
     l0->addWidget(langCombo);
 
@@ -1451,14 +1452,14 @@ OobeWizard::OobeWizard(QWidget *parent)
             st.setValue("power/battery80", cbBat80->isChecked());
 
             QStringList flatpaks;
-            if (cbBrowser->isChecked())  flatpaks << "org.mozilla.firefox";
+            if (cbBrowser->isChecked())  flatpaks << "org.mozilla.firefox" << "com.discordapp.Discord" << "org.mozilla.Thunderbird";
             if (cbOffice->isChecked())   flatpaks << "org.libreoffice.LibreOffice";
-            if (cbGaming->isChecked())   flatpaks << "com.usebottles.bottles";
-            if (cbCreative->isChecked()) flatpaks << "org.videolan.VLC";
+            if (cbGaming->isChecked())   flatpaks << "com.valvesoftware.Steam" << "com.usebottles.bottles";
+            if (cbCreative->isChecked()) flatpaks << "org.videolan.VLC" << "org.gimp.GIMP" << "com.obsproject.Studio";
             if (!flatpaks.isEmpty()) {
-                QStringList args = {"install", "-y", "--noninteractive", "flathub"};
-                args << flatpaks;
-                QProcess::startDetached("flatpak", args);
+                QProcess::startDetached("sh", {"-c",
+                    "flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo && "
+                    "flatpak install -y --user --noninteractive flathub " + flatpaks.join(' ')});
             }
             emit finishedWizard();
         }

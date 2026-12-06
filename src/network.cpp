@@ -301,12 +301,14 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         else if (idx == 3) dns = "94.140.14.14 94.140.15.15";
 
         if (dns.isEmpty()) {
-            QProcess::startDetached("nmcli", {"con", "modify", activeCon, "ipv4.dns", "", "ipv4.ignore-auto-dns", "no", "connection.dns-over-tls", "0"});
-            dnsMsg->setText("✓ DNS teruggezet op Automatisch (DHCP).");
+            QProcess::execute("nmcli", {"con", "modify", activeCon, "ipv4.dns", "", "ipv4.ignore-auto-dns", "no", "connection.dns-over-tls", "0"});
+            QProcess::startDetached("nmcli", {"con", "up", activeCon});
+            dnsMsg->setText("✓ DNS teruggezet op Automatisch (DHCP) en toegepast.");
         } else {
-            QProcess::startDetached("nmcli", {"con", "modify", activeCon, "ipv4.dns", dns, "ipv4.ignore-auto-dns", "yes",
+            QProcess::execute("nmcli", {"con", "modify", activeCon, "ipv4.dns", dns, "ipv4.ignore-auto-dns", "yes",
                 "connection.dns-over-tls", dotCb->isChecked() ? "2" : "0"});
-            dnsMsg->setText(QString("✓ DNS ingesteld op %1 %2.").arg(dns, dotCb->isChecked() ? "(DNS-over-TLS actief)" : ""));
+            QProcess::startDetached("nmcli", {"con", "up", activeCon});
+            dnsMsg->setText(QString("✓ DNS ingesteld op %1 %2 en toegepast.").arg(dns, dotCb->isChecked() ? "(DNS-over-TLS)" : ""));
         }
     });
 
@@ -631,13 +633,29 @@ QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
     auto *hostStatus = new QLabel(QString("<span style='color:%1;font-size:12px;'>Schermdeling is standaard uitgeschakeld voor jouw veiligheid.</span>").arg(muted), hostCard);
     hl->addWidget(hostStatus);
 
-    QObject::connect(vncStartBtn, &QPushButton::clicked, hostCard, [hostStatus, myIp]() {
+    QObject::connect(vncStartBtn, &QPushButton::clicked, hostCard, [hostStatus, myIp, hostCard]() {
         if (runCmd("which", {"x11vnc"}).isEmpty()) {
             hostStatus->setText("Installeer 'x11vnc' om lokaal VNC-schermdelen te gebruiken.");
             return;
         }
-        QProcess::startDetached("x11vnc", {"-display", ":0", "-forever", "-shared", "-nopw"});
-        hostStatus->setText(QString("<span style='color:#16a34a;'>✓ VNC-schermdeling actief op %1:5900</span>").arg(myIp));
+        bool ok = false;
+        const QString pw = QInputDialog::getText(hostCard, "VNC-wachtwoord instellen",
+            "Kies een sessiewachtwoord (min. 6 tekens) om je scherm veilig te delen:",
+            QLineEdit::Password, "", &ok);
+        if (!ok || pw.size() < 6) {
+            hostStatus->setText("Schermdeling geannuleerd — wachtwoord van minstens 6 tekens is vereist.");
+            return;
+        }
+        const QString pwFile = QDir::homePath() + "/.config/arento/vnc.passwd";
+        QDir().mkpath(QDir::homePath() + "/.config/arento");
+        QFile f(pwFile);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            f.write((pw + "\n").toUtf8());
+            f.close();
+            QProcess::startDetached("x11vnc", {"-display", ":0", "-forever", "-shared", "-passwdfile", pwFile});
+            hostStatus->setText(QString("<span style='color:#16a34a;'>✓ Beveiligde VNC-schermdeling actief op %1:5900</span>").arg(myIp));
+        }
     });
     QObject::connect(vncStopBtn, &QPushButton::clicked, hostCard, [hostStatus]() {
         QProcess::startDetached("pkill", {"-x", "x11vnc"});

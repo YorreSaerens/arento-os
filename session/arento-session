@@ -26,7 +26,7 @@ fi
 LOG_DIR="$HOME/.local/share/arento"
 mkdir -p "$LOG_DIR"
 CRASH_COUNT=0
-LAST_CRASH=0
+WINDOW_START=0
 
 while true; do
     /usr/local/bin/arento
@@ -36,11 +36,11 @@ while true; do
         exit 0
     fi
     NOW=$(date +%s)
-    if [ $((NOW - LAST_CRASH)) -gt 60 ]; then
+    if [ "$WINDOW_START" -eq 0 ] || [ $((NOW - WINDOW_START)) -gt 60 ]; then
         CRASH_COUNT=0
+        WINDOW_START=$NOW
     fi
     CRASH_COUNT=$((CRASH_COUNT + 1))
-    LAST_CRASH=$NOW
     echo "$(date -Iseconds) [watchdog] arento exited with code $RC (restart #$CRASH_COUNT)" >> "$LOG_DIR/crash.log"
     if [ "$CRASH_COUNT" -ge 8 ]; then
         echo "$(date -Iseconds) [watchdog] too many crashes in 60s, stopping watchdog." >> "$LOG_DIR/crash.log"

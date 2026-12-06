@@ -89,7 +89,7 @@ QString UacDialog::password() const
 namespace Security {
 
 bool runElevatedCommand(const QString &actionTitle, const QString &program,
-                        const QStringList &args, QWidget *parent, QString *outputOut)
+                        const QStringList &args, QWidget *parent, QString *outputOut, int timeoutMs)
 {
     UacDialog dlg(actionTitle, program + " " + args.join(' '), parent);
     if (dlg.exec() != QDialog::Accepted)
@@ -99,14 +99,14 @@ bool runElevatedCommand(const QString &actionTitle, const QString &program,
     QStringList sudoArgs = {"-S", "-p", "", program};
     sudoArgs.append(args);
     proc.start("sudo", sudoArgs);
-    if (!proc.waitForStarted(2000))
+    if (!proc.waitForStarted(3000))
         return false;
     proc.write((dlg.password() + "\n").toUtf8());
     proc.closeWriteChannel();
-    proc.waitForFinished(15000);
+    const bool finished = proc.waitForFinished(timeoutMs);
     if (outputOut)
         *outputOut = QString::fromUtf8(proc.readAllStandardOutput() + proc.readAllStandardError()).trimmed();
-    return proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
+    return finished && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
 }
 
 void scanPathWithClamAV(const QString &path, QWidget *parent)
@@ -115,7 +115,7 @@ void scanPathWithClamAV(const QString &path, QWidget *parent)
         if (QMessageBox::question(parent, "Arento Beveiliging",
                 "ClamAV-malwarescanner is nog niet geïnstalleerd.\nWil je ClamAV nu installeren?",
                 QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
-            QProcess::startDetached("x-terminal-emulator", {"-e",
+            QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c",
                 "sudo apt-get update && sudo apt-get install -y clamav && sudo freshclam; read -p 'Klaar. Druk op Enter...'"});
         }
         return;
@@ -228,10 +228,13 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
     grid->addWidget(makeSecCard("\U0001F525", "Firewall & Netwerkbeveiliging", m_fwStatus,
         "Firewall in-/uitschakelen (UAC)", [this] {
             QString out;
-            const bool active = m_fwStatus->text().contains("Actief", Qt::CaseInsensitive);
+            const QStringList ufwArgs = m_ufwActive
+                ? QStringList{"disable"}
+                : QStringList{"--force", "enable"};
             if (Security::runElevatedCommand(
-                    active ? "UFW-firewall uitschakelen" : "UFW-firewall inschakelen",
-                    "ufw", {active ? "disable" : "--force", active ? "" : "enable"}, this, &out)) {
+                    m_ufwActive ? "UFW-firewall uitschakelen" : "UFW-firewall inschakelen",
+                    "ufw", ufwArgs, this, &out)) {
+                m_ufwActive = !m_ufwActive;
                 m_scanLog->setText("Firewall bijgewerkt: " + out.left(80));
             }
             refreshStatus();
@@ -280,10 +283,12 @@ void SecurityCenterApp::refreshStatus()
     ufw.start("ufw", {"status"});
     if (ufw.waitForFinished(800)) {
         const QString out = QString::fromUtf8(ufw.readAllStandardOutput());
-        m_fwStatus->setText(out.contains("active", Qt::CaseInsensitive) && !out.contains("inactive", Qt::CaseInsensitive)
+        m_ufwActive = out.contains("active", Qt::CaseInsensitive) && !out.contains("inactive", Qt::CaseInsensitive);
+        m_fwStatus->setText(m_ufwActive
             ? "\u2705 Actief — Inkomend verkeer wordt gefilterd (UFW)"
             : "\u26A0 Inactief of vereist beheerdersrechten — Klik om in te schakelen");
     } else {
+        m_ufwActive = false;
         m_fwStatus->setText("UFW-firewall nog niet geïnstalleerd (beschikbaar via APT).");
     }
 

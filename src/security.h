@@ -12,7 +12,7 @@ namespace Security {
 // Windows 11-style UAC prompt that runs an admin command via sudo -S cleanly without terminal popup
 bool runElevatedCommand(const QString &actionTitle, const QString &program,
                         const QStringList &args, QWidget *parent = nullptr,
-                        QString *outputOut = nullptr);
+                        QString *outputOut = nullptr, int timeoutMs = 120000);
 
 // Scan a file or directory with ClamAV (clamscan)
 void scanPathWithClamAV(const QString &path, QWidget *parent = nullptr);
@@ -56,5 +56,6 @@ private:
     QLabel *m_encStatus = nullptr;
     QProgressBar *m_scanBar = nullptr;
     QLabel *m_scanLog = nullptr;
+    bool m_ufwActive = false;
     bool m_dark = false;
 };

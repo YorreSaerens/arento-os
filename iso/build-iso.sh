@@ -25,6 +25,7 @@ cd "${WORK_DIR}"
 
 lb config \
     --distribution bookworm \
+    --archive-areas "main contrib non-free non-free-firmware" \
     --architectures amd64 \
     --binary-images iso-hybrid \
     --debian-installer live \
@@ -75,6 +76,8 @@ rsync
 fwupd
 x11-xserver-utils
 xdotool
+wmctrl
+systemd-resolved
 orca
 at-spi2-core
 espeak-ng

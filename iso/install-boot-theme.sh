@@ -90,7 +90,16 @@ install -m 644 "${SCRIPT_DIR}/grub/theme.txt" "${GRUB_DST}/theme.txt"
 if [ -f /etc/default/grub ]; then
     sed -i '/^GRUB_THEME=/d' /etc/default/grub
     echo 'GRUB_THEME="/boot/grub/themes/arento/theme.txt"' >> /etc/default/grub
-    sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT=.*/GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=3 rd.udev.log_priority=3 vt.global_cursor_default=0"/' /etc/default/grub
+    # Preserve existing kernel parameters (e.g. cryptdevice, nvidia-drm.modeset) while ensuring quiet splash
+    CUR_CMDLINE=$(grep '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub | sed 's/^GRUB_CMDLINE_LINUX_DEFAULT="//; s/"$//' || true)
+    for flag in quiet splash loglevel=3 rd.udev.log_priority=3 vt.global_cursor_default=0; do
+        case " ${CUR_CMDLINE} " in
+            *" ${flag} "*) ;;
+            *) CUR_CMDLINE="${CUR_CMDLINE:+${CUR_CMDLINE} }${flag}" ;;
+        esac
+    done
+    sed -i '/^GRUB_CMDLINE_LINUX_DEFAULT=/d' /etc/default/grub
+    echo "GRUB_CMDLINE_LINUX_DEFAULT=\"${CUR_CMDLINE}\"" >> /etc/default/grub
     sed -i '/^GRUB_DISABLE_OS_PROBER=/d' /etc/default/grub
     echo 'GRUB_DISABLE_OS_PROBER=false' >> /etc/default/grub
     if command -v update-grub >/dev/null 2>&1; then
