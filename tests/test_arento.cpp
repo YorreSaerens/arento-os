@@ -18,6 +18,8 @@
 #include "snihost.h"
 #include "globalhotkeys.h"
 #include "asyncproc.h"
+#include "acrylic.h"
+#include "snapoverlays.h"
 #include <QEventLoop>
 
 #define ARENTO_ASSERT(cond, msg) \
@@ -127,6 +129,16 @@ int main(int argc, char *argv[])
         });
         loop.exec();
         ARENTO_ASSERT(asyncCode == 0 && asyncOut == "arento-async-ok", "AsyncProc runs subprocess asynchronously");
+
+        // 6. Phase 2 Window Manager & Compositor unit tests
+        const QColor micaLight = Acrylic::micaTint(false);
+        const QColor micaDark  = Acrylic::micaTint(true);
+        ARENTO_ASSERT(micaLight.isValid() && micaDark.isValid() && micaLight.lightness() > micaDark.lightness(),
+                      "Acrylic::micaTint computes valid light & dark tints");
+
+        SnapBarOverlay sb;
+        sb.showInteractive(1280);
+        ARENTO_ASSERT(sb.isVisible(), "SnapBarOverlay opens in interactive Win+Z mode");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

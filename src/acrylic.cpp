@@ -172,4 +172,21 @@ void paintSurface(QPainter &p, const QWidget *widget, const QRect &rect,
     p.restore();
 }
 
+QColor micaTint(bool dark)
+{
+    const QPixmap &bg = blurredBackdrop();
+    QColor base = dark ? QColor(28, 30, 36) : QColor(242, 246, 252);
+    if (!bg.isNull()) {
+        const QImage tiny = bg.toImage().scaled(1, 1, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        const QColor dom = tiny.pixelColor(0, 0);
+        const qreal blend = dark ? 0.14 : 0.08;
+        base = QColor(
+            qRound(base.red()   * (1.0 - blend) + dom.red()   * blend),
+            qRound(base.green() * (1.0 - blend) + dom.green() * blend),
+            qRound(base.blue()  * (1.0 - blend) + dom.blue()  * blend)
+        );
+    }
+    return base;
+}
+
 } // namespace Acrylic

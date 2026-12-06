@@ -275,10 +275,17 @@ void X11WindowTracker::snapWindow(unsigned long xid, const QRect &targetRect) co
     ev.xclient.data.l[2] = static_cast<long>(maxH);
     XSendEvent(d->display, d->root, False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
 
-    XMoveResizeWindow(d->display, w,
-                      targetRect.x(), targetRect.y(),
-                      static_cast<unsigned int>(qMax(200, targetRect.width())),
-                      static_cast<unsigned int>(qMax(160, targetRect.height())));
+    // Convert logical Qt coordinates to native HiDPI screen pixels
+    qreal dpr = 1.0;
+    if (auto *scr = QGuiApplication::primaryScreen())
+        dpr = qMax<qreal>(1.0, scr->devicePixelRatio());
+
+    const int nx = qRound(targetRect.x() * dpr);
+    const int ny = qRound(targetRect.y() * dpr);
+    const unsigned int nw = static_cast<unsigned int>(qMax(200, qRound(targetRect.width() * dpr)));
+    const unsigned int nh = static_cast<unsigned int>(qMax(160, qRound(targetRect.height() * dpr)));
+
+    XMoveResizeWindow(d->display, w, nx, ny, nw, nh);
     XMapRaised(d->display, w);
     XFlush(d->display);
 }

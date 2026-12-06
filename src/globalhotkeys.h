@@ -37,7 +37,12 @@ public:
         ActVolDown,
         ActVolMute,
         ActBrightUp,
-        ActBrightDown
+        ActBrightDown,
+        ActSnapLayouts,
+        ActSnapLeft,
+        ActSnapRight,
+        ActSnapUp,
+        ActTaskView
     };
 
 signals:

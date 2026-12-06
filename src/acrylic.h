@@ -19,4 +19,7 @@ void paintSurface(QPainter &p, const QWidget *widget, const QRect &rect,
 // Helper: returns true if a valid backdrop cache is ready.
 bool hasBackdrop();
 
+// Returns a subtle Windows 11 Mica tint color sampled from the current desktop wallpaper.
+QColor micaTint(bool dark);
+
 } // namespace Acrylic

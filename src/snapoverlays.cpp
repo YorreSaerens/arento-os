@@ -2,6 +2,7 @@
 #include "acrylic.h"
 #include <QPainter>
 #include <QPainterPath>
+#include <QMouseEvent>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -63,6 +64,7 @@ SnapBarOverlay::SnapBarOverlay(QWidget *parent)
     : QWidget(parent)
 {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    setMouseTracking(true);
     setFixedSize(560, 88);
     rebuildTiles();
     hide();
@@ -169,6 +171,29 @@ WinWindow::SnapZone SnapBarOverlay::hitTest(const QPoint &desktopPos)
         update();
     }
     return m_hoveredZone;
+}
+
+void SnapBarOverlay::showInteractive(int desktopWidth)
+{
+    setAttribute(Qt::WA_TransparentForMouseEvents, false);
+    showAnimated(desktopWidth);
+    raise();
+}
+
+void SnapBarOverlay::mouseMoveEvent(QMouseEvent *e)
+{
+    hitTest(mapToParent(e->pos()));
+}
+
+void SnapBarOverlay::mousePressEvent(QMouseEvent *e)
+{
+    if (e->button() == Qt::LeftButton) {
+        const WinWindow::SnapZone z = hitTest(mapToParent(e->pos()));
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        hideAnimated();
+        if (z != WinWindow::SnapNone)
+            emit zoneClicked(z);
+    }
 }
 
 void SnapBarOverlay::paintEvent(QPaintEvent *)

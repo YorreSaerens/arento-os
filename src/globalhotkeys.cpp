@@ -85,6 +85,11 @@ void GlobalHotkeyManager::registerDefaults()
     registerHotkey(ActMagnifierIn,  XK_plus,   Super);
     registerHotkey(ActMagnifierIn,  XK_equal,  Super);
     registerHotkey(ActMagnifierOut, XK_minus,  Super);
+    registerHotkey(ActSnapLayouts,  XK_z,      Super);
+    registerHotkey(ActSnapLeft,     XK_Left,   Super);
+    registerHotkey(ActSnapRight,    XK_Right,  Super);
+    registerHotkey(ActSnapUp,       XK_Up,     Super);
+    registerHotkey(ActTaskView,     XK_Tab,    Super);
 
     // Hardware volume & brightness keys
     registerHotkey(ActVolUp,        XF86XK_AudioRaiseVolume,  0);

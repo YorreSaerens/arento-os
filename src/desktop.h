@@ -153,6 +153,8 @@ private:
     int m_osdVol = 75;
     int m_osdBright = 80;
     QMap<int, int> m_snapGroups; // winId -> partnerWinId
+    QMap<unsigned long, unsigned long> m_extSnapGroups; // external X11 xid -> partnerXid
+    unsigned long m_lastSnappedExtXid = 0;
     QList<int> m_aeroShakenIds;
     int m_nextWindowId = 1;
     int m_activeWindowId = -1;

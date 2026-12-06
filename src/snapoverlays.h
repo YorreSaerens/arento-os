@@ -32,12 +32,18 @@ public:
     explicit SnapBarOverlay(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
     void showAnimated(int desktopWidth);
+    void showInteractive(int desktopWidth);
     void hideAnimated();
     WinWindow::SnapZone hitTest(const QPoint &desktopPos);
     WinWindow::SnapZone hoveredZone() const { return m_hoveredZone; }
 
+signals:
+    void zoneClicked(WinWindow::SnapZone zone);
+
 protected:
     void paintEvent(QPaintEvent *e) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+    void mousePressEvent(QMouseEvent *e) override;
 
 private:
     struct ZoneTile {

@@ -254,7 +254,12 @@ Desktop::Desktop(QWidget *parent)
 
     m_x11 = new X11WindowTracker(this);
     connect(m_x11, &X11WindowTracker::windowsChanged, m_taskbar, &Taskbar::setExternalWindows);
-    connect(m_taskbar, &Taskbar::externalWindowClicked, m_x11, &X11WindowTracker::toggleWindow);
+    connect(m_taskbar, &Taskbar::externalWindowClicked, this, [this](unsigned long xid) {
+        if (!m_x11) return;
+        if (m_extSnapGroups.contains(xid))
+            m_x11->toggleWindow(m_extSnapGroups.value(xid));
+        m_x11->toggleWindow(xid);
+    });
 
     connect(m_startMenu, &StartMenu::shutdownRequested, qApp, &QApplication::quit);
     connect(m_startMenu, &StartMenu::openAppRequested, this, &Desktop::launchPinnedApp);
@@ -270,6 +275,37 @@ Desktop::Desktop(QWidget *parent)
     m_snapPreview = new SnapPreviewOverlay(this);
     m_snapBar = new SnapBarOverlay(this);
     m_snapAssist = new SnapAssistOverlay(this);
+    connect(m_snapBar, &SnapBarOverlay::zoneClicked, this, [this](WinWindow::SnapZone zone) {
+        const QRect workArea(0, 0, width(), height() - m_taskbar->height());
+        auto zoneToRect = [&](WinWindow::SnapZone z) -> QRect {
+            const int w = workArea.width(), h = workArea.height();
+            switch (z) {
+            case WinWindow::SnapLeft:        return QRect(0, 0, w / 2, h);
+            case WinWindow::SnapRight:       return QRect(w / 2, 0, w - w / 2, h);
+            case WinWindow::SnapTopLeft:     return QRect(0, 0, w / 2, h / 2);
+            case WinWindow::SnapTopRight:    return QRect(w / 2, 0, w - w / 2, h / 2);
+            case WinWindow::SnapBottomLeft:  return QRect(0, h / 2, w / 2, h - h / 2);
+            case WinWindow::SnapBottomRight: return QRect(w / 2, h / 2, w - w / 2, h - h / 2);
+            case WinWindow::SnapLeftTwoThirds: return QRect(0, 0, (w * 2) / 3, h);
+            case WinWindow::SnapRightOneThird: return QRect((w * 2) / 3, 0, w - (w * 2) / 3, h);
+            case WinWindow::SnapLeftThird:     return QRect(0, 0, w / 3, h);
+            case WinWindow::SnapCenterThird:   return QRect(w / 3, 0, w / 3, h);
+            case WinWindow::SnapRightThird:    return QRect((w * 2) / 3, 0, w - (w * 2) / 3, h);
+            default:                           return workArea;
+            }
+        };
+        if (m_windows.contains(m_activeWindowId)) {
+            m_windows[m_activeWindowId]->snapTo(zone);
+        } else if (m_x11 && m_x11->activeWindowXid() != 0) {
+            const unsigned long xid = m_x11->activeWindowXid();
+            m_x11->snapWindow(xid, zoneToRect(zone));
+            if (m_lastSnappedExtXid != 0 && m_lastSnappedExtXid != xid) {
+                m_extSnapGroups.insert(xid, m_lastSnappedExtXid);
+                m_extSnapGroups.insert(m_lastSnappedExtXid, xid);
+            }
+            m_lastSnappedExtXid = xid;
+        }
+    });
     m_desktopHud = new DesktopSwitchHud(this);
     m_gameBar = new GameBarOverlay(this);
     m_osd = new OsdPopup(this);
@@ -361,6 +397,39 @@ Desktop::Desktop(QWidget *parent)
             m_osdBright = qMax(10, m_osdBright - 10);
             QProcess::startDetached("brightnessctl", {"set", "10%-"});
             if (m_osd) m_osd->showLevel("\u2600", "Helderheid", m_osdBright, size());
+            break;
+        case GlobalHotkeyManager::ActSnapLayouts:
+            if (m_snapBar) {
+                if (m_snapBar->isVisible()) m_snapBar->hideAnimated();
+                else m_snapBar->showInteractive(width());
+            }
+            break;
+        case GlobalHotkeyManager::ActSnapLeft: {
+            const QRect wa(0, 0, width(), height() - m_taskbar->height());
+            if (m_windows.contains(m_activeWindowId))
+                m_windows[m_activeWindowId]->snapTo(WinWindow::SnapLeft);
+            else if (m_x11 && m_x11->activeWindowXid() != 0)
+                m_x11->snapWindow(m_x11->activeWindowXid(), QRect(0, 0, wa.width() / 2, wa.height()));
+            break;
+        }
+        case GlobalHotkeyManager::ActSnapRight: {
+            const QRect wa(0, 0, width(), height() - m_taskbar->height());
+            if (m_windows.contains(m_activeWindowId))
+                m_windows[m_activeWindowId]->snapTo(WinWindow::SnapRight);
+            else if (m_x11 && m_x11->activeWindowXid() != 0)
+                m_x11->snapWindow(m_x11->activeWindowXid(), QRect(wa.width() / 2, 0, wa.width() - wa.width() / 2, wa.height()));
+            break;
+        }
+        case GlobalHotkeyManager::ActSnapUp: {
+            const QRect wa(0, 0, width(), height() - m_taskbar->height());
+            if (m_windows.contains(m_activeWindowId) && !m_windows[m_activeWindowId]->isMaximizedState())
+                m_windows[m_activeWindowId]->toggleMaximize();
+            else if (m_x11 && m_x11->activeWindowXid() != 0)
+                m_x11->snapWindow(m_x11->activeWindowXid(), wa);
+            break;
+        }
+        case GlobalHotkeyManager::ActTaskView:
+            showTaskView();
             break;
         default: break;
         }
@@ -1233,12 +1302,26 @@ void Desktop::rebuildVirtualDesktopBar()
         for (auto it = m_windowDesktop.cbegin(); it != m_windowDesktop.cend(); ++it) {
             if (it.value() == i) ++winCount;
         }
-        auto *b = new QPushButton(QString("Bureaublad %1\n%2 venster(s)").arg(i + 1).arg(winCount), m_vdeskBar);
+        const QString deskName = QSettings("Arento", "ArentoOS")
+            .value(QString("desktops/name_%1").arg(i), QString("Bureaublad %1").arg(i + 1)).toString();
+        auto *b = new QPushButton(QString("%1\n%2 venster(s)").arg(deskName).arg(winCount), m_vdeskBar);
         b->setObjectName("deskCard");
         b->setProperty("active", i == m_currentDesktop);
         b->setFixedSize(160, 60);
         b->setFocusPolicy(Qt::NoFocus);
+        b->setContextMenuPolicy(Qt::CustomContextMenu);
+        b->setToolTip("Klik om te wisselen • Rechtermuisklik om naam te wijzigen");
         connect(b, &QPushButton::clicked, this, [this, i] { switchVirtualDesktop(i); });
+        connect(b, &QWidget::customContextMenuRequested, this, [this, i, deskName] {
+            bool ok = false;
+            const QString renamed = QInputDialog::getText(this, "Bureaublad hernoemen",
+                "Nieuwe naam voor dit bureaublad:", QLineEdit::Normal, deskName, &ok);
+            if (ok && !renamed.trimmed().isEmpty()) {
+                QSettings("Arento", "ArentoOS").setValue(QString("desktops/name_%1").arg(i), renamed.trimmed());
+                rebuildVirtualDesktopBar();
+                if (m_vdeskBar) { m_vdeskBar->show(); m_vdeskBar->raise(); }
+            }
+        });
         hl->addWidget(b);
     }
 
