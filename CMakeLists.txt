@@ -42,6 +42,8 @@ add_executable(arento
     src/fileops.h
     src/dbusnotify.cpp
     src/dbusnotify.h
+    src/winapps.cpp
+    src/winapps.h
 )
 target_link_libraries(arento PRIVATE Qt6::Widgets Qt6::DBus X11::X11)
 target_compile_options(arento PRIVATE -Wall -Wextra)

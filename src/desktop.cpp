@@ -13,6 +13,7 @@
 #include "acrylic.h"
 #include "snapoverlays.h"
 #include "dbusnotify.h"
+#include "winapps.h"
 #include <QPropertyAnimation>
 #include <QSaveFile>
 #include <QRegularExpression>
@@ -430,6 +431,22 @@ void Desktop::applyGlobalTheme(bool dark)
             ca->setDarkTheme(dark);
         else if (auto *st = qobject_cast<StoreAppV2 *>(win->contentWidget()))
             st->setDarkTheme(dark);
+        else if (auto *np = qobject_cast<NotepadAppV2 *>(win->contentWidget()))
+            np->setDarkTheme(dark);
+        else if (auto *cc = qobject_cast<CalculatorAppV2 *>(win->contentWidget()))
+            cc->setDarkTheme(dark);
+        else if (auto *sn = qobject_cast<SnippingToolApp *>(win->contentWidget()))
+            sn->setDarkTheme(dark);
+        else if (auto *stN = qobject_cast<StickyNotesApp *>(win->contentWidget()))
+            stN->setDarkTheme(dark);
+        else if (auto *sr = qobject_cast<SoundRecorderApp *>(win->contentWidget()))
+            sr->setDarkTheme(dark);
+        else if (auto *dm = qobject_cast<DiskManagerApp *>(win->contentWidget()))
+            dm->setDarkTheme(dark);
+        else if (auto *cam = qobject_cast<CameraApp *>(win->contentWidget()))
+            cam->setDarkTheme(dark);
+        else if (auto *trm = qobject_cast<ArentoTerminalApp *>(win->contentWidget()))
+            trm->setDarkTheme(dark);
     }
 }
 
@@ -603,18 +620,37 @@ void Desktop::showEmojiPicker()
 void Desktop::takeScreenshot()
 {
     hidePopups();
-    QTimer::singleShot(150, this, [this] {
+    QTimer::singleShot(140, this, [this] {
         auto *scr = QGuiApplication::primaryScreen();
         if (!scr) return;
         const QPixmap pm = scr->grabWindow(0);
         if (pm.isNull()) return;
-        QApplication::clipboard()->setPixmap(pm);
-        const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/Schermafbeeldingen";
-        QDir().mkpath(dir);
-        const QString file = dir + "/Schermafbeelding-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".png";
-        pm.save(file, "PNG");
-        showToast("Knipprogramma", "Schermafbeelding gekopieerd & opgeslagen in Afbeeldingen/Schermafbeeldingen.");
+        auto *ov = new SnipOverlay(pm, this);
+        ov->setGeometry(rect());
+        ov->show();
+        ov->raise();
+        ov->setFocus();
+        connect(ov, &SnipOverlay::cancelled, ov, &QWidget::deleteLater);
+        connect(ov, &SnipOverlay::regionCaptured, this, [this, ov](const QPixmap &cropped) {
+            ov->deleteLater();
+            QApplication::clipboard()->setPixmap(cropped);
+            const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/Schermafbeeldingen";
+            QDir().mkpath(dir);
+            const QString file = dir + "/Knipsel-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".png";
+            cropped.save(file, "PNG");
+            openSnippingTool(cropped);
+            showToast("Knipprogramma", "Knipsel gekopieerd & geopend om te annoteren.");
+        });
     });
+}
+
+void Desktop::openSnippingTool(const QPixmap &initialSnip)
+{
+    auto *sn = new SnippingToolApp(initialSnip);
+    sn->setDarkTheme(m_dark);
+    connect(sn, &SnippingToolApp::newSnipRequested, this, &Desktop::takeScreenshot);
+    connect(sn, &SnippingToolApp::toastRequested, this, &Desktop::showToast);
+    openWindow("snip", "Knipprogramma", sn, QSize(860, 580));
 }
 
 void Desktop::showToast(const QString &title, const QString &message)
@@ -634,99 +670,51 @@ void Desktop::showToast(const QString &title, const QString &message)
 
 void Desktop::openNotepad()
 {
-    auto *w = new QWidget;
-    w->setStyleSheet(
-        "QWidget { background: #202020; color: white; }"
-        "QPlainTextEdit { background: #1c1c1c; color: #f4f4f5; border: none; padding: 12px; font-family: monospace; font-size: 14px; }"
-        "QPushButton { background: transparent; color: #e4e4e7; border: none; padding: 6px 12px; border-radius: 5px; font-size: 12px; }"
-        "QPushButton:hover { background: #333333; }");
-    auto *vl = new QVBoxLayout(w);
-    vl->setContentsMargins(0, 0, 0, 0);
-    vl->setSpacing(0);
-    auto *bar = new QHBoxLayout;
-    bar->setContentsMargins(8, 4, 8, 4);
-    auto *btnOpen = new QPushButton("Openen", w);
-    auto *btnSave = new QPushButton("Opslaan", w);
-    bar->addWidget(btnOpen);
-    bar->addWidget(btnSave);
-    bar->addStretch();
-    auto *ed = new QPlainTextEdit(w);
-    ed->setPlaceholderText("Typ hier je tekst...");
-    connect(btnOpen, &QPushButton::clicked, w, [w, ed] {
-        const QString p = QFileDialog::getOpenFileName(w, "Bestand openen", QDir::homePath());
-        QFile f(p);
-        if (!p.isEmpty() && f.open(QIODevice::ReadOnly | QIODevice::Text))
-            ed->setPlainText(QTextStream(&f).readAll());
-    });
-    connect(btnSave, &QPushButton::clicked, w, [w, ed] {
-        const QString p = QFileDialog::getSaveFileName(w, "Bestand opslaan", QDir::homePath() + "/notitie.txt");
-        QFile f(p);
-        if (!p.isEmpty() && f.open(QIODevice::WriteOnly | QIODevice::Text))
-            QTextStream(&f) << ed->toPlainText();
-    });
-    vl->addLayout(bar);
-    vl->addWidget(ed, 1);
-    openWindow("notepad", "Kladblok", w, QSize(720, 480));
+    auto *np = new NotepadAppV2;
+    np->setDarkTheme(m_dark);
+    openWindow("notepad", "Kladblok", np, QSize(840, 560));
 }
 
 void Desktop::openCalculator()
 {
-    auto *w = new QWidget;
-    w->setStyleSheet(
-        "QWidget { background: #202020; color: white; }"
-        "QLabel#calcDisp { background: #18181b; color: white; font-size: 30px; font-weight: bold; padding: 14px; border-radius: 8px; }"
-        "QPushButton { background: #32323a; color: white; border: none; border-radius: 6px; font-size: 16px; min-height: 46px; }"
-        "QPushButton:hover { background: #3e3e48; }"
-        "QPushButton#eqBtn { background: #4cc2ff; color: #09131c; font-weight: bold; }");
-    auto *vl = new QVBoxLayout(w);
-    vl->setContentsMargins(14, 14, 14, 14);
-    vl->setSpacing(10);
-    auto *disp = new QLabel("0", w);
-    disp->setObjectName("calcDisp");
-    disp->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    vl->addWidget(disp);
+    auto *cc = new CalculatorAppV2;
+    cc->setDarkTheme(m_dark);
+    openWindow("calculator", "Rekenmachine", cc, QSize(390, 540));
+}
 
-    auto *acc = new double(0.0);
-    auto *op = new QString();
-    auto *fresh = new bool(true);
-    QObject::connect(w, &QObject::destroyed, [acc, op, fresh] { delete acc; delete op; delete fresh; });
+void Desktop::openStickyNotes()
+{
+    auto *sn = new StickyNotesApp;
+    sn->setDarkTheme(m_dark);
+    openWindow("sticky", "Plaknotities", sn, QSize(440, 540));
+}
 
-    auto *grid = new QGridLayout;
-    grid->setSpacing(6);
-    const char *keys[4][4] = {
-        {"7", "8", "9", "/"},
-        {"4", "5", "6", "*"},
-        {"1", "2", "3", "-"},
-        {"C", "0", "=", "+"},
-    };
-    for (int r = 0; r < 4; ++r) {
-        for (int c = 0; c < 4; ++c) {
-            const QString k = keys[r][c];
-            auto *b = new QPushButton(k, w);
-            if (k == "=") b->setObjectName("eqBtn");
-            connect(b, &QPushButton::clicked, w, [k, disp, acc, op, fresh] {
-                if (k == "C") { *acc = 0; op->clear(); *fresh = true; disp->setText("0"); return; }
-                if (k == "+" || k == "-" || k == "*" || k == "/") {
-                    *acc = disp->text().toDouble(); *op = k; *fresh = true; return;
-                }
-                if (k == "=") {
-                    const double cur = disp->text().toDouble();
-                    double res = cur;
-                    if (*op == "+") res = *acc + cur;
-                    else if (*op == "-") res = *acc - cur;
-                    else if (*op == "*") res = *acc * cur;
-                    else if (*op == "/" && cur != 0) res = *acc / cur;
-                    disp->setText(QString::number(res));
-                    op->clear(); *fresh = true; return;
-                }
-                disp->setText((*fresh || disp->text() == "0") ? k : disp->text() + k);
-                *fresh = false;
-            });
-            grid->addWidget(b, r, c);
-        }
-    }
-    vl->addLayout(grid, 1);
-    openWindow("calculator", "Rekenmachine", w, QSize(340, 420));
+void Desktop::openSoundRecorder()
+{
+    auto *sr = new SoundRecorderApp;
+    sr->setDarkTheme(m_dark);
+    openWindow("recorder", "Geluidsrecorder", sr, QSize(560, 440));
+}
+
+void Desktop::openDiskManager()
+{
+    auto *dm = new DiskManagerApp;
+    dm->setDarkTheme(m_dark);
+    openWindow("disks", "Schijfbeheer", dm, QSize(780, 520));
+}
+
+void Desktop::openCamera()
+{
+    auto *cam = new CameraApp;
+    cam->setDarkTheme(m_dark);
+    openWindow("camera", "Camera", cam, QSize(640, 480));
+}
+
+void Desktop::openTerminal(const QString &dir)
+{
+    auto *trm = new ArentoTerminalApp(dir);
+    trm->setDarkTheme(m_dark);
+    openWindow("terminal", "Arento Terminal", trm, QSize(840, 520));
 }
 
 void Desktop::launchPinnedApp(const QString &appId)
@@ -763,16 +751,24 @@ void Desktop::launchPinnedApp(const QString &appId)
         openPaint();
     else if (appId == "clock")
         openClock();
+    else if (appId == "sticky")
+        openStickyNotes();
+    else if (appId == "recorder")
+        openSoundRecorder();
+    else if (appId == "disks")
+        openDiskManager();
+    else if (appId == "camera")
+        openCamera();
     else if (appId == "oobe")
         openOobeWizard();
     else if (appId == "lock")
         lockScreen();
     else if (appId == "snip")
-        takeScreenshot();
+        openSnippingTool();
     else if (appId == "browser")
         launchDefaultBrowser();
     else if (appId == "terminal")
-        QProcess::startDetached("x-terminal-emulator", {});
+        openTerminal();
 }
 
 void Desktop::setBackgroundColor(const QString &hexColor)
