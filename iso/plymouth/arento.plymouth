@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Arento OS
+Description=Arento OS silent dark boot splash with smooth orbital spinner
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/arento
+ScriptFile=/usr/share/plymouth/themes/arento/arento.script

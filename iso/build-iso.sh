@@ -28,9 +28,10 @@ lb config \
     --architectures amd64 \
     --binary-images iso-hybrid \
     --debian-installer live \
+    --uefi-secure-boot enable \
     --iso-application "Arento OS" \
     --iso-volume "ARENTO_OS" \
-    --bootappend-live "boot=live components quiet splash locales=nl_NL.UTF-8 keyboard-layouts=be"
+    --bootappend-live "boot=live components quiet splash loglevel=3 rd.udev.log_priority=3 vt.global_cursor_default=0 locales=nl_NL.UTF-8 keyboard-layouts=be"
 
 # Package list for the live ISO
 mkdir -p config/package-lists
@@ -41,6 +42,13 @@ openbox
 picom
 plymouth
 plymouth-themes
+shim-signed
+grub-efi-amd64-signed
+grub-pc-bin
+efibootmgr
+os-prober
+btrfs-progs
+cryptsetup
 calamares
 calamares-settings-debian
 xfce4-terminal
@@ -94,6 +102,36 @@ mkdir -p config/includes.chroot/etc/xdg/arento \
 install -m 644 "${REPO_DIR}/session/picom.conf" config/includes.chroot/etc/xdg/arento/picom.conf
 install -m 644 "${REPO_DIR}/session/themerc" config/includes.chroot/usr/share/themes/Arento-Dark/openbox-3/themerc
 install -m 644 "${REPO_DIR}/session/themerc-light" config/includes.chroot/usr/share/themes/Arento-Light/openbox-3/themerc
+
+# Include Plymouth splash, GRUB2 theme, and Calamares Arento branding
+mkdir -p config/includes.chroot/usr/local/share/arento/boot/plymouth \
+         config/includes.chroot/usr/local/share/arento/boot/grub \
+         config/includes.chroot/etc/calamares/branding/arento \
+         config/includes.chroot/etc/calamares/modules \
+         config/hooks/normal
+install -m 755 "${REPO_DIR}/iso/install-boot-theme.sh" config/includes.chroot/usr/local/share/arento/boot/install-boot-theme.sh
+install -m 644 "${REPO_DIR}/iso/plymouth/arento.plymouth" config/includes.chroot/usr/local/share/arento/boot/plymouth/arento.plymouth
+install -m 644 "${REPO_DIR}/iso/plymouth/arento.script" config/includes.chroot/usr/local/share/arento/boot/plymouth/arento.script
+install -m 644 "${REPO_DIR}/iso/grub/theme.txt" config/includes.chroot/usr/local/share/arento/boot/grub/theme.txt
+install -m 644 "${REPO_DIR}/iso/calamares/settings.conf" config/includes.chroot/etc/calamares/settings.conf
+install -m 644 "${REPO_DIR}/iso/calamares/modules/partition.conf" config/includes.chroot/etc/calamares/modules/partition.conf
+install -m 644 "${REPO_DIR}/iso/calamares/branding/arento/branding.desc" config/includes.chroot/etc/calamares/branding/arento/branding.desc
+install -m 644 "${REPO_DIR}/iso/calamares/branding/arento/show.qml" config/includes.chroot/etc/calamares/branding/arento/show.qml
+install -m 644 "${REPO_DIR}/assets/arento-logo.svg" config/includes.chroot/etc/calamares/branding/arento/arento-logo.svg
+
+cat <<'EOF' > config/hooks/normal/0100-arento-boot.hook.chroot
+#!/bin/sh
+set -e
+/usr/local/share/arento/boot/install-boot-theme.sh || true
+EOF
+chmod +x config/hooks/normal/0100-arento-boot.hook.chroot
+
+# Trigger OOBE wizard automatically on first boot of freshly installed systems
+mkdir -p config/includes.chroot/etc/skel/.config/Arento
+cat <<'EOF' > config/includes.chroot/etc/skel/.config/Arento/ArentoOS.conf
+[oobe]
+completed=false
+EOF
 
 cat <<'EOF' > config/includes.chroot/etc/lightdm/lightdm.conf.d/50-arento.conf
 [Seat:*]
