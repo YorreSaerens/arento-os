@@ -1,0 +1,200 @@
+#pragma once
+#include <QWidget>
+#include <QPixmap>
+#include <QPoint>
+#include <QRect>
+#include <QColor>
+#include <QVector>
+
+class QTabWidget;
+class QLineEdit;
+class QLabel;
+class QPushButton;
+class QStackedWidget;
+class QComboBox;
+class QTimer;
+class QProcess;
+class QListWidget;
+
+// 1. Fullscreen Snipping Region Overlay (Win+Shift+S)
+class SnipOverlay : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit SnipOverlay(const QPixmap &screenCapture, QWidget *parent = nullptr);
+
+signals:
+    void regionCaptured(const QPixmap &cropped);
+    void cancelled();
+
+protected:
+    void paintEvent(QPaintEvent *e) override;
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
+    void keyPressEvent(QKeyEvent *e) override;
+
+private:
+    QPixmap m_full;
+    bool m_dragging = false;
+    QPoint m_origin;
+    QRect m_sel;
+};
+
+// 2. Knipprogramma v2 (Annotation editor + Screen Recording + OCR)
+class SnippingToolApp : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit SnippingToolApp(const QPixmap &initialSnip = QPixmap(), QWidget *parent = nullptr);
+    void setDarkTheme(bool dark);
+    void setSnip(const QPixmap &pm);
+
+signals:
+    void newSnipRequested();
+    void toastRequested(const QString &title, const QString &message);
+
+private:
+    class AnnotateCanvas;
+    AnnotateCanvas *m_canvas = nullptr;
+    QLabel *m_status = nullptr;
+    QPushButton *m_recBtn = nullptr;
+    QProcess *m_recProc = nullptr;
+    QString m_recPath;
+    bool m_dark = false;
+};
+
+// 3. Kladblok v2 (Windows 11 Tabbed Notepad + Auto-Save + Find/Replace + Markdown Preview)
+class NotepadAppV2 : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit NotepadAppV2(QWidget *parent = nullptr);
+    ~NotepadAppV2() override;
+    void setDarkTheme(bool dark);
+    void openFile(const QString &path);
+
+protected:
+    void keyPressEvent(QKeyEvent *e) override;
+
+private:
+    void addNewTab(const QString &title = "Naamloos", const QString &content = QString(), const QString &filePath = QString());
+    void saveCurrentTab(bool saveAs = false);
+    void saveSession();
+    void loadSession();
+    void updateStatusBar();
+    void toggleMarkdownPreview();
+
+    QTabWidget *m_tabs = nullptr;
+    QWidget *m_findBar = nullptr;
+    QLineEdit *m_findEdit = nullptr;
+    QLineEdit *m_replaceEdit = nullptr;
+    QLabel *m_status = nullptr;
+    bool m_dark = false;
+    bool m_mdPreview = false;
+};
+
+// 4. Rekenmachine v2 (Standaard, Wetenschappelijk, Programmeur HEX/DEC/OCT/BIN, Eenheden & Datum)
+class CalculatorAppV2 : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit CalculatorAppV2(QWidget *parent = nullptr);
+    void setDarkTheme(bool dark);
+
+private:
+    QWidget *buildStandardPage(bool scientific);
+    QWidget *buildProgrammerPage();
+    QWidget *buildConverterPage();
+
+    QComboBox *m_modeCombo = nullptr;
+    QStackedWidget *m_stack = nullptr;
+    bool m_dark = false;
+};
+
+// 5. Plaknotities (Windows 11 Sticky Notes persisted in QSettings)
+class StickyNotesApp : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit StickyNotesApp(QWidget *parent = nullptr);
+    void setDarkTheme(bool dark);
+
+private:
+    void addNoteCard(const QString &text, const QString &colorHex, bool save);
+    void saveAllNotes();
+
+    QWidget *m_notesBox = nullptr;
+    bool m_dark = false;
+};
+
+// 6. Geluidsrecorder (Live waveform visualizer + arecord/pw-record + markers + playback)
+class SoundRecorderApp : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit SoundRecorderApp(QWidget *parent = nullptr);
+    ~SoundRecorderApp() override;
+    void setDarkTheme(bool dark);
+
+private:
+    void toggleRecording();
+    void refreshRecordings();
+
+    class WaveWidget;
+    WaveWidget *m_wave = nullptr;
+    QLabel *m_timerLbl = nullptr;
+    QPushButton *m_recBtn = nullptr;
+    QListWidget *m_list = nullptr;
+    QTimer *m_tick = nullptr;
+    QProcess *m_proc = nullptr;
+    int m_seconds = 0;
+    QString m_currentFile;
+    bool m_dark = false;
+};
+
+// 7. Schijfbeheer (lsblk live partitions + visual bars + USB format)
+class DiskManagerApp : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit DiskManagerApp(QWidget *parent = nullptr);
+    void setDarkTheme(bool dark);
+
+private:
+    void refreshDisks();
+    QWidget *m_listBox = nullptr;
+    QLabel *m_status = nullptr;
+    bool m_dark = false;
+};
+
+// 8. Arento Terminal (Windows Terminal-style Tabbed Terminal with profiles)
+class ArentoTerminalApp : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit ArentoTerminalApp(const QString &startDir = QString(), QWidget *parent = nullptr);
+    void setDarkTheme(bool dark);
+
+private:
+    void addTerminalTab(const QString &profile, const QString &dir);
+    QTabWidget *m_tabs = nullptr;
+    bool m_dark = false;
+};
+
+// 9. Camera App (V4L2 webcam detection + snapshot capture)
+class CameraApp : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit CameraApp(QWidget *parent = nullptr);
+    void setDarkTheme(bool dark);
+
+private:
+    void detectCameras();
+    void capturePhoto();
+    QComboBox *m_devCombo = nullptr;
+    QLabel *m_preview = nullptr;
+    QLabel *m_status = nullptr;
+    bool m_dark = false;
+};

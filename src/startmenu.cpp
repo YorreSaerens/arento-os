@@ -73,6 +73,10 @@ StartMenu::StartMenu(QWidget *parent)
         {"Paint",        "paint",      WinIcons::notepad(34)},
         {"Klok",         "clock",      WinIcons::bell(34, QColor("#0067c0"))},
         {"Knipprogramma","snip",       WinIcons::search(34, QColor("#0067c0"))},
+        {"Plaknotities", "sticky",     WinIcons::notepad(34)},
+        {"Recorder",     "recorder",   WinIcons::volume(34, QColor("#dc2626"))},
+        {"Schijfbeheer", "disks",      WinIcons::thisPc(34)},
+        {"Camera",       "camera",     WinIcons::fluentGlyph("camera", 34, QColor("#0067c0"))},
         {"Deze pc",      "thispc",     WinIcons::thisPc(34)},
         {"Prullenbak",   "trash",      WinIcons::trash(34)},
     };

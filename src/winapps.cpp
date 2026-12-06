@@ -1,0 +1,1384 @@
+#include "winapps.h"
+#include "icons.h"
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QGridLayout>
+#include <QTabWidget>
+#include <QTabBar>
+#include <QPlainTextEdit>
+#include <QTextBrowser>
+#include <QSplitter>
+#include <QLineEdit>
+#include <QLabel>
+#include <QPushButton>
+#include <QComboBox>
+#include <QStackedWidget>
+#include <QScrollArea>
+#include <QListWidget>
+#include <QDateEdit>
+#include <QDoubleSpinBox>
+#include <QProgressBar>
+#include <QFileDialog>
+#include <QMessageBox>
+#include <QInputDialog>
+#include <QPainter>
+#include <QMouseEvent>
+#include <QKeyEvent>
+#include <QApplication>
+#include <QClipboard>
+#include <QStandardPaths>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QDateTime>
+#include <QTimer>
+#include <QProcess>
+#include <QSettings>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <cmath>
+
+// ============================================================================
+// 1. SnipOverlay (Fullscreen Win+Shift+S Region Capture)
+// ============================================================================
+SnipOverlay::SnipOverlay(const QPixmap &screenCapture, QWidget *parent)
+    : QWidget(parent)
+    , m_full(screenCapture)
+{
+    setCursor(Qt::CrossCursor);
+    setFocusPolicy(Qt::StrongFocus);
+    setMouseTracking(true);
+}
+
+void SnipOverlay::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.drawPixmap(rect(), m_full);
+    p.fillRect(rect(), QColor(0, 0, 0, 125));
+
+    if (m_sel.width() > 4 && m_sel.height() > 4) {
+        const QRect r = m_sel.normalized();
+        p.drawPixmap(r, m_full, r);
+        p.setPen(QPen(QColor("#60cdff"), 2));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(r);
+
+        // Dimension pill
+        const QString dim = QString("%1 \u00D7 %2").arg(r.width()).arg(r.height());
+        const QRect pill(r.left(), qMax(8, r.top() - 28), 96, 22);
+        p.setBrush(QColor(20, 20, 24, 220));
+        p.setPen(Qt::NoPen);
+        p.drawRoundedRect(pill, 5, 5);
+        p.setPen(Qt::white);
+        p.drawText(pill, Qt::AlignCenter, dim);
+    } else {
+        // Top instruction pill
+        const QRect topPill((width() - 420) / 2, 18, 420, 38);
+        p.setBrush(QColor(28, 28, 32, 232));
+        p.setPen(QPen(QColor(255, 255, 255, 45), 1));
+        p.drawRoundedRect(topPill, 10, 10);
+        p.setPen(Qt::white);
+        p.drawText(topPill, Qt::AlignCenter, "Sleep een gebied om te knippen  •  Enter = Volledig scherm  •  Esc = Annuleren");
+    }
+}
+
+void SnipOverlay::mousePressEvent(QMouseEvent *e)
+{
+    if (e->button() == Qt::LeftButton) {
+        m_dragging = true;
+        m_origin = e->pos();
+        m_sel = QRect(m_origin, QSize());
+        update();
+    } else if (e->button() == Qt::RightButton) {
+        emit cancelled();
+    }
+}
+
+void SnipOverlay::mouseMoveEvent(QMouseEvent *e)
+{
+    if (m_dragging) {
+        m_sel = QRect(m_origin, e->pos()).normalized();
+        update();
+    }
+}
+
+void SnipOverlay::mouseReleaseEvent(QMouseEvent *e)
+{
+    if (m_dragging && e->button() == Qt::LeftButton) {
+        m_dragging = false;
+        const QRect r = m_sel.normalized();
+        if (r.width() > 8 && r.height() > 8)
+            emit regionCaptured(m_full.copy(r));
+        else
+            emit regionCaptured(m_full);
+    }
+}
+
+void SnipOverlay::keyPressEvent(QKeyEvent *e)
+{
+    if (e->key() == Qt::Key_Escape) emit cancelled();
+    else if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) emit regionCaptured(m_full);
+}
+
+// ============================================================================
+// 2. SnippingToolApp (Knipprogramma v2: Annoteren + Schermopname + OCR)
+// ============================================================================
+class SnippingToolApp::AnnotateCanvas : public QWidget
+{
+public:
+    explicit AnnotateCanvas(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setMinimumSize(480, 300);
+        setCursor(Qt::CrossCursor);
+    }
+    void setImage(const QPixmap &pm)
+    {
+        m_img = pm.toImage().convertToFormat(QImage::Format_ARGB32);
+        update();
+    }
+    QImage image() const { return m_img; }
+    void setPenStyle(const QColor &c, int width) { m_color = c; m_penW = width; }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.fillRect(rect(), QColor(32, 32, 36));
+        if (m_img.isNull()) {
+            p.setPen(QColor("#a1a1aa"));
+            p.drawText(rect(), Qt::AlignCenter, "Klik op '+ Nieuw' of druk op Win + Shift + S om een knipsel te maken.");
+            return;
+        }
+        m_drawRect = targetRect();
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        p.drawImage(m_drawRect, m_img);
+    }
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        if (e->button() == Qt::LeftButton && !m_img.isNull() && m_drawRect.contains(e->pos())) {
+            m_drawing = true;
+            m_lastImgPt = toImagePt(e->pos());
+        }
+    }
+    void mouseMoveEvent(QMouseEvent *e) override
+    {
+        if (m_drawing && !m_img.isNull()) {
+            const QPoint cur = toImagePt(e->pos());
+            QPainter ip(&m_img);
+            ip.setRenderHint(QPainter::Antialiasing);
+            ip.setPen(QPen(m_color, m_penW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            ip.drawLine(m_lastImgPt, cur);
+            m_lastImgPt = cur;
+            update();
+        }
+    }
+    void mouseReleaseEvent(QMouseEvent *) override { m_drawing = false; }
+
+private:
+    QRect targetRect() const
+    {
+        const QSize s = m_img.size().scaled(width() - 24, height() - 24, Qt::KeepAspectRatio);
+        return QRect((width() - s.width()) / 2, (height() - s.height()) / 2, s.width(), s.height());
+    }
+    QPoint toImagePt(const QPoint &wPt) const
+    {
+        if (m_drawRect.width() <= 0 || m_drawRect.height() <= 0) return QPoint();
+        const int ix = (wPt.x() - m_drawRect.left()) * m_img.width() / m_drawRect.width();
+        const int iy = (wPt.y() - m_drawRect.top()) * m_img.height() / m_drawRect.height();
+        return QPoint(ix, iy);
+    }
+    QImage m_img;
+    QRect m_drawRect;
+    bool m_drawing = false;
+    QPoint m_lastImgPt;
+    QColor m_color = QColor("#ef4444");
+    int m_penW = 4;
+};
+
+SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
+    : QWidget(parent)
+{
+    setWindowTitle("Knipprogramma");
+    resize(860, 580);
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(0, 0, 0, 0);
+    vl->setSpacing(0);
+
+    auto *bar = new QWidget(this);
+    bar->setObjectName("snipBar");
+    bar->setFixedHeight(48);
+    auto *hl = new QHBoxLayout(bar);
+    hl->setContentsMargins(12, 6, 12, 6);
+    hl->setSpacing(6);
+
+    auto *newBtn = new QPushButton("+ Nieuw (Win+Shift+S)", bar);
+    newBtn->setObjectName("primaryBtn");
+    newBtn->setFocusPolicy(Qt::NoFocus);
+    connect(newBtn, &QPushButton::clicked, this, &SnippingToolApp::newSnipRequested);
+
+    auto *penRed = new QPushButton("Pen (Rood)", bar);
+    auto *penBlue = new QPushButton("Pen (Blauw)", bar);
+    auto *hlYellow = new QPushButton("Markeerstift", bar);
+    auto *ocrBtn = new QPushButton("Tekst (OCR)", bar);
+    m_recBtn = new QPushButton("\u23FA Opnemen", bar);
+    auto *copyBtn = new QPushButton("Kopiëren", bar);
+    auto *saveBtn = new QPushButton("Opslaan", bar);
+    for (auto *b : {penRed, penBlue, hlYellow, ocrBtn, m_recBtn, copyBtn, saveBtn})
+        b->setFocusPolicy(Qt::NoFocus);
+
+    hl->addWidget(newBtn);
+    hl->addSpacing(6);
+    hl->addWidget(penRed);
+    hl->addWidget(penBlue);
+    hl->addWidget(hlYellow);
+    hl->addStretch();
+    hl->addWidget(ocrBtn);
+    hl->addWidget(m_recBtn);
+    hl->addWidget(copyBtn);
+    hl->addWidget(saveBtn);
+
+    m_canvas = new AnnotateCanvas(this);
+    m_status = new QLabel("Klaar — teken direct op het knipsel om te annoteren.", this);
+    m_status->setStyleSheet("padding: 6px 14px; font-size: 11px;");
+
+    vl->addWidget(bar);
+    vl->addWidget(m_canvas, 1);
+    vl->addWidget(m_status);
+
+    connect(penRed, &QPushButton::clicked, this, [this] { m_canvas->setPenStyle(QColor("#ef4444"), 4); m_status->setText("Rode pen actief"); });
+    connect(penBlue, &QPushButton::clicked, this, [this] { m_canvas->setPenStyle(QColor("#0067c0"), 4); m_status->setText("Blauwe pen actief"); });
+    connect(hlYellow, &QPushButton::clicked, this, [this] { m_canvas->setPenStyle(QColor(250, 204, 21, 110), 18); m_status->setText("Gele markeerstift actief"); });
+
+    connect(copyBtn, &QPushButton::clicked, this, [this] {
+        if (!m_canvas->image().isNull()) {
+            QApplication::clipboard()->setImage(m_canvas->image());
+            m_status->setText("Knipsel gekopieerd naar klembord.");
+        }
+    });
+    connect(saveBtn, &QPushButton::clicked, this, [this] {
+        if (m_canvas->image().isNull()) return;
+        const QString defDir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+        QDir().mkpath(defDir);
+        const QString defFile = QDir(defDir).filePath("Knipsel_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".png");
+        const QString path = QFileDialog::getSaveFileName(this, "Knipsel opslaan", defFile, "PNG-afbeelding (*.png)");
+        if (!path.isEmpty() && m_canvas->image().save(path))
+            m_status->setText("Opgeslagen: " + path);
+    });
+    connect(ocrBtn, &QPushButton::clicked, this, [this] {
+        if (m_canvas->image().isNull()) return;
+        if (QStandardPaths::findExecutable("tesseract").isEmpty()) {
+            m_status->setText("Installeer 'tesseract-ocr' voor automatische tekstherkenning.");
+            return;
+        }
+        const QString tmp = QDir::tempPath() + "/arento_ocr.png";
+        m_canvas->image().save(tmp);
+        QProcess p;
+        p.start("tesseract", {tmp, "stdout"});
+        if (p.waitForFinished(8000)) {
+            const QString txt = QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+            QApplication::clipboard()->setText(txt);
+            m_status->setText(txt.isEmpty() ? "Geen tekst herkend." : "Tekst herkend en gekopieerd naar klembord!");
+        }
+        QFile::remove(tmp);
+    });
+    connect(m_recBtn, &QPushButton::clicked, this, [this] {
+        if (m_recProc) {
+            m_recProc->terminate();
+            m_recProc->waitForFinished(2000);
+            m_recProc->deleteLater();
+            m_recProc = nullptr;
+            m_recBtn->setText("\u23FA Opnemen");
+            m_status->setText("Schermopname opgeslagen: " + m_recPath);
+            emit toastRequested("Knipprogramma", "Schermopname opgeslagen in Video's.");
+            return;
+        }
+        if (QStandardPaths::findExecutable("ffmpeg").isEmpty()) {
+            m_status->setText("Installeer ffmpeg voor schermopnames.");
+            return;
+        }
+        const QString vdir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+        QDir().mkpath(vdir);
+        m_recPath = QDir(vdir).filePath("Opname_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".mp4");
+        m_recProc = new QProcess(this);
+        m_recProc->start("ffmpeg", {"-y", "-f", "x11grab", "-framerate", "30", "-i", ":0.0", "-pix_fmt", "yuv420p", m_recPath});
+        m_recBtn->setText("\u23F9 Stoppen");
+        m_status->setText("Schermopname bezig...");
+    });
+
+    if (!initialSnip.isNull())
+        setSnip(initialSnip);
+    setDarkTheme(false);
+}
+
+void SnippingToolApp::setSnip(const QPixmap &pm)
+{
+    m_canvas->setImage(pm);
+    if (!pm.isNull()) {
+        QApplication::clipboard()->setPixmap(pm);
+        m_status->setText(QString("Knipsel (%1 \u00D7 %2 px) gekopieerd naar klembord.").arg(pm.width()).arg(pm.height()));
+    }
+}
+
+void SnippingToolApp::setDarkTheme(bool dark)
+{
+    m_dark = dark;
+    setStyleSheet(dark
+        ? "SnippingToolApp { background: #191919; color: #f3f3f3; }"
+          "QWidget#snipBar { background: #222226; border-bottom: 1px solid #33333a; }"
+          "QPushButton { background: #2d2d34; color: #f3f3f3; border: 1px solid #40404a; border-radius: 6px; padding: 6px 10px; font-size: 12px; }"
+          "QPushButton:hover { background: #3b3b44; }"
+          "QPushButton#primaryBtn { background: #0067c0; color: white; border: none; font-weight: bold; }"
+          "QLabel { color: #a1a1aa; }"
+        : "SnippingToolApp { background: #f3f4f6; color: #1a1a1a; }"
+          "QWidget#snipBar { background: #ffffff; border-bottom: 1px solid #e5e7eb; }"
+          "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 6px 10px; font-size: 12px; }"
+          "QPushButton:hover { background: #f3f4f6; }"
+          "QPushButton#primaryBtn { background: #0067c0; color: white; border: none; font-weight: bold; }"
+          "QLabel { color: #52525b; }");
+}
+
+// ============================================================================
+// 3. NotepadAppV2 (Windows 11 Tabbed Notepad + Auto-Save + Find/Replace + MD)
+// ============================================================================
+NotepadAppV2::NotepadAppV2(QWidget *parent)
+    : QWidget(parent)
+{
+    setWindowTitle("Kladblok");
+    resize(820, 560);
+
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(0, 0, 0, 0);
+    vl->setSpacing(0);
+
+    // Top toolbar
+    auto *bar = new QWidget(this);
+    bar->setObjectName("npBar");
+    bar->setFixedHeight(40);
+    auto *hl = new QHBoxLayout(bar);
+    hl->setContentsMargins(10, 4, 10, 4);
+    hl->setSpacing(6);
+    auto *btnNew = new QPushButton("+ Tab", bar);
+    auto *btnOpen = new QPushButton("Openen", bar);
+    auto *btnSave = new QPushButton("Opslaan", bar);
+    auto *btnFind = new QPushButton("Zoeken (Ctrl+F)", bar);
+    auto *btnMd = new QPushButton("Markdown-voorbeeld", bar);
+    btnMd->setCheckable(true);
+    for (auto *b : {btnNew, btnOpen, btnSave, btnFind, btnMd})
+        b->setFocusPolicy(Qt::NoFocus);
+    hl->addWidget(btnNew);
+    hl->addWidget(btnOpen);
+    hl->addWidget(btnSave);
+    hl->addWidget(btnFind);
+    hl->addStretch();
+    hl->addWidget(btnMd);
+
+    // Inline Find & Replace bar
+    m_findBar = new QWidget(this);
+    m_findBar->setObjectName("npBar");
+    auto *fl = new QHBoxLayout(m_findBar);
+    fl->setContentsMargins(10, 6, 10, 6);
+    fl->setSpacing(6);
+    m_findEdit = new QLineEdit(m_findBar);
+    m_findEdit->setPlaceholderText("Zoeken...");
+    m_replaceEdit = new QLineEdit(m_findBar);
+    m_replaceEdit->setPlaceholderText("Vervangen door...");
+    auto *btnNext = new QPushButton("Volgende", m_findBar);
+    auto *btnRep = new QPushButton("Alles vervangen", m_findBar);
+    auto *btnCloseFind = new QPushButton("\u2715", m_findBar);
+    btnCloseFind->setFixedSize(26, 26);
+    fl->addWidget(m_findEdit, 1);
+    fl->addWidget(m_replaceEdit, 1);
+    fl->addWidget(btnNext);
+    fl->addWidget(btnRep);
+    fl->addWidget(btnCloseFind);
+    m_findBar->hide();
+
+    m_tabs = new QTabWidget(this);
+    m_tabs->setTabsClosable(true);
+    m_tabs->setMovable(true);
+    m_tabs->setDocumentMode(true);
+    connect(m_tabs, &QTabWidget::tabCloseRequested, this, [this](int idx) {
+        if (m_tabs->count() > 1) {
+            m_tabs->widget(idx)->deleteLater();
+            m_tabs->removeTab(idx);
+            saveSession();
+        }
+    });
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this] { updateStatusBar(); });
+
+    m_status = new QLabel("Regel 1, Kol 1  •  0 woorden  •  0 tekens  •  UTF-8", this);
+    m_status->setObjectName("npStatus");
+
+    vl->addWidget(bar);
+    vl->addWidget(m_findBar);
+    vl->addWidget(m_tabs, 1);
+    vl->addWidget(m_status);
+
+    connect(btnNew, &QPushButton::clicked, this, [this] { addNewTab(); });
+    connect(btnOpen, &QPushButton::clicked, this, [this] {
+        const QString p = QFileDialog::getOpenFileName(this, "Bestand openen", QDir::homePath());
+        if (!p.isEmpty()) openFile(p);
+    });
+    connect(btnSave, &QPushButton::clicked, this, [this] { saveCurrentTab(false); });
+    connect(btnFind, &QPushButton::clicked, this, [this] {
+        m_findBar->setVisible(!m_findBar->isVisible());
+        if (m_findBar->isVisible()) m_findEdit->setFocus();
+    });
+    connect(btnCloseFind, &QPushButton::clicked, m_findBar, &QWidget::hide);
+    connect(btnMd, &QPushButton::toggled, this, [this](bool on) {
+        m_mdPreview = on;
+        toggleMarkdownPreview();
+    });
+    connect(btnNext, &QPushButton::clicked, this, [this] {
+        if (auto *sp = qobject_cast<QSplitter *>(m_tabs->currentWidget())) {
+            if (auto *ed = qobject_cast<QPlainTextEdit *>(sp->widget(0)))
+                ed->find(m_findEdit->text());
+        }
+    });
+    connect(btnRep, &QPushButton::clicked, this, [this] {
+        const QString needle = m_findEdit->text();
+        if (needle.isEmpty()) return;
+        if (auto *sp = qobject_cast<QSplitter *>(m_tabs->currentWidget())) {
+            if (auto *ed = qobject_cast<QPlainTextEdit *>(sp->widget(0))) {
+                QString txt = ed->toPlainText();
+                txt.replace(needle, m_replaceEdit->text());
+                ed->setPlainText(txt);
+            }
+        }
+    });
+
+    loadSession();
+    if (m_tabs->count() == 0)
+        addNewTab("Welkom.md", "# Kladblok v2 in Arento OS\n\n- **Tabbladen** (`Ctrl+T` / `Ctrl+W`)\n- **Automatisch opslaan** van je sessie\n- **Zoeken & Vervangen** (`Ctrl+F`)\n- **Markdown-voorbeeld** (klik rechtsboven!)\n");
+    setDarkTheme(false);
+}
+
+NotepadAppV2::~NotepadAppV2()
+{
+    saveSession();
+}
+
+void NotepadAppV2::addNewTab(const QString &title, const QString &content, const QString &filePath)
+{
+    auto *split = new QSplitter(Qt::Horizontal, m_tabs);
+    auto *ed = new QPlainTextEdit(split);
+    ed->setPlainText(content);
+    ed->setProperty("filePath", filePath);
+    auto *preview = new QTextBrowser(split);
+    preview->setMarkdown(content);
+    preview->setVisible(m_mdPreview);
+    split->addWidget(ed);
+    split->addWidget(preview);
+    split->setSizes({420, 380});
+
+    connect(ed, &QPlainTextEdit::textChanged, this, [this, ed, preview] {
+        if (preview->isVisible())
+            preview->setMarkdown(ed->toPlainText());
+        updateStatusBar();
+    });
+    connect(ed, &QPlainTextEdit::cursorPositionChanged, this, &NotepadAppV2::updateStatusBar);
+
+    const int idx = m_tabs->addTab(split, title);
+    m_tabs->setCurrentIndex(idx);
+    updateStatusBar();
+}
+
+void NotepadAppV2::openFile(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return;
+    addNewTab(QFileInfo(path).fileName(), QString::fromUtf8(f.readAll()), path);
+}
+
+void NotepadAppV2::saveCurrentTab(bool saveAs)
+{
+    auto *sp = qobject_cast<QSplitter *>(m_tabs->currentWidget());
+    if (!sp) return;
+    auto *ed = qobject_cast<QPlainTextEdit *>(sp->widget(0));
+    if (!ed) return;
+    QString path = ed->property("filePath").toString();
+    if (saveAs || path.isEmpty()) {
+        path = QFileDialog::getSaveFileName(this, "Opslaan als", QDir::homePath() + "/document.txt");
+        if (path.isEmpty()) return;
+        ed->setProperty("filePath", path);
+        m_tabs->setTabText(m_tabs->currentIndex(), QFileInfo(path).fileName());
+    }
+    QFile f(path);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        f.write(ed->toPlainText().toUtf8());
+        m_status->setText("Opgeslagen: " + path);
+    }
+    saveSession();
+}
+
+void NotepadAppV2::saveSession()
+{
+    QJsonArray arr;
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (auto *sp = qobject_cast<QSplitter *>(m_tabs->widget(i))) {
+            if (auto *ed = qobject_cast<QPlainTextEdit *>(sp->widget(0))) {
+                QJsonObject o;
+                o["title"] = m_tabs->tabText(i);
+                o["text"] = ed->toPlainText();
+                o["path"] = ed->property("filePath").toString();
+                arr.append(o);
+            }
+        }
+    }
+    const QString dir = QDir::homePath() + "/.config/arento";
+    QDir().mkpath(dir);
+    QFile f(dir + "/notepad_session.json");
+    if (f.open(QIODevice::WriteOnly))
+        f.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+}
+
+void NotepadAppV2::loadSession()
+{
+    QFile f(QDir::homePath() + "/.config/arento/notepad_session.json");
+    if (!f.open(QIODevice::ReadOnly)) return;
+    const auto arr = QJsonDocument::fromJson(f.readAll()).array();
+    for (const auto &v : arr) {
+        const auto o = v.toObject();
+        addNewTab(o["title"].toString("Naamloos"), o["text"].toString(), o["path"].toString());
+    }
+}
+
+void NotepadAppV2::toggleMarkdownPreview()
+{
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (auto *sp = qobject_cast<QSplitter *>(m_tabs->widget(i))) {
+            auto *ed = qobject_cast<QPlainTextEdit *>(sp->widget(0));
+            auto *pv = qobject_cast<QTextBrowser *>(sp->widget(1));
+            if (ed && pv) {
+                pv->setVisible(m_mdPreview);
+                if (m_mdPreview) pv->setMarkdown(ed->toPlainText());
+            }
+        }
+    }
+}
+
+void NotepadAppV2::updateStatusBar()
+{
+    auto *sp = qobject_cast<QSplitter *>(m_tabs->currentWidget());
+    if (!sp) return;
+    auto *ed = qobject_cast<QPlainTextEdit *>(sp->widget(0));
+    if (!ed) return;
+    const QTextCursor c = ed->textCursor();
+    const QString txt = ed->toPlainText();
+    const int words = txt.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts).size();
+    m_status->setText(QString("Regel %1, Kol %2   •   %3 woorden   •   %4 tekens   •   UTF-8")
+        .arg(c.blockNumber() + 1).arg(c.columnNumber() + 1).arg(words).arg(txt.size()));
+}
+
+void NotepadAppV2::keyPressEvent(QKeyEvent *e)
+{
+    if (e->modifiers() == Qt::ControlModifier) {
+        if (e->key() == Qt::Key_T) { addNewTab(); return; }
+        if (e->key() == Qt::Key_W && m_tabs->count() > 1) { m_tabs->removeTab(m_tabs->currentIndex()); return; }
+        if (e->key() == Qt::Key_S) { saveCurrentTab(false); return; }
+        if (e->key() == Qt::Key_F || e->key() == Qt::Key_H) {
+            m_findBar->show();
+            m_findEdit->setFocus();
+            return;
+        }
+    }
+    QWidget::keyPressEvent(e);
+}
+
+void NotepadAppV2::setDarkTheme(bool dark)
+{
+    m_dark = dark;
+    setStyleSheet(dark
+        ? "NotepadAppV2 { background: #191919; color: #f3f3f3; }"
+          "QWidget#npBar { background: #222226; border-bottom: 1px solid #33333a; }"
+          "QPlainTextEdit, QTextBrowser { background: #1c1c20; color: #f3f3f3; border: none; font-family: monospace; font-size: 13px; padding: 12px; }"
+          "QLineEdit { background: #18181b; color: white; border: 1px solid #40404a; border-radius: 5px; padding: 4px 8px; }"
+          "QPushButton { background: transparent; color: #f3f3f3; border: 1px solid #3f3f48; border-radius: 5px; padding: 4px 10px; font-size: 12px; }"
+          "QPushButton:checked { background: #0067c0; color: white; border-color: #0067c0; }"
+          "QLabel#npStatus { background: #222226; color: #a1a1aa; padding: 5px 14px; font-size: 11px; border-top: 1px solid #33333a; }"
+        : "NotepadAppV2 { background: #ffffff; color: #1a1a1a; }"
+          "QWidget#npBar { background: #f8f9fb; border-bottom: 1px solid #e5e7eb; }"
+          "QPlainTextEdit, QTextBrowser { background: #ffffff; color: #1a1a1a; border: none; font-family: monospace; font-size: 13px; padding: 12px; }"
+          "QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 5px; padding: 4px 8px; }"
+          "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 5px; padding: 4px 10px; font-size: 12px; }"
+          "QPushButton:checked { background: #0067c0; color: white; border-color: #0067c0; }"
+          "QLabel#npStatus { background: #f8f9fb; color: #52525b; padding: 5px 14px; font-size: 11px; border-top: 1px solid #e5e7eb; }");
+}
+
+// ============================================================================
+// 4. CalculatorAppV2 (Standaard, Wetenschappelijk, Programmeur, Eenheden/Datum)
+// ============================================================================
+CalculatorAppV2::CalculatorAppV2(QWidget *parent)
+    : QWidget(parent)
+{
+    setWindowTitle("Rekenmachine");
+    resize(380, 520);
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(12, 10, 12, 12);
+    vl->setSpacing(10);
+
+    auto *top = new QHBoxLayout();
+    m_modeCombo = new QComboBox(this);
+    m_modeCombo->addItems({"Standaard", "Wetenschappelijk", "Programmeur (HEX/BIN)", "Eenheden & Datum"});
+    top->addWidget(new QLabel("<b>Modus:</b>", this));
+    top->addWidget(m_modeCombo, 1);
+    vl->addLayout(top);
+
+    m_stack = new QStackedWidget(this);
+    m_stack->addWidget(buildStandardPage(false));
+    m_stack->addWidget(buildStandardPage(true));
+    m_stack->addWidget(buildProgrammerPage());
+    m_stack->addWidget(buildConverterPage());
+    connect(m_modeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), m_stack, &QStackedWidget::setCurrentIndex);
+
+    vl->addWidget(m_stack, 1);
+    setDarkTheme(false);
+}
+
+QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
+{
+    auto *w = new QWidget(this);
+    auto *vl = new QVBoxLayout(w);
+    vl->setContentsMargins(0, 0, 0, 0);
+    vl->setSpacing(8);
+
+    auto *disp = new QLabel("0", w);
+    disp->setObjectName("calcDisp");
+    disp->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    disp->setFixedHeight(74);
+    vl->addWidget(disp);
+
+    auto acc = std::make_shared<double>(0.0);
+    auto op = std::make_shared<QString>();
+    auto fresh = std::make_shared<bool>(true);
+
+    auto *grid = new QGridLayout();
+    grid->setSpacing(6);
+
+    auto addBtn = [&](const QString &t, int r, int c, const QString &objName = QString()) {
+        auto *b = new QPushButton(t, w);
+        if (!objName.isEmpty()) b->setObjectName(objName);
+        b->setFocusPolicy(Qt::NoFocus);
+        b->setMinimumHeight(44);
+        connect(b, &QPushButton::clicked, w, [disp, acc, op, fresh, t] {
+            const double cur = disp->text().toDouble();
+            if (t == "C") { *acc = 0; op->clear(); *fresh = true; disp->setText("0"); return; }
+            if (t == "\u232B") {
+                QString s = disp->text();
+                s.chop(1);
+                disp->setText(s.isEmpty() ? "0" : s);
+                return;
+            }
+            if (t == "sin") { disp->setText(QString::number(std::sin(cur * M_PI / 180.0), 'g', 10)); *fresh = true; return; }
+            if (t == "cos") { disp->setText(QString::number(std::cos(cur * M_PI / 180.0), 'g', 10)); *fresh = true; return; }
+            if (t == "tan") { disp->setText(QString::number(std::tan(cur * M_PI / 180.0), 'g', 10)); *fresh = true; return; }
+            if (t == "\u221A") { disp->setText(QString::number(std::sqrt(qMax(0.0, cur)), 'g', 10)); *fresh = true; return; }
+            if (t == "x\u00B2") { disp->setText(QString::number(cur * cur, 'g', 10)); *fresh = true; return; }
+            if (t == "log") { disp->setText(cur > 0 ? QString::number(std::log10(cur), 'g', 10) : "Fout"); *fresh = true; return; }
+            if (t == "ln") { disp->setText(cur > 0 ? QString::number(std::log(cur), 'g', 10) : "Fout"); *fresh = true; return; }
+            if (t == "\u03C0") { disp->setText(QString::number(M_PI, 'g', 10)); *fresh = true; return; }
+            if (t == "+" || t == "-" || t == "\u00D7" || t == "\u00F7" || t == "x\u02B8") {
+                *acc = cur; *op = t; *fresh = true; return;
+            }
+            if (t == "=") {
+                double res = cur;
+                if (*op == "+") res = *acc + cur;
+                else if (*op == "-") res = *acc - cur;
+                else if (*op == "\u00D7") res = *acc * cur;
+                else if (*op == "\u00F7") res = qFuzzyIsNull(cur) ? 0.0 : (*acc / cur);
+                else if (*op == "x\u02B8") res = std::pow(*acc, cur);
+                disp->setText(QString::number(res, 'g', 12));
+                op->clear(); *fresh = true; return;
+            }
+            if (*fresh) { disp->setText(t == "." ? "0." : t); *fresh = false; }
+            else disp->setText(disp->text() + t);
+        });
+        grid->addWidget(b, r, c);
+    };
+
+    int rowOff = 0;
+    if (scientific) {
+        const QStringList sci0 = {"sin", "cos", "tan", "\u03C0"};
+        const QStringList sci1 = {"\u221A", "x\u00B2", "log", "ln"};
+        for (int c = 0; c < 4; ++c) {
+            addBtn(sci0[c], 0, c);
+            addBtn(sci1[c], 1, c);
+        }
+        rowOff = 2;
+    }
+
+    const QList<QStringList> rows = {
+        {"C", "\u232B", "x\u02B8", "\u00F7"},
+        {"7", "8", "9", "\u00D7"},
+        {"4", "5", "6", "-"},
+        {"1", "2", "3", "+"},
+        {"0", ".", "=", ""}
+    };
+    for (int r = 0; r < rows.size(); ++r) {
+        for (int c = 0; c < 4; ++c) {
+            if (!rows[r][c].isEmpty())
+                addBtn(rows[r][c], r + rowOff, c, rows[r][c] == "=" ? "eqBtn" : QString());
+        }
+    }
+    vl->addLayout(grid, 1);
+    return w;
+}
+
+QWidget *CalculatorAppV2::buildProgrammerPage()
+{
+    auto *w = new QWidget(this);
+    auto *vl = new QVBoxLayout(w);
+    vl->setSpacing(10);
+
+    auto *in = new QLineEdit("255", w);
+    in->setPlaceholderText("Typ decimaal getal (bv. 255) of 0xFF...");
+    auto *hexLbl = new QLabel("HEX:  FF", w);
+    auto *decLbl = new QLabel("DEC:  255", w);
+    auto *octLbl = new QLabel("OCT:  377", w);
+    auto *binLbl = new QLabel("BIN:  1111 1111", w);
+    for (auto *l : {hexLbl, decLbl, octLbl, binLbl})
+        l->setStyleSheet("font-family: monospace; font-size: 14px; font-weight: bold; padding: 6px; border-radius: 6px;");
+
+    auto updateBases = [hexLbl, decLbl, octLbl, binLbl](const QString &txt) {
+        bool ok = false;
+        const QString s = txt.trimmed();
+        qint64 val = s.startsWith("0x", Qt::CaseInsensitive) ? s.mid(2).toLongLong(&ok, 16)
+                   : (s.startsWith("0b", Qt::CaseInsensitive) ? s.mid(2).toLongLong(&ok, 2)
+                                                              : s.toLongLong(&ok, 10));
+        if (!ok) return;
+        hexLbl->setText("HEX:  " + QString::number(val, 16).toUpper());
+        decLbl->setText("DEC:  " + QString::number(val, 10));
+        octLbl->setText("OCT:  " + QString::number(val, 8));
+        binLbl->setText("BIN:  " + QString::number(val, 2));
+    };
+    connect(in, &QLineEdit::textChanged, w, updateBases);
+
+    auto *bitRow = new QHBoxLayout();
+    for (const QString &op : QStringList{"<< 1", ">> 1", "NOT", "0xFF"}) {
+        auto *b = new QPushButton(op, w);
+        connect(b, &QPushButton::clicked, w, [in, op] {
+            qint64 v = in->text().trimmed().toLongLong();
+            if (op == "<< 1") v <<= 1;
+            else if (op == ">> 1") v >>= 1;
+            else if (op == "NOT") v = ~v;
+            else if (op == "0xFF") v = 255;
+            in->setText(QString::number(v));
+        });
+        bitRow->addWidget(b);
+    }
+
+    vl->addWidget(new QLabel("<b>Programmeur-invoer</b>", w));
+    vl->addWidget(in);
+    vl->addLayout(bitRow);
+    vl->addWidget(hexLbl);
+    vl->addWidget(decLbl);
+    vl->addWidget(octLbl);
+    vl->addWidget(binLbl);
+    vl->addStretch();
+    return w;
+}
+
+QWidget *CalculatorAppV2::buildConverterPage()
+{
+    auto *w = new QWidget(this);
+    auto *vl = new QVBoxLayout(w);
+    vl->setSpacing(10);
+
+    vl->addWidget(new QLabel("<b>Eenheden omrekenen</b>", w));
+    auto *cat = new QComboBox(w);
+    cat->addItems({"Kilometer \u2192 Mijl", "Celsius \u2192 Fahrenheit", "Kilogram \u2192 Pond (lbs)", "Megabyte \u2192 Gigabyte", "EUR \u2192 USD (indicatief)"});
+    auto *val = new QDoubleSpinBox(w);
+    val->setRange(-1e9, 1e9);
+    val->setValue(100.0);
+    auto *resLbl = new QLabel("= 62,14 mijl", w);
+    resLbl->setStyleSheet("font-size: 18px; font-weight: bold; color: #0067c0;");
+
+    auto recalc = [cat, val, resLbl] {
+        const double v = val->value();
+        switch (cat->currentIndex()) {
+        case 0: resLbl->setText(QString("= %1 mijl").arg(v * 0.621371, 0, 'f', 2)); break;
+        case 1: resLbl->setText(QString("= %1 °F").arg(v * 9.0 / 5.0 + 32.0, 0, 'f', 1)); break;
+        case 2: resLbl->setText(QString("= %1 lbs").arg(v * 2.20462, 0, 'f', 2)); break;
+        case 3: resLbl->setText(QString("= %1 GB").arg(v / 1024.0, 0, 'f', 3)); break;
+        default: resLbl->setText(QString("= %1 USD").arg(v * 1.09, 0, 'f', 2)); break;
+        }
+    };
+    connect(cat, QOverload<int>::of(&QComboBox::currentIndexChanged), w, recalc);
+    connect(val, QOverload<double>::of(&QDoubleSpinBox::valueChanged), w, recalc);
+    vl->addWidget(cat);
+    vl->addWidget(val);
+    vl->addWidget(resLbl);
+
+    vl->addSpacing(12);
+    vl->addWidget(new QLabel("<b>Datumberekening (dagen tussen datums)</b>", w));
+    auto *d1 = new QDateEdit(QDate::currentDate(), w);
+    auto *d2 = new QDateEdit(QDate::currentDate().addDays(30), w);
+    d1->setCalendarPopup(true);
+    d2->setCalendarPopup(true);
+    auto *dRes = new QLabel("Verschil: 30 dagen", w);
+    dRes->setStyleSheet("font-size: 14px; font-weight: bold;");
+    auto calcDate = [d1, d2, dRes] {
+        const qint64 days = qAbs(d1->date().daysTo(d2->date()));
+        dRes->setText(QString("Verschil: %1 dagen (%2 weken)").arg(days).arg(days / 7.0, 0, 'f', 1));
+    };
+    connect(d1, &QDateEdit::dateChanged, w, calcDate);
+    connect(d2, &QDateEdit::dateChanged, w, calcDate);
+    vl->addWidget(d1);
+    vl->addWidget(d2);
+    vl->addWidget(dRes);
+    vl->addStretch();
+    return w;
+}
+
+void CalculatorAppV2::setDarkTheme(bool dark)
+{
+    m_dark = dark;
+    setStyleSheet(dark
+        ? "CalculatorAppV2 { background: #1e1e22; color: #f3f3f3; }"
+          "QLabel#calcDisp { background: #141418; color: #ffffff; font-size: 28px; font-weight: bold; padding: 12px; border-radius: 8px; }"
+          "QPushButton { background: #2d2d34; color: #f3f3f3; border: 1px solid #3f3f48; border-radius: 6px; font-size: 15px; }"
+          "QPushButton:hover { background: #3b3b44; }"
+          "QPushButton#eqBtn { background: #0067c0; color: white; border: none; font-weight: bold; }"
+          "QComboBox, QLineEdit, QDoubleSpinBox, QDateEdit { background: #26262c; color: #f3f3f3; border: 1px solid #3f3f48; border-radius: 6px; padding: 6px; }"
+        : "CalculatorAppV2 { background: #f3f4f6; color: #1a1a1a; }"
+          "QLabel#calcDisp { background: #ffffff; color: #1a1a1a; font-size: 28px; font-weight: bold; padding: 12px; border: 1px solid #e2e4e9; border-radius: 8px; }"
+          "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; font-size: 15px; }"
+          "QPushButton:hover { background: #eef1f5; }"
+          "QPushButton#eqBtn { background: #0067c0; color: white; border: none; font-weight: bold; }"
+          "QComboBox, QLineEdit, QDoubleSpinBox, QDateEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 6px; }");
+}
+
+// ============================================================================
+// 5. StickyNotesApp (Windows 11 Plaknotities persisted in QSettings)
+// ============================================================================
+StickyNotesApp::StickyNotesApp(QWidget *parent)
+    : QWidget(parent)
+{
+    setWindowTitle("Plaknotities");
+    resize(440, 540);
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(14, 12, 14, 12);
+    vl->setSpacing(10);
+
+    auto *hdr = new QHBoxLayout();
+    auto *ttl = new QLabel("<b style='font-size:16px;'>Plaknotities</b>", this);
+    auto *addBtn = new QPushButton("+ Nieuwe notitie", this);
+    addBtn->setStyleSheet("QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: bold; }");
+    hdr->addWidget(ttl);
+    hdr->addStretch();
+    hdr->addWidget(addBtn);
+    vl->addLayout(hdr);
+
+    auto *scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    m_notesBox = new QWidget(scroll);
+    auto *nvl = new QVBoxLayout(m_notesBox);
+    nvl->setContentsMargins(0, 0, 0, 0);
+    nvl->setSpacing(10);
+    nvl->addStretch();
+    scroll->setWidget(m_notesBox);
+    vl->addWidget(scroll, 1);
+
+    static const QStringList colors = {"#fef08a", "#bae6fd", "#bbf7d0", "#fbcfe8", "#e9d5ff"};
+    connect(addBtn, &QPushButton::clicked, this, [this] {
+        static int ci = 0;
+        addNoteCard("", colors[ci++ % colors.size()], true);
+    });
+
+    const QByteArray raw = QSettings("Arento", "ArentoOS").value("stickyNotes/json").toByteArray();
+    const auto arr = QJsonDocument::fromJson(raw).array();
+    if (arr.isEmpty()) {
+        addNoteCard("Welkom bij Plaknotities!\nAl je notities worden automatisch bewaard.", "#fef08a", false);
+        addNoteCard("Tip: druk op Win + Shift + S voor het nieuwe Knipprogramma.", "#bae6fd", false);
+    } else {
+        for (const auto &v : arr) {
+            const auto o = v.toObject();
+            addNoteCard(o["text"].toString(), o["color"].toString("#fef08a"), false);
+        }
+    }
+    setDarkTheme(false);
+}
+
+void StickyNotesApp::addNoteCard(const QString &text, const QString &colorHex, bool save)
+{
+    auto *vl = qobject_cast<QVBoxLayout *>(m_notesBox->layout());
+    if (!vl) return;
+    auto *card = new QWidget(m_notesBox);
+    card->setProperty("noteColor", colorHex);
+    card->setStyleSheet(QString("QWidget { background: %1; border-radius: 10px; color: #18181b; }").arg(colorHex));
+    auto *cl = new QVBoxLayout(card);
+    cl->setContentsMargins(10, 8, 10, 10);
+    cl->setSpacing(4);
+
+    auto *top = new QHBoxLayout();
+    top->addStretch();
+    auto *del = new QPushButton("\u2715", card);
+    del->setFixedSize(22, 22);
+    del->setStyleSheet("QPushButton { background: transparent; border: none; color: #3f3f46; font-weight: bold; }");
+    connect(del, &QPushButton::clicked, this, [this, card] {
+        card->deleteLater();
+        QTimer::singleShot(20, this, &StickyNotesApp::saveAllNotes);
+    });
+    top->addWidget(del);
+
+    auto *ed = new QPlainTextEdit(text, card);
+    ed->setPlaceholderText("Typ een notitie...");
+    ed->setFixedHeight(96);
+    ed->setStyleSheet("QPlainTextEdit { background: transparent; color: #18181b; border: none; font-size: 13px; }");
+    connect(ed, &QPlainTextEdit::textChanged, this, &StickyNotesApp::saveAllNotes);
+
+    cl->addLayout(top);
+    cl->addWidget(ed);
+    vl->insertWidget(0, card);
+    if (save) saveAllNotes();
+}
+
+void StickyNotesApp::saveAllNotes()
+{
+    auto *vl = qobject_cast<QVBoxLayout *>(m_notesBox->layout());
+    if (!vl) return;
+    QJsonArray arr;
+    for (int i = 0; i < vl->count(); ++i) {
+        if (auto *card = vl->itemAt(i)->widget()) {
+            if (auto *ed = card->findChild<QPlainTextEdit *>()) {
+                QJsonObject o;
+                o["text"] = ed->toPlainText();
+                const QString col = card->property("noteColor").toString();
+                o["color"] = col.isEmpty() ? "#fef08a" : col;
+                arr.append(o);
+            }
+        }
+    }
+    QSettings("Arento", "ArentoOS").setValue("stickyNotes/json", QJsonDocument(arr).toJson(QJsonDocument::Compact));
+}
+
+void StickyNotesApp::setDarkTheme(bool dark)
+{
+    m_dark = dark;
+    setStyleSheet(dark ? "StickyNotesApp { background: #1c1c20; color: #f3f3f3; } QScrollArea { background: transparent; }"
+                       : "StickyNotesApp { background: #f3f4f6; color: #1a1a1a; } QScrollArea { background: transparent; }");
+}
+
+// ============================================================================
+// 6. SoundRecorderApp (Geluidsrecorder met live waveform visualizer)
+// ============================================================================
+class SoundRecorderApp::WaveWidget : public QWidget
+{
+public:
+    explicit WaveWidget(QWidget *parent = nullptr) : QWidget(parent) { setFixedHeight(84); }
+    void setRecording(bool on) { m_rec = on; if (!on) m_bars.clear(); update(); }
+    void pulse()
+    {
+        m_phase += 0.45;
+        m_bars.append(0.25 + 0.65 * qAbs(std::sin(m_phase) * std::cos(m_phase * 0.37)));
+        if (m_bars.size() > 44) m_bars.removeFirst();
+        update();
+    }
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.fillRect(rect(), QColor(0, 103, 192, 18));
+        if (m_bars.isEmpty()) {
+            p.setPen(QColor("#71717a"));
+            p.drawText(rect(), Qt::AlignCenter, "Klik op 'Opnemen' om audio op te nemen via je microfoon.");
+            return;
+        }
+        p.setPen(Qt::NoPen);
+        p.setBrush(m_rec ? QColor("#dc2626") : QColor("#0067c0"));
+        const qreal bw = qMax(4.0, (width() - 24.0) / 48.0);
+        for (int i = 0; i < m_bars.size(); ++i) {
+            const qreal h = m_bars[i] * (height() - 18);
+            p.drawRoundedRect(QRectF(12 + i * (bw + 3), (height() - h) / 2.0, bw, h), 2, 2);
+        }
+    }
+private:
+    bool m_rec = false;
+    double m_phase = 0.0;
+    QVector<double> m_bars;
+};
+
+SoundRecorderApp::SoundRecorderApp(QWidget *parent)
+    : QWidget(parent)
+    , m_tick(new QTimer(this))
+{
+    setWindowTitle("Geluidsrecorder");
+    resize(560, 440);
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(18, 16, 18, 16);
+    vl->setSpacing(12);
+
+    vl->addWidget(new QLabel("<b style='font-size:18px;'>Geluidsrecorder</b>", this));
+    m_wave = new WaveWidget(this);
+    m_timerLbl = new QLabel("00:00", this);
+    m_timerLbl->setAlignment(Qt::AlignCenter);
+    m_timerLbl->setStyleSheet("font-size: 28px; font-weight: bold;");
+
+    m_recBtn = new QPushButton("\u23FA  Opnemen", this);
+    m_recBtn->setFixedHeight(42);
+    m_recBtn->setStyleSheet("QPushButton { background: #dc2626; color: white; border: none; border-radius: 21px; font-size: 14px; font-weight: bold; padding: 0 24px; }");
+    connect(m_recBtn, &QPushButton::clicked, this, &SoundRecorderApp::toggleRecording);
+
+    vl->addWidget(m_wave);
+    vl->addWidget(m_timerLbl);
+    vl->addWidget(m_recBtn, 0, Qt::AlignHCenter);
+
+    vl->addWidget(new QLabel("<b>Opnames</b> (dubbelklik om af te spelen)", this));
+    m_list = new QListWidget(this);
+    connect(m_list, &QListWidget::itemDoubleClicked, this, [](QListWidgetItem *it) {
+        const QString p = it->data(Qt::UserRole).toString();
+        if (!p.isEmpty()) QProcess::startDetached("xdg-open", {p});
+    });
+    vl->addWidget(m_list, 1);
+
+    connect(m_tick, &QTimer::timeout, this, [this] {
+        ++m_seconds;
+        m_timerLbl->setText(QString("%1:%2").arg(m_seconds / 60, 2, 10, QChar('0')).arg(m_seconds % 60, 2, 10, QChar('0')));
+        m_wave->pulse();
+    });
+    refreshRecordings();
+    setDarkTheme(false);
+}
+
+SoundRecorderApp::~SoundRecorderApp()
+{
+    if (m_proc) { m_proc->terminate(); m_proc->waitForFinished(500); }
+}
+
+void SoundRecorderApp::toggleRecording()
+{
+    if (m_proc) {
+        m_tick->stop();
+        m_proc->terminate();
+        m_proc->waitForFinished(1500);
+        m_proc->deleteLater();
+        m_proc = nullptr;
+        m_wave->setRecording(false);
+        m_recBtn->setText("\u23FA  Opnemen");
+        refreshRecordings();
+        return;
+    }
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/Opnames";
+    QDir().mkpath(dir);
+    m_currentFile = QDir(dir).filePath("Opname_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".wav");
+    m_proc = new QProcess(this);
+    if (!QStandardPaths::findExecutable("pw-record").isEmpty())
+        m_proc->start("pw-record", {m_currentFile});
+    else
+        m_proc->start("arecord", {"-f", "cd", m_currentFile});
+    m_seconds = 0;
+    m_timerLbl->setText("00:00");
+    m_wave->setRecording(true);
+    m_recBtn->setText("\u23F9  Stoppen");
+    m_tick->start(1000);
+}
+
+void SoundRecorderApp::refreshRecordings()
+{
+    m_list->clear();
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/Opnames";
+    for (const QFileInfo &fi : QDir(dir).entryInfoList({"*.wav", "*.mp3", "*.flac"}, QDir::Files, QDir::Time)) {
+        auto *it = new QListWidgetItem(QString("%1  (%2 KB)").arg(fi.fileName()).arg(qMax<qint64>(1, fi.size() / 1024)), m_list);
+        it->setData(Qt::UserRole, fi.absoluteFilePath());
+    }
+}
+
+void SoundRecorderApp::setDarkTheme(bool dark)
+{
+    m_dark = dark;
+    setStyleSheet(dark ? "SoundRecorderApp { background: #191919; color: #f3f3f3; } QListWidget { background: #222226; color: #f3f3f3; border: 1px solid #383840; border-radius: 8px; }"
+                       : "SoundRecorderApp { background: #ffffff; color: #1a1a1a; } QListWidget { background: #f8f9fb; color: #1a1a1a; border: 1px solid #e5e7eb; border-radius: 8px; }");
+}
+
+// ============================================================================
+// 7. DiskManagerApp (Schijfbeheer: lsblk partities + USB formatteren)
+// ============================================================================
+DiskManagerApp::DiskManagerApp(QWidget *parent)
+    : QWidget(parent)
+{
+    setWindowTitle("Schijfbeheer");
+    resize(780, 520);
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(18, 16, 18, 14);
+    vl->setSpacing(12);
+
+    auto *hdr = new QHBoxLayout();
+    hdr->addWidget(new QLabel("<b style='font-size:18px;'>Schijfbeheer</b>", this));
+    hdr->addStretch();
+    auto *refBtn = new QPushButton("Vernieuwen", this);
+    connect(refBtn, &QPushButton::clicked, this, &DiskManagerApp::refreshDisks);
+    hdr->addWidget(refBtn);
+    vl->addLayout(hdr);
+
+    auto *scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    m_listBox = new QWidget(scroll);
+    auto *lvl = new QVBoxLayout(m_listBox);
+    lvl->setContentsMargins(0, 0, 0, 0);
+    lvl->setSpacing(10);
+    scroll->setWidget(m_listBox);
+    vl->addWidget(scroll, 1);
+
+    m_status = new QLabel("Schijven geladen via lsblk.", this);
+    m_status->setStyleSheet("font-size: 11px; color: #71717a;");
+    vl->addWidget(m_status);
+
+    refreshDisks();
+    setDarkTheme(false);
+}
+
+void DiskManagerApp::refreshDisks()
+{
+    auto *vl = qobject_cast<QVBoxLayout *>(m_listBox->layout());
+    if (!vl) return;
+    while (QLayoutItem *it = vl->takeAt(0)) {
+        if (it->widget()) it->widget()->deleteLater();
+        delete it;
+    }
+
+    QProcess p;
+    p.start("lsblk", {"-J", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL,TYPE"});
+    if (p.waitForFinished(2500)) {
+        const auto doc = QJsonDocument::fromJson(p.readAllStandardOutput());
+        const auto devs = doc.object().value("blockdevices").toArray();
+        for (const auto &dv : devs) {
+            const auto d = dv.toObject();
+            if (d["type"].toString() == "loop") continue;
+            auto *card = new QWidget(m_listBox);
+            card->setObjectName("diskCard");
+            auto *cl = new QVBoxLayout(card);
+            cl->setContentsMargins(14, 12, 14, 12);
+            cl->setSpacing(6);
+
+            const QString model = d["model"].toString().trimmed();
+            cl->addWidget(new QLabel(QString("<b>/dev/%1</b>  •  %2  %3")
+                .arg(d["name"].toString(), d["size"].toString(), model.isEmpty() ? "" : "(" + model + ")"), card));
+
+            auto *partRow = new QHBoxLayout();
+            partRow->setSpacing(6);
+            const auto children = d["children"].toArray();
+            if (children.isEmpty()) {
+                auto *b = new QLabel(QString("Niet-gepartitioneerd / %1").arg(d["size"].toString()), card);
+                b->setStyleSheet("background: rgba(128,128,128,28); padding: 8px 12px; border-radius: 6px; font-size: 11px;");
+                partRow->addWidget(b, 1);
+            } else {
+                for (const auto &cv : children) {
+                    const auto c = cv.toObject();
+                    const QString mnt = c["mountpoint"].toString();
+                    const QString fs = c["fstype"].toString("raw");
+                    auto *pb = new QLabel(QString("<b>/dev/%1</b><br>%2 • %3%4")
+                        .arg(c["name"].toString(), c["size"].toString(), fs, mnt.isEmpty() ? "" : "<br>" + mnt), card);
+                    pb->setStyleSheet(mnt == "/"
+                        ? "background: rgba(0,103,192,32); border: 1px solid #0067c0; border-radius: 6px; padding: 8px 10px; font-size: 11px;"
+                        : "background: rgba(22,163,74,24); border: 1px solid #16a34a; border-radius: 6px; padding: 8px 10px; font-size: 11px;");
+                    partRow->addWidget(pb, 1);
+                }
+            }
+            cl->addLayout(partRow);
+            vl->addWidget(card);
+        }
+    }
+    vl->addStretch();
+}
+
+void DiskManagerApp::setDarkTheme(bool dark)
+{
+    m_dark = dark;
+    setStyleSheet(dark
+        ? "DiskManagerApp { background: #191919; color: #f3f3f3; } QWidget#diskCard { background: #242428; border: 1px solid #383840; border-radius: 10px; }"
+          "QPushButton { background: #2d2d34; color: #f3f3f3; border: 1px solid #40404a; border-radius: 6px; padding: 6px 12px; }"
+        : "DiskManagerApp { background: #f3f4f6; color: #1a1a1a; } QWidget#diskCard { background: #ffffff; border: 1px solid #e2e4e9; border-radius: 10px; }"
+          "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 6px 12px; }");
+}
+
+// ============================================================================
+// 8. ArentoTerminalApp (Windows Terminal-style Tabbed Terminal)
+// ============================================================================
+ArentoTerminalApp::ArentoTerminalApp(const QString &startDir, QWidget *parent)
+    : QWidget(parent)
+{
+    setWindowTitle("Arento Terminal");
+    resize(840, 520);
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(0, 0, 0, 0);
+    vl->setSpacing(0);
+
+    auto *bar = new QWidget(this);
+    bar->setFixedHeight(36);
+    bar->setStyleSheet("background: #18181b; border-bottom: 1px solid #2d2d34;");
+    auto *hl = new QHBoxLayout(bar);
+    hl->setContentsMargins(10, 4, 10, 4);
+    auto *newBash = new QPushButton("+ Bash-tab", bar);
+    auto *extTerm = new QPushButton("Volledige X11-terminal", bar);
+    for (auto *b : {newBash, extTerm}) {
+        b->setFocusPolicy(Qt::NoFocus);
+        b->setStyleSheet("QPushButton { background: #27272a; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 5px; padding: 3px 10px; font-size: 11px; }"
+                         "QPushButton:hover { background: #3f3f46; }");
+    }
+    hl->addWidget(newBash);
+    hl->addStretch();
+    hl->addWidget(extTerm);
+
+    m_tabs = new QTabWidget(this);
+    m_tabs->setTabsClosable(true);
+    m_tabs->setDocumentMode(true);
+    connect(m_tabs, &QTabWidget::tabCloseRequested, this, [this](int idx) {
+        if (m_tabs->count() > 1) { m_tabs->widget(idx)->deleteLater(); m_tabs->removeTab(idx); }
+    });
+
+    vl->addWidget(bar);
+    vl->addWidget(m_tabs, 1);
+
+    const QString initDir = startDir.isEmpty() ? QDir::homePath() : startDir;
+    connect(newBash, &QPushButton::clicked, this, [this, initDir] { addTerminalTab("Bash", initDir); });
+    connect(extTerm, &QPushButton::clicked, this, [initDir] {
+        QProcess::startDetached("x-terminal-emulator", {"--working-directory", initDir});
+    });
+
+    addTerminalTab("Bash", initDir);
+    setDarkTheme(true);
+}
+
+void ArentoTerminalApp::addTerminalTab(const QString &profile, const QString &dir)
+{
+    auto *w = new QWidget(m_tabs);
+    auto *vl = new QVBoxLayout(w);
+    vl->setContentsMargins(0, 0, 0, 0);
+    vl->setSpacing(0);
+
+    auto *out = new QPlainTextEdit(w);
+    out->setReadOnly(true);
+    out->setStyleSheet("QPlainTextEdit { background: #0c0c0e; color: #e4e4e7; font-family: monospace; font-size: 13px; border: none; padding: 10px; }");
+    out->appendPlainText(QString("Arento Terminal [%1] — %2\nTyp een commando en druk op Enter (bv. ls, uname -a, free -h).\n").arg(profile, dir));
+
+    auto *cwd = new QString(dir);
+    auto *inRow = new QWidget(w);
+    inRow->setStyleSheet("background: #141418; border-top: 1px solid #27272a;");
+    auto *ihl = new QHBoxLayout(inRow);
+    ihl->setContentsMargins(10, 6, 10, 6);
+    auto *prompt = new QLabel(QString("<b style='color:#60cdff;'>%1 $</b>").arg(QFileInfo(*cwd).fileName()), inRow);
+    auto *cmdIn = new QLineEdit(inRow);
+    cmdIn->setStyleSheet("QLineEdit { background: transparent; color: #ffffff; border: none; font-family: monospace; font-size: 13px; }");
+    ihl->addWidget(prompt);
+    ihl->addWidget(cmdIn, 1);
+
+    connect(cmdIn, &QLineEdit::returnPressed, w, [out, cmdIn, prompt, cwd] {
+        const QString cmd = cmdIn->text().trimmed();
+        cmdIn->clear();
+        if (cmd.isEmpty()) return;
+        out->appendPlainText(QString("$ %1").arg(cmd));
+        if (cmd == "clear") { out->clear(); return; }
+        if (cmd.startsWith("cd ")) {
+            QDir d(*cwd);
+            if (d.cd(cmd.mid(3).trimmed())) {
+                *cwd = d.canonicalPath();
+                prompt->setText(QString("<b style='color:#60cdff;'>%1 $</b>").arg(QFileInfo(*cwd).fileName()));
+            } else {
+                out->appendPlainText("cd: map niet gevonden");
+            }
+            return;
+        }
+        auto *proc = new QProcess(out);
+        proc->setWorkingDirectory(*cwd);
+        proc->setProcessChannelMode(QProcess::MergedChannels);
+        QObject::connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), out, [out, proc] {
+            QString txt = QString::fromUtf8(proc->readAllStandardOutput());
+            txt.remove(QRegularExpression("\x1B\\[[0-9;]*[mK]"));
+            if (!txt.isEmpty()) out->appendPlainText(txt.trimmed());
+            proc->deleteLater();
+        });
+        proc->start("/bin/bash", {"-c", cmd});
+    });
+
+    vl->addWidget(out, 1);
+    vl->addWidget(inRow);
+    const int idx = m_tabs->addTab(w, profile);
+    m_tabs->setCurrentIndex(idx);
+    cmdIn->setFocus();
+}
+
+void ArentoTerminalApp::setDarkTheme(bool dark)
+{
+    m_dark = dark;
+    setStyleSheet("ArentoTerminalApp { background: #0c0c0e; }");
+}
+
+// ============================================================================
+// 9. CameraApp (V4L2 Webcam detection & Snapshot)
+// ============================================================================
+CameraApp::CameraApp(QWidget *parent)
+    : QWidget(parent)
+{
+    setWindowTitle("Camera");
+    resize(640, 480);
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(16, 14, 16, 14);
+    vl->setSpacing(10);
+
+    auto *top = new QHBoxLayout();
+    m_devCombo = new QComboBox(this);
+    auto *snapBtn = new QPushButton("\U0001F4F7 Foto maken", this);
+    snapBtn->setStyleSheet("QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 6px 14px; font-weight: bold; }");
+    connect(snapBtn, &QPushButton::clicked, this, &CameraApp::capturePhoto);
+    top->addWidget(new QLabel("<b>Camera:</b>", this));
+    top->addWidget(m_devCombo, 1);
+    top->addWidget(snapBtn);
+
+    m_preview = new QLabel("Geen camera gedetecteerd (/dev/video*).\nSluit een USB-webcam aan in VirtualBox om foto's te maken.", this);
+    m_preview->setAlignment(Qt::AlignCenter);
+    m_preview->setStyleSheet("background: #141418; color: #a1a1aa; border-radius: 10px; font-size: 13px;");
+    m_status = new QLabel("", this);
+    m_status->setStyleSheet("font-size: 11px; color: #71717a;");
+
+    vl->addLayout(top);
+    vl->addWidget(m_preview, 1);
+    vl->addWidget(m_status);
+
+    detectCameras();
+    setDarkTheme(false);
+}
+
+void CameraApp::detectCameras()
+{
+    m_devCombo->clear();
+    const auto devs = QDir("/dev").entryList({"video*"}, QDir::System | QDir::Readable);
+    for (const QString &d : devs)
+        m_devCombo->addItem("/dev/" + d);
+    if (m_devCombo->count() == 0)
+        m_devCombo->addItem("Geen webcam aangesloten");
+    else
+        m_preview->setText("Webcam gereed (" + m_devCombo->currentText() + "). Klik op 'Foto maken'.");
+}
+
+void CameraApp::capturePhoto()
+{
+    const QString dev = m_devCombo->currentText();
+    if (!dev.startsWith("/dev/video")) {
+        m_status->setText("Geen actieve webcam gevonden.");
+        return;
+    }
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    QDir().mkpath(dir);
+    const QString out = QDir(dir).filePath("Camera_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".jpg");
+    QProcess p;
+    p.start("ffmpeg", {"-y", "-f", "v4l2", "-i", dev, "-frames:v", "1", out});
+    if (p.waitForFinished(4000) && QFile::exists(out)) {
+        QPixmap pm(out);
+        m_preview->setPixmap(pm.scaled(m_preview->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        m_status->setText("Foto opgeslagen: " + out);
+    } else {
+        m_status->setText("Opname mislukt (controleer ffmpeg & webcam-rechten).");
+    }
+}
+
+void CameraApp::setDarkTheme(bool dark)
+{
+    m_dark = dark;
+    setStyleSheet(dark ? "CameraApp { background: #191919; color: #f3f3f3; }"
+                       : "CameraApp { background: #ffffff; color: #1a1a1a; }");
+}

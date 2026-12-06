@@ -71,6 +71,12 @@ private:
     void openPhotoViewer(const QString &path = QString());
     void openPaint();
     void openClock();
+    void openStickyNotes();
+    void openSoundRecorder();
+    void openDiskManager();
+    void openCamera();
+    void openTerminal(const QString &dir = QString());
+    void openSnippingTool(const QPixmap &initialSnip = QPixmap());
     void openOobeWizard();
     void lockScreen();
     void openRunDialog();
