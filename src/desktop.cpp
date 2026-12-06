@@ -239,7 +239,7 @@ void Desktop::rebuildDesktopIcons()
     addIcon("Verkenner", WinIcons::explorer(48), [this] { openExplorerAt(QDir::homePath()); });
     addIcon("Browser", WinIcons::browser(48), [] { launchDefaultBrowser(); });
     addIcon("Instellingen", WinIcons::settings(48), [this] { openSettings(); });
-    addIcon("Arento Store", WinIcons::taskView(48, QColor("#60cdff")), [this] { openArentoStore(); });
+    addIcon("Arento Store", WinIcons::store(48), [this] { openArentoStore(); });
 
     // Also display real files & folders from ~/Desktop (~/Bureaublad)
     const QString deskPath = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);

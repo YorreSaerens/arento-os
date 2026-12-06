@@ -185,6 +185,7 @@ Taskbar::Taskbar(QWidget *parent)
     const Pinned pinned[] = {
         {"explorer", "Verkenner",    WinIcons::explorer(28)},
         {"browser",  "Browser",      WinIcons::browser(28)},
+        {"store",    "Arento Store", WinIcons::store(28)},
         {"terminal", "Terminal",     WinIcons::terminal(28)},
         {"settings", "Instellingen", WinIcons::settings(28)},
     };

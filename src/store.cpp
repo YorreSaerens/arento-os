@@ -12,6 +12,10 @@
 #include <QStyle>
 #include <QStandardPaths>
 #include <QAction>
+#include <QDir>
+#include <QFile>
+#include <QIcon>
+#include <QPixmap>
 
 StoreAppV2::StoreAppV2(QWidget *parent)
     : QWidget(parent)
@@ -43,7 +47,7 @@ StoreAppV2::StoreAppV2(QWidget *parent)
         {"keepassxc", "KeePassXC", "KeePassXC Team", "Hulpmiddelen", "GPLv3", "4,9",
          "Veilige offline wachtwoordbeheerder",
          "Sla al je wachtwoorden versleuteld op in een lokale kluis zonder verplichte cloud. Ondersteunt auto-type, TOTP 2FA en browser-integratie.",
-         "#16a34a", "KP", "keepassxc", "", "keepassxc", false},
+         "#16a34a", "KP", "keepassxc", "org.keepassxc.KeePassXC", "", false},
 
         {"haruna", "Haruna Mediaspeler", "George Florea Bănuș", "Media", "GPLv3", "4,8",
          "Moderne Qt-mediaspeler op basis van mpv",
@@ -53,47 +57,47 @@ StoreAppV2::StoreAppV2(QWidget *parent)
         {"vlc", "VLC Mediaspeler", "VideoLAN", "Media", "GPLv2+", "4,9",
          "Speelt vrijwel elk video- en audioformaat af",
          "De bekende gratis open-source mediaspeler van VideoLAN die elk lokaal bestand, schijf en netwerkstream afspeelt zonder extra codecs.",
-         "#f59e0b", "VLC", "vlc", "", "vlc", false},
+         "#f59e0b", "VLC", "vlc", "org.videolan.VLC", "", false},
 
         {"obs", "OBS Studio", "OBS Project", "Media", "GPLv2+", "4,9",
          "Scherm opnemen en livestreamen — wereldstandaard",
          "Professionele open-source software voor video-opnames en livestreaming naar YouTube, Twitch en meer met scènes, bronnen en filters.",
-         "#18181b", "OBS", "obs", "", "obs-studio", true},
+         "#18181b", "OBS", "obs", "com.obsproject.Studio", "", true},
 
         {"krita", "Krita", "KDE / Krita Foundation", "Creatief", "GPLv3", "4,9",
          "Professioneel digitaal tekenen en schilderen",
          "Krachtige teken- en schilderapp voor concept art, illustraties, strips en animatie met geavanceerde penselen en tekentablet-ondersteuning.",
-         "#9333ea", "Kr", "krita", "", "krita", false},
+         "#9333ea", "Kr", "krita", "org.kde.krita", "", false},
 
         {"inkscape", "Inkscape", "Inkscape Project", "Creatief", "GPLv2+", "4,8",
          "Vectorillustraties, SVG en logo-ontwerp",
          "Het toonaangevende open-source alternatief voor Adobe Illustrator voor logo's, pictogrammen, diagrammen en drukwerk.",
-         "#27272a", "In", "inkscape", "", "inkscape", false},
+         "#27272a", "In", "inkscape", "org.inkscape.Inkscape", "", false},
 
         {"kdenlive", "Kdenlive", "KDE Community", "Creatief", "GPLv3", "4,7",
          "Krachtige video-editor met meerdere sporen",
          "Niet-lineaire video-editor met kleurcorrectie, overgangen, titels, keyframes en ondersteuning voor vrijwel elk videoformaat.",
-         "#2563eb", "Kd", "kdenlive", "", "kdenlive", false},
+         "#2563eb", "Kd", "kdenlive", "org.kde.kdenlive", "", false},
 
         {"blender", "Blender", "Blender Foundation", "Creatief", "GPLv2+", "4,9",
          "Professioneel 3D-modelleren, animatie en rendering",
          "Complete 3D-creatiesuite voor modelleren, sculpten, rigging, animatie, simulatie, Cycles-rendering en videomontage.",
-         "#ea580c", "Bl", "blender", "", "blender", false},
+         "#ea580c", "Bl", "blender", "org.blender.Blender", "", false},
 
         {"gimp", "GIMP", "GIMP Team", "Creatief", "GPLv3", "4,7",
          "Geavanceerde fotobewerking en retoucheren",
          "Uitgebreide open-source beeldbewerker voor fotoretouche, lagen, maskers, kleurcorrectie en plug-ins.",
-         "#52525b", "G", "gimp", "", "gimp", false},
+         "#52525b", "G", "gimp", "org.gimp.GIMP", "", false},
 
         {"qbittorrent", "qBittorrent", "qBittorrent Project", "Internet", "GPLv2+", "4,9",
          "Snelle, reclamevrije open-source torrent-client",
          "Lichtgewicht torrent-client met ingebouwde zoekmachine, RSS-ondersteuning, bandbreedtelimieten en nul advertenties.",
-         "#0284c7", "qB", "qbittorrent", "", "qbittorrent", false},
+         "#0284c7", "qB", "qbittorrent", "org.qbittorrent.qBittorrent", "", false},
 
         {"filezilla", "FileZilla", "Tim Kosse", "Internet", "GPLv2+", "4,6",
          "Betrouwbare FTP- en SFTP-client voor servers",
          "Beheer bestanden op externe servers en websites via FTP, FTPS en SFTP met een overzichtelijk tweepaneel-venster.",
-         "#b91c1c", "FZ", "filezilla", "", "filezilla", false},
+         "#b91c1c", "FZ", "filezilla", "org.filezillaproject.Filezilla", "", false},
 
         {"vscodium", "VSCodium", "VSCodium Community", "Ontwikkeling", "MIT", "4,9",
          "100% open-source VS Code zonder telemetrie",
@@ -194,8 +198,11 @@ StoreAppV2::StoreAppV2(QWidget *parent)
     topBar->setFixedHeight(54);
     auto *tbl = new QHBoxLayout(topBar);
     tbl->setContentsMargins(20, 8, 20, 8);
+    auto *brandIcon = new QLabel(topBar);
+    brandIcon->setPixmap(WinIcons::store(26).pixmap(26, 26));
+    brandIcon->setStyleSheet("background: transparent;");
     auto *brand = new QLabel("<b>Arento Store</b>", topBar);
-    brand->setStyleSheet("font-size: 15px;");
+    brand->setStyleSheet("font-size: 15px; background: transparent;");
     m_search = new QLineEdit(topBar);
     m_search->setObjectName("storeSearch");
     m_search->setFixedWidth(440);
@@ -211,6 +218,8 @@ StoreAppV2::StoreAppV2(QWidget *parent)
         else showSearchPage(q);
     });
 
+    tbl->addWidget(brandIcon);
+    tbl->addSpacing(6);
     tbl->addWidget(brand);
     tbl->addStretch();
     tbl->addWidget(m_search);
@@ -228,6 +237,19 @@ StoreAppV2::StoreAppV2(QWidget *parent)
 
     setDarkTheme(false);
     selectNav(0);
+
+    // Ensure Flathub AppStream icon cache exists on fresh installs so every app gets its real logo
+    const QString iconDir = QDir::homePath() + "/.local/share/flatpak/appstream/flathub/x86_64/active/icons/128x128";
+    if (!QDir(iconDir).exists() && !QStandardPaths::findExecutable("flatpak").isEmpty()) {
+        auto *syncProc = new QProcess(this);
+        connect(syncProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [this, syncProc](int code, QProcess::ExitStatus) {
+            syncProc->deleteLater();
+            if (code == 0 && m_search->text().trimmed().isEmpty())
+                selectNav(m_activeNav);
+        });
+        syncProc->start("flatpak", {"update", "--user", "--appstream"});
+    }
 }
 
 void StoreAppV2::setDarkTheme(bool dark)
@@ -388,12 +410,60 @@ void StoreAppV2::setContentWidget(QWidget *w)
 
 QLabel *StoreAppV2::makeAppIconBadge(const StoreEntry &e, int size, QWidget *parent)
 {
-    auto *ic = new QLabel(e.monogram, parent);
+    auto *ic = new QLabel(parent);
     ic->setFixedSize(size, size);
     ic->setAlignment(Qt::AlignCenter);
+    ic->setAttribute(Qt::WA_TransparentForMouseEvents);
+
+    QPixmap realIcon;
+    const QString home = QDir::homePath();
+
+    // 1. Official Flathub AppStream 128x128 / 64x64 icons & installed Flatpak exports
+    if (!e.flatpakId.isEmpty()) {
+        const QStringList candidates = {
+            home + "/.local/share/flatpak/appstream/flathub/x86_64/active/icons/128x128/" + e.flatpakId + ".png",
+            home + "/.local/share/flatpak/appstream/flathub/x86_64/active/icons/64x64/" + e.flatpakId + ".png",
+            "/var/lib/flatpak/appstream/flathub/x86_64/active/icons/128x128/" + e.flatpakId + ".png",
+            "/var/lib/flatpak/appstream/flathub/x86_64/active/icons/64x64/" + e.flatpakId + ".png",
+            home + "/.local/share/flatpak/exports/share/icons/hicolor/128x128/apps/" + e.flatpakId + ".png",
+            home + "/.local/share/flatpak/exports/share/icons/hicolor/scalable/apps/" + e.flatpakId + ".svg",
+        };
+        for (const QString &p : candidates) {
+            if (QFile::exists(p)) {
+                QPixmap loaded(p);
+                if (!loaded.isNull()) {
+                    realIcon = loaded;
+                    break;
+                }
+            }
+        }
+    }
+
+    // 2. Fallback to system icon theme (e.g. KDE Connect, Firefox, GIMP, etc.)
+    if (realIcon.isNull()) {
+        const QStringList themeNames = {e.flatpakId, e.bin, e.aptPkg, e.id};
+        for (const QString &name : themeNames) {
+            if (name.isEmpty()) continue;
+            const QIcon ti = QIcon::fromTheme(name);
+            if (!ti.isNull()) {
+                realIcon = ti.pixmap(size, size);
+                if (!realIcon.isNull()) break;
+            }
+        }
+    }
+
+    if (!realIcon.isNull()) {
+        const int pad = qMax(2, size / 14);
+        ic->setPixmap(realIcon.scaled(size - pad * 2, size - pad * 2,
+                                      Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        ic->setStyleSheet("background: transparent;");
+        return ic;
+    }
+
+    // 3. Offline / uncached fallback: colorful Fluent monogram badge
+    ic->setText(e.monogram);
     ic->setStyleSheet(QString("background: %1; color: white; border-radius: %2px; font-size: %3px; font-weight: bold;")
         .arg(e.colorHex).arg(size / 4).arg(qMax(12, size / 3)));
-    ic->setAttribute(Qt::WA_TransparentForMouseEvents);
     return ic;
 }
 
