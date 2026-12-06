@@ -15,6 +15,7 @@ class SettingsApp : public QWidget
 public:
     explicit SettingsApp(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
+    QWidget *takeHeaderBar();
 
 signals:
     void backgroundColorChanged(const QString &hexColor);
@@ -67,6 +68,7 @@ private:
     QWidget *createTypingSubpage();
     QWidget *createContrastThemesSubpage();
 
+    QWidget *m_headerBar = nullptr;
     QLineEdit *m_search;
     QPushButton *m_backBtn;
     QListWidget *m_nav;

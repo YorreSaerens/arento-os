@@ -223,18 +223,18 @@ SettingsApp::SettingsApp(QWidget *parent)
     setWindowTitle("Instellingen");
     resize(1060, 680);
 
-    // Top bar with Back arrow + centered "Instelling zoeken" pill
-    auto *topBar = new QWidget(this);
-    topBar->setObjectName("topBar");
-    topBar->setFixedHeight(48);
-    auto *tbl = new QHBoxLayout(topBar);
-    tbl->setContentsMargins(16, 6, 16, 6);
-    m_backBtn->setParent(topBar);
+    // Single combined Windows 11 header bar (embedded into WinWindow titlebar!)
+    m_headerBar = new QWidget(this);
+    m_headerBar->setObjectName("topBar");
+    m_headerBar->setFixedHeight(48);
+    auto *tbl = new QHBoxLayout(m_headerBar);
+    tbl->setContentsMargins(6, 6, 12, 6);
+    m_backBtn->setParent(m_headerBar);
     m_backBtn->setObjectName("backBtn");
     m_backBtn->setFocusPolicy(Qt::NoFocus);
     connect(m_backBtn, &QPushButton::clicked, this, &SettingsApp::goBack);
 
-    m_search->setParent(topBar);
+    m_search->setParent(m_headerBar);
     m_search->setObjectName("searchBox");
     m_search->setFixedWidth(420);
     m_search->setPlaceholderText("Instelling zoeken");
@@ -289,7 +289,7 @@ SettingsApp::SettingsApp(QWidget *parent)
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
-    outer->addWidget(topBar);
+    outer->addWidget(m_headerBar);
 
     auto *bodyRow = new QHBoxLayout;
     bodyRow->setContentsMargins(0, 0, 0, 0);
@@ -311,15 +311,33 @@ SettingsApp::SettingsApp(QWidget *parent)
     m_nav->setCurrentRow(0);
 }
 
+QWidget *SettingsApp::takeHeaderBar()
+{
+    if (m_headerBar) {
+        if (auto *vl = qobject_cast<QVBoxLayout *>(layout()))
+            vl->removeWidget(m_headerBar);
+        m_headerBar->setParent(nullptr);
+    }
+    return m_headerBar;
+}
+
 void SettingsApp::setDarkTheme(bool dark)
 {
     m_dark = dark;
     if (dark) {
+        if (m_headerBar) {
+            m_headerBar->setStyleSheet(
+                "QWidget#topBar { background: transparent; border: none; }"
+                "QPushButton#backBtn { background: transparent; border: none; color: #f3f3f3; font-size: 13px; padding: 4px 8px; border-radius: 6px; }"
+                "QPushButton#backBtn:hover { background: rgba(255,255,255,14); }"
+                "QLineEdit#searchBox { background: #2c2c2c; color: #ffffff; border: 1px solid #3d3d3d; border-radius: 16px; padding: 5px 14px; font-size: 13px; }"
+                "QLineEdit#searchBox:focus { border-bottom: 2px solid #60cdff; }");
+        }
         setStyleSheet(
-            "SettingsApp, QScrollArea { background: #191919; }"
+            "SettingsApp, QScrollArea, QWidget#scrollHolder, QStackedWidget { background: #202020; }"
             "QWidget { color: #f3f3f3; background: transparent; }"
-            "QWidget#topBar { background: #202020; border-bottom: 1px solid #303030; }"
-            "QWidget#leftCol { background: #202020; border-right: 1px solid #303030; }"
+            "QWidget#topBar { background: transparent; border: none; }"
+            "QWidget#leftCol { background: #202020; border: none; }"
             "QWidget#card { background: #252528; border: 1px solid #35353a; border-radius: 8px; }"
             "QPushButton#navRow { background: #252528; border: 1px solid #35353a; border-radius: 8px; text-align: left; }"
             "QPushButton#navRow:hover { background: #2f2f35; border-color: #46464f; }"
@@ -350,11 +368,19 @@ void SettingsApp::setDarkTheme(bool dark)
             "QScrollBar::handle:vertical { background: #555555; border-radius: 4px; }"
             "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }");
     } else {
+        if (m_headerBar) {
+            m_headerBar->setStyleSheet(
+                "QWidget#topBar { background: transparent; border: none; }"
+                "QPushButton#backBtn { background: transparent; border: none; color: #1a1a1a; font-size: 13px; padding: 4px 8px; border-radius: 6px; }"
+                "QPushButton#backBtn:hover { background: rgba(0,0,0,10); }"
+                "QLineEdit#searchBox { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 16px; padding: 5px 14px; font-size: 13px; }"
+                "QLineEdit#searchBox:focus { border-bottom: 2px solid #0067c0; }");
+        }
         setStyleSheet(
-            "SettingsApp, QScrollArea { background: #f3f3f3; }"
+            "SettingsApp, QScrollArea, QWidget#scrollHolder, QStackedWidget { background: #f3f3f3; }"
             "QWidget { color: #1a1a1a; background: transparent; }"
-            "QWidget#topBar { background: #f3f3f3; border-bottom: 1px solid #e5e5e8; }"
-            "QWidget#leftCol { background: #f3f3f3; border-right: 1px solid #e5e5e8; }"
+            "QWidget#topBar { background: transparent; border: none; }"
+            "QWidget#leftCol { background: #f3f3f3; border: none; }"
             "QWidget#card { background: #ffffff; border: 1px solid #e5e5e8; border-radius: 8px; }"
             "QPushButton#navRow { background: #ffffff; border: 1px solid #e5e5e8; border-radius: 8px; text-align: left; }"
             "QPushButton#navRow:hover { background: #f9f9fb; border-color: #d0d0d6; }"
@@ -440,6 +466,8 @@ QWidget *SettingsApp::wrapSubpage(const QStringList &breadcrumbs, QWidget *conte
     sc->setFrameShape(QFrame::NoFrame);
 
     auto *holder = new QWidget(sc);
+    holder->setObjectName("scrollHolder");
+    holder->setAttribute(Qt::WA_StyledBackground, true);
     auto *vl = new QVBoxLayout(holder);
     vl->setContentsMargins(32, 22, 32, 28);
     vl->setSpacing(12);
