@@ -111,3 +111,19 @@ private:
     QLabel *m_status = nullptr;
     bool m_dark = false;
 };
+
+// 5. Mail & Calendar Hub (IMAP/SMTP/CalDAV via Thunderbird/Betterbird + Quick Compose)
+class MailApp : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit MailApp(QWidget *parent = nullptr);
+    void setDarkTheme(bool dark);
+
+private:
+    QLineEdit *m_to = nullptr;
+    QLineEdit *m_subject = nullptr;
+    QTextEdit *m_body = nullptr;
+    QLabel *m_status = nullptr;
+    bool m_dark = false;
+};

@@ -108,6 +108,7 @@ StartMenu::StartMenu(QWidget *parent)
                     {"Weer", "weather"},
                     {"Kaarten", "maps"},
                     {"Contacten", "contacts"},
+                    {"Mail & Agenda", "mail"},
                     {"Telefoonkoppeling", "phonelink"},
                     {"Extern bureaublad (RDP)", "rdp"},
                     {"Logboeken", "eventviewer"},

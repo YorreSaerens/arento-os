@@ -224,6 +224,7 @@ QList<SystemActionEntry> matchSystemActions(const QString &query, int maxResults
         {"contacts",      "Contacten openen",            "Lokaal adresboek & vCard (.vcf) export",           "contacten contacts adresboek telefoonboek"},
         {"maps",          "Kaarten openen",              "OpenStreetMap locatiezoeker & routes",             "kaarten maps kaart route openstreetmap"},
         {"crashes",       "Crash-rapportage openen",     "Recente crashes & backtraces (coredumpctl)",       "crash coredump fout rapportage backtrace"},
+        {"mail",          "Mail & Agenda openen",        "E-mail opstellen & Thunderbird/CalDAV openen",     "mail email agenda outlook thunderbird bericht"},
         {"oobe",          "Eerste configuratie (OOBE)",  "Start de 6-stappen instelwizard opnieuw",          "oobe welkom wizard configuratie"}
     };
 

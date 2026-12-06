@@ -100,6 +100,7 @@ private:
     void openContactsApp();
     void openMapsApp();
     void openCrashReporter();
+    void openMailApp();
     void runSystemAction(const QString &act);
     void openTerminal(const QString &dir = QString());
     void openSnippingTool(const QPixmap &initialSnip = QPixmap());

@@ -245,8 +245,13 @@ QPixmap PhotoViewer::buildProcessedPixmap() const
 {
     if (m_origPixmap.isNull()) return QPixmap();
     QImage img = applyFilter(m_origPixmap.toImage(), m_filterIdx);
-    if (m_flipH)
+    if (m_flipH) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+        img = img.flipped(Qt::Horizontal);
+#else
         img = img.mirrored(true, false);
+#endif
+    }
     QPixmap pm = QPixmap::fromImage(img);
     if (m_rotation != 0)
         pm = pm.transformed(QTransform().rotate(m_rotation), Qt::SmoothTransformation);

@@ -14,6 +14,8 @@
 #include <QFile>
 #include <QDir>
 #include <QSettings>
+#include <QStandardPaths>
+#include <QProcess>
 #include <QDesktopServices>
 #include <QUrl>
 #include <QJsonDocument>
@@ -400,3 +402,63 @@ void CrashReporterApp::refreshCrashes()
         self->m_status->setText(QString("%1 recente crash(es) gevonden.").arg(cnt));
     });
 }
+
+// ============================================================================
+// 5. MailApp (Mail & Calendar Hub)
+// ============================================================================
+MailApp::MailApp(QWidget *parent) : QWidget(parent)
+{
+    setWindowTitle("Mail & Agenda");
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(16, 14, 16, 14);
+    vl->setSpacing(10);
+
+    auto *top = new QHBoxLayout();
+    top->addWidget(new QLabel("<b style='font-size:16px;'>Arento Mail &amp; Agenda</b>  <span style='font-size:11px; color:#71717a;'>IMAP / CalDAV</span>", this));
+    top->addStretch();
+    auto *tbBtn = new QPushButton("Thunderbird / Betterbird openen", this);
+    tbBtn->setObjectName("primaryBtn");
+    connect(tbBtn, &QPushButton::clicked, this, [this] {
+        if (!QStandardPaths::findExecutable("thunderbird").isEmpty()) {
+            QProcess::startDetached("thunderbird", {});
+            m_status->setText("Thunderbird gestart.");
+        } else if (!QStandardPaths::findExecutable("flatpak").isEmpty()) {
+            m_status->setText("Thunderbird wordt gestart of geïnstalleerd via Flathub...");
+            QProcess::startDetached("flatpak", {"run", "org.mozilla.Thunderbird"});
+        } else {
+            m_status->setText("Installeer Thunderbird via Arento Store voor volledige IMAP/CalDAV-sync.");
+        }
+    });
+    top->addWidget(tbBtn);
+    vl->addLayout(top);
+
+    auto *form = new QFormLayout();
+    m_to = new QLineEdit(this); m_to->setPlaceholderText("naam@voorbeeld.be");
+    m_subject = new QLineEdit(this); m_subject->setPlaceholderText("Onderwerp...");
+    form->addRow("Aan:", m_to);
+    form->addRow("Onderwerp:", m_subject);
+    vl->addLayout(form);
+
+    m_body = new QTextEdit(this);
+    m_body->setPlaceholderText("Typ je e-mailbericht...");
+    vl->addWidget(m_body, 1);
+
+    auto *sendBtn = new QPushButton("Verzenden via standaard e-mailclient (mailto:)", this);
+    sendBtn->setObjectName("primaryBtn");
+    connect(sendBtn, &QPushButton::clicked, this, [this] {
+        const QString url = QString("mailto:%1?subject=%2&body=%3")
+            .arg(m_to->text().trimmed(),
+                 QString::fromUtf8(QUrl::toPercentEncoding(m_subject->text())),
+                 QString::fromUtf8(QUrl::toPercentEncoding(m_body->toPlainText())));
+        QDesktopServices::openUrl(QUrl(url));
+        m_status->setText("E-mailconcept geopend in je standaard e-mailapp.");
+    });
+    vl->addWidget(sendBtn, 0, Qt::AlignRight);
+
+    m_status = new QLabel("Klaar — ondersteunt Thunderbird/Betterbird & mailto:-koppelingen.", this);
+    m_status->setStyleSheet("font-size: 11px; color: #71717a;");
+    vl->addWidget(m_status);
+    setDarkTheme(false);
+}
+
+void MailApp::setDarkTheme(bool dark) { m_dark = dark; setStyleSheet(proAppQss("MailApp", dark)); }

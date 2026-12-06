@@ -652,6 +652,8 @@ void Desktop::applyGlobalTheme(bool dark)
             mp2->setDarkTheme(dark);
         else if (auto *cr = qobject_cast<CrashReporterApp *>(win->contentWidget()))
             cr->setDarkTheme(dark);
+        else if (auto *ml = qobject_cast<MailApp *>(win->contentWidget()))
+            ml->setDarkTheme(dark);
     }
     ArentoTheme::applyAppTheme(qApp, dark);
 }
@@ -766,6 +768,7 @@ void Desktop::openRunDialog()
     else if (cmd == "contacten" || cmd == "contacts") openContactsApp();
     else if (cmd == "kaarten" || cmd == "maps") openMapsApp();
     else if (cmd == "crashes" || cmd == "coredump") openCrashReporter();
+    else if (cmd == "mail" || cmd == "outlook") openMailApp();
     else if (cmd == "notepad" || cmd == "kladblok") openNotepad();
     else if (cmd == "calc" || cmd == "rekenmachine") openCalculator();
     else if (cmd == "settings" || cmd == "instellingen") openSettings();
@@ -1030,6 +1033,13 @@ void Desktop::openCrashReporter()
     openWindow("crashes", "Crash-rapportage", cr, QSize(740, 480));
 }
 
+void Desktop::openMailApp()
+{
+    auto *ml = new MailApp;
+    ml->setDarkTheme(m_dark);
+    openWindow("mail", "Mail & Agenda", ml, QSize(680, 480));
+}
+
 void Desktop::runSystemAction(const QString &act)
 {
     if (act == "dark_on")            applyGlobalTheme(true);
@@ -1055,6 +1065,7 @@ void Desktop::runSystemAction(const QString &act)
     else if (act == "contacts")      openContactsApp();
     else if (act == "maps")          openMapsApp();
     else if (act == "crashes")       openCrashReporter();
+    else if (act == "mail")          openMailApp();
     else if (act == "oobe")          openOobeWizard();
 }
 
@@ -1137,6 +1148,8 @@ void Desktop::launchPinnedApp(const QString &appId)
         openMapsApp();
     else if (appId == "crashes")
         openCrashReporter();
+    else if (appId == "mail")
+        openMailApp();
     else if (appId == "oobe")
         openOobeWizard();
     else if (appId == "lock")
