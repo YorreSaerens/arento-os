@@ -62,6 +62,7 @@ class ClockApp : public QWidget
 public:
     explicit ClockApp(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
+    static QStringList buildSystemdAlarmArgs(const QString &hhmm, const QString &label);
 
 signals:
     void notificationRequested(const QString &title, const QString &body);

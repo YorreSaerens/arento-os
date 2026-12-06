@@ -506,9 +506,12 @@ void NotepadAppV2::saveCurrentTab(bool saveAs)
         m_tabs->setTabText(m_tabs->currentIndex(), QFileInfo(path).fileName());
     }
     QFile f(path);
-    if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        f.write(ed->toPlainText().toUtf8());
-        m_status->setText("Opgeslagen: " + path);
+    if (f.open(QIODevice::WriteOnly)) {
+        QString txt = ed->toPlainText();
+        txt.replace("\r\n", "\n");
+        if (m_useCrlf) txt.replace("\n", "\r\n");
+        f.write(txt.toUtf8());
+        m_status->setText(QString("Opgeslagen (%1, UTF-8): %2").arg(m_useCrlf ? "CRLF" : "LF", path));
     }
     saveSession();
 }
@@ -621,7 +624,7 @@ CalculatorAppV2::CalculatorAppV2(QWidget *parent)
 
     auto *top = new QHBoxLayout();
     m_modeCombo = new QComboBox(this);
-    m_modeCombo->addItems({"Standaard", "Wetenschappelijk", "Programmeur (HEX/BIN)", "Eenheden & Datum"});
+    m_modeCombo->addItems({"Standaard", "Wetenschappelijk", "Programmeur (HEX/BIN)", "Eenheden & Datum", "Grafieken (y = f(x))"});
     top->addWidget(new QLabel("<b>Modus:</b>", this));
     top->addWidget(m_modeCombo, 1);
     vl->addLayout(top);
@@ -631,10 +634,69 @@ CalculatorAppV2::CalculatorAppV2(QWidget *parent)
     m_stack->addWidget(buildStandardPage(true));
     m_stack->addWidget(buildProgrammerPage());
     m_stack->addWidget(buildConverterPage());
+    m_stack->addWidget(buildGraphPage());
     connect(m_modeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), m_stack, &QStackedWidget::setCurrentIndex);
 
     vl->addWidget(m_stack, 1);
     setDarkTheme(false);
+}
+
+QWidget *CalculatorAppV2::buildGraphPage()
+{
+    class PlotWidget : public QWidget {
+    public:
+        int fnIdx = 0;
+        explicit PlotWidget(QWidget *p = nullptr) : QWidget(p) { setMinimumHeight(260); }
+    protected:
+        void paintEvent(QPaintEvent *) override {
+            QPainter p(this);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.fillRect(rect(), QColor("#18181b"));
+            const int w = width(), h = height();
+            const int cx = w / 2, cy = h / 2;
+            p.setPen(QPen(QColor("#27272a"), 1));
+            for (int x = cx % 30; x < w; x += 30) p.drawLine(x, 0, x, h);
+            for (int y = cy % 30; y < h; y += 30) p.drawLine(0, y, w, y);
+            p.setPen(QPen(QColor("#71717a"), 1));
+            p.drawLine(0, cy, w, cy);
+            p.drawLine(cx, 0, cx, h);
+
+            p.setPen(QPen(QColor("#60cdff"), 2));
+            QPointF prev;
+            bool hasPrev = false;
+            const double scale = 30.0;
+            for (int px = 0; px < w; px += 2) {
+                const double x = (px - cx) / scale;
+                double y = 0.0;
+                if (fnIdx == 0) y = std::sin(x);
+                else if (fnIdx == 1) y = std::cos(x);
+                else if (fnIdx == 2) y = x * x * 0.25;
+                else if (fnIdx == 3) y = x * x * x * 0.08;
+                else y = std::sqrt(std::abs(x));
+                const double py = cy - y * scale;
+                if (py >= -20 && py <= h + 20) {
+                    QPointF cur(px, py);
+                    if (hasPrev) p.drawLine(prev, cur);
+                    prev = cur;
+                    hasPrev = true;
+                } else {
+                    hasPrev = false;
+                }
+            }
+        }
+    };
+    auto *w = new QWidget(this);
+    auto *vl = new QVBoxLayout(w);
+    auto *fnBox = new QComboBox(w);
+    fnBox->addItems({"y = sin(x)", "y = cos(x)", "y = 0.25 * x\u00B2", "y = 0.08 * x\u00B3", "y = \u221A|x|"});
+    auto *plot = new PlotWidget(w);
+    connect(fnBox, QOverload<int>::of(&QComboBox::currentIndexChanged), plot, [plot](int i) {
+        plot->fnIdx = i;
+        plot->update();
+    });
+    vl->addWidget(fnBox);
+    vl->addWidget(plot, 1);
+    return w;
 }
 
 QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
@@ -1214,13 +1276,18 @@ ArentoTerminalApp::ArentoTerminalApp(const QString &startDir, QWidget *parent)
     auto *hl = new QHBoxLayout(bar);
     hl->setContentsMargins(10, 4, 10, 4);
     auto *newBash = new QPushButton("+ Bash-tab", bar);
+    auto *newDistrobox = new QPushButton("+ Distrobox (Container)", bar);
     auto *extTerm = new QPushButton("Volledige X11-terminal", bar);
-    for (auto *b : {newBash, extTerm}) {
+    for (auto *b : {newBash, newDistrobox, extTerm}) {
         b->setFocusPolicy(Qt::NoFocus);
         b->setStyleSheet("QPushButton { background: #27272a; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 5px; padding: 3px 10px; font-size: 11px; }"
                          "QPushButton:hover { background: #3f3f46; }");
     }
+    connect(newDistrobox, &QPushButton::clicked, this, [] {
+        QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c", "if command -v distrobox >/dev/null 2>&1; then distrobox enter || distrobox list; else echo 'Installeer distrobox (WSL-equivalent): sudo apt install distrobox'; fi; read -p 'Druk op Enter...'"});
+    });
     hl->addWidget(newBash);
+    hl->addWidget(newDistrobox);
     hl->addStretch();
     hl->addWidget(extTerm);
 

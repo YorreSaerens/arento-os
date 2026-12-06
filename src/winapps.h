@@ -92,6 +92,7 @@ private:
     QLabel *m_status = nullptr;
     bool m_dark = false;
     bool m_mdPreview = false;
+    bool m_useCrlf = false;
 };
 
 // 4. Rekenmachine v2 (Standaard, Wetenschappelijk, Programmeur HEX/DEC/OCT/BIN, Eenheden & Datum)
@@ -106,6 +107,7 @@ private:
     QWidget *buildStandardPage(bool scientific);
     QWidget *buildProgrammerPage();
     QWidget *buildConverterPage();
+    QWidget *buildGraphPage();
 
     QComboBox *m_modeCombo = nullptr;
     QStackedWidget *m_stack = nullptr;

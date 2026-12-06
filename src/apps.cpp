@@ -731,6 +731,13 @@ QWidget *ClockApp::buildFocusPage()
     return p;
 }
 
+QStringList ClockApp::buildSystemdAlarmArgs(const QString &hhmm, const QString &label)
+{
+    const QString cal = QString("*-*-* %1:00").arg(hhmm.isEmpty() ? "08:00" : hhmm);
+    return {"--user", "--on-calendar=" + cal, "notify-send", "Arento Wekker",
+            label.isEmpty() ? "Je wekker gaat af!" : label};
+}
+
 QWidget *ClockApp::buildTimerPage()
 {
     auto *p = new QWidget(this);
@@ -763,6 +770,30 @@ QWidget *ClockApp::buildTimerPage()
     btnRow->addWidget(resetBtn);
     btnRow->addStretch();
     vl->addLayout(btnRow);
+
+    // Background systemd --user Alarm (fires even when ClockApp is closed)
+    auto *alRow = new QHBoxLayout();
+    auto *alTime = new QLineEdit("08:00", p); alTime->setFixedWidth(70);
+    auto *alLbl  = new QLineEdit("Ochtendwekker", p);
+    auto *alBtn  = new QPushButton("Achtergrondwekker plannen (systemd)", p);
+    alBtn->setObjectName("secBtn");
+    auto *alStatus = new QLabel("", p);
+    alStatus->setStyleSheet("font-size: 11px; color: #71717a;");
+    connect(alBtn, &QPushButton::clicked, this, [alTime, alLbl, alStatus] {
+        const QString t = alTime->text().trimmed();
+        const QString l = alLbl->text().trimmed();
+        if (QProcess::startDetached("systemd-run", buildSystemdAlarmArgs(t, l)))
+            alStatus->setText("Wekker gepland om " + t + " (blijft actief op de achtergrond).");
+        else
+            alStatus->setText("Kon systemd-run niet starten.");
+    });
+    alRow->addWidget(new QLabel("Wekker (HH:mm):", p));
+    alRow->addWidget(alTime);
+    alRow->addWidget(alLbl, 1);
+    alRow->addWidget(alBtn);
+    vl->addSpacing(12);
+    vl->addLayout(alRow);
+    vl->addWidget(alStatus);
 
     m_countdownTimer = new QTimer(this);
     m_countdownTimer->setInterval(1000);

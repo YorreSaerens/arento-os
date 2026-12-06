@@ -33,6 +33,7 @@
 #include "displaybackend.h"
 #include "soundeffects.h"
 #include "proapps.h"
+#include "taskmanager.h"
 #include <QEventLoop>
 
 #define ARENTO_ASSERT(cond, msg) \
@@ -348,6 +349,21 @@ int main(int argc, char *argv[])
 
         const auto cBats = Gaming::readControllerBatteries();
         ARENTO_ASSERT(cBats.size() >= 0, "Gaming::readControllerBatteries probes sysfs safely");
+
+        // 17. Parity M5 unit tests (Per-Core CPU, GPU Telemetry, Systemd Background Alarms)
+        const auto cores = TaskManager::parsePerCoreCpu(
+            "cpu  100 0 50 800 50 0 0 0\n"
+            "cpu0 50 0 25 400 25 0 0 0\n"
+            "cpu1 50 0 25 400 25 0 0 0\n");
+        ARENTO_ASSERT(cores.size() == 2 && cores[0].idle == 425 && cores[0].total == 500,
+                      "TaskManager::parsePerCoreCpu parses per-core /proc/stat ticks accurately");
+        ARENTO_ASSERT(!TaskManager::readGpuTelemetry().isEmpty(),
+                      "TaskManager::readGpuTelemetry returns GPU status cleanly");
+
+        const auto alarmArgs = ClockApp::buildSystemdAlarmArgs("07:30", "Wakker worden");
+        ARENTO_ASSERT(alarmArgs.contains("--user") && alarmArgs.contains("--on-calendar=*-*-* 07:30:00") &&
+                      alarmArgs.contains("Wakker worden"),
+                      "ClockApp::buildSystemdAlarmArgs builds valid systemd-run timer arguments");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

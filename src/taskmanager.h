@@ -18,6 +18,10 @@ public:
     explicit TaskManager(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
 
+    struct CoreTicks { quint64 idle = 0; quint64 total = 0; };
+    static QVector<CoreTicks> parsePerCoreCpu(const QString &procStat);
+    static QString readGpuTelemetry();
+
 private:
     QWidget *buildProcessesPage();
     QWidget *buildPerformancePage();
@@ -69,5 +73,6 @@ private:
     quint64 m_prevDiskSectors = 0;
     quint64 m_prevNetBytes = 0;
     QHash<int, quint64> m_prevProcTicks;
+    QVector<CoreTicks> m_prevCoreTicks;
     QString m_cpuModel;
 };

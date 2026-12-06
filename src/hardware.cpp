@@ -251,7 +251,24 @@ DriverManagerApp::DriverManagerApp(QWidget *parent)
     bundleRow->addWidget(makeBundle("PipeWire Audio + Bluetooth", "pipewire pipewire-audio wireplumber bluez"));
     bundleRow->addWidget(makeBundle("Driverless Printers & Scanners", "cups cups-browsed sane-utils"));
     bundleRow->addWidget(makeBundle("Linux Firmware-pakket", "firmware-linux-free brightnessctl"));
+    auto *fwBtn = new QPushButton("Firmware-updates (fwupd)", this);
+    fwBtn->setFocusPolicy(Qt::NoFocus);
+    connect(fwBtn, &QPushButton::clicked, this, [this] {
+        m_status->setText("Firmware-updates controleren via LVFS (fwupdmgr)...");
+        QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c", "fwupdmgr refresh --force; fwupdmgr get-updates; read -p 'Druk op Enter...'"});
+    });
+    bundleRow->addWidget(fwBtn);
     vl->addLayout(bundleRow);
+
+    // Secure Boot MOK check for NVIDIA kernel modules
+    QProcess sb;
+    sb.start("mokutil", {"--sb-state"});
+    if (sb.waitForFinished(600) && QString::fromUtf8(sb.readAllStandardOutput()).contains("SecureBoot enabled", Qt::CaseInsensitive)) {
+        auto *sbWarn = new QLabel("<b>Secure Boot actief:</b> Bij installatie van propriëtaire NVIDIA-drivers is een eenmalige MOK-sleutelregistratie bij herstart vereist.", this);
+        sbWarn->setWordWrap(true);
+        sbWarn->setStyleSheet("background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; border-radius: 6px; padding: 6px 10px; font-size: 11px;");
+        vl->addWidget(sbWarn);
+    }
 
     m_status = new QLabel("Klaar.", this);
     m_status->setStyleSheet("font-size: 11px; color: #71717a;");

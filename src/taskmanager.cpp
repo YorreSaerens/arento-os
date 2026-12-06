@@ -745,6 +745,35 @@ void TaskManager::controlService(const QString &action)
     QTimer::singleShot(1200, this, &TaskManager::refreshServices);
 }
 
+QVector<TaskManager::CoreTicks> TaskManager::parsePerCoreCpu(const QString &procStat)
+{
+    QVector<CoreTicks> out;
+    for (const QString &ln : procStat.split('\n', Qt::SkipEmptyParts)) {
+        if (!ln.startsWith("cpu") || ln.startsWith("cpu ")) continue;
+        const QStringList p = ln.simplified().split(' ');
+        if (p.size() < 5) continue;
+        quint64 tot = 0;
+        for (int i = 1; i < p.size(); ++i) tot += p[i].toULongLong();
+        const quint64 idle = p[4].toULongLong() + (p.size() > 5 ? p[5].toULongLong() : 0);
+        out.append({idle, tot});
+    }
+    return out;
+}
+
+QString TaskManager::readGpuTelemetry()
+{
+    QDir drm("/sys/class/drm");
+    for (const QString &card : drm.entryList({"card*"}, QDir::Dirs)) {
+        if (card.contains('-')) continue;
+        QFile bf(drm.filePath(card + "/device/gpu_busy_percent"));
+        if (bf.open(QIODevice::ReadOnly)) {
+            const QString pct = QString::fromUtf8(bf.readAll()).trimmed();
+            if (!pct.isEmpty()) return QString("GPU (%1): %2%").arg(card, pct);
+        }
+    }
+    return "GPU: Mesa / DRM actief";
+}
+
 void TaskManager::refresh()
 {
     int cpuPct = 0;
@@ -835,8 +864,25 @@ void TaskManager::refresh()
             m_perfTitle->setText("<b>CPU</b>");
             m_perfSub->setText(m_cpuModel);
             m_graph->setData(m_cpuHist, QColor("#0067c0"));
-            m_perfStats->setText(QString("<b>Gebruik:</b> %1%    |    <b>Processen:</b> %2    |    <b>Logische processors:</b> %3    |    <b>Actieve tijd:</b> %4")
-                .arg(cpuPct).arg(allProcs.size()).arg(QThread::idealThreadCount()).arg(readUptimeStr()));
+            // Per-CPU-core breakdown + GPU telemetry
+            QString coreLine;
+            QFile sf("/proc/stat");
+            if (sf.open(QIODevice::ReadOnly)) {
+                const auto curCores = parsePerCoreCpu(QString::fromUtf8(sf.readAll()));
+                if (m_prevCoreTicks.size() == curCores.size()) {
+                    QStringList cp;
+                    for (int ci = 0; ci < curCores.size() && ci < 8; ++ci) {
+                        const quint64 dt = curCores[ci].total - m_prevCoreTicks[ci].total;
+                        const quint64 di = curCores[ci].idle - m_prevCoreTicks[ci].idle;
+                        const int pct = dt > 0 ? int((dt - di) * 100 / dt) : 0;
+                        cp << QString("K%1: %2%").arg(ci).arg(pct);
+                    }
+                    coreLine = "<br><b>Kernen:</b> " + cp.join("  •  ") + "    |    <b>" + readGpuTelemetry() + "</b>";
+                }
+                m_prevCoreTicks = curCores;
+            }
+            m_perfStats->setText(QString("<b>Gebruik:</b> %1%    |    <b>Processen:</b> %2    |    <b>Logische processors:</b> %3    |    <b>Actieve tijd:</b> %4%5")
+                .arg(cpuPct).arg(allProcs.size()).arg(QThread::idealThreadCount()).arg(readUptimeStr(), coreLine));
         } else if (m_perfMode == 1) {
             m_perfTitle->setText("<b>Geheugen</b>");
             m_perfSub->setText(QString("%1 GB RAM").arg(totGb, 0, 'f', 1));
