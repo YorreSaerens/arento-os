@@ -2,6 +2,7 @@
 #include "icons.h"
 #include "acrylic.h"
 #include "security.h"
+#include "appindex.h"
 #include "asyncproc.h"
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -321,6 +322,19 @@ Taskbar::Taskbar(QWidget *parent)
             } else if (appId == "store") {
                 m.addAction("Arento Store openen", this, [this] { emit pinnedAppClicked("store"); });
                 m.addSeparator();
+            } else {
+                // External .desktop Jump Lists ([Desktop Action ...])
+                const auto matched = AppIndex::searchApps(tip, 1);
+                if (!matched.isEmpty()) {
+                    const auto jActs = AppIndex::desktopActionsForFile(matched.first().desktopFile);
+                    for (const auto &ja : jActs) {
+                        m.addAction(ja.name, this, [cmd = ja.execCmd] {
+                            QStringList p = QProcess::splitCommand(cmd);
+                            if (!p.isEmpty()) QProcess::startDetached(p.first(), p.mid(1));
+                        });
+                    }
+                    if (!jActs.isEmpty()) m.addSeparator();
+                }
             }
             m.addAction(QString("%1 openen").arg(tip), this, [this, appId] { emit pinnedAppClicked(appId); });
             int openId = -1;

@@ -1,0 +1,402 @@
+#include "proapps.h"
+#include "asyncproc.h"
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QFormLayout>
+#include <QLineEdit>
+#include <QLabel>
+#include <QListWidget>
+#include <QTableWidget>
+#include <QHeaderView>
+#include <QTextEdit>
+#include <QPushButton>
+#include <QFileDialog>
+#include <QFile>
+#include <QDir>
+#include <QSettings>
+#include <QDesktopServices>
+#include <QUrl>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QPointer>
+#include <QRegularExpression>
+
+static QString proAppQss(const QString &cls, bool dark)
+{
+    if (dark) {
+        return QString(
+            "%1 { background: #1c1c20; color: #f3f3f3; }"
+            "QListWidget, QTableWidget, QTextEdit, QLineEdit { background: #26262c; color: #f3f3f3; border: 1px solid #3c3c46; border-radius: 6px; padding: 4px; }"
+            "QHeaderView::section { background: #2c2c34; color: #e4e4e7; border: none; padding: 5px; }"
+            "QPushButton { background: #32323a; color: #f3f3f3; border: 1px solid #454550; border-radius: 6px; padding: 6px 12px; }"
+            "QPushButton:hover { background: #0067c0; color: white; }"
+            "QPushButton#primaryBtn { background: #0067c0; color: white; border: none; font-weight: bold; }").arg(cls);
+    }
+    return QString(
+        "%1 { background: #f3f3f6; color: #1a1a1a; }"
+        "QListWidget, QTableWidget, QTextEdit, QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 4px; }"
+        "QHeaderView::section { background: #ececf0; color: #1a1a1a; border: none; padding: 5px; }"
+        "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 6px 12px; }"
+        "QPushButton:hover { background: #0067c0; color: white; }"
+        "QPushButton#primaryBtn { background: #0067c0; color: white; border: none; font-weight: bold; }").arg(cls);
+}
+
+// ============================================================================
+// 1. WeatherApp
+// ============================================================================
+WeatherApp::WeatherApp(QWidget *parent) : QWidget(parent)
+{
+    setWindowTitle("Weer");
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(18, 16, 18, 16);
+    vl->setSpacing(10);
+
+    auto *top = new QHBoxLayout();
+    top->addWidget(new QLabel("<b style='font-size:16px;'>Arento Weer</b>", this));
+    top->addStretch();
+    m_cityEdit = new QLineEdit(QSettings("Arento", "ArentoOS").value("weather/city", "Brussel").toString(), this);
+    m_cityEdit->setFixedWidth(180);
+    auto *goBtn = new QPushButton("Ophalen", this);
+    goBtn->setObjectName("primaryBtn");
+    top->addWidget(m_cityEdit);
+    top->addWidget(goBtn);
+    vl->addLayout(top);
+
+    m_bigTemp = new QLabel("<b style='font-size:36px;'>--°C</b>", this);
+    m_details = new QLabel("Weergegevens laden...", this);
+    m_details->setWordWrap(true);
+    vl->addWidget(m_bigTemp);
+    vl->addWidget(m_details);
+
+    vl->addWidget(new QLabel("<b>Meerdaagse voorspelling</b>", this));
+    m_daysList = new QListWidget(this);
+    vl->addWidget(m_daysList, 1);
+
+    m_status = new QLabel("Bron: wttr.in (zonder trackers)", this);
+    m_status->setStyleSheet("font-size: 11px; color: #71717a;");
+    vl->addWidget(m_status);
+
+    connect(goBtn, &QPushButton::clicked, this, &WeatherApp::fetchWeather);
+    connect(m_cityEdit, &QLineEdit::returnPressed, this, &WeatherApp::fetchWeather);
+    setDarkTheme(false);
+    fetchWeather();
+}
+
+void WeatherApp::setDarkTheme(bool dark) { m_dark = dark; setStyleSheet(proAppQss("WeatherApp", dark)); }
+
+WeatherApp::ForecastSummary WeatherApp::parseWttrJson(const QByteArray &json)
+{
+    ForecastSummary fs;
+    const QJsonObject root = QJsonDocument::fromJson(json).object();
+    const QJsonArray curArr = root.value("current_condition").toArray();
+    if (!curArr.isEmpty()) {
+        const QJsonObject c = curArr.first().toObject();
+        fs.tempC      = c.value("temp_C").toString("--");
+        fs.feelsLikeC = c.value("FeelsLikeC").toString("--");
+        fs.humidity   = c.value("humidity").toString("--");
+        fs.windKmph   = c.value("windspeedKmph").toString("--");
+        const QJsonArray desc = c.value("weatherDesc").toArray();
+        if (!desc.isEmpty()) fs.condition = desc.first().toObject().value("value").toString();
+    }
+    for (const auto &v : root.value("weather").toArray()) {
+        const QJsonObject d = v.toObject();
+        fs.dailyLines << QString("%1   •   Min %2°C / Max %3°C   •   Zonuren: %4u")
+            .arg(d.value("date").toString(), d.value("mintempC").toString(),
+                 d.value("maxtempC").toString(), d.value("sunHour").toString());
+    }
+    return fs;
+}
+
+void WeatherApp::fetchWeather()
+{
+    const QString city = m_cityEdit->text().trimmed();
+    if (city.isEmpty()) return;
+    QSettings("Arento", "ArentoOS").setValue("weather/city", city);
+    m_status->setText("Weer ophalen voor " + city + "...");
+    QPointer<WeatherApp> self(this);
+    AsyncProc::run("curl", {"-fsSL", "--max-time", "10", QString("https://wttr.in/%1?format=j1").arg(QString::fromUtf8(QUrl::toPercentEncoding(city)))},
+                   this, [self, city](int code, const QString &out, const QString &) {
+        if (!self) return;
+        if (code != 0 || out.isEmpty()) {
+            self->m_status->setText("Kon weergegevens niet ophalen (controleer internetverbinding).");
+            return;
+        }
+        const auto fs = parseWttrJson(out.toUtf8());
+        self->m_bigTemp->setText(QString("<b style='font-size:36px;'>%1°C</b>  <span style='font-size:16px;'>%2</span>").arg(fs.tempC, fs.condition.toHtmlEscaped()));
+        self->m_details->setText(QString("Gevoelstemperatuur: %1°C  •  Luchtvochtigheid: %2%  •  Wind: %3 km/u").arg(fs.feelsLikeC, fs.humidity, fs.windKmph));
+        self->m_daysList->clear();
+        self->m_daysList->addItems(fs.dailyLines);
+        self->m_status->setText("Bijgewerkt voor " + city);
+    });
+}
+
+// ============================================================================
+// 2. ContactsApp
+// ============================================================================
+ContactsApp::ContactsApp(QWidget *parent) : QWidget(parent)
+{
+    setWindowTitle("Contacten");
+    auto *outer = new QHBoxLayout(this);
+    outer->setContentsMargins(14, 12, 14, 12);
+    outer->setSpacing(14);
+
+    auto *left = new QVBoxLayout();
+    m_search = new QLineEdit(this); m_search->setPlaceholderText("Zoek contact...");
+    m_list = new QListWidget(this); m_list->setFixedWidth(210);
+    auto *delBtn = new QPushButton("Verwijderen", this);
+    left->addWidget(m_search);
+    left->addWidget(m_list, 1);
+    left->addWidget(delBtn);
+    outer->addLayout(left);
+
+    auto *right = new QVBoxLayout();
+    right->addWidget(new QLabel("<b style='font-size:15px;'>Contactdetails (CardDAV / vCard)</b>", this));
+    auto *form = new QFormLayout();
+    m_name  = new QLineEdit(this);
+    m_email = new QLineEdit(this);
+    m_phone = new QLineEdit(this);
+    m_notes = new QLineEdit(this);
+    form->addRow("Naam:", m_name);
+    form->addRow("E-mail:", m_email);
+    form->addRow("Telefoon:", m_phone);
+    form->addRow("Notities:", m_notes);
+    right->addLayout(form);
+
+    auto *btns = new QHBoxLayout();
+    auto *saveBtn = new QPushButton("Opslaan / Toevoegen", this);
+    saveBtn->setObjectName("primaryBtn");
+    auto *vcfBtn = new QPushButton("Exporteer .vcf", this);
+    btns->addWidget(saveBtn);
+    btns->addWidget(vcfBtn);
+    btns->addStretch();
+    right->addLayout(btns);
+
+    m_status = new QLabel("Lokaal opgeslagen in ~/.local/share/arento/contacts.json", this);
+    m_status->setStyleSheet("font-size: 11px; color: #71717a;");
+    right->addWidget(m_status);
+    right->addStretch();
+    outer->addLayout(right, 1);
+
+    connect(m_search, &QLineEdit::textChanged, this, [this](const QString &) { refreshList(); });
+    connect(m_list, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (row < 0 || row >= m_contacts.size()) return;
+        const auto &c = m_contacts[row];
+        m_name->setText(c.name); m_email->setText(c.email); m_phone->setText(c.phone); m_notes->setText(c.notes);
+    });
+    connect(saveBtn, &QPushButton::clicked, this, [this] {
+        Contact c{m_name->text().trimmed(), m_email->text().trimmed(), m_phone->text().trimmed(), m_notes->text().trimmed()};
+        if (c.name.isEmpty()) return;
+        m_contacts.append(c);
+        saveContacts();
+        refreshList();
+        m_status->setText("Contact opgeslagen: " + c.name);
+    });
+    connect(delBtn, &QPushButton::clicked, this, [this] {
+        const int r = m_list->currentRow();
+        if (r >= 0 && r < m_contacts.size()) { m_contacts.removeAt(r); saveContacts(); refreshList(); }
+    });
+    connect(vcfBtn, &QPushButton::clicked, this, [this] {
+        const int r = m_list->currentRow();
+        if (r < 0 || r >= m_contacts.size()) return;
+        const QString p = QFileDialog::getSaveFileName(this, "vCard opslaan", QDir::homePath() + "/" + m_contacts[r].name + ".vcf", "vCard (*.vcf)");
+        if (!p.isEmpty()) {
+            QFile f(p);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+                f.write(toVCard(m_contacts[r]).toUtf8());
+                m_status->setText("Geëxporteerd: " + p);
+            }
+        }
+    });
+
+    setDarkTheme(false);
+    loadContacts();
+    refreshList();
+}
+
+void ContactsApp::setDarkTheme(bool dark) { m_dark = dark; setStyleSheet(proAppQss("ContactsApp", dark)); }
+
+QString ContactsApp::toVCard(const Contact &c)
+{
+    return QString("BEGIN:VCARD\nVERSION:3.0\nFN:%1\nEMAIL:%2\nTEL:%3\nNOTE:%4\nEND:VCARD\n")
+        .arg(c.name, c.email, c.phone, c.notes);
+}
+
+void ContactsApp::loadContacts()
+{
+    m_contacts.clear();
+    QFile f(QDir::homePath() + "/.local/share/arento/contacts.json");
+    if (!f.open(QIODevice::ReadOnly)) return;
+    for (const auto &v : QJsonDocument::fromJson(f.readAll()).array()) {
+        const QJsonObject o = v.toObject();
+        m_contacts.append({o["name"].toString(), o["email"].toString(), o["phone"].toString(), o["notes"].toString()});
+    }
+}
+
+void ContactsApp::saveContacts()
+{
+    QJsonArray arr;
+    for (const auto &c : m_contacts) {
+        QJsonObject o;
+        o["name"] = c.name; o["email"] = c.email; o["phone"] = c.phone; o["notes"] = c.notes;
+        arr.append(o);
+    }
+    const QString dir = QDir::homePath() + "/.local/share/arento";
+    QDir().mkpath(dir);
+    QFile f(dir + "/contacts.json");
+    if (f.open(QIODevice::WriteOnly)) f.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
+}
+
+void ContactsApp::refreshList()
+{
+    const QString q = m_search->text().trimmed().toLower();
+    m_list->clear();
+    for (const auto &c : m_contacts) {
+        if (q.isEmpty() || c.name.toLower().contains(q) || c.email.toLower().contains(q))
+            m_list->addItem(c.name + (c.phone.isEmpty() ? "" : " (" + c.phone + ")"));
+    }
+}
+
+// ============================================================================
+// 3. MapsApp (OpenStreetMap / Nominatim)
+// ============================================================================
+MapsApp::MapsApp(QWidget *parent) : QWidget(parent)
+{
+    setWindowTitle("Kaarten");
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(16, 14, 16, 14);
+    vl->setSpacing(10);
+
+    auto *top = new QHBoxLayout();
+    top->addWidget(new QLabel("<b style='font-size:15px;'>Arento Kaarten</b>  <span style='font-size:11px; color:#71717a;'>OpenStreetMap</span>", this));
+    top->addStretch();
+    m_query = new QLineEdit(this);
+    m_query->setPlaceholderText("Zoek stad, adres of plaats...");
+    m_query->setFixedWidth(240);
+    auto *searchBtn = new QPushButton("Zoeken", this);
+    searchBtn->setObjectName("primaryBtn");
+    top->addWidget(m_query);
+    top->addWidget(searchBtn);
+    vl->addLayout(top);
+
+    m_results = new QListWidget(this);
+    vl->addWidget(m_results, 1);
+
+    auto *openBtn = new QPushButton("Open geselecteerde locatie op OpenStreetMap", this);
+    openBtn->setObjectName("primaryBtn");
+    vl->addWidget(openBtn, 0, Qt::AlignLeft);
+
+    m_status = new QLabel("Zoek een locatie met OpenStreetMap Nominatim (100% open-source kaartdata).", this);
+    m_status->setStyleSheet("font-size: 11px; color: #71717a;");
+    vl->addWidget(m_status);
+
+    connect(searchBtn, &QPushButton::clicked, this, &MapsApp::searchLocation);
+    connect(m_query, &QLineEdit::returnPressed, this, &MapsApp::searchLocation);
+    connect(openBtn, &QPushButton::clicked, this, [this] {
+        const int r = m_results->currentRow();
+        if (r < 0 || r >= m_geo.size()) return;
+        QDesktopServices::openUrl(QUrl(QString("https://www.openstreetmap.org/?mlat=%1&mlon=%2#map=15/%1/%2").arg(m_geo[r].lat, m_geo[r].lon)));
+    });
+    setDarkTheme(false);
+}
+
+void MapsApp::setDarkTheme(bool dark) { m_dark = dark; setStyleSheet(proAppQss("MapsApp", dark)); }
+
+QList<MapsApp::GeoResult> MapsApp::parseNominatimJson(const QByteArray &json)
+{
+    QList<GeoResult> out;
+    for (const auto &v : QJsonDocument::fromJson(json).array()) {
+        const QJsonObject o = v.toObject();
+        out.append({o.value("display_name").toString(), o.value("lat").toString(), o.value("lon").toString()});
+    }
+    return out;
+}
+
+void MapsApp::searchLocation()
+{
+    const QString q = m_query->text().trimmed();
+    if (q.isEmpty()) return;
+    m_status->setText("Zoeken op OpenStreetMap...");
+    QPointer<MapsApp> self(this);
+    const QString url = QString("https://nominatim.openstreetmap.org/search?format=json&limit=8&q=%1")
+        .arg(QString::fromUtf8(QUrl::toPercentEncoding(q)));
+    AsyncProc::run("curl", {"-fsSL", "--max-time", "10", "-A", "ArentoOS-Maps/1.0", url}, this,
+                   [self](int code, const QString &out, const QString &) {
+        if (!self) return;
+        self->m_results->clear();
+        self->m_geo.clear();
+        if (code != 0 || out.isEmpty()) { self->m_status->setText("Zoeken mislukt of geen resultaten."); return; }
+        self->m_geo = parseNominatimJson(out.toUtf8());
+        for (const auto &g : self->m_geo)
+            self->m_results->addItem(QString("%1  [%2, %3]").arg(g.displayName, g.lat, g.lon));
+        self->m_status->setText(QString("%1 locatie(s) gevonden.").arg(self->m_geo.size()));
+    });
+}
+
+// ============================================================================
+// 4. CrashReporterApp (systemd-coredump / coredumpctl)
+// ============================================================================
+CrashReporterApp::CrashReporterApp(QWidget *parent) : QWidget(parent)
+{
+    setWindowTitle("Crash-rapportage");
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(14, 12, 14, 12);
+    vl->setSpacing(10);
+
+    auto *top = new QHBoxLayout();
+    top->addWidget(new QLabel("<b style='font-size:15px;'>Crash-rapportage</b>  <span style='font-size:11px; color:#71717a;'>systemd-coredump</span>", this));
+    top->addStretch();
+    auto *refBtn = new QPushButton("Vernieuwen", this);
+    top->addWidget(refBtn);
+    vl->addLayout(top);
+
+    m_table = new QTableWidget(0, 3, this);
+    m_table->setHorizontalHeaderLabels({"Tijdstip", "PID", "Proces / Uitvoerbaar bestand"});
+    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_table->verticalHeader()->setVisible(false);
+    m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    vl->addWidget(m_table, 1);
+
+    m_detail = new QTextEdit(this);
+    m_detail->setReadOnly(true);
+    m_detail->setFixedHeight(110);
+    m_detail->setPlaceholderText("Crash-details en backtrace verschijnen hier...");
+    vl->addWidget(m_detail);
+
+    m_status = new QLabel("Coredumps controleren...", this);
+    m_status->setStyleSheet("font-size: 11px; color: #71717a;");
+    vl->addWidget(m_status);
+
+    connect(refBtn, &QPushButton::clicked, this, &CrashReporterApp::refreshCrashes);
+    setDarkTheme(false);
+    refreshCrashes();
+}
+
+void CrashReporterApp::setDarkTheme(bool dark) { m_dark = dark; setStyleSheet(proAppQss("CrashReporterApp", dark)); }
+
+void CrashReporterApp::refreshCrashes()
+{
+    m_table->setRowCount(0);
+    QPointer<CrashReporterApp> self(this);
+    AsyncProc::run("coredumpctl", {"list", "--no-pager", "--no-legend", "-n", "25"}, this,
+                   [self](int code, const QString &out, const QString &) {
+        if (!self) return;
+        if (code != 0 || out.trimmed().isEmpty()) {
+            self->m_status->setText("Geen crashes geregistreerd (of systemd-coredump niet actief).");
+            return;
+        }
+        int cnt = 0;
+        for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
+            const QStringList p = ln.simplified().split(' ');
+            if (p.size() < 9) continue;
+            const int row = self->m_table->rowCount();
+            self->m_table->insertRow(row);
+            self->m_table->setItem(row, 0, new QTableWidgetItem(p[0] + " " + p[1] + " " + p[2]));
+            self->m_table->setItem(row, 1, new QTableWidgetItem(p[4]));
+            self->m_table->setItem(row, 2, new QTableWidgetItem(p.last()));
+            ++cnt;
+        }
+        self->m_status->setText(QString("%1 recente crash(es) gevonden.").arg(cnt));
+    });
+}

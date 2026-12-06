@@ -22,9 +22,9 @@ jobs:
         run: |
           cppcheck --enable=warning,performance,portability --error-exitcode=0 --suppress=missingIncludeSystem src/
 
-      - name: Configure and build Arento OS (0 warnings)
+      - name: Configure and build Arento OS (0 warnings, -Werror)
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
           cmake --build build -j"$(nproc)"
           ls -lh build/arento
 

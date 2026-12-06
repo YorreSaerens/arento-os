@@ -14,8 +14,10 @@ namespace Gaming {
 // Launch any Windows .exe or .msi with an isolated per-app Wine prefix, DXVK/Esync/Fsync, GameMode & MangoHud
 void launchWindowsBinary(const QString &filePath, QWidget *parent = nullptr);
 
-// Detect connected game controllers (/dev/input/js* + sysfs names)
+// Detect connected game controllers (/dev/input/js* + sysfs names) & wireless battery %
 QStringList detectControllers();
+QMap<QString, int> readControllerBatteries();
+bool launchWithHybridGpu(const QString &program, const QStringList &args);
 
 // Query live gaming stack status (Wine, Proton/UMU, Vulkan, GameMode, MangoHud, Gamescope)
 struct StackStatus {

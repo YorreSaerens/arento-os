@@ -17,6 +17,7 @@
 #include "sysapps.h"
 #include "aiassistant.h"
 #include "builtinapps.h"
+#include "proapps.h"
 #include "theme.h"
 #include "gaming.h"
 #include "hardware.h"
@@ -643,6 +644,14 @@ void Desktop::applyGlobalTheme(bool dark)
             fb->setDarkTheme(dark);
         else if (auto *tp = qobject_cast<TipsApp *>(win->contentWidget()))
             tp->setDarkTheme(dark);
+        else if (auto *wt = qobject_cast<WeatherApp *>(win->contentWidget()))
+            wt->setDarkTheme(dark);
+        else if (auto *ct = qobject_cast<ContactsApp *>(win->contentWidget()))
+            ct->setDarkTheme(dark);
+        else if (auto *mp2 = qobject_cast<MapsApp *>(win->contentWidget()))
+            mp2->setDarkTheme(dark);
+        else if (auto *cr = qobject_cast<CrashReporterApp *>(win->contentWidget()))
+            cr->setDarkTheme(dark);
     }
     ArentoTheme::applyAppTheme(qApp, dark);
 }
@@ -753,6 +762,10 @@ void Desktop::openRunDialog()
     else if (cmd == "phonelink" || cmd == "telefoon") openPhoneLink();
     else if (cmd == "feedback") openFeedbackHub();
     else if (cmd == "tips") openTipsApp();
+    else if (cmd == "weer" || cmd == "weather") openWeatherApp();
+    else if (cmd == "contacten" || cmd == "contacts") openContactsApp();
+    else if (cmd == "kaarten" || cmd == "maps") openMapsApp();
+    else if (cmd == "crashes" || cmd == "coredump") openCrashReporter();
     else if (cmd == "notepad" || cmd == "kladblok") openNotepad();
     else if (cmd == "calc" || cmd == "rekenmachine") openCalculator();
     else if (cmd == "settings" || cmd == "instellingen") openSettings();
@@ -989,6 +1002,34 @@ void Desktop::openTipsApp()
     openWindow("tips", "Aan de slag — Tips", tp, QSize(780, 520));
 }
 
+void Desktop::openWeatherApp()
+{
+    auto *wt = new WeatherApp;
+    wt->setDarkTheme(m_dark);
+    openWindow("weather", "Weer", wt, QSize(620, 480));
+}
+
+void Desktop::openContactsApp()
+{
+    auto *ct = new ContactsApp;
+    ct->setDarkTheme(m_dark);
+    openWindow("contacts", "Contacten", ct, QSize(680, 460));
+}
+
+void Desktop::openMapsApp()
+{
+    auto *mp = new MapsApp;
+    mp->setDarkTheme(m_dark);
+    openWindow("maps", "Kaarten", mp, QSize(680, 480));
+}
+
+void Desktop::openCrashReporter()
+{
+    auto *cr = new CrashReporterApp;
+    cr->setDarkTheme(m_dark);
+    openWindow("crashes", "Crash-rapportage", cr, QSize(740, 480));
+}
+
 void Desktop::runSystemAction(const QString &act)
 {
     if (act == "dark_on")            applyGlobalTheme(true);
@@ -1010,6 +1051,10 @@ void Desktop::runSystemAction(const QString &act)
     else if (act == "phonelink")     openPhoneLink();
     else if (act == "feedback")      openFeedbackHub();
     else if (act == "tips")          openTipsApp();
+    else if (act == "weather")       openWeatherApp();
+    else if (act == "contacts")      openContactsApp();
+    else if (act == "maps")          openMapsApp();
+    else if (act == "crashes")       openCrashReporter();
     else if (act == "oobe")          openOobeWizard();
 }
 
@@ -1084,6 +1129,14 @@ void Desktop::launchPinnedApp(const QString &appId)
         openFeedbackHub();
     else if (appId == "tips")
         openTipsApp();
+    else if (appId == "weather")
+        openWeatherApp();
+    else if (appId == "contacts")
+        openContactsApp();
+    else if (appId == "maps")
+        openMapsApp();
+    else if (appId == "crashes")
+        openCrashReporter();
     else if (appId == "oobe")
         openOobeWizard();
     else if (appId == "lock")

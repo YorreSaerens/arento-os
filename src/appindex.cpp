@@ -1,4 +1,5 @@
 #include "appindex.h"
+#include <cmath>
 #include "icons.h"
 #include <QDir>
 #include <QFile>
@@ -219,6 +220,10 @@ QList<SystemActionEntry> matchSystemActions(const QString &query, int maxResults
         {"phonelink",     "Telefoonkoppeling openen",    "Koppel je Android/iPhone via KDE Connect",         "telefoon phone link sms kde connect mobiel"},
         {"feedback",      "Feedback-hub openen",         "Meld een bug of idee direct op GitHub Issues",     "feedback bug melding issue probleem"},
         {"tips",          "Tips & Aan de slag openen",   "Interactieve rondleiding & sneltoetsen",           "tips aan de slag hulp rondleiding shortcuts"},
+        {"weather",       "Weer openen",                 "Actueel weer & meerdaagse voorspelling",           "weer weather temperatuur regen zon"},
+        {"contacts",      "Contacten openen",            "Lokaal adresboek & vCard (.vcf) export",           "contacten contacts adresboek telefoonboek"},
+        {"maps",          "Kaarten openen",              "OpenStreetMap locatiezoeker & routes",             "kaarten maps kaart route openstreetmap"},
+        {"crashes",       "Crash-rapportage openen",     "Recente crashes & backtraces (coredumpctl)",       "crash coredump fout rapportage backtrace"},
         {"oobe",          "Eerste configuratie (OOBE)",  "Start de 6-stappen instelwizard opnieuw",          "oobe welkom wizard configuratie"}
     };
 
@@ -270,6 +275,53 @@ QList<DesktopActionEntry> desktopActionsForFile(const QString &desktopPath)
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
         return {};
     return parseDesktopActions(QString::fromUtf8(f.readAll()));
+}
+
+QString evaluateQuickMath(const QString &query)
+{
+    const QString q = query.trimmed().toLower();
+    if (q.size() < 3) return QString();
+
+    // 1. Unit conversions: "<val> <from> in/to <to>"
+    static const QRegularExpression reUnit("^(-?\\d+(?:[.,]\\d+)?)\\s*([a-z]+)\\s+(?:in|to|naar)\\s+([a-z]+)$");
+    const auto mu = reUnit.match(q);
+    if (mu.hasMatch()) {
+        bool ok = false;
+        const double v = mu.captured(1).replace(',', '.').toDouble(&ok);
+        if (!ok) return QString();
+        const QString from = mu.captured(2);
+        const QString to   = mu.captured(3);
+        auto fmt = [](double r, const QString &u) { return QString("%1 %2").arg(QString::number(r, 'f', 2), u); };
+        if (from == "km" && to == "mi") return fmt(v * 0.621371, "mi");
+        if (from == "mi" && to == "km") return fmt(v * 1.60934, "km");
+        if (from == "c"  && to == "f")  return fmt(v * 9.0 / 5.0 + 32.0, "°F");
+        if (from == "f"  && to == "c")  return fmt((v - 32.0) * 5.0 / 9.0, "°C");
+        if (from == "kg" && to == "lb") return fmt(v * 2.20462, "lb");
+        if (from == "lb" && to == "kg") return fmt(v * 0.453592, "kg");
+        if (from == "mb" && to == "gb") return fmt(v / 1024.0, "GB");
+        if (from == "gb" && to == "mb") return fmt(v * 1024.0, "MB");
+        if (from == "cm" && to == "in") return fmt(v / 2.54, "in");
+        if (from == "in" && to == "cm") return fmt(v * 2.54, "cm");
+    }
+
+    // 2. Pure binary arithmetic: "<a> <op> <b>" (+, -, *, /, ^)
+    static const QRegularExpression reBin("^(-?\\d+(?:[.,]\\d+)?)\\s*([+\\-*/^])\\s*(-?\\d+(?:[.,]\\d+)?)$");
+    const auto mb = reBin.match(q);
+    if (mb.hasMatch()) {
+        bool ok1 = false, ok2 = false;
+        const double a = mb.captured(1).replace(',', '.').toDouble(&ok1);
+        const double b = mb.captured(3).replace(',', '.').toDouble(&ok2);
+        if (!ok1 || !ok2) return QString();
+        const QString op = mb.captured(2);
+        double res = 0.0;
+        if (op == "+") res = a + b;
+        else if (op == "-") res = a - b;
+        else if (op == "*") res = a * b;
+        else if (op == "/") { if (qFuzzyIsNull(b)) return QString(); res = a / b; }
+        else if (op == "^") res = std::pow(a, b);
+        return QString("= %1").arg(QString::number(res, 'g', 10));
+    }
+    return QString();
 }
 
 } // namespace AppIndex

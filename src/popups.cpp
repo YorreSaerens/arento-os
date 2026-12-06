@@ -4,6 +4,9 @@
 #include "acrylic.h"
 #include "network.h"
 #include "appindex.h"
+#include "pluginapi.h"
+#include <QApplication>
+#include <QClipboard>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -1298,6 +1301,34 @@ void SearchPopup::updateResults(const QString &t)
         }
         int totalDynamic = 0;
         if (ql.size() >= 2) {
+            // 3.0 Instant Calculator & Unit Conversion
+            const QString mathRes = AppIndex::evaluateQuickMath(q);
+            if (!mathRes.isEmpty()) {
+                auto *mb = new QPushButton(QString("   \U0001F5A9  %1   \u2192   %2   (klik om te kopiëren)").arg(q, mathRes), m_fileResultsBox);
+                mb->setObjectName("sItem");
+                mb->setFocusPolicy(Qt::NoFocus);
+                connect(mb, &QPushButton::clicked, this, [this, mathRes] {
+                    QApplication::clipboard()->setText(mathRes.startsWith("= ") ? mathRes.mid(2) : mathRes);
+                    hide();
+                });
+                fvl->addWidget(mb);
+                ++totalDynamic;
+            }
+
+            // 3.1 Plug-in Search Providers
+            const auto plugRes = ArentoPlugin::Registry::instance().querySearch(q, 3);
+            for (const auto &pr : plugRes) {
+                auto *pb = new QPushButton("   \U0001F9E9  " + pr.title + "   —   " + pr.subtitle, m_fileResultsBox);
+                pb->setObjectName("sItem");
+                pb->setFocusPolicy(Qt::NoFocus);
+                connect(pb, &QPushButton::clicked, this, [this, fn = pr.onActivate] {
+                    hide();
+                    if (fn) fn();
+                });
+                fvl->addWidget(pb);
+                ++totalDynamic;
+            }
+
             // 3a. Natural Dutch/English System Actions
             const auto actions = AppIndex::matchSystemActions(q, 3);
             if (!actions.isEmpty()) {

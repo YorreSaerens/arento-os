@@ -48,4 +48,7 @@ QStringList searchFiles(const QString &query, int maxResults = 6);
 // Natural Dutch/English system actions ("donkere modus", "bluetooth", "vergrootglas", etc.)
 QList<SystemActionEntry> matchSystemActions(const QString &query, int maxResults = 3);
 
+// Instant arithmetic & unit conversion for Universal Search ("125 * 4.5", "100 km in mi", "25 c in f")
+QString evaluateQuickMath(const QString &query);
+
 } // namespace AppIndex

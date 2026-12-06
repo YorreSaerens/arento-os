@@ -19,6 +19,7 @@
 #include "sysapps.h"
 #include "aiassistant.h"
 #include "builtinapps.h"
+#include "proapps.h"
 #include "theme.h"
 
 static int runCliSubcommand(int argc, char *argv[])
@@ -163,6 +164,22 @@ int main(int argc, char *argv[])
             auto *tp = new TipsApp;
             tp->setDarkTheme(darkInit);
             w = tp;
+        } else if (standaloneApp == "weather") {
+            auto *wt = new WeatherApp;
+            wt->setDarkTheme(darkInit);
+            w = wt;
+        } else if (standaloneApp == "contacts") {
+            auto *ct = new ContactsApp;
+            ct->setDarkTheme(darkInit);
+            w = ct;
+        } else if (standaloneApp == "maps") {
+            auto *mp = new MapsApp;
+            mp->setDarkTheme(darkInit);
+            w = mp;
+        } else if (standaloneApp == "crashes") {
+            auto *cr = new CrashReporterApp;
+            cr->setDarkTheme(darkInit);
+            w = cr;
         }
         if (w) {
             w->setAttribute(Qt::WA_DeleteOnClose);

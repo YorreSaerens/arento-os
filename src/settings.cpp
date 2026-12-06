@@ -1,6 +1,10 @@
 #include "settings.h"
 #include "sysbackends.h"
 #include "displaybackend.h"
+#include "soundeffects.h"
+#include "theme.h"
+#include "asyncproc.h"
+#include <QApplication>
 #include "icons.h"
 #include "gaming.h"
 #include "hardware.h"
@@ -1339,6 +1343,12 @@ QWidget *SettingsApp::createSoundSubpage()
     vcl->addWidget(vSl);
     vl->addWidget(volCard);
 
+    vl->addWidget(makeToggleRow("sound", "Arento-systeemgeluiden", "Speel subtiele Fluent-geluiden bij meldingen, fouten en screenshots",
+        SoundEffects::isEnabled(), m_dark, page, [](bool on) {
+            SoundEffects::setEnabled(on);
+            if (on) SoundEffects::play(SoundEffects::Event::Notify);
+        }));
+
     vl->addWidget(makeSectionLabel("Invoer & Microfoontest", page));
     auto *micCard = new QWidget(page);
     micCard->setObjectName("card");
@@ -1768,8 +1778,30 @@ QWidget *SettingsApp::createBackgroundSubpage()
             emit wallpaperChanged(path);
         }
     });
+    auto *spotBtn = new QPushButton("Arento Spotlight (Dagelijkse HD-foto)", page);
+    spotBtn->setObjectName("secondaryBtn");
+    connect(spotBtn, &QPushButton::clicked, this, [this, spotBtn] {
+        spotBtn->setEnabled(false);
+        spotBtn->setText("Spotlight-foto ophalen...");
+        const QString outImg = QDir::homePath() + "/.cache/arento/spotlight-today.jpg";
+        QDir().mkpath(QFileInfo(outImg).absolutePath());
+        QPointer<SettingsApp> self(this);
+        QPointer<QPushButton> safeBtn(spotBtn);
+        AsyncProc::run("curl", {"-fsSL", "--max-time", "15", "-o", outImg, "https://picsum.photos/1920/1080"}, this,
+                       [self, safeBtn, outImg](int code, const QString &, const QString &) {
+            if (safeBtn) {
+                safeBtn->setEnabled(true);
+                safeBtn->setText("Arento Spotlight (Dagelijkse HD-foto)");
+            }
+            if (self && code == 0 && QFileInfo(outImg).size() > 4096) {
+                QSettings("Arento", "ArentoOS").setValue("desktop/wallpaper", outImg);
+                emit self->wallpaperChanged(outImg);
+            }
+        });
+    });
     row->addWidget(resetBloom);
     row->addWidget(chooseWp);
+    row->addWidget(spotBtn);
     row->addStretch();
     vl->addLayout(row);
     vl->addStretch();
@@ -1796,6 +1828,29 @@ QWidget *SettingsApp::createColorsSubpage()
             if (on) QProcess::startDetached("picom", {"--config", "/etc/xdg/arento/picom.conf", "--backend", "xrender", "-b"});
             else QProcess::startDetached("pkill", {"-x", "picom"});
         }));
+
+    // Dynamic Accent Color Swatches (Design System theme.h)
+    auto *accCard = new QWidget(page);
+    accCard->setObjectName("card");
+    auto *acl = new QHBoxLayout(accCard);
+    acl->setContentsMargins(16, 12, 16, 12);
+    acl->addWidget(new QLabel("<b>Accentkleur</b><br><span style='color:#71717a;font-size:11px;'>Live toegepast op alle vensters & dialogen</span>", accCard), 1);
+    const QList<QPair<QString, QString>> accents = {
+        {"Blauw", "#0067c0"}, {"Paars", "#7c3aed"}, {"Groen", "#16a34a"},
+        {"Oranje", "#ea580c"}, {"Rood", "#dc2626"}, {"Roze", "#db2777"}
+    };
+    for (const auto &ac : accents) {
+        auto *sw = new QPushButton(accCard);
+        sw->setFixedSize(26, 26);
+        sw->setToolTip(ac.first);
+        sw->setStyleSheet(QString("QPushButton { background: %1; border: 2px solid white; border-radius: 13px; }").arg(ac.second));
+        connect(sw, &QPushButton::clicked, this, [this, hex = ac.second] {
+            QSettings("Arento", "ArentoOS").setValue("ui/accent", hex);
+            ArentoTheme::applyAppTheme(qApp, m_dark);
+        });
+        acl->addWidget(sw);
+    }
+    vl->addWidget(accCard);
     vl->addStretch();
     return page;
 }

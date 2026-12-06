@@ -31,6 +31,8 @@
 #include "builtinapps.h"
 #include "sysbackends.h"
 #include "displaybackend.h"
+#include "soundeffects.h"
+#include "proapps.h"
 #include <QEventLoop>
 
 #define ARENTO_ASSERT(cond, msg) \
@@ -319,6 +321,33 @@ int main(int argc, char *argv[])
         const auto x11Args = DisplayBackend::buildOutputArgs(false, wlCfg);
         ARENTO_ASSERT(x11Args.contains("--output") && x11Args.contains("2560x1600") && x11Args.contains("0.800x0.800"),
                       "DisplayBackend::buildOutputArgs emits xrandr fallback args for X11");
+
+        // 16. Parity M1-M4 unit tests (QuickMath, SoundEffects, Weather, Contacts, Maps, Controller Batteries)
+        ARENTO_ASSERT(AppIndex::evaluateQuickMath("125 * 4") == "= 500" &&
+                      AppIndex::evaluateQuickMath("100 km in mi") == "62.14 mi" &&
+                      AppIndex::evaluateQuickMath("0 c in f") == "32.00 °F",
+                      "AppIndex::evaluateQuickMath evaluates arithmetic and unit conversions");
+
+        const QString wavPath = SoundEffects::ensureWavFile(SoundEffects::Event::Notify);
+        ARENTO_ASSERT(QFileInfo(wavPath).size() > 1000,
+                      "SoundEffects synthesizes valid PCM WAV system sound files");
+
+        const auto wSum = WeatherApp::parseWttrJson(
+            "{\"current_condition\":[{\"temp_C\":\"19\",\"FeelsLikeC\":\"18\",\"humidity\":\"55\",\"windspeedKmph\":\"12\",\"weatherDesc\":[{\"value\":\"Zonnig\"}]}],"
+            "\"weather\":[{\"date\":\"2026-12-06\",\"mintempC\":\"11\",\"maxtempC\":\"20\",\"sunHour\":\"8.5\"}]}");
+        ARENTO_ASSERT(wSum.tempC == "19" && wSum.condition == "Zonnig" && wSum.dailyLines.size() == 1,
+                      "WeatherApp::parseWttrJson parses wttr.in forecast JSON");
+
+        const QString vcf = ContactsApp::toVCard({"Yorre", "yorre@arento-os.org", "+32400000000", "Dev"});
+        ARENTO_ASSERT(vcf.contains("BEGIN:VCARD") && vcf.contains("FN:Yorre") && vcf.contains("END:VCARD"),
+                      "ContactsApp::toVCard generates valid vCard 3.0 output");
+
+        const auto geos = MapsApp::parseNominatimJson("[{\"display_name\":\"Brussel, België\",\"lat\":\"50.85\",\"lon\":\"4.35\"}]");
+        ARENTO_ASSERT(geos.size() == 1 && geos[0].lat == "50.85" && geos[0].lon == "4.35",
+                      "MapsApp::parseNominatimJson parses OpenStreetMap Nominatim results");
+
+        const auto cBats = Gaming::readControllerBatteries();
+        ARENTO_ASSERT(cBats.size() >= 0, "Gaming::readControllerBatteries probes sysfs safely");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

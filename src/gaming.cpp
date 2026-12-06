@@ -198,6 +198,37 @@ QStringList detectControllers()
     return list;
 }
 
+QMap<QString, int> readControllerBatteries()
+{
+    QMap<QString, int> out;
+    QDir ps("/sys/class/power_supply");
+    for (const QString &d : ps.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (!d.contains("controller", Qt::CaseInsensitive) && !d.contains("hid", Qt::CaseInsensitive)
+            && !d.contains("sony", Qt::CaseInsensitive) && !d.contains("xbox", Qt::CaseInsensitive))
+            continue;
+        QFile cf(ps.filePath(d + "/capacity"));
+        if (cf.open(QIODevice::ReadOnly)) {
+            bool ok = false;
+            const int pct = QString::fromUtf8(cf.readAll()).trimmed().toInt(&ok);
+            if (ok) out.insert(d, qBound(0, pct, 100));
+        }
+    }
+    return out;
+}
+
+bool launchWithHybridGpu(const QString &program, const QStringList &args)
+{
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("DRI_PRIME", "1");
+    env.insert("__NV_PRIME_RENDER_OFFLOAD", "1");
+    env.insert("__GLX_VENDOR_LIBRARY_NAME", "nvidia");
+    QProcess p;
+    p.setProgram(program);
+    p.setArguments(args);
+    p.setProcessEnvironment(env);
+    return p.startDetached();
+}
+
 StackStatus probeGamingStack()
 {
     StackStatus st;

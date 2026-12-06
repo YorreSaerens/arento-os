@@ -1,5 +1,7 @@
 #include "explorer.h"
 #include "sysbackends.h"
+#include "pluginapi.h"
+#include <QListWidget>
 #include "icons.h"
 #include "fileops.h"
 #include "gaming.h"
@@ -1421,6 +1423,34 @@ void Explorer::showContextMenu(const QPoint &pos)
             || lower.endsWith(".tar.xz") || lower.endsWith(".tgz") || lower.endsWith(".7z")
             || lower.endsWith(".rar")) {
             menu.addSeparator();
+            menu.addAction("Inhoud bekijken (Archief-browser)...", this, [this, path, lower] {
+                QDialog dlg(this);
+                dlg.setWindowTitle("Archief bekijken — " + QFileInfo(path).fileName());
+                dlg.resize(520, 420);
+                auto *vl = new QVBoxLayout(&dlg);
+                auto *lst = new QListWidget(&dlg);
+                lst->addItem("Inhoud van archief ophalen...");
+                vl->addWidget(lst, 1);
+                auto *row = new QHBoxLayout();
+                auto *extBtn = new QPushButton("Alles uitpakken...", &dlg);
+                auto *clsBtn = new QPushButton("Sluiten", &dlg);
+                row->addWidget(extBtn);
+                row->addStretch();
+                row->addWidget(clsBtn);
+                vl->addLayout(row);
+                connect(clsBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+                connect(extBtn, &QPushButton::clicked, &dlg, [this, path, &dlg] { dlg.accept(); extractArchive(path); });
+                const QString prog = lower.endsWith(".zip") ? "unzip" : "tar";
+                const QStringList args = lower.endsWith(".zip") ? QStringList{"-Z1", path} : QStringList{"-tf", path};
+                QPointer<QListWidget> safeLst(lst);
+                AsyncProc::run(prog, args, &dlg, [safeLst](int code, const QString &out, const QString &) {
+                    if (!safeLst) return;
+                    safeLst->clear();
+                    if (code != 0 || out.isEmpty()) { safeLst->addItem("Kon archiefinhoud niet lezen."); return; }
+                    for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) safeLst->addItem(ln);
+                });
+                dlg.exec();
+            });
             menu.addAction("Alles uitpakken...", this, [this, path] { extractArchive(path); });
         } else if (lower.endsWith(".iso")) {
             menu.addSeparator();
@@ -1455,12 +1485,27 @@ void Explorer::showContextMenu(const QPoint &pos)
             if (dlg.exec() == QDialog::Accepted) navigate(m_currentPath, false);
         });
         menu.addAction("Scannen met Arento Beveiliging", this, [this, path] { Security::scanPathWithClamAV(path, this); });
+        // Plug-in API Explorer Context Actions
+        const auto plugActs = ArentoPlugin::Registry::instance().explorerActions();
+        for (const auto &pa : plugActs) {
+            menu.addAction(pa.label, this, [fn = pa.onTrigger, path] { if (fn) fn(path); });
+        }
         menu.addSeparator();
         menu.addAction("Eigenschappen", this, &Explorer::showProperties);
         menu.addSeparator();
     }
     if (!m_clipPaths.isEmpty())
         menu.addAction("Plakken", this, &Explorer::pasteClipboard);
+    menu.addAction("Netwerkmap verbinden (SMB / SFTP via GIO)...", this, [this] {
+        bool ok = false;
+        const QString uri = QInputDialog::getText(this, "Netwerkmap verbinden",
+            "Voer SMB-, SFTP- of FTP-adres in (bijv. smb://192.168.1.10/Share):", QLineEdit::Normal, "smb://", &ok);
+        if (!ok || uri.trimmed().isEmpty()) return;
+        m_status->setText("Netwerkmap koppelen: " + uri + "...");
+        AsyncProc::run("gio", {"mount", uri.trimmed()}, this, [this, uri](int code, const QString &, const QString &err) {
+            m_status->setText(code == 0 ? ("Netwerkmap gekoppeld: " + uri) : ("Koppelen mislukt: " + err.left(80)));
+        });
+    });
     if (!m_undoStack.isEmpty())
         menu.addAction("Ongedaan maken (Ctrl+Z)", this, &Explorer::undoLastAction);
     menu.addAction("Nieuwe map", this, &Explorer::newFolder);

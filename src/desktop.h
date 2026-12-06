@@ -96,6 +96,10 @@ private:
     void openPhoneLink();
     void openFeedbackHub();
     void openTipsApp();
+    void openWeatherApp();
+    void openContactsApp();
+    void openMapsApp();
+    void openCrashReporter();
     void runSystemAction(const QString &act);
     void openTerminal(const QString &dir = QString());
     void openSnippingTool(const QPixmap &initialSnip = QPixmap());

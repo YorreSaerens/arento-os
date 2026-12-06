@@ -77,6 +77,10 @@ add_library(arento_core STATIC
     src/sysbackends.h
     src/displaybackend.cpp
     src/displaybackend.h
+    src/soundeffects.cpp
+    src/soundeffects.h
+    src/proapps.cpp
+    src/proapps.h
     src/theme.h
     src/pluginapi.h
 )
