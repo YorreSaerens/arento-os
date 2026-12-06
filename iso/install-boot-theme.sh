@@ -37,32 +37,40 @@ def write_png(path, w, h, rgba_bytes):
     with open(path, "wb") as f:
         f.write(png)
 
-# 1. Generate 128x128 Arento 4-pane rounded Fluent logo
+# 1. Generate 128x128 original Arento OS rounded squircle + geometric "A" logo
 W, H = 128, 128
 buf = bytearray(W * H * 4)
-panes = [
-    (12, 12, 58, 58, (56, 189, 248), (2, 132, 199)),
-    (70, 12, 116, 58, (96, 165, 250), (37, 99, 235)),
-    (12, 70, 58, 116, (2, 132, 199), (3, 105, 161)),
-    (70, 70, 116, 116, (37, 99, 235), (29, 78, 216)),
-]
-rad = 9.0
-for x0, y0, x1, y1, c0, c1 in panes:
-    pw = x1 - x0
-    ph = y1 - y0
-    for y in range(y0, y1):
-        for x in range(x0, x1):
-            dx = max(0.0, max((x0 + rad) - x, x - (x1 - 1 - rad)))
-            dy = max(0.0, max((y0 + rad) - y, y - (y1 - 1 - rad)))
-            dist = (dx * dx + dy * dy) ** 0.5
-            if dist <= rad + 0.5:
-                alpha = 255 if dist <= rad - 0.5 else int(255 * max(0.0, rad + 0.5 - dist))
-                t = ((x - x0) / pw + (y - y0) / ph) * 0.5
-                r = int(c0[0] + (c1[0] - c0[0]) * t)
-                g = int(c0[1] + (c1[1] - c0[1]) * t)
-                b = int(c0[2] + (c1[2] - c0[2]) * t)
-                idx = (y * W + x) * 4
-                buf[idx:idx+4] = bytes([r, g, b, alpha])
+x0, y0, x1, y1 = 8, 8, 120, 120
+rad = 26.0
+for y in range(y0, y1):
+    for x in range(x0, x1):
+        dx = max(0.0, max((x0 + rad) - x, x - (x1 - 1 - rad)))
+        dy = max(0.0, max((y0 + rad) - y, y - (y1 - 1 - rad)))
+        dist = (dx * dx + dy * dy) ** 0.5
+        if dist <= rad + 0.5:
+            alpha = 255 if dist <= rad - 0.5 else int(255 * max(0.0, rad + 0.5 - dist))
+            t = ((x - x0) / 112.0 + (y - y0) / 112.0) * 0.5
+            r = int(56 + (30 - 56) * t)
+            g = int(189 + (58 - 189) * t)
+            b = int(248 + (138 - 248) * t)
+            # Draw geometric white "A" chevron & sky-blue crossbar
+            in_a = False
+            in_bar = False
+            if 28 <= y <= 98:
+                cy = (y - 28) / 70.0
+                outer_half = 31.0 * cy
+                inner_half = max(0.0, 20.0 * (cy - 0.24))
+                ax = abs(x - 64.0)
+                if ax <= outer_half + 5.5 and (cy < 0.30 or ax >= inner_half):
+                    in_a = True
+                if 74 <= y <= 83 and ax <= 17.0:
+                    in_bar = True
+            if in_bar:
+                r, g, b = 125, 211, 252
+            elif in_a:
+                r, g, b = 255, 255, 255
+            idx = (y * W + x) * 4
+            buf[idx:idx+4] = bytes([r, g, b, alpha])
 write_png(os.path.join(out_dir, "logo.png"), W, H, buf)
 
 # 2. Generate 8x8 anti-aliased white/sky spinner dot

@@ -23,21 +23,36 @@ QIcon startLogo(int size)
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
 
-    const qreal pad = size * 0.12;
-    const qreal gap = size * 0.08;
-    const qreal cell = (size - 2 * pad - gap) / 2.0;
-    const qreal r = size * 0.06;
+    const qreal pad = size * 0.08;
+    const QRectF sq(pad, pad, size - 2 * pad, size - 2 * pad);
+    const qreal rad = size * 0.22;
 
-    QLinearGradient grad(0, 0, size, size);
-    grad.setColorAt(0.0, QColor("#5ecbff"));
-    grad.setColorAt(1.0, QColor("#0078d4"));
+    // Rounded Fluent squircle background (original Arento OS brand mark)
+    QLinearGradient bg(sq.topLeft(), sq.bottomRight());
+    bg.setColorAt(0.0, QColor("#38bdf8"));
+    bg.setColorAt(0.5, QColor("#0067c0"));
+    bg.setColorAt(1.0, QColor("#1e3a8a"));
+    p.setPen(QPen(QColor(255, 255, 255, 55), qMax(1.0, size * 0.025)));
+    p.setBrush(bg);
+    p.drawRoundedRect(sq, rad, rad);
+
+    // Crisp geometric white "A" chevron
+    QPainterPath aPath;
+    aPath.moveTo(size * 0.50, size * 0.22);
+    aPath.lineTo(size * 0.26, size * 0.77);
+    aPath.lineTo(size * 0.37, size * 0.77);
+    aPath.lineTo(size * 0.50, size * 0.44);
+    aPath.lineTo(size * 0.63, size * 0.77);
+    aPath.lineTo(size * 0.74, size * 0.77);
+    aPath.closeSubpath();
     p.setPen(Qt::NoPen);
-    p.setBrush(grad);
+    p.setBrush(Qt::white);
+    p.drawPath(aPath);
 
-    p.drawRoundedRect(QRectF(pad, pad, cell, cell), r, r);
-    p.drawRoundedRect(QRectF(pad + cell + gap, pad, cell, cell), r, r);
-    p.drawRoundedRect(QRectF(pad, pad + cell + gap, cell, cell), r, r);
-    p.drawRoundedRect(QRectF(pad + cell + gap, pad + cell + gap, cell, cell), r, r);
+    // Sky-cyan accent crossbar
+    p.setBrush(QColor("#7dd3fc"));
+    p.drawRoundedRect(QRectF(size * 0.37, size * 0.59, size * 0.26, size * 0.075),
+                      size * 0.035, size * 0.035);
     return QIcon(pm);
 }
 
@@ -73,22 +88,29 @@ QIcon store(int size)
     p.drawRoundedRect(QRectF(bag.left() + 1, bag.top() + 1, bag.width() - 2, size * 0.11),
                       size * 0.09, size * 0.09);
 
-    // Vibrant 2x2 Arento Store emblem in the center of the bag
-    const qreal tile = size * 0.16;
-    const qreal gap = size * 0.045;
-    const qreal total = tile * 2 + gap;
-    const qreal bx = (size - total) / 2.0;
-    const qreal by = bag.top() + (bag.height() - total) / 2.0 + size * 0.025;
-    const qreal tr = qMax(1.5, size * 0.038);
+    // Original Arento "A" emblem badge centered on the shopping bag
+    const qreal badge = size * 0.38;
+    const qreal bx = (size - badge) / 2.0;
+    const qreal by = bag.top() + (bag.height() - badge) / 2.0 + size * 0.025;
+    QLinearGradient emGrad(bx, by, bx + badge, by + badge);
+    emGrad.setColorAt(0.0, QColor("#38bdf8"));
+    emGrad.setColorAt(1.0, QColor("#0067c0"));
+    p.setBrush(emGrad);
+    p.drawRoundedRect(QRectF(bx, by, badge, badge), badge * 0.26, badge * 0.26);
 
-    p.setBrush(QColor("#f97316")); // warm orange
-    p.drawRoundedRect(QRectF(bx, by, tile, tile), tr, tr);
-    p.setBrush(QColor("#22c55e")); // vibrant green
-    p.drawRoundedRect(QRectF(bx + tile + gap, by, tile, tile), tr, tr);
-    p.setBrush(QColor("#0078d4")); // Fluent blue
-    p.drawRoundedRect(QRectF(bx, by + tile + gap, tile, tile), tr, tr);
-    p.setBrush(QColor("#eab308")); // warm yellow
-    p.drawRoundedRect(QRectF(bx + tile + gap, by + tile + gap, tile, tile), tr, tr);
+    QPainterPath aPath;
+    aPath.moveTo(bx + badge * 0.50, by + badge * 0.20);
+    aPath.lineTo(bx + badge * 0.24, by + badge * 0.78);
+    aPath.lineTo(bx + badge * 0.36, by + badge * 0.78);
+    aPath.lineTo(bx + badge * 0.50, by + badge * 0.44);
+    aPath.lineTo(bx + badge * 0.64, by + badge * 0.78);
+    aPath.lineTo(bx + badge * 0.76, by + badge * 0.78);
+    aPath.closeSubpath();
+    p.setBrush(Qt::white);
+    p.drawPath(aPath);
+    p.setBrush(QColor("#bae6fd"));
+    p.drawRoundedRect(QRectF(bx + badge * 0.36, by + badge * 0.60, badge * 0.28, badge * 0.085),
+                      badge * 0.04, badge * 0.04);
 
     return QIcon(pm);
 }
