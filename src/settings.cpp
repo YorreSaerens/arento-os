@@ -1,6 +1,7 @@
 #include "settings.h"
 #include "icons.h"
 #include "gaming.h"
+#include "hardware.h"
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QGridLayout>
@@ -939,8 +940,30 @@ QWidget *SettingsApp::createSystemPage()
                 else { idx = 3; QProcess::startDetached("xset", {"-dpms"}); }
                 QSettings("Arento", "ArentoOS").setValue("power/dpms", idx);
             }));
+        vl->addWidget(makeToggleRow("power", "Accubescherming (laadlimiet op 80%)",
+            Hardware::hasBatteryChargeLimit() ? "Beperkt opladen tot 80% voor een langere levensduur van de laptopaccu"
+                                              : "Hardware-laadlimiet niet gedetecteerd (alleen ondersteunde laptops)",
+            cfg.value("power/chargeLimit80", false).toBool(), m_dark, sub, [](bool on) {
+                QSettings("Arento", "ArentoOS").setValue("power/chargeLimit80", on);
+                if (Hardware::hasBatteryChargeLimit())
+                    Hardware::setBatteryChargeLimit(on ? 80 : 100);
+            }));
+        auto *pwrRow = new QHBoxLayout();
+        auto *suspBtn = new QPushButton("Slaapstand (Suspend)", sub);
+        auto *hibBtn = new QPushButton("Sluimerstand (Hibernate)", sub);
+        connect(suspBtn, &QPushButton::clicked, sub, [] { QProcess::startDetached("systemctl", {"suspend"}); });
+        connect(hibBtn, &QPushButton::clicked, sub, [] { QProcess::startDetached("systemctl", {"hibernate"}); });
+        pwrRow->addWidget(suspBtn);
+        pwrRow->addWidget(hibBtn);
+        pwrRow->addStretch();
+        vl->addLayout(pwrRow);
         vl->addStretch();
         pushSubpage("Aan/uit", sub);
+    }));
+    layout->addWidget(makeNavRow("gear", "Stuurprogrammabeheer (Drivers)", "NVIDIA, AMD, Intel, Wi-Fi, PipeWire-audio, printers & scanners", page, [this] {
+        auto *drv = new DriverManagerApp;
+        drv->setDarkTheme(m_dark);
+        pushSubpage("Stuurprogrammabeheer", drv);
     }));
     layout->addWidget(makeNavRow("storage", "Opslag", "Opslagruimte, stations, configuratieregels", page,
         [this] { pushSubpage("Opslag", createStorageSubpage()); }));
