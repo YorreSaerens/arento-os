@@ -2,6 +2,7 @@
 #include "icons.h"
 #include "fileops.h"
 #include "gaming.h"
+#include "security.h"
 #include <QFileSystemModel>
 #include <QPlainTextEdit>
 #include <QSettings>
@@ -1394,6 +1395,7 @@ void Explorer::showContextMenu(const QPoint &pos)
             menu.addAction("Koppelen (ISO als virtuele schijf)", this, [this, path] { mountIsoFile(path); });
         }
         menu.addAction("Comprimeren naar ZIP", this, &Explorer::compressSelected);
+        menu.addAction("Scannen met Arento Beveiliging", this, [this, path] { Security::scanPathWithClamAV(path, this); });
         menu.addSeparator();
         menu.addAction("Eigenschappen", this, &Explorer::showProperties);
         menu.addSeparator();

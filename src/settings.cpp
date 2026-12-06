@@ -2,6 +2,7 @@
 #include "icons.h"
 #include "gaming.h"
 #include "hardware.h"
+#include "security.h"
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QGridLayout>
@@ -2101,6 +2102,11 @@ QWidget *SettingsApp::createPrivacyPage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(8);
     vl->addWidget(makeInfoCard("Arento-beveiliging", "Geen telemetrie, geen advertentie-ID's, 100% lokaal", page));
+    vl->addWidget(makeNavRow("check", "Arento Beveiliging openen", "Firewall (UAC), ClamAV-malwarescanner, AppArmor, Flatpak Sandbox & LUKS2/TPM", page, [this] {
+        auto *sec = new SecurityCenterApp;
+        sec->setDarkTheme(m_dark);
+        pushSubpage("Arento Beveiliging", sec);
+    }));
 
     auto *fwCard = new QWidget(page);
     fwCard->setObjectName("card");

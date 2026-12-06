@@ -1167,6 +1167,7 @@ SearchPopup::SearchPopup(QWidget *parent)
         {"Geluidsrecorder", "App",     "recorder",   WinIcons::volume(24, QColor("#dc2626"))},
         {"Schijfbeheer",        "Systeem", "disks",      WinIcons::thisPc(24)},
         {"Stuurprogramma's",    "Systeem", "drivers",    WinIcons::settings(24)},
+        {"Arento Beveiliging",  "Systeem", "security",   WinIcons::settings(24)},
         {"Camera",              "App",     "camera",     WinIcons::fluentGlyph("camera", 24, QColor("#0067c0"))},
         {"Taakbeheer",      "Systeem", "taskmgr",    WinIcons::settings(24)},
         {"Deze pc",      "Systeem", "thispc",     WinIcons::thisPc(24)},

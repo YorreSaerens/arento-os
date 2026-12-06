@@ -73,6 +73,8 @@ private:
 
     // Right: Chevron, Language, Unified Quick Settings pill, Unified Clock+Bell pill, Show Desktop sliver
     QWidget *m_trayBox;
+    QLabel *m_micDot = nullptr;
+    QLabel *m_camDot = nullptr;
     QPushButton *m_chevronBtn;
     QPushButton *m_langBtn;
     QPushButton *m_qsPill;

@@ -16,6 +16,7 @@
 #include "winapps.h"
 #include "gaming.h"
 #include "hardware.h"
+#include "security.h"
 #include <QPropertyAnimation>
 #include <QSaveFile>
 #include <QRegularExpression>
@@ -458,6 +459,8 @@ void Desktop::applyGlobalTheme(bool dark)
             trm->setDarkTheme(dark);
         else if (auto *drv = qobject_cast<DriverManagerApp *>(win->contentWidget()))
             drv->setDarkTheme(dark);
+        else if (auto *sec = qobject_cast<SecurityCenterApp *>(win->contentWidget()))
+            sec->setDarkTheme(dark);
     }
 }
 
@@ -728,6 +731,13 @@ void Desktop::openDriverManager()
     openWindow("drivers", "Stuurprogrammabeheer", drv, QSize(800, 560));
 }
 
+void Desktop::openSecurityCenter()
+{
+    auto *sec = new SecurityCenterApp;
+    sec->setDarkTheme(m_dark);
+    openWindow("security", "Arento Beveiliging", sec, QSize(860, 580));
+}
+
 void Desktop::openTerminal(const QString &dir)
 {
     auto *trm = new ArentoTerminalApp(dir);
@@ -779,6 +789,8 @@ void Desktop::launchPinnedApp(const QString &appId)
         openCamera();
     else if (appId == "drivers")
         openDriverManager();
+    else if (appId == "security")
+        openSecurityCenter();
     else if (appId == "oobe")
         openOobeWizard();
     else if (appId == "lock")
