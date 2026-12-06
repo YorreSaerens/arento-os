@@ -14,7 +14,6 @@
 #include <QProgressBar>
 #include <QFileDialog>
 #include <QInputDialog>
-#include <QMessageBox>
 #include <QSettings>
 #include <QSysInfo>
 #include <QThread>
@@ -28,7 +27,7 @@
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QRegularExpression>
-#include <functional>
+#include <algorithm>
 
 namespace {
 QString readTotalRam()
@@ -36,17 +35,28 @@ QString readTotalRam()
     QFile f("/proc/meminfo");
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
         return "Onbekend";
-    const QString content = QString::fromUtf8(f.readAll());
-    for (const QString &line : content.split('\n')) {
+    for (const QString &line : QString::fromUtf8(f.readAll()).split('\n')) {
         if (line.startsWith("MemTotal:")) {
             const auto parts = line.simplified().split(' ');
-            if (parts.size() >= 2) {
-                const double gb = parts[1].toDouble() / (1024.0 * 1024.0);
-                return QString("%1 GB").arg(gb, 0, 'f', 1);
-            }
+            if (parts.size() >= 2)
+                return QString("%1 GB").arg(parts[1].toDouble() / (1024.0 * 1024.0), 0, 'f', 1);
         }
     }
     return "Onbekend";
+}
+
+QString readCpuModel()
+{
+    QFile f("/proc/cpuinfo");
+    if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        for (const QString &line : QString::fromUtf8(f.readAll()).split('\n')) {
+            if (line.startsWith("model name")) {
+                const int idx = line.indexOf(':');
+                if (idx >= 0) return line.mid(idx + 1).trimmed();
+            }
+        }
+    }
+    return QString("%1-core Processor").arg(QThread::idealThreadCount());
 }
 
 QStringList queryXrandrModes()
@@ -98,20 +108,41 @@ QWidget *makeInfoCard(const QString &title, const QString &value, QWidget *paren
     return card;
 }
 
-QWidget *makeSettingToggleCard(const QString &title, const QString &sub, bool init, QWidget *parent, std::function<void(bool)> onChange = nullptr)
+QWidget *makeSectionLabel(const QString &text, QWidget *parent)
+{
+    auto *lbl = new QLabel(text, parent);
+    lbl->setObjectName("secLabel");
+    return lbl;
+}
+
+QWidget *makeToggleRow(const QString &iconGlyph, const QString &title, const QString &sub,
+                       bool init, QWidget *parent, std::function<void(bool)> onChange = nullptr)
 {
     auto *card = new QWidget(parent);
     card->setObjectName("card");
     auto *hl = new QHBoxLayout(card);
     hl->setContentsMargins(16, 12, 16, 12);
-    auto *vl = new QVBoxLayout;
+    hl->setSpacing(12);
+
+    if (!iconGlyph.isEmpty()) {
+        auto *ic = new QLabel(iconGlyph, card);
+        ic->setFixedWidth(24);
+        ic->setAlignment(Qt::AlignCenter);
+        ic->setStyleSheet("font-size: 16px; background: transparent;");
+        hl->addWidget(ic);
+    }
+
+    auto *vl = new QVBoxLayout();
     vl->setSpacing(2);
     auto *t = new QLabel(QString("<b>%1</b>").arg(title), card);
     t->setObjectName("cardTitle");
-    auto *s = new QLabel(sub, card);
-    s->setObjectName("cardMuted");
     vl->addWidget(t);
-    vl->addWidget(s);
+    if (!sub.isEmpty()) {
+        auto *s = new QLabel(sub, card);
+        s->setObjectName("cardMuted");
+        s->setWordWrap(true);
+        vl->addWidget(s);
+    }
 
     auto *st = new QLabel(init ? "Aan" : "Uit", card);
     st->setObjectName("cardSub");
@@ -131,53 +162,91 @@ QWidget *makeSettingToggleCard(const QString &title, const QString &sub, bool in
         apply(on);
         if (onChange) onChange(on);
     });
+
     hl->addLayout(vl, 1);
     hl->addWidget(st);
-    hl->addSpacing(8);
+    hl->addSpacing(6);
     hl->addWidget(sw);
     return card;
 }
 
-QLabel *makePageHeading(const QString &text, QWidget *parent)
+QWidget *makeComboRow(const QString &iconGlyph, const QString &title, const QString &sub,
+                      const QStringList &items, int currentIdx, QWidget *parent,
+                      std::function<void(const QString &)> onChange = nullptr)
 {
-    auto *h = new QLabel(text, parent);
-    h->setObjectName("pageHeading");
-    return h;
+    auto *card = new QWidget(parent);
+    card->setObjectName("card");
+    auto *hl = new QHBoxLayout(card);
+    hl->setContentsMargins(16, 12, 16, 12);
+    hl->setSpacing(12);
+
+    if (!iconGlyph.isEmpty()) {
+        auto *ic = new QLabel(iconGlyph, card);
+        ic->setFixedWidth(24);
+        ic->setAlignment(Qt::AlignCenter);
+        ic->setStyleSheet("font-size: 16px; background: transparent;");
+        hl->addWidget(ic);
+    }
+
+    auto *vl = new QVBoxLayout();
+    vl->setSpacing(2);
+    auto *t = new QLabel(QString("<b>%1</b>").arg(title), card);
+    t->setObjectName("cardTitle");
+    vl->addWidget(t);
+    if (!sub.isEmpty()) {
+        auto *s = new QLabel(sub, card);
+        s->setObjectName("cardMuted");
+        vl->addWidget(s);
+    }
+
+    auto *cb = new QComboBox(card);
+    cb->addItems(items);
+    if (currentIdx >= 0 && currentIdx < items.size())
+        cb->setCurrentIndex(currentIdx);
+    cb->setMinimumWidth(160);
+    if (onChange)
+        QObject::connect(cb, &QComboBox::currentTextChanged, card, onChange);
+
+    hl->addLayout(vl, 1);
+    hl->addWidget(cb);
+    return card;
 }
 } // namespace
 
 SettingsApp::SettingsApp(QWidget *parent)
     : QWidget(parent)
     , m_search(new QLineEdit(this))
+    , m_backBtn(new QPushButton("\u2190  Instellingen", this))
     , m_nav(new QListWidget(this))
-    , m_pages(new QStackedWidget(this))
+    , m_pageStack(new QStackedWidget(this))
 {
     setWindowTitle("Instellingen");
-    resize(1040, 660);
+    resize(1060, 680);
 
-    // Top centered Windows 11 search header
+    // Top bar with Back arrow + centered "Instelling zoeken" pill
     auto *topBar = new QWidget(this);
     topBar->setObjectName("topBar");
     topBar->setFixedHeight(48);
     auto *tbl = new QHBoxLayout(topBar);
     tbl->setContentsMargins(16, 6, 16, 6);
-    auto *backBtn = new QPushButton("\u2190  Instellingen", topBar);
-    backBtn->setObjectName("backBtn");
-    backBtn->setFocusPolicy(Qt::NoFocus);
-    connect(backBtn, &QPushButton::clicked, this, [this] { m_nav->setCurrentRow(0); });
+    m_backBtn->setParent(topBar);
+    m_backBtn->setObjectName("backBtn");
+    m_backBtn->setFocusPolicy(Qt::NoFocus);
+    connect(m_backBtn, &QPushButton::clicked, this, &SettingsApp::goBack);
+
     m_search->setParent(topBar);
     m_search->setObjectName("searchBox");
     m_search->setFixedWidth(420);
     m_search->setPlaceholderText("Instelling zoeken");
-    tbl->addWidget(backBtn);
+    tbl->addWidget(m_backBtn);
     tbl->addStretch();
     tbl->addWidget(m_search);
     tbl->addStretch();
 
-    // Left sidebar with User Header + ALL 12 Windows 11 Settings sections
+    // Left sidebar (User header + all 12 Windows 11 sections)
     auto *leftCol = new QWidget(this);
     leftCol->setObjectName("leftCol");
-    leftCol->setFixedWidth(250);
+    leftCol->setFixedWidth(252);
     auto *ll = new QVBoxLayout(leftCol);
     ll->setContentsMargins(12, 12, 12, 12);
     ll->setSpacing(10);
@@ -217,19 +286,6 @@ SettingsApp::SettingsApp(QWidget *parent)
     m_nav->setIconSize(QSize(18, 18));
     ll->addWidget(m_nav, 1);
 
-    m_pages->addWidget(wrapScroll(createHomePage()));            // 0
-    m_pages->addWidget(wrapScroll(createSystemPage()));          // 1
-    m_pages->addWidget(wrapScroll(createBluetoothPage()));       // 2
-    m_pages->addWidget(wrapScroll(createNetworkPage()));         // 3
-    m_pages->addWidget(wrapScroll(createPersonalizationPage())); // 4
-    m_pages->addWidget(wrapScroll(createAppsPage()));            // 5
-    m_pages->addWidget(wrapScroll(createAccountsPage()));        // 6
-    m_pages->addWidget(wrapScroll(createTimeLanguagePage()));    // 7
-    m_pages->addWidget(wrapScroll(createGamingPage()));          // 8
-    m_pages->addWidget(wrapScroll(createAccessibilityPage()));   // 9
-    m_pages->addWidget(wrapScroll(createPrivacyPage()));         // 10
-    m_pages->addWidget(wrapScroll(createUpdatePage()));          // 11
-
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(0);
@@ -239,10 +295,10 @@ SettingsApp::SettingsApp(QWidget *parent)
     bodyRow->setContentsMargins(0, 0, 0, 0);
     bodyRow->setSpacing(0);
     bodyRow->addWidget(leftCol);
-    bodyRow->addWidget(m_pages, 1);
+    bodyRow->addWidget(m_pageStack, 1);
     outer->addLayout(bodyRow, 1);
 
-    connect(m_nav, &QListWidget::currentRowChanged, m_pages, &QStackedWidget::setCurrentIndex);
+    connect(m_nav, &QListWidget::currentRowChanged, this, &SettingsApp::openSection);
     connect(m_search, &QLineEdit::textChanged, this, [this](const QString &t) {
         const QString q = t.trimmed().toLower();
         for (int i = 0; i < m_nav->count(); ++i) {
@@ -250,39 +306,45 @@ SettingsApp::SettingsApp(QWidget *parent)
             it->setHidden(!q.isEmpty() && !it->text().toLower().contains(q));
         }
     });
-    m_nav->setCurrentRow(0);
+
     setDarkTheme(QSettings("Arento", "ArentoOS").value("theme/dark", false).toBool());
+    m_nav->setCurrentRow(0);
 }
 
 void SettingsApp::setDarkTheme(bool dark)
 {
+    m_dark = dark;
     if (dark) {
         setStyleSheet(
             "SettingsApp, QScrollArea { background: #191919; }"
             "QWidget { color: #f3f3f3; background: transparent; }"
             "QWidget#topBar { background: #202020; border-bottom: 1px solid #303030; }"
             "QWidget#leftCol { background: #202020; border-right: 1px solid #303030; }"
-            "QWidget#card { background: #252525; border: 1px solid #353535; border-radius: 8px; }"
-            "QLabel#pageHeading { font-size: 24px; font-weight: bold; color: #ffffff; margin-bottom: 4px; }"
+            "QWidget#card { background: #252528; border: 1px solid #35353a; border-radius: 8px; }"
+            "QPushButton#navRow { background: #252528; border: 1px solid #35353a; border-radius: 8px; text-align: left; }"
+            "QPushButton#navRow:hover { background: #2f2f35; border-color: #46464f; }"
+            "QPushButton#crumbBtn { background: transparent; border: none; font-size: 23px; font-weight: bold; color: #a1a1aa; padding: 0; }"
+            "QPushButton#crumbBtn:hover { color: #ffffff; }"
+            "QLabel#crumbCurrent { font-size: 23px; font-weight: bold; color: #ffffff; }"
+            "QLabel#secLabel { font-size: 13px; font-weight: bold; color: #e4e4e7; margin-top: 8px; margin-bottom: 2px; }"
             "QLabel#cardTitle { font-size: 13px; color: #ffffff; }"
             "QLabel#cardSub { font-size: 13px; color: #d4d4d8; }"
             "QLabel#cardVal { font-size: 13px; font-weight: bold; color: #ffffff; }"
             "QLabel#cardMuted { font-size: 11px; color: #a1a1aa; }"
             "QLineEdit#searchBox { background: #2c2c2c; color: #ffffff; border: 1px solid #3d3d3d; border-bottom: 2px solid #60cdff; border-radius: 16px; padding: 6px 14px; font-size: 13px; }"
+            "QLineEdit#inlineSearch { background: #252528; color: #ffffff; border: 1px solid #3d3d42; border-radius: 6px; padding: 6px 10px; font-size: 12px; }"
             "QPushButton#backBtn { background: transparent; border: none; color: #f3f3f3; font-size: 13px; padding: 4px 8px; border-radius: 6px; }"
             "QPushButton#backBtn:hover { background: rgba(255,255,255,14); }"
             "QPushButton#actionBtn { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 8px 16px; font-size: 13px; }"
             "QPushButton#actionBtn:hover { background: #1975c5; }"
-            "QPushButton#secondaryBtn { background: #2d2d2d; color: #f3f3f3; border: 1px solid #404040; border-radius: 6px; padding: 8px 16px; font-size: 13px; }"
-            "QPushButton#secondaryBtn:hover { background: #383838; }"
-            "QPushButton#recItem { background: #2b2b2b; color: #f3f3f3; border: 1px solid #3a3a3a; border-radius: 6px; padding: 11px 14px; text-align: left; font-size: 13px; }"
-            "QPushButton#recItem:hover { background: #363636; }"
-            "QComboBox { background: #2d2d2d; color: #f3f3f3; border: 1px solid #404040; border-radius: 6px; padding: 5px 10px; font-size: 12px; }"
+            "QPushButton#secondaryBtn { background: #2d2d32; color: #f3f3f3; border: 1px solid #404048; border-radius: 6px; padding: 7px 14px; font-size: 12px; }"
+            "QPushButton#secondaryBtn:hover { background: #383840; }"
+            "QComboBox { background: #2d2d32; color: #f3f3f3; border: 1px solid #404048; border-radius: 6px; padding: 5px 10px; font-size: 12px; }"
             "QListWidget#settingsNav { background: transparent; border: none; outline: none; }"
             "QListWidget#settingsNav::item { padding: 8px 10px; border-radius: 6px; margin-bottom: 2px; font-size: 13px; color: #f3f3f3; }"
-            "QListWidget#settingsNav::item:selected { background: #333333; color: #ffffff; border-left: 3px solid #60cdff; font-weight: bold; }"
+            "QListWidget#settingsNav::item:selected { background: #333338; color: #ffffff; border-left: 3px solid #60cdff; font-weight: bold; }"
             "QListWidget#settingsNav::item:hover:!selected { background: rgba(255,255,255,10); }"
-            "QProgressBar { background: #383838; border: none; border-radius: 4px; height: 8px; }"
+            "QProgressBar { background: #383840; border: none; border-radius: 4px; height: 8px; }"
             "QProgressBar::chunk { background: #60cdff; border-radius: 4px; }"
             "QScrollBar:vertical { background: #202020; width: 8px; }"
             "QScrollBar::handle:vertical { background: #555555; border-radius: 4px; }"
@@ -294,20 +356,24 @@ void SettingsApp::setDarkTheme(bool dark)
             "QWidget#topBar { background: #f3f3f3; border-bottom: 1px solid #e5e5e8; }"
             "QWidget#leftCol { background: #f3f3f3; border-right: 1px solid #e5e5e8; }"
             "QWidget#card { background: #ffffff; border: 1px solid #e5e5e8; border-radius: 8px; }"
-            "QLabel#pageHeading { font-size: 24px; font-weight: bold; color: #1a1a1a; margin-bottom: 4px; }"
+            "QPushButton#navRow { background: #ffffff; border: 1px solid #e5e5e8; border-radius: 8px; text-align: left; }"
+            "QPushButton#navRow:hover { background: #f9f9fb; border-color: #d0d0d6; }"
+            "QPushButton#crumbBtn { background: transparent; border: none; font-size: 23px; font-weight: bold; color: #71717a; padding: 0; }"
+            "QPushButton#crumbBtn:hover { color: #1a1a1a; }"
+            "QLabel#crumbCurrent { font-size: 23px; font-weight: bold; color: #1a1a1a; }"
+            "QLabel#secLabel { font-size: 13px; font-weight: bold; color: #1a1a1a; margin-top: 8px; margin-bottom: 2px; }"
             "QLabel#cardTitle { font-size: 13px; color: #1a1a1a; }"
             "QLabel#cardSub { font-size: 13px; color: #3f3f46; }"
             "QLabel#cardVal { font-size: 13px; font-weight: bold; color: #1a1a1a; }"
             "QLabel#cardMuted { font-size: 11px; color: #666666; }"
             "QLineEdit#searchBox { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-bottom: 2px solid #0067c0; border-radius: 16px; padding: 6px 14px; font-size: 13px; }"
+            "QLineEdit#inlineSearch { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 6px 10px; font-size: 12px; }"
             "QPushButton#backBtn { background: transparent; border: none; color: #1a1a1a; font-size: 13px; padding: 4px 8px; border-radius: 6px; }"
             "QPushButton#backBtn:hover { background: rgba(0,0,0,10); }"
             "QPushButton#actionBtn { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 8px 16px; font-size: 13px; }"
             "QPushButton#actionBtn:hover { background: #1975c5; }"
-            "QPushButton#secondaryBtn { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 8px 16px; font-size: 13px; }"
+            "QPushButton#secondaryBtn { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 7px 14px; font-size: 12px; }"
             "QPushButton#secondaryBtn:hover { background: #f0f0f4; }"
-            "QPushButton#recItem { background: #f9f9fb; color: #1a1a1a; border: 1px solid #ececf0; border-radius: 6px; padding: 11px 14px; text-align: left; font-size: 13px; }"
-            "QPushButton#recItem:hover { background: #efefef; }"
             "QComboBox { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 5px 10px; font-size: 12px; }"
             "QListWidget#settingsNav { background: transparent; border: none; outline: none; }"
             "QListWidget#settingsNav::item { padding: 8px 10px; border-radius: 6px; margin-bottom: 2px; font-size: 13px; color: #1a1a1a; }"
@@ -321,23 +387,168 @@ void SettingsApp::setDarkTheme(bool dark)
     }
 }
 
-QWidget *SettingsApp::wrapScroll(QWidget *content)
+QWidget *SettingsApp::makeNavRow(const QString &iconGlyph, const QString &title, const QString &subtitle,
+                                 QWidget *parent, std::function<void()> onClick)
+{
+    auto *btn = new QPushButton(parent);
+    btn->setObjectName("navRow");
+    btn->setFocusPolicy(Qt::NoFocus);
+    btn->setCursor(Qt::PointingHandCursor);
+    btn->setMinimumHeight(subtitle.isEmpty() ? 50 : 62);
+
+    auto *hl = new QHBoxLayout(btn);
+    hl->setContentsMargins(16, 10, 16, 10);
+    hl->setSpacing(14);
+
+    if (!iconGlyph.isEmpty()) {
+        auto *ic = new QLabel(iconGlyph, btn);
+        ic->setFixedWidth(24);
+        ic->setAlignment(Qt::AlignCenter);
+        ic->setStyleSheet("font-size: 17px; background: transparent;");
+        ic->setAttribute(Qt::WA_TransparentForMouseEvents);
+        hl->addWidget(ic);
+    }
+
+    auto *vl = new QVBoxLayout();
+    vl->setSpacing(2);
+    auto *t = new QLabel(QString("<b>%1</b>").arg(title), btn);
+    t->setObjectName("cardTitle");
+    t->setAttribute(Qt::WA_TransparentForMouseEvents);
+    vl->addWidget(t);
+    if (!subtitle.isEmpty()) {
+        auto *s = new QLabel(subtitle, btn);
+        s->setObjectName("cardMuted");
+        s->setAttribute(Qt::WA_TransparentForMouseEvents);
+        vl->addWidget(s);
+    }
+    hl->addLayout(vl, 1);
+
+    auto *chev = new QLabel("\u203A", btn);
+    chev->setStyleSheet("font-size: 18px; color: #8a8a93; background: transparent;");
+    chev->setAttribute(Qt::WA_TransparentForMouseEvents);
+    hl->addWidget(chev);
+
+    if (onClick)
+        connect(btn, &QPushButton::clicked, this, onClick);
+    return btn;
+}
+
+QWidget *SettingsApp::wrapSubpage(const QStringList &breadcrumbs, QWidget *content)
 {
     auto *sc = new QScrollArea(this);
     sc->setWidgetResizable(true);
     sc->setFrameShape(QFrame::NoFrame);
-    sc->setWidget(content);
+
+    auto *holder = new QWidget(sc);
+    auto *vl = new QVBoxLayout(holder);
+    vl->setContentsMargins(32, 22, 32, 28);
+    vl->setSpacing(12);
+
+    // Windows 11 Clickable Breadcrumb Heading (e.g. Systeem › Beeldscherm › Nachtlamp)
+    auto *crumbRow = new QHBoxLayout();
+    crumbRow->setSpacing(8);
+    for (int i = 0; i < breadcrumbs.size(); ++i) {
+        if (i > 0) {
+            auto *sep = new QLabel("\u203A", holder);
+            sep->setStyleSheet("font-size: 20px; color: #8a8a93;");
+            crumbRow->addWidget(sep);
+        }
+        if (i < breadcrumbs.size() - 1) {
+            auto *b = new QPushButton(breadcrumbs[i], holder);
+            b->setObjectName("crumbBtn");
+            b->setFocusPolicy(Qt::NoFocus);
+            b->setCursor(Qt::PointingHandCursor);
+            const int depth = i + 1;
+            connect(b, &QPushButton::clicked, this, [this, depth] { popToDepth(depth); });
+            crumbRow->addWidget(b);
+        } else {
+            auto *cur = new QLabel(breadcrumbs[i], holder);
+            cur->setObjectName("crumbCurrent");
+            crumbRow->addWidget(cur);
+        }
+    }
+    crumbRow->addStretch();
+    vl->addLayout(crumbRow);
+    vl->addWidget(content, 1);
+    sc->setWidget(holder);
     return sc;
 }
 
+void SettingsApp::openSection(int sectionIdx)
+{
+    if (sectionIdx < 0) return;
+    m_currentSection = sectionIdx;
+    while (!m_navStack.isEmpty()) {
+        auto e = m_navStack.takeLast();
+        m_pageStack->removeWidget(e.page);
+        e.page->deleteLater();
+    }
+
+    QString title = m_nav->item(sectionIdx)->text();
+    QWidget *content = nullptr;
+    switch (sectionIdx) {
+    case 0:  content = createHomePage(); break;
+    case 1:  content = createSystemPage(); break;
+    case 2:  content = createBluetoothPage(); break;
+    case 3:  content = createNetworkPage(); break;
+    case 4:  content = createPersonalizationPage(); break;
+    case 5:  content = createAppsPage(); break;
+    case 6:  content = createAccountsPage(); break;
+    case 7:  content = createTimeLanguagePage(); break;
+    case 8:  content = createGamingPage(); break;
+    case 9:  content = createAccessibilityPage(); break;
+    case 10: content = createPrivacyPage(); break;
+    default: content = createUpdatePage(); break;
+    }
+    QWidget *wrapped = wrapSubpage({title}, content);
+    m_navStack << NavEntry{title, wrapped};
+    m_pageStack->addWidget(wrapped);
+    m_pageStack->setCurrentWidget(wrapped);
+}
+
+void SettingsApp::pushSubpage(const QString &title, QWidget *content)
+{
+    QStringList crumbs;
+    for (const auto &e : m_navStack)
+        crumbs << e.title;
+    crumbs << title;
+
+    QWidget *wrapped = wrapSubpage(crumbs, content);
+    m_navStack << NavEntry{title, wrapped};
+    m_pageStack->addWidget(wrapped);
+    m_pageStack->setCurrentWidget(wrapped);
+}
+
+void SettingsApp::popToDepth(int depth)
+{
+    while (m_navStack.size() > depth && m_navStack.size() > 1) {
+        auto e = m_navStack.takeLast();
+        m_pageStack->removeWidget(e.page);
+        e.page->deleteLater();
+    }
+    if (!m_navStack.isEmpty())
+        m_pageStack->setCurrentWidget(m_navStack.last().page);
+}
+
+void SettingsApp::goBack()
+{
+    if (m_navStack.size() > 1)
+        popToDepth(m_navStack.size() - 1);
+    else if (m_currentSection != 0)
+        m_nav->setCurrentRow(0);
+}
+
+// ============================================================================
+// 0. Startpagina (exact Windows 11 Home layout)
+// ============================================================================
 QWidget *SettingsApp::createHomePage()
 {
     auto *page = new QWidget;
     auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(30, 24, 30, 24);
+    layout->setContentsMargins(0, 4, 0, 0);
     layout->setSpacing(14);
-    layout->addWidget(makePageHeading("Startpagina", page));
 
+    // Top PC summary header
     auto *topRow = new QHBoxLayout;
     topRow->setSpacing(16);
     auto *thumb = new QLabel(page);
@@ -349,7 +560,7 @@ QWidget *SettingsApp::createHomePage()
     auto *pcCol = new QVBoxLayout();
     pcCol->setSpacing(2);
     auto *pcNameLbl = new QLabel(QString("<b style='font-size:15px;'>%1</b>").arg(QSysInfo::machineHostName()), page);
-    auto *pcSubLbl = new QLabel("<span style='color:#71717a;'>Arento OS v0.8-alpha • Gratis geactiveerd</span>", page);
+    auto *pcSubLbl = new QLabel("<span style='color:#71717a;'>Arento OS v0.9-alpha • Gratis geactiveerd</span>", page);
     auto *renameBtn = new QPushButton("Naam wijzigen", page);
     renameBtn->setFocusPolicy(Qt::NoFocus);
     renameBtn->setCursor(Qt::PointingHandCursor);
@@ -358,7 +569,7 @@ QWidget *SettingsApp::createHomePage()
     connect(renameBtn, &QPushButton::clicked, this, [this, pcNameLbl] {
         bool ok = false;
         const QString newName = QInputDialog::getText(this, "Pc-naam wijzigen",
-            "Nieuwe apparaatnaam (alleen letters, cijfers en -):", QLineEdit::Normal, QSysInfo::machineHostName(), &ok).trimmed();
+            "Nieuwe apparaatnaam:", QLineEdit::Normal, QSysInfo::machineHostName(), &ok).trimmed();
         if (ok && !newName.isEmpty()) {
             QProcess::startDetached("pkexec", {"hostnamectl", "set-hostname", newName});
             pcNameLbl->setText(QString("<b style='font-size:15px;'>%1</b>").arg(newName));
@@ -376,171 +587,422 @@ QWidget *SettingsApp::createHomePage()
     topRow->addWidget(updInfo, 1);
     layout->addLayout(topRow);
 
+    // Aanbevolen instellingen card
     auto *recCard = new QWidget(page);
     recCard->setObjectName("card");
     auto *rl = new QVBoxLayout(recCard);
     rl->setContentsMargins(16, 14, 16, 14);
-    rl->setSpacing(8);
-    rl->addWidget(new QLabel("<b style='font-size:14px;'>Aanbevolen instellingen</b><br><span style='color:#71717a;font-size:12px;'>Recente en veelgebruikte instellingen</span>", recCard));
-    struct Shortcut { const char *label; int tab; };
-    const Shortcut scs[] = {
-        {"Geïnstalleerde apps   \u203A", 5},
-        {"Persoonlijke instellingen && achtergrond   \u203A", 4},
-        {"Systeem, Beeldscherm && Opslag   \u203A", 1},
-        {"Arento Update   \u203A", 11},
-    };
-    for (const auto &sc : scs) {
-        auto *b = new QPushButton(sc.label, recCard);
-        b->setObjectName("recItem");
-        const int tab = sc.tab;
-        connect(b, &QPushButton::clicked, this, [this, tab] { m_nav->setCurrentRow(tab); });
-        rl->addWidget(b);
-    }
+    rl->setSpacing(6);
+    rl->addWidget(new QLabel("<b style='font-size:14px;'>Aanbevolen instellingen</b><br><span style='color:#71717a;font-size:11px;'>Recente en veelgebruikte instellingen</span>", recCard));
+    rl->addWidget(makeNavRow("\u2261", "Geïnstalleerde apps", "", recCard, [this] {
+        m_nav->setCurrentRow(5);
+        pushSubpage("Geïnstalleerde apps", createInstalledAppsSubpage());
+    }));
+    rl->addWidget(makeNavRow("\u25AD", "Taakbalk", "", recCard, [this] {
+        m_nav->setCurrentRow(4);
+        pushSubpage("Taakbalk", createTaskbarSubpage());
+    }));
+    rl->addWidget(makeNavRow("\U0001F5A5", "Beeldscherm", "", recCard, [this] {
+        m_nav->setCurrentRow(1);
+        pushSubpage("Beeldscherm", createDisplaySubpage());
+    }));
     layout->addWidget(recCard);
-    layout->addWidget(makeInfoCard("Bluetooth-apparaten", "Apparaten beheren, toevoegen en verwijderen", page));
-    layout->addWidget(makeInfoCard("Licentie & activatie", "GNU GPLv3 — Altijd gratis, geen key nodig", page));
+
+    // Uw apparaat personaliseren card (6 swatches + Kleurmodus dropdown, exact like video 03:49!)
+    auto *persCard = new QWidget(page);
+    persCard->setObjectName("card");
+    auto *pl = new QVBoxLayout(persCard);
+    pl->setContentsMargins(16, 14, 16, 14);
+    pl->setSpacing(10);
+    pl->addWidget(new QLabel("<b style='font-size:14px;'>Uw apparaat personaliseren</b>", persCard));
+    auto *swRow = new QHBoxLayout();
+    swRow->setSpacing(8);
+    const QList<QPair<QString, QString>> themes = {
+        {"Bloom", "#0b5cad"}, {"Nacht", "#101828"}, {"Bos", "#14453d"},
+        {"Paars", "#3b1d5e"}, {"Antraciet", "#24292f"}, {"Bordeaux", "#5c1a24"}
+    };
+    for (const auto &th : themes) {
+        auto *b = new QPushButton(th.first, persCard);
+        b->setFixedHeight(48);
+        b->setFocusPolicy(Qt::NoFocus);
+        b->setStyleSheet(QString("QPushButton { background: %1; color: white; border: 2px solid #d4d4d8; border-radius: 6px; font-size: 11px; font-weight: bold; }"
+                                 "QPushButton:hover { border-color: #0067c0; }").arg(th.second));
+        const QString hex = th.second;
+        connect(b, &QPushButton::clicked, this, [this, hex] {
+            QSettings cfg("Arento", "ArentoOS");
+            cfg.setValue("desktop/color", hex);
+            cfg.remove("desktop/wallpaper");
+            emit backgroundColorChanged(hex);
+        });
+        swRow->addWidget(b);
+    }
+    pl->addLayout(swRow);
+    pl->addWidget(makeComboRow("", "Kleurmodus", "Kies Licht of Donker voor het hele systeem",
+        {"Licht", "Donker"}, m_dark ? 1 : 0, persCard, [this](const QString &val) {
+            const bool dark = (val == "Donker");
+            QSettings("Arento", "ArentoOS").setValue("theme/dark", dark);
+            setDarkTheme(dark);
+            emit themeChanged(dark);
+        }));
+    layout->addWidget(persCard);
+
+    layout->addWidget(makeToggleRow("\U0001F4F6", "Bluetooth", "Apparaten detecteren en verbinden", true, page, [](bool on) {
+        QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"});
+    }));
     layout->addStretch();
     return page;
 }
 
+// ============================================================================
+// 1. Systeem (exact Windows 11 hierarchical list)
+// ============================================================================
 QWidget *SettingsApp::createSystemPage()
 {
     auto *page = new QWidget;
     auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(30, 24, 30, 24);
-    layout->setSpacing(10);
-    layout->addWidget(makePageHeading("Systeem", page));
+    layout->setContentsMargins(0, 4, 0, 0);
+    layout->setSpacing(6);
 
-    // Real xrandr resolution selector
-    auto *resCard = new QWidget(page);
-    resCard->setObjectName("card");
-    auto *rl = new QHBoxLayout(resCard);
-    rl->setContentsMargins(16, 12, 16, 12);
-    rl->addWidget(new QLabel("<b>Beeldschermresolutie</b>", resCard));
-    rl->addStretch();
-    auto *resBox = new QComboBox(resCard);
-    resBox->addItems(queryXrandrModes());
+    layout->addWidget(makeNavRow("\U0001F5A5", "Beeldscherm", "Monitoren, helderheid, nachtlamp, weergaveprofiel", page,
+        [this] { pushSubpage("Beeldscherm", createDisplaySubpage()); }));
+    layout->addWidget(makeNavRow("\U0001F50A", "Geluid", "Volumeniveaus, uitvoer, invoer, geluidsapparaten", page,
+        [this] { pushSubpage("Geluid", createSoundSubpage()); }));
+    layout->addWidget(makeNavRow("\U0001F514", "Meldingen", "Waarschuwingen van apps en systeem, niet storen", page, [this] {
+        auto *sub = new QWidget;
+        auto *vl = new QVBoxLayout(sub);
+        vl->setContentsMargins(0, 4, 0, 0);
+        vl->addWidget(makeToggleRow("", "Meldingen", "Meldingen ontvangen van apps en andere afzenders", true, sub));
+        vl->addWidget(makeToggleRow("", "Niet storen", "Meldingen stil ontvangen in het meldingencentrum", false, sub));
+        vl->addStretch();
+        pushSubpage("Meldingen", sub);
+    }));
+    layout->addWidget(makeNavRow("\u23F1", "Focus", "Afleiding verminderen", page, [this] {
+        auto *sub = new QWidget;
+        auto *vl = new QVBoxLayout(sub);
+        vl->setContentsMargins(0, 4, 0, 0);
+        vl->addWidget(makeInfoCard("Focussessies", "Gebruik de Klok-app of de Kalender op de taakbalk om een focussessie te starten.", sub));
+        vl->addWidget(makeToggleRow("", "Niet storen inschakelen tijdens focussessie", "", true, sub));
+        vl->addStretch();
+        pushSubpage("Focus", sub);
+    }));
+    layout->addWidget(makeNavRow("\u26A1", "Aan/uit", "Slaapstand, batterijverbruik, energiebesparing", page, [this] {
+        auto *sub = new QWidget;
+        auto *vl = new QVBoxLayout(sub);
+        vl->setContentsMargins(0, 4, 0, 0);
+        vl->addWidget(makeComboRow("", "Energiemodus", "Optimaliseer uw apparaat op basis van energieverbruik en prestaties",
+            {"Beste energiebesparing", "Gebalanceerd", "Beste prestaties"}, 1, sub));
+        vl->addWidget(makeComboRow("", "Scherm uitschakelen na", "", {"5 minuten", "10 minuten", "15 minuten", "Nooit"}, 2, sub));
+        vl->addStretch();
+        pushSubpage("Aan/uit", sub);
+    }));
+    layout->addWidget(makeNavRow("\U0001F4BE", "Opslag", "Opslagruimte, stations, configuratieregels", page,
+        [this] { pushSubpage("Opslag", createStorageSubpage()); }));
+    layout->addWidget(makeNavRow("\u25A3", "Multitasking", "Vensters uitlijnen, bureaubladen, taakwisseling", page, [this] {
+        auto *sub = new QWidget;
+        auto *vl = new QVBoxLayout(sub);
+        vl->setContentsMargins(0, 4, 0, 0);
+        vl->addWidget(makeToggleRow("", "Vensters uitlijnen (Snap Layouts)", "Toon snap-indelingen bij zweven over maximaliseren en slepen naar schermranden", true, sub));
+        vl->addWidget(makeToggleRow("", "Virtuele bureaubladen", "Meerdere bureaubladen beheren via Taakweergave (Win+Tab)", true, sub));
+        vl->addStretch();
+        pushSubpage("Multitasking", sub);
+    }));
+    layout->addWidget(makeNavRow("\u2705", "Activering", "Licentie — Arento OS is altijd gratis (GNU GPLv3)", page, [this] {
+        auto *sub = new QWidget;
+        auto *vl = new QVBoxLayout(sub);
+        vl->setContentsMargins(0, 4, 0, 0);
+        vl->addWidget(makeInfoCard("Activeringsstatus", "Actief — Gratis open-source (GNU GPLv3)", sub));
+        vl->addWidget(makeInfoCard("Productcode", "Niet vereist", sub));
+        vl->addStretch();
+        pushSubpage("Activering", sub);
+    }));
+    layout->addWidget(makeNavRow("\U0001F4CB", "Klembord", "Knip- en kopieergeschiedenis (Win + V)", page, [this] {
+        auto *sub = new QWidget;
+        auto *vl = new QVBoxLayout(sub);
+        vl->setContentsMargins(0, 4, 0, 0);
+        vl->addWidget(makeToggleRow("", "Klembordgeschiedenis", "Meerdere items opslaan en openen met Win + V", true, sub));
+        vl->addStretch();
+        pushSubpage("Klembord", sub);
+    }));
+    layout->addWidget(makeNavRow("\u2139", "Info", "Apparaatspecificaties, naam van uw pc wijzigen, Arento OS-specificaties", page,
+        [this] { pushSubpage("Info", createAboutSubpage()); }));
+    layout->addStretch();
+    return page;
+}
+
+QWidget *SettingsApp::createDisplaySubpage()
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(6);
+
+    vl->addWidget(makeSectionLabel("Kleur en helderheid", page));
+    vl->addWidget(makeNavRow("\u263E", "Nachtlamp", "Warmere kleuren gebruiken om u te helpen slapen", page,
+        [this] { pushSubpage("Nachtlamp", createNightLightSubpage()); }));
+    vl->addWidget(makeToggleRow("\u2728", "HDR", "HDR-video en games weergeven op compatibele schermen", false, page));
+
+    vl->addWidget(makeSectionLabel("Schaal en indeling", page));
+    vl->addWidget(makeComboRow("\U0001F50D", "Schaal", "De grootte van tekst, apps en andere items wijzigen",
+        {"100% (aanbevolen)", "125%", "150%", "175%"}, 0, page));
+
+    const QStringList modes = queryXrandrModes();
+    int curIdx = 0;
     if (auto *scr = QGuiApplication::primaryScreen()) {
         const QString cur = QString("%1x%2").arg(scr->geometry().width()).arg(scr->geometry().height());
-        const int idx = resBox->findText(cur);
-        if (idx >= 0) resBox->setCurrentIndex(idx);
+        curIdx = qMax(0, modes.indexOf(cur));
     }
-    connect(resBox, &QComboBox::currentTextChanged, this, [](const QString &mode) {
-        QProcess::startDetached("xrandr", {"-s", mode});
-    });
-    rl->addWidget(resBox);
-    layout->addWidget(resCard);
+    vl->addWidget(makeComboRow("\U0001F5A5", "Beeldschermresolutie", "Pas de schermresolutie aan de mogelijkheden van uw beeldscherm aan",
+        modes, curIdx, page, [](const QString &m) {
+            QProcess::startDetached("xrandr", {"-s", m});
+        }));
 
-    // Live Volume + Audio output sink selector
+    vl->addWidget(makeComboRow("\u21BB", "Beeldschermstand", "Schermoriëntatie wijzigen",
+        {"Liggend", "Staand", "Liggend (gespiegeld)", "Staand (gespiegeld)"}, 0, page, [](const QString &ori) {
+            QString arg = "normal";
+            if (ori == "Staand") arg = "left";
+            else if (ori == "Liggend (gespiegeld)") arg = "inverted";
+            else if (ori == "Staand (gespiegeld)") arg = "right";
+            QProcess::startDetached("xrandr", {"-o", arg});
+        }));
+
+    vl->addWidget(makeSectionLabel("Verwante instellingen", page));
+    vl->addWidget(makeNavRow("\u2699", "Geavanceerd beeldscherm", "Beeldscherminformatie, vernieuwingsfrequentie", page,
+        [this] { pushSubpage("Geavanceerd beeldscherm", createAdvancedDisplaySubpage()); }));
+    vl->addStretch();
+    return page;
+}
+
+QWidget *SettingsApp::createNightLightSubpage()
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(10);
+
+    vl->addWidget(makeToggleRow("\u263E", "Nachtlamp nu inschakelen", "Warmere kleuren op uw beeldscherm gebruiken", false, page, [](bool on) {
+        QProcess p;
+        p.start("xrandr", {"--listmonitors"});
+        if (p.waitForFinished(1200)) {
+            const auto lines = QString::fromUtf8(p.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
+            if (lines.size() >= 2) {
+                const QString out = lines[1].simplified().split(' ').last();
+                QProcess::startDetached("xrandr", {"--output", out, "--gamma", on ? "1.0:0.86:0.68" : "1.0:1.0:1.0"});
+            }
+        }
+    }));
+
+    auto *strCard = new QWidget(page);
+    strCard->setObjectName("card");
+    auto *sl = new QVBoxLayout(strCard);
+    sl->setContentsMargins(16, 12, 16, 12);
+    sl->addWidget(new QLabel("<b>Sterkte</b>", strCard));
+    auto *slider = new QSlider(Qt::Horizontal, strCard);
+    slider->setRange(10, 90);
+    slider->setValue(48);
+    sl->addWidget(slider);
+    vl->addWidget(strCard);
+    vl->addStretch();
+    return page;
+}
+
+QWidget *SettingsApp::createAdvancedDisplaySubpage()
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(8);
+
+    QString res = "1280 x 800";
+    double hz = 60.0;
+    if (auto *scr = QGuiApplication::primaryScreen()) {
+        res = QString("%1 x %2").arg(scr->geometry().width()).arg(scr->geometry().height());
+        if (scr->refreshRate() > 1.0) hz = scr->refreshRate();
+    }
+    vl->addWidget(makeInfoCard("Bureaubladmodus", QString("%1, %2 Hz").arg(res).arg(hz, 0, 'f', 0), page));
+    vl->addWidget(makeInfoCard("Bitdiepte", "8-bits (24-bits RGB)", page));
+    vl->addWidget(makeInfoCard("Kleurindeling", "RGB", page));
+    vl->addWidget(makeInfoCard("Kleurruimte", "Standaard dynamisch bereik (SDR)", page));
+    vl->addStretch();
+    return page;
+}
+
+QWidget *SettingsApp::createSoundSubpage()
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(8);
+
+    vl->addWidget(makeSectionLabel("Uitvoer", page));
+    const QStringList sinks = queryAudioSinks();
+    if (!sinks.isEmpty()) {
+        vl->addWidget(makeComboRow("\U0001F50A", "Kies waar u geluid wilt afspelen", "Standaard PulseAudio / PipeWire uitvoerapparaat",
+            sinks, 0, page, [](const QString &sink) {
+                QProcess::startDetached("pactl", {"set-default-sink", sink});
+            }));
+    }
+
     auto *volCard = new QWidget(page);
     volCard->setObjectName("card");
-    auto *vl = new QVBoxLayout(volCard);
-    vl->setContentsMargins(16, 12, 16, 12);
-    auto *vLbl = new QLabel("<b>Geluid — Volume: 75%</b>", volCard);
+    auto *vcl = new QVBoxLayout(volCard);
+    vcl->setContentsMargins(16, 12, 16, 12);
+    auto *vLbl = new QLabel("<b>Volume: 75%</b>", volCard);
     auto *vSl = new QSlider(Qt::Horizontal, volCard);
     vSl->setRange(0, 100);
     vSl->setValue(75);
     connect(vSl, &QSlider::valueChanged, this, [vLbl](int v) {
-        vLbl->setText(QString("<b>Geluid — Volume: %1%</b>").arg(v));
+        vLbl->setText(QString("<b>Volume: %1%</b>").arg(v));
         QProcess::startDetached("pactl", {"set-sink-volume", "@DEFAULT_SINK@", QString("%1%").arg(v)});
     });
-    vl->addWidget(vLbl);
-    vl->addWidget(vSl);
+    vcl->addWidget(vLbl);
+    vcl->addWidget(vSl);
+    vl->addWidget(volCard);
 
-    const QStringList sinks = queryAudioSinks();
-    if (!sinks.isEmpty()) {
-        auto *sinkRow = new QHBoxLayout();
-        sinkRow->addWidget(new QLabel("Uitvoerapparaat:", volCard));
-        auto *sinkBox = new QComboBox(volCard);
-        sinkBox->addItems(sinks);
-        connect(sinkBox, &QComboBox::currentTextChanged, this, [](const QString &sink) {
-            QProcess::startDetached("pactl", {"set-default-sink", sink});
-        });
-        sinkRow->addWidget(sinkBox, 1);
-        vl->addLayout(sinkRow);
-    }
-    layout->addWidget(volCard);
+    vl->addWidget(makeSectionLabel("Invoer", page));
+    vl->addWidget(makeInfoCard("Microfoon", "Standaard systeemmicrofoon actief", page));
+    vl->addStretch();
+    return page;
+}
 
-    // Real Disk Storage card via QStorageInfo
+QWidget *SettingsApp::createStorageSubpage()
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(10);
+
     QStorageInfo st = QStorageInfo::root();
     const double totGb = st.bytesTotal() / (1024.0 * 1024.0 * 1024.0);
     const double usedGb = (st.bytesTotal() - st.bytesAvailable()) / (1024.0 * 1024.0 * 1024.0);
+    const double freeGb = st.bytesAvailable() / (1024.0 * 1024.0 * 1024.0);
     const int pct = totGb > 0 ? int(100.0 * usedGb / totGb) : 0;
-    auto *diskCard = new QWidget(page);
-    diskCard->setObjectName("card");
-    auto *dl = new QVBoxLayout(diskCard);
-    dl->setContentsMargins(16, 12, 16, 12);
-    dl->addWidget(new QLabel(QString("<b>Opslag (/)</b> — %1 GB gebruikt van %2 GB (%3%)").arg(usedGb, 0, 'f', 1).arg(totGb, 0, 'f', 1).arg(pct), diskCard));
-    auto *dBar = new QProgressBar(diskCard);
-    dBar->setRange(0, 100);
-    dBar->setValue(pct);
-    dBar->setTextVisible(false);
-    dl->addWidget(dBar);
-    layout->addWidget(diskCard);
 
-    layout->addWidget(makeInfoCard("Apparaatnaam", QSysInfo::machineHostName(), page));
-    layout->addWidget(makeInfoCard("Besturingssysteem", "Arento OS v0.8-alpha (Debian Linux)", page));
-    layout->addWidget(makeInfoCard("Kernel", QString("%1 %2").arg(QSysInfo::kernelType(), QSysInfo::kernelVersion()), page));
-    layout->addWidget(makeInfoCard("Architectuur & CPU-kernen", QString("%1 (%2 kernen)").arg(QSysInfo::currentCpuArchitecture()).arg(QThread::idealThreadCount()), page));
-    layout->addWidget(makeInfoCard("Geheugen (RAM)", readTotalRam(), page));
-    layout->addWidget(makeInfoCard("Auteur & Licentie", "Yorre Saerens — GNU GPLv3", page));
-    layout->addStretch();
+    auto *card = new QWidget(page);
+    card->setObjectName("card");
+    auto *cl = new QVBoxLayout(card);
+    cl->setContentsMargins(16, 14, 16, 14);
+    cl->addWidget(new QLabel(QString("<b>Lokale schijf (/) — %1 GB</b>").arg(totGb, 0, 'f', 1), card));
+    auto *bar = new QProgressBar(card);
+    bar->setRange(0, 100);
+    bar->setValue(pct);
+    bar->setTextVisible(false);
+    cl->addWidget(bar);
+    cl->addWidget(new QLabel(QString("%1 GB gebruikt   •   %2 GB beschikbaar (%3%)").arg(usedGb, 0, 'f', 1).arg(freeGb, 0, 'f', 1).arg(pct), card));
+    vl->addWidget(card);
+
+    vl->addWidget(makeInfoCard("Bestandssysteem", QString::fromUtf8(st.fileSystemType()), page));
+    vl->addStretch();
     return page;
 }
 
+QWidget *SettingsApp::createAboutSubpage()
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(8);
+
+    vl->addWidget(makeSectionLabel("Apparaatspecificaties", page));
+    vl->addWidget(makeInfoCard("Apparaatnaam", QSysInfo::machineHostName(), page));
+    vl->addWidget(makeInfoCard("Processor", readCpuModel(), page));
+    vl->addWidget(makeInfoCard("Geïnstalleerd RAM-geheugen", readTotalRam(), page));
+    vl->addWidget(makeInfoCard("Systeemtype", QString("%1 (%2 kernen)").arg(QSysInfo::currentCpuArchitecture()).arg(QThread::idealThreadCount()), page));
+
+    vl->addWidget(makeSectionLabel("Arento OS-specificaties", page));
+    vl->addWidget(makeInfoCard("Editie", "Arento OS v0.9-alpha (Debian 12 Linux)", page));
+    vl->addWidget(makeInfoCard("Kernel", QString("%1 %2").arg(QSysInfo::kernelType(), QSysInfo::kernelVersion()), page));
+    vl->addWidget(makeInfoCard("Auteur & Licentie", "Yorre Saerens — GNU GPLv3", page));
+    vl->addStretch();
+    return page;
+}
+
+// ============================================================================
+// 2. Bluetooth en apparaten (exact video 04:40–04:45)
+// ============================================================================
 QWidget *SettingsApp::createBluetoothPage()
 {
     auto *page = new QWidget;
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(30, 24, 30, 24);
-    layout->setSpacing(10);
-    layout->addWidget(makePageHeading("Bluetooth en apparaten", page));
-    layout->addWidget(makeSettingToggleCard("Bluetooth", "Draadloze apparaten detecteren en verbinden", true, page, [](bool on) {
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(6);
+
+    vl->addWidget(makeToggleRow("\U0001F4F6", "Bluetooth", "Detecteerbaar als " + QSysInfo::machineHostName(), true, page, [](bool on) {
         QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"});
     }));
-    auto *scanBtn = new QPushButton("Scannen naar Bluetooth-apparaten", page);
-    scanBtn->setObjectName("actionBtn");
-    scanBtn->setFixedWidth(250);
-    connect(scanBtn, &QPushButton::clicked, this, [] {
+    auto *addBtn = new QPushButton("+ Apparaat toevoegen (Scannen)", page);
+    addBtn->setObjectName("actionBtn");
+    addBtn->setFixedWidth(240);
+    connect(addBtn, &QPushButton::clicked, this, [] {
         QProcess::startDetached("bluetoothctl", {"--timeout", "8", "scan", "on"});
     });
-    layout->addWidget(scanBtn);
-    layout->addWidget(makeInfoCard("Printers en scanners", "Standaard CUPS-afdrukservice actief", page));
-    layout->addWidget(makeInfoCard("Muis", "Standaard aanwijzersnelheid en scrollen", page));
-    layout->addWidget(makeInfoCard("Toetsenbord", "Belgisch (punt) / Nederlands / VS", page));
-    layout->addStretch();
+    vl->addWidget(addBtn);
+
+    vl->addWidget(makeNavRow("\U0001F5A8", "Printers en scanners", "Voorkeuren, problemen oplossen (CUPS actief)", page, nullptr));
+    vl->addWidget(makeNavRow("\U0001F4F1", "Mobiele apparaten", "Direct toegang tot uw mobiele apparaten vanaf uw pc", page, nullptr));
+    vl->addWidget(makeNavRow("\U0001F4F7", "Camera's", "Verbonden camera's, standaardinstellingen voor afbeeldingen", page, nullptr));
+    vl->addWidget(makeNavRow("\U0001F5B1", "Muis", "Knoppen, muisaanwijzersnelheid, schuiven", page, nullptr));
+    vl->addWidget(makeNavRow("\u2328", "Toetsenbord", "Toetsenbordindelingen en typsnelheid", page,
+        [this] { pushSubpage("Typen", createTypingSubpage()); }));
+    vl->addWidget(makeNavRow("\U0001F50C", "USB", "Meldingen, USB-batterijbesparing", page, nullptr));
+    vl->addStretch();
     return page;
 }
 
+// ============================================================================
+// 3. Netwerk en internet (exact video 04:46–04:48)
+// ============================================================================
 QWidget *SettingsApp::createNetworkPage()
 {
     auto *page = new QWidget;
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(30, 24, 30, 24);
-    layout->setSpacing(10);
-    layout->addWidget(makePageHeading("Netwerk en internet", page));
-    layout->addWidget(makeInfoCard("Internetstatus", "Verbonden (NetworkManager actief)", page));
-    layout->addWidget(makeSettingToggleCard("Wi-Fi", "Verbinding maken met draadloze netwerken", true, page, [](bool on) {
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(6);
+
+    vl->addWidget(makeInfoCard("Verbindingsstatus", "Verbonden met internet (NetworkManager)", page));
+    vl->addWidget(makeToggleRow("\U0001F4F6", "Wi-Fi", "Verbinding maken met draadloze netwerken", true, page, [](bool on) {
         QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"});
     }));
-    layout->addWidget(makeSettingToggleCard("Vliegtuigstand", "Alle draadloze communicatie uitschakelen", false, page, [](bool on) {
+    vl->addWidget(makeToggleRow("\u2708", "Vliegtuigstand", "Alle draadloze communicatie stoppen", false, page, [](bool on) {
         QProcess::startDetached("nmcli", {"radio", "all", on ? "off" : "on"});
     }));
-    layout->addWidget(makeInfoCard("Ethernet", "Bekabelde verbinding", page));
-    layout->addWidget(makeInfoCard("VPN & Proxy", "Geen proxy geconfigureerd", page));
-    layout->addStretch();
+    vl->addWidget(makeNavRow("\U0001F310", "Ethernet", "Verificatie, IP- en DNS-instellingen, netwerk met datalimiet", page, nullptr));
+    vl->addWidget(makeNavRow("\U0001F512", "VPN", "Toevoegen, verbinden, beheren", page, nullptr));
+    vl->addWidget(makeNavRow("\U0001F4E1", "Mobiele hotspot", "Uw internetverbinding delen", page, nullptr));
+    vl->addWidget(makeNavRow("\U0001F5A7", "Proxy", "Proxyserver voor Wi-Fi- en Ethernet-verbindingen", page, nullptr));
+    vl->addStretch();
     return page;
 }
 
+// ============================================================================
+// 4. Persoonlijke instellingen (exact video 03:04–03:36 & 04:49–04:51)
+// ============================================================================
 QWidget *SettingsApp::createPersonalizationPage()
 {
     auto *page = new QWidget;
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(30, 24, 30, 24);
-    layout->setSpacing(14);
-    layout->addWidget(makePageHeading("Persoonlijke instellingen", page));
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(6);
 
-    layout->addWidget(new QLabel("<b>Achtergrondkleur of wallpaper</b>", page));
+    vl->addWidget(makeNavRow("\U0001F5BC", "Achtergrond", "Achtergrondafbeelding, kleur, Bloom-wallpaper", page,
+        [this] { pushSubpage("Achtergrond", createBackgroundSubpage()); }));
+    vl->addWidget(makeNavRow("\U0001F3A8", "Kleuren", "Licht of Donker modus voor het hele systeem", page,
+        [this] { pushSubpage("Kleuren", createColorsSubpage()); }));
+    vl->addWidget(makeNavRow("\U0001F512", "Vergrendelingsscherm", "Afbeeldingen op vergrendelingsscherm, klok en status (Win+L)", page, nullptr));
+    vl->addWidget(makeNavRow("\u25A6", "Start", "Recente apps en items, mappen", page, nullptr));
+    vl->addWidget(makeNavRow("\u25AD", "Taakbalk", "Taakbalkgedrag, uitlijning (Gecentreerd / Links), systeemvak", page,
+        [this] { pushSubpage("Taakbalk", createTaskbarSubpage()); }));
+    vl->addWidget(makeNavRow("Aa", "Lettertypen", "Installeren, beheren", page, nullptr));
+    vl->addStretch();
+    return page;
+}
+
+QWidget *SettingsApp::createBackgroundSubpage()
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(12);
+
     struct Swatch { const char *name; const char *hex; };
     const Swatch swatches[] = {
         {"Arento Blauw", "#0b5cad"}, {"Nachtblauw", "#101828"}, {"Bosgroen", "#14453d"},
@@ -551,7 +1013,7 @@ QWidget *SettingsApp::createPersonalizationPage()
     int idx = 0;
     for (const auto &s : swatches) {
         auto *btn = new QPushButton(s.name, page);
-        btn->setFixedHeight(52);
+        btn->setFixedHeight(54);
         btn->setStyleSheet(QString(
             "QPushButton { background-color: %1; color: white; border: 2px solid #d4d4d8; border-radius: 8px; font-size: 13px; font-weight: bold; }"
             "QPushButton:hover { border: 2px solid #0067c0; }").arg(s.hex));
@@ -565,9 +1027,9 @@ QWidget *SettingsApp::createPersonalizationPage()
         grid->addWidget(btn, idx / 3, idx % 3);
         ++idx;
     }
-    layout->addLayout(grid);
+    vl->addLayout(grid);
 
-    auto *wpRow = new QHBoxLayout;
+    auto *row = new QHBoxLayout;
     auto *resetBloom = new QPushButton("Standaard Bloom-wallpaper", page);
     resetBloom->setObjectName("secondaryBtn");
     connect(resetBloom, &QPushButton::clicked, this, [this] {
@@ -588,119 +1050,259 @@ QWidget *SettingsApp::createPersonalizationPage()
             emit wallpaperChanged(path);
         }
     });
-    wpRow->addWidget(resetBloom);
-    wpRow->addWidget(chooseWp);
-    wpRow->addStretch();
-    layout->addLayout(wpRow);
-
-    layout->addWidget(new QLabel("<b>Kleurmodus (hele systeem)</b>", page));
-    auto *themeRow = new QHBoxLayout;
-    auto *lightBtn = new QPushButton("Licht (standaard)", page);
-    lightBtn->setObjectName("secondaryBtn");
-    auto *darkBtn = new QPushButton("Donker", page);
-    darkBtn->setObjectName("secondaryBtn");
-    connect(lightBtn, &QPushButton::clicked, this, [this] {
-        QSettings("Arento", "ArentoOS").setValue("theme/dark", false);
-        setDarkTheme(false);
-        emit themeChanged(false);
-    });
-    connect(darkBtn, &QPushButton::clicked, this, [this] {
-        QSettings("Arento", "ArentoOS").setValue("theme/dark", true);
-        setDarkTheme(true);
-        emit themeChanged(true);
-    });
-    themeRow->addWidget(lightBtn);
-    themeRow->addWidget(darkBtn);
-    themeRow->addStretch();
-    layout->addLayout(themeRow);
-
-    layout->addWidget(new QLabel("<b>Taakbalk-uitlijning</b>", page));
-    auto *alignRow = new QHBoxLayout;
-    auto *centerBtn = new QPushButton("Gecentreerd (Windows 11)", page);
-    centerBtn->setObjectName("secondaryBtn");
-    auto *leftBtn = new QPushButton("Links uitgelijnd", page);
-    leftBtn->setObjectName("secondaryBtn");
-    connect(centerBtn, &QPushButton::clicked, this, [this] {
-        QSettings("Arento", "ArentoOS").setValue("taskbar/centered", true);
-        emit taskbarAlignmentChanged(true);
-    });
-    connect(leftBtn, &QPushButton::clicked, this, [this] {
-        QSettings("Arento", "ArentoOS").setValue("taskbar/centered", false);
-        emit taskbarAlignmentChanged(false);
-    });
-    alignRow->addWidget(centerBtn);
-    alignRow->addWidget(leftBtn);
-    alignRow->addStretch();
-    layout->addLayout(alignRow);
-
-    layout->addStretch();
+    row->addWidget(resetBloom);
+    row->addWidget(chooseWp);
+    row->addStretch();
+    vl->addLayout(row);
+    vl->addStretch();
     return page;
 }
 
+QWidget *SettingsApp::createColorsSubpage()
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(8);
+
+    vl->addWidget(makeComboRow("\U0001F3A8", "Kies uw modus", "Pas de kleuren aan die worden weergegeven in Arento OS en uw apps",
+        {"Licht", "Donker"}, m_dark ? 1 : 0, page, [this](const QString &val) {
+            const bool dark = (val == "Donker");
+            QSettings("Arento", "ArentoOS").setValue("theme/dark", dark);
+            setDarkTheme(dark);
+            emit themeChanged(dark);
+        }));
+    vl->addWidget(makeToggleRow("\u2728", "Transparantie-effecten", "Vensters en oppervlakken doorschijnend weergeven (via picom)", true, page));
+    vl->addStretch();
+    return page;
+}
+
+QWidget *SettingsApp::createTaskbarSubpage()
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(6);
+
+    vl->addWidget(makeSectionLabel("Taakbalkitems", page));
+    vl->addWidget(makeToggleRow("\U0001F50D", "Zoeken", "Zoekvak op de taakbalk weergeven", true, page));
+    vl->addWidget(makeToggleRow("\u25A3", "Taakweergave", "Knop voor virtuele bureaubladen weergeven", true, page));
+    vl->addWidget(makeToggleRow("\u26C5", "Widgets", "Weer- en widgetsknop op de taakbalk weergeven", true, page));
+
+    vl->addWidget(makeSectionLabel("Gedrag van taakbalk", page));
+    const bool isCentered = QSettings("Arento", "ArentoOS").value("taskbar/centered", true).toBool();
+    vl->addWidget(makeComboRow("\u25AD", "Uitlijning van taakbalkpictogrammen", "Kies Gecentreerd (Windows 11) of Links",
+        {"Centreren", "Links"}, isCentered ? 0 : 1, page, [this](const QString &val) {
+            const bool centered = (val == "Centreren");
+            QSettings("Arento", "ArentoOS").setValue("taskbar/centered", centered);
+            emit taskbarAlignmentChanged(centered);
+        }));
+    vl->addWidget(makeToggleRow("", "Badges weergeven in taakbalk-apps", "", true, page));
+    vl->addWidget(makeToggleRow("", "Selecteer de uiterste hoek van de taakbalk om het bureaublad weer te geven", "", true, page));
+    vl->addStretch();
+    return page;
+}
+
+// ============================================================================
+// 5. Apps (exact video 00:09–01:48 & 04:52–04:54)
+// ============================================================================
 QWidget *SettingsApp::createAppsPage()
 {
     auto *page = new QWidget;
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(30, 24, 30, 24);
-    layout->setSpacing(8);
-    layout->addWidget(makePageHeading("Apps", page));
-    layout->addWidget(new QLabel("<b>Geïnstalleerde desktop-apps</b>", page));
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(6);
 
-    QDir appDir("/usr/share/applications");
-    const auto files = appDir.entryList({"*.desktop"}, QDir::Files, QDir::Name);
-    int shown = 0;
-    for (const QString &fn : files) {
-        if (shown >= 18) break;
-        QString name = fn;
-        name.chop(8);
-        auto *card = new QWidget(page);
-        card->setObjectName("card");
-        auto *hl = new QHBoxLayout(card);
-        hl->setContentsMargins(16, 10, 16, 10);
-        auto *lbl = new QLabel(QString("<b>%1</b>").arg(name), card);
-        auto *launchBtn = new QPushButton("Openen", card);
-        launchBtn->setObjectName("secondaryBtn");
-        connect(launchBtn, &QPushButton::clicked, this, [fn] {
-            QString desktopId = fn;
-            desktopId.chop(8);
-            QProcess::startDetached("gtk-launch", {desktopId});
-        });
-        hl->addWidget(lbl, 1);
-        hl->addWidget(launchBtn);
-        layout->addWidget(card);
-        ++shown;
-    }
-    layout->addStretch();
+    vl->addWidget(makeNavRow("\u2261", "Geïnstalleerde apps", "Apps op uw pc weergeven en beheren", page,
+        [this] { pushSubpage("Geïnstalleerde apps", createInstalledAppsSubpage()); }));
+    vl->addWidget(makeNavRow("\u2699", "Geavanceerde app-instellingen", "Kies waar u apps wilt downloaden, app-uitvoeringsaliassen", page, nullptr));
+    vl->addWidget(makeNavRow("\u2713", "Standaard-apps", "Standaardinstellingen op basis van bestandstype en koppelingstype", page,
+        [this] { pushSubpage("Standaard-apps", createDefaultAppsSubpage()); }));
+    vl->addWidget(makeNavRow("\U0001F3AC", "Video afspelen", "Video-aanpassingen, HDR-streaming", page, nullptr));
+    vl->addWidget(makeNavRow("\u23FB", "Opstarten", "Apps die automatisch worden gestart wanneer u zich aanmeldt", page, nullptr));
+    vl->addStretch();
     return page;
 }
 
+QWidget *SettingsApp::createInstalledAppsSubpage()
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(8);
+
+    auto *ctrlRow = new QHBoxLayout();
+    auto *search = new QLineEdit(page);
+    search->setObjectName("inlineSearch");
+    search->setPlaceholderText("Apps zoeken...");
+    auto *sortBox = new QComboBox(page);
+    sortBox->addItems({"Naam (A tot Z)", "Naam (Z tot A)"});
+    ctrlRow->addWidget(search, 1);
+    ctrlRow->addWidget(sortBox);
+    vl->addLayout(ctrlRow);
+
+    auto *listHost = new QWidget(page);
+    auto *listLayout = new QVBoxLayout(listHost);
+    listLayout->setContentsMargins(0, 0, 0, 0);
+    listLayout->setSpacing(6);
+    vl->addWidget(listHost);
+
+    auto rebuild = [this, search, sortBox, listHost, listLayout]() {
+        while (QLayoutItem *it = listLayout->takeAt(0)) {
+            if (it->widget()) it->widget()->deleteLater();
+            delete it;
+        }
+        QDir appDir("/usr/share/applications");
+        QStringList files = appDir.entryList({"*.desktop"}, QDir::Files, QDir::Name);
+        if (sortBox->currentIndex() == 1)
+            std::reverse(files.begin(), files.end());
+        const QString q = search->text().trimmed().toLower();
+        int shown = 0;
+        for (const QString &fn : files) {
+            QString name = fn;
+            name.chop(8);
+            if (!q.isEmpty() && !name.toLower().contains(q)) continue;
+            if (shown >= 25) break;
+            auto *card = new QWidget(listHost);
+            card->setObjectName("card");
+            auto *hl = new QHBoxLayout(card);
+            hl->setContentsMargins(16, 10, 16, 10);
+            hl->addWidget(new QLabel(QString("<b>%1</b>").arg(name), card), 1);
+            auto *btn = new QPushButton("Openen", card);
+            btn->setObjectName("secondaryBtn");
+            connect(btn, &QPushButton::clicked, this, [name] { QProcess::startDetached("gtk-launch", {name}); });
+            hl->addWidget(btn);
+            listLayout->addWidget(card);
+            ++shown;
+        }
+    };
+    connect(search, &QLineEdit::textChanged, this, rebuild);
+    connect(sortBox, &QComboBox::currentIndexChanged, this, rebuild);
+    rebuild();
+    vl->addStretch();
+    return page;
+}
+
+QWidget *SettingsApp::createDefaultAppsSubpage()
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(6);
+
+    vl->addWidget(makeInfoCard("Webbrowser (HTTP / HTTPS)", "Firefox ESR", page));
+    vl->addWidget(makeInfoCard("Afbeeldingen (.png, .jpg, .webp)", "Arento Foto's", page));
+    vl->addWidget(makeInfoCard("Bestandsbeheer", "Arento Verkenner", page));
+    vl->addWidget(makeInfoCard("Windows-programma's (.exe, .msi)", "Wine 8.0", page));
+    vl->addWidget(makeInfoCard("Terminal", "XFCE Terminal", page));
+    vl->addStretch();
+    return page;
+}
+
+// ============================================================================
+// 6. Accounts (exact video 04:55–04:58 + real PIN for Win+L LockScreen!)
+// ============================================================================
 QWidget *SettingsApp::createAccountsPage()
 {
     auto *page = new QWidget;
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(30, 24, 30, 24);
-    layout->setSpacing(10);
-    layout->addWidget(makePageHeading("Accounts", page));
-    layout->addWidget(makeInfoCard("Gebruiker", qEnvironmentVariable("USER", "arento"), page));
-    layout->addWidget(makeInfoCard("Accounttype", "Lokaal beheerdersaccount (geen cloud-account vereist)", page));
-    layout->addWidget(makeInfoCard("Aanmeldingsopties", "Automatisch aanmelden ingeschakeld", page));
-    layout->addStretch();
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(6);
+
+    vl->addWidget(makeInfoCard("Gebruiker", qEnvironmentVariable("USER", "arento") + " (Beheerder)", page));
+    vl->addWidget(makeNavRow("\U0001F464", "Uw info", "Profielfoto en lokaal account (geen cloud-account vereist)", page, nullptr));
+    vl->addWidget(makeNavRow("\U0001F511", "Aanmeldingsopties", "Pincode voor vergrendelingsscherm (Win + L)", page,
+        [this] { pushSubpage("Aanmeldingsopties", createSignInOptionsSubpage()); }));
+    vl->addWidget(makeNavRow("\U0001F465", "Andere gebruikers", "Apparaattoegang en gastaccounts", page, nullptr));
+    vl->addStretch();
     return page;
 }
 
+QWidget *SettingsApp::createSignInOptionsSubpage()
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(10);
+
+    auto *pinCard = new QWidget(page);
+    pinCard->setObjectName("card");
+    auto *pl = new QHBoxLayout(pinCard);
+    pl->setContentsMargins(16, 12, 16, 12);
+    const bool hasPin = !QSettings("Arento", "ArentoOS").value("security/pin").toString().isEmpty();
+    auto *stLbl = new QLabel(QString("<b>Pincode (Vergrendelingsscherm Win + L)</b><br><span style='color:#71717a;font-size:11px;'>%1</span>")
+        .arg(hasPin ? "Pincode is ingesteld" : "Geen pincode ingesteld (direct ontgrendelen)"), pinCard);
+    auto *setPinBtn = new QPushButton("Pincode instellen", pinCard);
+    setPinBtn->setObjectName("actionBtn");
+    auto *clrPinBtn = new QPushButton("Wissen", pinCard);
+    clrPinBtn->setObjectName("secondaryBtn");
+    connect(setPinBtn, &QPushButton::clicked, this, [this, stLbl] {
+        bool ok = false;
+        const QString pin = QInputDialog::getText(this, "Pincode instellen", "Kies een pincode voor Win+L:", QLineEdit::Password, "", &ok);
+        if (ok && !pin.isEmpty()) {
+            QSettings("Arento", "ArentoOS").setValue("security/pin", pin);
+            stLbl->setText("<b>Pincode (Vergrendelingsscherm Win + L)</b><br><span style='color:#16a34a;font-size:11px;'>Pincode is ingesteld</span>");
+        }
+    });
+    connect(clrPinBtn, &QPushButton::clicked, this, [stLbl] {
+        QSettings("Arento", "ArentoOS").remove("security/pin");
+        stLbl->setText("<b>Pincode (Vergrendelingsscherm Win + L)</b><br><span style='color:#71717a;font-size:11px;'>Geen pincode ingesteld</span>");
+    });
+    pl->addWidget(stLbl, 1);
+    pl->addWidget(setPinBtn);
+    pl->addWidget(clrPinBtn);
+    vl->addWidget(pinCard);
+    vl->addStretch();
+    return page;
+}
+
+// ============================================================================
+// 7. Tijd en taal (exact video 03:38–03:42 & 04:59)
+// ============================================================================
 QWidget *SettingsApp::createTimeLanguagePage()
 {
     auto *page = new QWidget;
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(30, 24, 30, 24);
-    layout->setSpacing(10);
-    layout->addWidget(makePageHeading("Tijd en taal", page));
-    layout->addWidget(makeInfoCard("Huidige datum en tijd", QDateTime::currentDateTime().toString("dddd d MMMM yyyy — HH:mm"), page));
-    layout->addWidget(makeInfoCard("Tijdzone", QString::fromUtf8(QTimeZone::systemTimeZoneId()), page));
-    layout->addWidget(makeInfoCard("Regio & taal", "Nederlands (België / Nederland)", page));
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(8);
 
+    const QDateTime now = QDateTime::currentDateTime();
+    auto *hdr = new QLabel(QString("<b style='font-size:28px;'>%1</b>  <span style='color:#71717a;font-size:13px;'>%2  •  %3</span>")
+        .arg(now.toString("HH:mm"), now.toString("dddd d MMMM yyyy"), QString::fromUtf8(QTimeZone::systemTimeZoneId())), page);
+    vl->addWidget(hdr);
+
+    vl->addWidget(makeNavRow("\U0001F552", "Datum en tijd", "Tijdzones, automatische klok, synchronisatie", page,
+        [this] { pushSubpage("Datum en tijd", createDateTimeSubpage()); }));
+    vl->addWidget(makeNavRow("\U0001F310", "Taal en regio", "Nederlands (België / Nederland)", page, nullptr));
+    vl->addWidget(makeNavRow("\u2328", "Typen", "Toetsenbordindeling (België AZERTY / Nederland / VS)", page,
+        [this] { pushSubpage("Typen", createTypingSubpage()); }));
+    vl->addWidget(makeNavRow("\U0001F3A4", "Spraak", "Spraakherkenning en microfoon", page, nullptr));
+    vl->addStretch();
+    return page;
+}
+
+QWidget *SettingsApp::createDateTimeSubpage()
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(8);
+    vl->addWidget(makeToggleRow("", "Tijd automatisch instellen", "Synchroniseren met internet-tijdservers (NTP)", true, page));
+    vl->addWidget(makeInfoCard("Tijdzone", QString::fromUtf8(QTimeZone::systemTimeZoneId()), page));
+    vl->addWidget(makeInfoCard("Huidige datum en tijd", QDateTime::currentDateTime().toString("dddd d MMMM yyyy — HH:mm:ss"), page));
+    vl->addStretch();
+    return page;
+}
+
+QWidget *SettingsApp::createTypingSubpage()
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(10);
+    vl->addWidget(makeSectionLabel("Kies uw toetsenbordindeling", page));
     auto *kbRow = new QHBoxLayout;
-    for (const auto &p : QList<QPair<QString, QString>>{{"België (AZERTY)", "be"}, {"Nederland", "nl"}, {"VS Internationaal", "us"}}) {
+    for (const auto &p : QList<QPair<QString, QString>>{{"België (AZERTY)", "be"}, {"Nederland (QWERTY)", "nl"}, {"VS Internationaal", "us"}}) {
         auto *b = new QPushButton(p.first, page);
         b->setObjectName("secondaryBtn");
         const QString code = p.second;
@@ -711,49 +1313,70 @@ QWidget *SettingsApp::createTimeLanguagePage()
         kbRow->addWidget(b);
     }
     kbRow->addStretch();
-    layout->addLayout(kbRow);
-    layout->addStretch();
+    vl->addLayout(kbRow);
+    vl->addStretch();
     return page;
 }
 
+// ============================================================================
+// 8. Gaming, 9. Toegankelijkheid, 10. Privacy, 11. Update
+// ============================================================================
 QWidget *SettingsApp::createGamingPage()
 {
     auto *page = new QWidget;
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(30, 24, 30, 24);
-    layout->setSpacing(10);
-    layout->addWidget(makePageHeading("Gaming", page));
-    layout->addWidget(makeSettingToggleCard("Game-modus", "Optimaliseer je pc voor gaming door achtergrondactiviteit te beperken", true, page));
-    layout->addWidget(makeInfoCard("Windows .exe compatibiliteit", "Wine 8.0 geïnstalleerd & actief in Verkenner", page));
-    layout->addStretch();
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(8);
+    vl->addWidget(makeToggleRow("\U0001F3AE", "Game-modus", "Optimaliseer uw pc voor gaming door achtergrondactiviteit te beperken", true, page));
+    vl->addWidget(makeInfoCard("Windows .exe compatibiliteit", "Wine 8.0 geïnstalleerd & actief in Verkenner", page));
+    vl->addStretch();
     return page;
 }
 
 QWidget *SettingsApp::createAccessibilityPage()
 {
     auto *page = new QWidget;
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(30, 24, 30, 24);
-    layout->setSpacing(8);
-    layout->addWidget(makePageHeading("Toegankelijkheid", page));
-    layout->addWidget(makeSettingToggleCard("Vergrootglas", "Woorden en afbeeldingen op het scherm vergroten", false, page));
-    layout->addWidget(makeSettingToggleCard("Verteller", "Ingebouwde schermlezer", false, page));
-    layout->addWidget(makeSettingToggleCard("Kleurfilters", "Kleuren eenvoudiger onderscheiden", false, page));
-    layout->addWidget(makeSettingToggleCard("Liveondertitels", "Spraak in realtime ondertitelen", false, page));
-    layout->addWidget(makeSettingToggleCard("Mono-audio", "Linker- en rechterkanaal samenvoegen", false, page));
-    layout->addWidget(makeSettingToggleCard("Plaktoetsen", "Toetscombinaties één voor één indrukken", false, page));
-    layout->addStretch();
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(6);
+
+    vl->addWidget(makeSectionLabel("Zichtvermogen", page));
+    vl->addWidget(makeNavRow("Aa", "Tekstgrootte", "Tekstgrootte aanpassen in Arento OS en apps", page, nullptr));
+    vl->addWidget(makeToggleRow("\u2728", "Visuele effecten", "Schuifbalken, transparantie, animaties", true, page));
+    vl->addWidget(makeToggleRow("\U0001F50D", "Vergrootglas", "Woorden en afbeeldingen op het scherm vergroten", false, page));
+    vl->addWidget(makeToggleRow("\U0001F3A8", "Kleurfilters", "Kleuren eenvoudiger onderscheiden", false, page));
+    vl->addWidget(makeNavRow("\u25D0", "Contrastthema's", "Kleurthema's voor slechtzienden, lichtgevoeligheid", page,
+        [this] { pushSubpage("Contrastthema's", createContrastThemesSubpage()); }));
+    vl->addWidget(makeToggleRow("\U0001F5E3", "Verteller", "Schermlezer voor gesproken feedback", false, page));
+
+    vl->addWidget(makeSectionLabel("Gehoor & Interactie", page));
+    vl->addWidget(makeToggleRow("\U0001F50A", "Mono-audio", "Linker- en rechterkanaal samenvoegen", false, page));
+    vl->addWidget(makeToggleRow("\U0001F4AC", "Liveondertitels", "Spraak in realtime ondertitelen", false, page));
+    vl->addWidget(makeToggleRow("\u2328", "Plaktoetsen", "Toetscombinaties één voor één indrukken", false, page));
+    vl->addStretch();
+    return page;
+}
+
+QWidget *SettingsApp::createContrastThemesSubpage()
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(10);
+    vl->addWidget(makeComboRow("\u25D0", "Contrastthema's", "Kies een kleurthema met hoog contrast",
+        {"Geen", "Water", "Woestijn", "Schemering", "Nachthemel"}, 0, page));
+    vl->addStretch();
     return page;
 }
 
 QWidget *SettingsApp::createPrivacyPage()
 {
     auto *page = new QWidget;
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(30, 24, 30, 24);
-    layout->setSpacing(8);
-    layout->addWidget(makePageHeading("Privacy en beveiliging", page));
-    layout->addWidget(makeInfoCard("Arento-beveiliging", "Geen telemetrie, geen advertentie-ID's, 100% lokaal", page));
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(8);
+    vl->addWidget(makeInfoCard("Arento-beveiliging", "Geen telemetrie, geen advertentie-ID's, 100% lokaal", page));
+
     auto *fwCard = new QWidget(page);
     fwCard->setObjectName("card");
     auto *fwl = new QHBoxLayout(fwCard);
@@ -765,8 +1388,7 @@ QWidget *SettingsApp::createPrivacyPage()
         QProcess p;
         p.start("ufw", {"status"});
         if (p.waitForFinished(1200) && p.exitCode() == 0) {
-            const QString out = QString::fromUtf8(p.readAllStandardOutput()).toLower();
-            const bool active = out.contains("status: active");
+            const bool active = QString::fromUtf8(p.readAllStandardOutput()).toLower().contains("status: active");
             fwLbl->setText(QString("<b>Firewall (UFW)</b><br><span style='color:%1;font-size:11px;'>%2</span>")
                                .arg(active ? "#16a34a" : "#71717a", active ? "Actief" : "Uitgeschakeld"));
             fwBtn->setText(active ? "Uitschakelen" : "Inschakelen");
@@ -789,21 +1411,21 @@ QWidget *SettingsApp::createPrivacyPage()
     });
     fwl->addWidget(fwLbl, 1);
     fwl->addWidget(fwBtn);
-    layout->addWidget(fwCard);
-    layout->addWidget(makeSettingToggleCard("Locatietoegang", "Apps toestaan uw locatie te gebruiken", false, page));
-    layout->addWidget(makeSettingToggleCard("Camera", "Apps toegang geven tot de camera", true, page));
-    layout->addWidget(makeSettingToggleCard("Microfoon", "Apps toegang geven tot de microfoon", true, page));
-    layout->addStretch();
+    vl->addWidget(fwCard);
+
+    vl->addWidget(makeToggleRow("\U0001F4CD", "Locatietoegang", "Apps toestaan uw locatie te gebruiken", false, page));
+    vl->addWidget(makeToggleRow("\U0001F4F7", "Camera", "Apps toegang geven tot de camera", true, page));
+    vl->addWidget(makeToggleRow("\U0001F3A4", "Microfoon", "Apps toegang geven tot de microfoon", true, page));
+    vl->addStretch();
     return page;
 }
 
 QWidget *SettingsApp::createUpdatePage()
 {
     auto *page = new QWidget;
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(30, 24, 30, 24);
-    layout->setSpacing(12);
-    layout->addWidget(makePageHeading("Arento Update", page));
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(12);
 
     auto *statusLbl = new QLabel("<b>U bent helemaal bijgewerkt</b><br><span style='color:#71717a;'>Klik hieronder om op pakketupdates te controleren.</span>", page);
     auto *btnRow = new QHBoxLayout();
@@ -832,9 +1454,9 @@ QWidget *SettingsApp::createUpdatePage()
     btnRow->addWidget(installBtn);
     btnRow->addStretch();
 
-    layout->addWidget(statusLbl);
-    layout->addLayout(btnRow);
-    layout->addWidget(makeInfoCard("Huidige versie", "Arento OS v0.8-alpha (GNU GPLv3)", page));
-    layout->addStretch();
+    vl->addWidget(statusLbl);
+    vl->addLayout(btnRow);
+    vl->addWidget(makeInfoCard("Huidige versie", "Arento OS v0.9-alpha (GNU GPLv3)", page));
+    vl->addStretch();
     return page;
 }

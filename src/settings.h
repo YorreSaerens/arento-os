@@ -1,9 +1,13 @@
 #pragma once
 #include <QWidget>
+#include <QList>
+#include <QStringList>
+#include <functional>
 
 class QListWidget;
 class QStackedWidget;
 class QLineEdit;
+class QPushButton;
 
 class SettingsApp : public QWidget
 {
@@ -19,7 +23,20 @@ signals:
     void taskbarAlignmentChanged(bool centered);
 
 private:
-    QWidget *wrapScroll(QWidget *content);
+    struct NavEntry {
+        QString title;
+        QWidget *page = nullptr;
+    };
+
+    void openSection(int sectionIdx);
+    void pushSubpage(const QString &title, QWidget *content);
+    void popToDepth(int depth);
+    void goBack();
+    QWidget *wrapSubpage(const QStringList &breadcrumbs, QWidget *content);
+    QWidget *makeNavRow(const QString &iconGlyph, const QString &title, const QString &subtitle,
+                        QWidget *parent, std::function<void()> onClick);
+
+    // Root sections (12 Windows 11 sections)
     QWidget *createHomePage();
     QWidget *createSystemPage();
     QWidget *createBluetoothPage();
@@ -33,7 +50,28 @@ private:
     QWidget *createPrivacyPage();
     QWidget *createUpdatePage();
 
+    // Deep subpages matching the Windows 11 video walkthrough
+    QWidget *createDisplaySubpage();
+    QWidget *createNightLightSubpage();
+    QWidget *createAdvancedDisplaySubpage();
+    QWidget *createSoundSubpage();
+    QWidget *createStorageSubpage();
+    QWidget *createAboutSubpage();
+    QWidget *createTaskbarSubpage();
+    QWidget *createBackgroundSubpage();
+    QWidget *createColorsSubpage();
+    QWidget *createInstalledAppsSubpage();
+    QWidget *createDefaultAppsSubpage();
+    QWidget *createSignInOptionsSubpage();
+    QWidget *createDateTimeSubpage();
+    QWidget *createTypingSubpage();
+    QWidget *createContrastThemesSubpage();
+
     QLineEdit *m_search;
+    QPushButton *m_backBtn;
     QListWidget *m_nav;
-    QStackedWidget *m_pages;
+    QStackedWidget *m_pageStack;
+    QList<NavEntry> m_navStack;
+    int m_currentSection = 0;
+    bool m_dark = false;
 };
