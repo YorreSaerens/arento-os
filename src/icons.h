@@ -35,4 +35,6 @@ QIcon taskView(int size = 24, const QColor &ink = QColor("#1a1a1a"));
 QIcon chevronUp(int size = 16, const QColor &ink = QColor("#1a1a1a"));
 QIcon battery(int size = 20, const QColor &ink = QColor("#1a1a1a"));
 QIcon bell(int size = 18, const QColor &ink = QColor("#1a1a1a"));
+QIcon userPerson(int size = 20, const QColor &ink = QColor("#52525b"));
+QIcon fluentGlyph(const QString &key, int size = 18, const QColor &ink = QColor("#1a1a1a"));
 } // namespace WinIcons
