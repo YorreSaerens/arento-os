@@ -202,8 +202,8 @@ QWidget *makeToggleRow(const QString &iconKey, const QString &title, const QStri
     }
 
     auto *vl = new QVBoxLayout();
-    vl->setSpacing(2);
-    auto *t = new QLabel(QString("<b>%1</b>").arg(title), card);
+    vl->setSpacing(1);
+    auto *t = new QLabel(title, card);
     t->setObjectName("cardTitle");
     vl->addWidget(t);
     if (!sub.isEmpty()) {
@@ -248,8 +248,8 @@ QWidget *makeComboRow(const QString &iconKey, const QString &title, const QStrin
     }
 
     auto *vl = new QVBoxLayout();
-    vl->setSpacing(2);
-    auto *t = new QLabel(QString("<b>%1</b>").arg(title), card);
+    vl->setSpacing(1);
+    auto *t = new QLabel(title, card);
     t->setObjectName("cardTitle");
     vl->addWidget(t);
     if (!sub.isEmpty()) {
@@ -400,17 +400,17 @@ void SettingsApp::setDarkTheme(bool dark)
             "QWidget { color: #f3f3f3; background: transparent; }"
             "QWidget#topBar { background: transparent; border: none; }"
             "QWidget#leftCol { background: #202020; border: none; }"
-            "QWidget#card { background: #252528; border: 1px solid #35353a; border-radius: 8px; }"
-            "QPushButton#navRow { background: #252528; border: 1px solid #35353a; border-radius: 8px; text-align: left; }"
-            "QPushButton#navRow:hover { background: #2f2f35; border-color: #46464f; }"
-            "QPushButton#crumbBtn { background: transparent; border: none; font-size: 23px; font-weight: bold; color: #a1a1aa; padding: 0; }"
+            "QWidget#card { background: #2b2b2e; border: 1px solid rgba(255,255,255,14); border-radius: 6px; }"
+            "QPushButton#navRow { background: #2b2b2e; border: 1px solid rgba(255,255,255,14); border-radius: 6px; text-align: left; }"
+            "QPushButton#navRow:hover { background: #333338; border-color: rgba(255,255,255,22); }"
+            "QPushButton#crumbBtn { background: transparent; border: none; font-size: 26px; font-weight: 600; color: #a1a1aa; padding: 0; }"
             "QPushButton#crumbBtn:hover { color: #ffffff; }"
-            "QLabel#crumbCurrent { font-size: 23px; font-weight: bold; color: #ffffff; }"
-            "QLabel#secLabel { font-size: 13px; font-weight: bold; color: #e4e4e7; margin-top: 8px; margin-bottom: 2px; }"
-            "QLabel#cardTitle { font-size: 13px; color: #ffffff; }"
+            "QLabel#crumbCurrent { font-size: 26px; font-weight: 600; color: #ffffff; }"
+            "QLabel#secLabel { font-size: 13px; font-weight: 600; color: #e4e4e7; margin-top: 10px; margin-bottom: 2px; }"
+            "QLabel#cardTitle { font-size: 13px; font-weight: 500; color: #ffffff; }"
             "QLabel#cardSub { font-size: 13px; color: #d4d4d8; }"
-            "QLabel#cardVal { font-size: 13px; font-weight: bold; color: #ffffff; }"
-            "QLabel#cardMuted { font-size: 11px; color: #a1a1aa; }"
+            "QLabel#cardVal { font-size: 13px; font-weight: 500; color: #ffffff; }"
+            "QLabel#cardMuted { font-size: 12px; color: #a1a1aa; }"
             "QLineEdit#searchBox { background: #2c2c2c; color: #ffffff; border: 1px solid #3d3d3d; border-bottom: 2px solid #60cdff; border-radius: 16px; padding: 6px 14px; font-size: 13px; }"
             "QLineEdit#inlineSearch { background: #252528; color: #ffffff; border: 1px solid #3d3d42; border-radius: 6px; padding: 6px 10px; font-size: 12px; }"
             "QPushButton#backBtn { background: transparent; border: none; color: #f3f3f3; font-size: 13px; padding: 4px 8px; border-radius: 6px; }"
@@ -443,17 +443,17 @@ void SettingsApp::setDarkTheme(bool dark)
             "QWidget { color: #1a1a1a; background: transparent; }"
             "QWidget#topBar { background: transparent; border: none; }"
             "QWidget#leftCol { background: #f3f3f3; border: none; }"
-            "QWidget#card { background: #ffffff; border: 1px solid #e5e5e8; border-radius: 8px; }"
-            "QPushButton#navRow { background: #ffffff; border: 1px solid #e5e5e8; border-radius: 8px; text-align: left; }"
-            "QPushButton#navRow:hover { background: #f9f9fb; border-color: #d0d0d6; }"
-            "QPushButton#crumbBtn { background: transparent; border: none; font-size: 23px; font-weight: bold; color: #71717a; padding: 0; }"
+            "QWidget#card { background: #fbfbfb; border: 1px solid rgba(0,0,0,14); border-radius: 6px; }"
+            "QPushButton#navRow { background: #fbfbfb; border: 1px solid rgba(0,0,0,14); border-radius: 6px; text-align: left; }"
+            "QPushButton#navRow:hover { background: #f6f6f6; border-color: rgba(0,0,0,22); }"
+            "QPushButton#crumbBtn { background: transparent; border: none; font-size: 26px; font-weight: 600; color: #71717a; padding: 0; }"
             "QPushButton#crumbBtn:hover { color: #1a1a1a; }"
-            "QLabel#crumbCurrent { font-size: 23px; font-weight: bold; color: #1a1a1a; }"
-            "QLabel#secLabel { font-size: 13px; font-weight: bold; color: #1a1a1a; margin-top: 8px; margin-bottom: 2px; }"
-            "QLabel#cardTitle { font-size: 13px; color: #1a1a1a; }"
+            "QLabel#crumbCurrent { font-size: 26px; font-weight: 600; color: #1a1a1a; }"
+            "QLabel#secLabel { font-size: 13px; font-weight: 600; color: #1a1a1a; margin-top: 10px; margin-bottom: 2px; }"
+            "QLabel#cardTitle { font-size: 13px; font-weight: 500; color: #1a1a1a; }"
             "QLabel#cardSub { font-size: 13px; color: #3f3f46; }"
-            "QLabel#cardVal { font-size: 13px; font-weight: bold; color: #1a1a1a; }"
-            "QLabel#cardMuted { font-size: 11px; color: #666666; }"
+            "QLabel#cardVal { font-size: 13px; font-weight: 500; color: #1a1a1a; }"
+            "QLabel#cardMuted { font-size: 12px; color: #5f5f5f; }"
             "QLineEdit#searchBox { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-bottom: 2px solid #0067c0; border-radius: 16px; padding: 6px 14px; font-size: 13px; }"
             "QLineEdit#inlineSearch { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 6px 10px; font-size: 12px; }"
             "QPushButton#backBtn { background: transparent; border: none; color: #1a1a1a; font-size: 13px; padding: 4px 8px; border-radius: 6px; }"
@@ -482,7 +482,7 @@ QWidget *SettingsApp::makeNavRow(const QString &iconKey, const QString &title, c
     btn->setObjectName("navRow");
     btn->setFocusPolicy(Qt::NoFocus);
     btn->setCursor(Qt::PointingHandCursor);
-    btn->setMinimumHeight(subtitle.isEmpty() ? 50 : 62);
+    btn->setMinimumHeight(subtitle.isEmpty() ? 48 : 60);
 
     auto *hl = new QHBoxLayout(btn);
     hl->setContentsMargins(16, 10, 16, 10);
@@ -499,8 +499,8 @@ QWidget *SettingsApp::makeNavRow(const QString &iconKey, const QString &title, c
     }
 
     auto *vl = new QVBoxLayout();
-    vl->setSpacing(2);
-    auto *t = new QLabel(QString("<b>%1</b>").arg(title), btn);
+    vl->setSpacing(1);
+    auto *t = new QLabel(title, btn);
     t->setObjectName("cardTitle");
     t->setAttribute(Qt::WA_TransparentForMouseEvents);
     vl->addWidget(t);
@@ -532,8 +532,9 @@ QWidget *SettingsApp::wrapSubpage(const QStringList &breadcrumbs, QWidget *conte
     holder->setObjectName("scrollHolder");
     holder->setAttribute(Qt::WA_StyledBackground, true);
     auto *vl = new QVBoxLayout(holder);
-    vl->setContentsMargins(32, 22, 32, 28);
-    vl->setSpacing(12);
+    vl->setContentsMargins(36, 16, 36, 28);
+    vl->setSpacing(14);
+    content->setMaximumWidth(960);
 
     // Windows 11 Clickable Breadcrumb Heading (e.g. Systeem › Beeldscherm › Nachtlamp)
     auto *crumbRow = new QHBoxLayout();
