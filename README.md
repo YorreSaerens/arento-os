@@ -33,23 +33,23 @@ Many people want to leave behind expensive licenses, forced Microsoft accounts, 
 
 | Tabbed File Explorer & Live Preview (`Alt+P`) | Arento Store v3 (Flathub + Screenshots + Permissions) |
 | :---: | :---: |
-| ![File Explorer Preview](docs/explorer-preview.png) | ![Arento Store v3](docs/store-v3-detail.png) |
+| ![File Explorer Preview](docs/explorer-preview.png?v=2) | ![Arento Store v3](docs/store-v3-detail.png?v=2) |
 
 | Arento Game Bar (`Win+G`) & Wine `.exe` Compat | Settings & Wi-Fi Hotspot QR Code |
 | :---: | :---: |
-| ![Arento Game Bar](docs/gamebar.png) | ![Hotspot QR](docs/network-hotspot-qr.png) |
+| ![Arento Game Bar](docs/gamebar.png?v=2) | ![Hotspot QR](docs/network-hotspot-qr.png?v=2) |
 
 | Arento Security Center & UAC Dialog | Arento Update (APT + Flatpak + LVFS Firmware) |
 | :---: | :---: |
-| ![Security & UAC](docs/security-uac.png) | ![Arento Update](docs/arento-update.png) |
+| ![Security & UAC](docs/security-uac.png?v=2) | ![Arento Update](docs/arento-update.png?v=2) |
 
 | First-Boot 6-Step OOBE Wizard | Built-in Accessibility (Magnifier, Touch OSK, Captions) |
 | :---: | :---: |
-| ![OOBE v2](docs/oobe-v2.png) | ![Accessibility Tools](docs/accessibility-tools.png) |
+| ![OOBE v2](docs/oobe-v2.png?v=2) | ![Accessibility Tools](docs/accessibility-tools.png?v=2) |
 
 | PowerToys Color Picker (`Win+Shift+C`) | Clipboard History v2 (`Win+V`) & Emoji/Kaomoji (`Win+.`) |
 | :---: | :---: |
-| ![Color Picker](docs/powertoys-colorpicker.png) | ![Emoji Picker v2](docs/emoji-picker-v2.png) |
+| ![Color Picker](docs/powertoys-colorpicker.png?v=2) | ![Emoji Picker v2](docs/emoji-picker-v2.png?v=2) |
 
 ---
 
