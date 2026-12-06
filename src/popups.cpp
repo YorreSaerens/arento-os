@@ -1097,6 +1097,14 @@ void NotificationCalendarPopup::addNotification(const QString &appName, const QS
 
     vl->insertWidget(0, item);
     ++m_notifCount;
+
+    // Persist recent notifications across restarts (up to 20 entries)
+    QSettings nst("Arento", "ArentoOS");
+    QStringList hist = nst.value("notifications/history").toStringList();
+    hist.prepend(QString("%1|%2|%3|%4").arg(appName, title, body, QTime::currentTime().toString("HH:mm")));
+    while (hist.size() > 20) hist.removeLast();
+    nst.setValue("notifications/history", hist);
+
     rebuildNotifEmptyState();
 }
 

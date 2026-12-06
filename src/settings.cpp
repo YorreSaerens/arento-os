@@ -1107,9 +1107,47 @@ QWidget *SettingsApp::createDisplaySubpage()
         const QString cur = QString("%1x%2").arg(scr->geometry().width()).arg(scr->geometry().height());
         curIdx = qMax(0, modes.indexOf(cur));
     }
-    vl->addWidget(makeComboRow("display", "Beeldschermresolutie", "Pas de schermresolutie aan de mogelijkheden van uw beeldscherm aan",
-        modes, curIdx, m_dark, page, [](const QString &m) {
+    vl->addWidget(makeComboRow("display", "Beeldschermresolutie", "Pas de schermresolutie aan (met 15s terugdraai-beveiliging)",
+        modes, curIdx, m_dark, page, [this](const QString &m) {
+            QString prevMode;
+            if (auto *scr = QGuiApplication::primaryScreen())
+                prevMode = QString("%1x%2").arg(scr->geometry().width()).arg(scr->geometry().height());
+            if (m == prevMode || m.isEmpty()) return;
             QProcess::startDetached("xrandr", {"-s", m});
+            QSettings("Arento", "ArentoOS").setValue("display/resolution", m);
+
+            // Windows 11 15-second keep/revert confirmation dialog
+            QDialog dlg(this);
+            dlg.setWindowTitle("Beeldscherminstellingen behouden?");
+            dlg.setFixedWidth(400);
+            auto *dl = new QVBoxLayout(&dlg);
+            dl->setContentsMargins(18, 16, 18, 16);
+            int secs = 15;
+            auto *msg = new QLabel(QString("<b>Wil je de resolutie %1 behouden?</b><br>"
+                "Herstelt automatisch naar %2 over %3 seconden.").arg(m, prevMode).arg(secs), &dlg);
+            msg->setWordWrap(true);
+            dl->addWidget(msg);
+            auto *btns = new QHBoxLayout();
+            auto *keepBtn = new QPushButton("Wijzigingen behouden", &dlg);
+            keepBtn->setStyleSheet("background:#0067c0; color:white; border:none; border-radius:6px; padding:7px 14px; font-weight:bold;");
+            auto *revBtn = new QPushButton("Terugdraaien", &dlg);
+            btns->addStretch();
+            btns->addWidget(keepBtn);
+            btns->addWidget(revBtn);
+            dl->addLayout(btns);
+            QTimer cd(&dlg);
+            connect(&cd, &QTimer::timeout, &dlg, [&] {
+                if (--secs <= 0) { cd.stop(); dlg.reject(); }
+                else msg->setText(QString("<b>Wil je de resolutie %1 behouden?</b><br>"
+                    "Herstelt automatisch naar %2 over %3 seconden.").arg(m, prevMode).arg(secs));
+            });
+            connect(keepBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+            connect(revBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+            cd.start(1000);
+            if (dlg.exec() != QDialog::Accepted && !prevMode.isEmpty()) {
+                QProcess::startDetached("xrandr", {"-s", prevMode});
+                QSettings("Arento", "ArentoOS").setValue("display/resolution", prevMode);
+            }
         }));
 
     vl->addWidget(makeComboRow("rotate", "Beeldschermstand", "Schermoriëntatie wijzigen",
@@ -2317,10 +2355,25 @@ QWidget *SettingsApp::createPrintersSubpage()
 
     const QString out = runQuickCmd("lpstat", {"-p"});
     if (out.isEmpty()) {
-        vl->addWidget(makeInfoCard("Printers", "Geen printers geconfigureerd (CUPS beschikbaar)", page));
+        vl->addWidget(makeInfoCard("Printers", "Geen printers geconfigureerd (CUPS driverless IPP gereed)", page));
     } else {
-        for (const QString &ln : out.split('\n', Qt::SkipEmptyParts))
-            vl->addWidget(makeInfoCard("Printer", ln.left(80), page));
+        for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
+            const QString pname = ln.section(' ', 1, 1);
+            auto *row = new QWidget(page);
+            row->setObjectName("card");
+            auto *rl = new QHBoxLayout(row);
+            rl->setContentsMargins(14, 10, 14, 10);
+            rl->addWidget(new QLabel("<b>" + pname + "</b><br><span style='color:#71717a;font-size:11px;'>" + ln.left(70) + "</span>", row), 1);
+            auto *defBtn = new QPushButton("Standaard", row);
+            defBtn->setObjectName("secondaryBtn");
+            auto *tstBtn = new QPushButton("Testpagina", row);
+            tstBtn->setObjectName("secondaryBtn");
+            connect(defBtn, &QPushButton::clicked, this, [pname] { QProcess::startDetached("lpoptions", {"-d", pname}); });
+            connect(tstBtn, &QPushButton::clicked, this, [pname] { QProcess::startDetached("lp", {"-d", pname, "/usr/share/cups/data/testprint"}); });
+            rl->addWidget(defBtn);
+            rl->addWidget(tstBtn);
+            vl->addWidget(row);
+        }
     }
     auto *cupsBtn = new QPushButton("CUPS Printerbeheer openen in browser", page);
     cupsBtn->setObjectName("actionBtn");

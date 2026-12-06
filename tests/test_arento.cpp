@@ -22,6 +22,7 @@
 #include "snapoverlays.h"
 #include "taskbar.h"
 #include "appindex.h"
+#include "dbusnotify.h"
 #include <QEventLoop>
 
 #define ARENTO_ASSERT(cond, msg) \
@@ -159,6 +160,17 @@ int main(int argc, char *argv[])
                       "AppIndex::matchSystemActions matches Dutch natural command");
         const auto apps = AppIndex::allApps(true);
         ARENTO_ASSERT(apps.size() >= 0, "AppIndex::allApps scans .desktop directories cleanly");
+
+        // 9. Phase 6-7 D-Bus Notification Server unit tests (replacesId, Close, Mute)
+        DbusNotificationServer ns;
+        const uint id1 = ns.Notify("Discord", 0, "", "Nieuw bericht", "Hoi!", {"reply", "Antwoorden"}, {}, 5000);
+        const uint id2 = ns.Notify("Discord", id1, "", "Bijgewerkt bericht", "Hoi 2!", {}, {}, 5000);
+        ARENTO_ASSERT(id1 == id2 && ns.activeCount() == 1, "DbusNotificationServer updates existing notification on replacesId");
+        ns.CloseNotification(id1);
+        ARENTO_ASSERT(ns.activeCount() == 0, "DbusNotificationServer removes notification on CloseNotification");
+        DbusNotificationServer::setAppMuted("SpamApp", true);
+        ARENTO_ASSERT(DbusNotificationServer::isAppMuted("SpamApp"), "DbusNotificationServer persists per-app mute");
+        DbusNotificationServer::setAppMuted("SpamApp", false);
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

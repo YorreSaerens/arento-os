@@ -2,7 +2,18 @@
 #include <QObject>
 #include <QStringList>
 #include <QVariantMap>
+#include <QMap>
 
+struct ActiveNotification {
+    uint id = 0;
+    QString appName;
+    QString summary;
+    QString body;
+    QStringList actions;
+};
+
+// Full Freedesktop org.freedesktop.Notifications 1.2 Server
+// Supports replacesId updates, CloseNotification, ActionInvoked, Do Not Disturb & per-app mute.
 class DbusNotificationServer : public QObject
 {
     Q_OBJECT
@@ -10,6 +21,11 @@ class DbusNotificationServer : public QObject
 public:
     explicit DbusNotificationServer(QObject *parent = nullptr);
     bool registerService();
+
+    int activeCount() const { return m_active.size(); }
+    void invokeAction(uint id, const QString &actionKey);
+    static void setAppMuted(const QString &appName, bool muted);
+    static bool isAppMuted(const QString &appName);
 
 public slots:
     QStringList GetCapabilities() const;
@@ -22,7 +38,9 @@ public slots:
 signals:
     void notificationReceived(const QString &appName, const QString &summary, const QString &body);
     void NotificationClosed(uint id, uint reason);
+    void ActionInvoked(uint id, const QString &actionKey);
 
 private:
     uint m_nextId = 1;
+    QMap<uint, ActiveNotification> m_active;
 };
