@@ -762,7 +762,7 @@ StoreApp::StoreApp(QWidget *parent)
     vl->addLayout(hdrRow);
 
     auto *catRow = new QHBoxLayout();
-    for (const char *cat : {"Alles", "Internet", "Media", "Creatief", "Kantoor", "Ontwikkeling", "Gaming"}) {
+    for (const char *cat : {"Alles", "Internet", "Hulpmiddelen", "Media", "Creatief", "Kantoor", "Ontwikkeling", "Gaming"}) {
         auto *b = new QPushButton(cat, this);
         b->setObjectName("catBtn");
         b->setFocusPolicy(Qt::NoFocus);
@@ -823,19 +823,24 @@ void StoreApp::rebuildCards()
     struct Entry { const char *name; const char *cat; const char *desc; const char *cmd; const char *bin; const char *flatpakId; };
     const Entry catalog[] = {
         {"Zen Browser",     "Internet",     "Moderne, snelle open-source browser op Firefox-basis (MPL 2.0)", "flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo && flatpak install -y --user flathub app.zen_browser.zen", "zen-browser", "app.zen_browser.zen"},
-        {"VLC Mediaspeler", "Media",        "Video's en muziek afspelen in elk formaat (GPLv2+)",              "sudo apt update && sudo apt install -y vlc", "vlc", ""},
-        {"OBS Studio",      "Media",        "Scherm opnemen en livestreamen (GPLv2+)",                         "sudo apt update && sudo apt install -y obs-studio", "obs", ""},
-        {"Audacity",        "Media",        "Audio opnemen en bewerken (GPLv3)",                              "sudo apt update && sudo apt install -y audacity", "audacity", ""},
-        {"GIMP",            "Creatief",     "Krachtige afbeeldingsbewerker (GPLv3)",                          "sudo apt update && sudo apt install -y gimp", "gimp", ""},
-        {"Blender",         "Creatief",     "Professioneel 3D-modelleren en animatie (GPLv2+)",               "sudo apt update && sudo apt install -y blender", "blender", ""},
-        {"Inkscape",        "Creatief",     "Vectorillustraties en logo-ontwerp (GPLv2+)",                    "sudo apt update && sudo apt install -y inkscape", "inkscape", ""},
-        {"Kdenlive",        "Creatief",     "Video-editor met meerdere sporen (GPLv3)",                       "sudo apt update && sudo apt install -y kdenlive", "kdenlive", ""},
+        {"LocalSend",       "Hulpmiddelen", "Open-source AirDrop: deel bestanden via Wi-Fi met pc/Android/iPhone (Apache 2.0)", "flatpak install -y --user flathub org.localsend.localsend_app", "localsend_app", "org.localsend.localsend_app"},
+        {"KDE Connect",     "Hulpmiddelen", "Koppel je telefoon aan je pc: meldingen, klembord & bestanden (GPLv2+)", "sudo apt update && sudo apt install -y kdeconnect", "kdeconnect-app", ""},
+        {"qBittorrent",     "Internet",     "Snelle, reclamevrije open-source torrent-client (GPLv2+)", "sudo apt update && sudo apt install -y qbittorrent", "qbittorrent", ""},
+        {"FileZilla",       "Internet",     "Betrouwbare FTP / SFTP-client voor servers en websites (GPLv2+)", "sudo apt update && sudo apt install -y filezilla", "filezilla", ""},
         {"ONLYOFFICE",      "Kantoor",      "Modern Microsoft Office-alternatief voor .docx, .xlsx, .pptx (AGPLv3)", "flatpak install -y --user flathub org.onlyoffice.desktopeditors", "onlyoffice-desktopeditors", "org.onlyoffice.desktopeditors"},
-        {"LibreOffice",     "Kantoor",      "Tekstverwerker, spreadsheets en presentaties (MPL 2.0)",         "sudo apt update && sudo apt install -y libreoffice", "libreoffice", ""},
-        {"VSCodium",        "Ontwikkeling", "100% open-source code-editor zonder telemetrie (MIT)",           "flatpak install -y --user flathub com.vscodium.codium", "codium", "com.vscodium.codium"},
-        {"Discord",         "Gaming",       "Spraak-, video- en tekstchat (via Flathub)",                     "flatpak install -y --user flathub com.discordapp.Discord", "discord", "com.discordapp.Discord"},
-        {"Steam",           "Gaming",       "PC-games en Proton voor Windows-games (via Flathub)",            "flatpak install -y --user flathub com.valvesoftware.Steam", "steam", "com.valvesoftware.Steam"},
-        {"Spotify",         "Media",        "Muziek streamen (via Flathub)",                                  "flatpak install -y --user flathub com.spotify.Client", "spotify", "com.spotify.Client"},
+        {"LibreOffice",     "Kantoor",      "Tekstverwerker, spreadsheets en presentaties (MPL 2.0)", "sudo apt update && sudo apt install -y libreoffice", "libreoffice", ""},
+        {"Krita",           "Creatief",     "Professioneel digitaal tekenen en schilderen (GPLv3)", "sudo apt update && sudo apt install -y krita", "krita", ""},
+        {"Inkscape",        "Creatief",     "Vectorillustraties, SVG en logo-ontwerp (GPLv2+)", "sudo apt update && sudo apt install -y inkscape", "inkscape", ""},
+        {"Kdenlive",        "Creatief",     "Krachtige open-source video-editor met meerdere sporen (GPLv3)", "sudo apt update && sudo apt install -y kdenlive", "kdenlive", ""},
+        {"Blender",         "Creatief",     "Professioneel 3D-modelleren, animatie en rendering (GPLv2+)", "sudo apt update && sudo apt install -y blender", "blender", ""},
+        {"GIMP",            "Creatief",     "Krachtige fotobewerker (GPLv3)", "sudo apt update && sudo apt install -y gimp", "gimp", ""},
+        {"OBS Studio",      "Media",        "Scherm opnemen en livestreamen — wereldstandaard (GPLv2+)", "sudo apt update && sudo apt install -y obs-studio", "obs", ""},
+        {"VLC Mediaspeler", "Media",        "Video's en muziek afspelen in elk formaat (GPLv2+)", "sudo apt update && sudo apt install -y vlc", "vlc", ""},
+        {"VSCodium",        "Ontwikkeling", "100% open-source VS Code zonder telemetrie (MIT)", "flatpak install -y --user flathub com.vscodium.codium", "codium", "com.vscodium.codium"},
+        {"Zed",             "Ontwikkeling", "Razendsnelle moderne code-editor geschreven in Rust (GPLv3)", "flatpak install -y --user flathub dev.zed.Zed", "zed", "dev.zed.Zed"},
+        {"DBeaver",         "Ontwikkeling", "Universele database-tool voor SQL, PostgreSQL, MySQL & SQLite (Apache 2.0)", "flatpak install -y --user flathub io.dbeaver.DBeaverCommunity", "dbeaver", "io.dbeaver.DBeaverCommunity"},
+        {"Discord",         "Gaming",       "Spraak-, video- en tekstchat (via Flathub)", "flatpak install -y --user flathub com.discordapp.Discord", "discord", "com.discordapp.Discord"},
+        {"Steam",           "Gaming",       "PC-games en Proton voor Windows-games (via Flathub)", "flatpak install -y --user flathub com.valvesoftware.Steam", "steam", "com.valvesoftware.Steam"},
     };
 
     const QString q = m_search->text().trimmed().toLower();
@@ -855,21 +860,29 @@ void StoreApp::rebuildCards()
         d->setStyleSheet("color: #71717a; font-size: 11px;");
         cl->addWidget(d, 1);
 
-        bool installed = !QStandardPaths::findExecutable(e.bin).isEmpty();
-        if (!installed && e.flatpakId[0] != '\0') {
+        const bool hasBin = !QStandardPaths::findExecutable(e.bin).isEmpty();
+        bool hasFlatpak = false;
+        if (!hasBin && e.flatpakId[0] != '\0') {
             QProcess fpCheck;
             fpCheck.start("flatpak", {"info", e.flatpakId});
             if (fpCheck.waitForFinished(800) && fpCheck.exitCode() == 0)
-                installed = true;
+                hasFlatpak = true;
         }
-        auto *btn = new QPushButton(installed ? "Geïnstalleerd \u2713" : "Installeren", card);
+        const bool installed = hasBin || hasFlatpak;
+        auto *btn = new QPushButton(installed ? "Openen \u2713" : "Installeren", card);
         btn->setObjectName("instBtn");
-        btn->setEnabled(!installed);
         const QString cmd = e.cmd;
         const QString name = e.name;
-        connect(btn, &QPushButton::clicked, this, [this, cmd, name] {
-            emit installStarted(name);
-            QProcess::startDetached("x-terminal-emulator", {"-e", cmd + "; read -p 'Klaar. Druk op Enter...'"});
+        const QString binName = e.bin;
+        const QString fpId = e.flatpakId;
+        connect(btn, &QPushButton::clicked, this, [this, installed, hasFlatpak, cmd, name, binName, fpId] {
+            if (installed) {
+                if (hasFlatpak) QProcess::startDetached("flatpak", {"run", fpId});
+                else QProcess::startDetached(binName, {});
+            } else {
+                emit installStarted(name);
+                QProcess::startDetached("x-terminal-emulator", {"-e", cmd + "; read -p 'Klaar. Druk op Enter...'"});
+            }
         });
         cl->addWidget(btn, 0, Qt::AlignRight);
         grid->addWidget(card, idx / 2, idx % 2);

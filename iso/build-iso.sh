@@ -51,6 +51,7 @@ bluez
 pulseaudio-utils
 x11-xserver-utils
 flatpak
+kdeconnect
 wine
 curl
 unzip
