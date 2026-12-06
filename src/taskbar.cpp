@@ -398,6 +398,14 @@ void Taskbar::setCentered(bool centered)
     layoutItems();
 }
 
+void Taskbar::setItemsVisible(bool showSearch, bool showTaskView, bool showWidgets)
+{
+    m_search->setVisible(showSearch);
+    m_taskView->setVisible(showTaskView);
+    m_widgetsBtn->setVisible(showWidgets);
+    layoutItems();
+}
+
 void Taskbar::setDarkTheme(bool dark)
 {
     m_dark = dark;
