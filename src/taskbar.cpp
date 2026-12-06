@@ -21,7 +21,42 @@
 #include <QDropEvent>
 #include <QMimeData>
 #include <QUrl>
+#include <QContextMenuEvent>
+#include <QSettings>
+#include <QDBusConnection>
+#include <QVariantMap>
 #include <functional>
+
+static QIcon resolveExternalAppIcon(const QString &wmClass)
+{
+    if (!wmClass.isEmpty()) {
+        const QString lc = wmClass.toLower();
+        QIcon ic = QIcon::fromTheme(lc);
+        if (!ic.isNull()) return ic;
+        for (const QString &dir : QStringList{"/usr/share/applications",
+                                              QDir::homePath() + "/.local/share/applications",
+                                              QDir::homePath() + "/.local/share/flatpak/exports/share/applications"}) {
+            const QFileInfoList files = QDir(dir).entryInfoList({"*.desktop"}, QDir::Files);
+            for (const QFileInfo &fi : files) {
+                if (fi.completeBaseName().toLower().contains(lc)) {
+                    QFile f(fi.absoluteFilePath());
+                    if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                        while (!f.atEnd()) {
+                            const QString ln = QString::fromUtf8(f.readLine()).trimmed();
+                            if (ln.startsWith("Icon=")) {
+                                const QString val = ln.mid(5).trimmed();
+                                QIcon dIc = QFile::exists(val) ? QIcon(val) : QIcon::fromTheme(val);
+                                if (!dIc.isNull()) return dIc;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return WinIcons::thisPc(26);
+}
 
 class TaskbarAppButton : public QPushButton
 {
@@ -43,6 +78,13 @@ public:
     void setProgress(int pct)
     {
         m_progress = qBound(0, pct, 100);
+        update();
+    }
+
+    void setAttention(bool att)
+    {
+        if (m_attention == att) return;
+        m_attention = att;
         update();
     }
 
@@ -106,6 +148,13 @@ protected:
             p.drawRoundedRect(QRectF(4, height() - 4, (width() - 8) * (m_progress / 100.0), 3), 1.5, 1.5);
             return;
         }
+        if (m_attention) {
+            p.setBrush(QColor(245, 158, 11, 56));
+            p.drawRoundedRect(QRectF(2, 2, width() - 4, height() - 4), 6, 6);
+            p.setBrush(QColor("#ea580c"));
+            p.drawRoundedRect(QRectF((width() - 18.0) / 2.0, height() - 4.0, 18.0, 3.0), 1.5, 1.5);
+            return;
+        }
         if (!m_open)
             return;
         const qreal pillW = m_active ? 16.0 : 6.0;
@@ -137,6 +186,7 @@ private:
     bool m_open = false;
     bool m_active = false;
     bool m_dark = false;
+    bool m_attention = false;
     int m_progress = 0;
 };
 
@@ -421,6 +471,18 @@ Taskbar::Taskbar(QWidget *parent)
 
     setDarkTheme(false);
 
+    // Restore persisted taskbar preferences
+    QSettings tbCfg("Arento", "ArentoOS");
+    m_showSeconds = tbCfg.value("taskbar/showSeconds", false).toBool();
+    m_compact = tbCfg.value("taskbar/compact", false).toBool();
+    m_autoHide = tbCfg.value("taskbar/autoHide", false).toBool();
+    if (m_compact) setFixedHeight(40);
+
+    // Subscribe to Unity LauncherEntry D-Bus updates (Firefox, Steam, Telegram, qBittorrent)
+    QDBusConnection::sessionBus().connect(
+        QString(), QString(), "com.canonical.Unity.LauncherEntry", "Update",
+        this, SLOT(onUnityLauncherUpdate(QString, QVariantMap)));
+
     connect(m_timer, &QTimer::timeout, this, &Taskbar::updateClock);
     m_timer->start(1000);
     updateClock();
@@ -577,14 +639,16 @@ void Taskbar::setExternalWindows(const QList<ExternalWindow> &windows, unsigned 
             continue;
         aliveUnmapped << ew.xid;
         if (!m_dynamicExtButtons.contains(ew.xid)) {
-            auto *btn = new TaskbarAppButton(WinIcons::thisPc(26), ew.title, m_centerBox);
+            auto *btn = new TaskbarAppButton(resolveExternalAppIcon(ew.wmClass), ew.title, m_centerBox);
             btn->setDark(m_dark);
+            btn->setAttention(ew.demandsAttention);
             const unsigned long xid = ew.xid;
             connect(btn, &QPushButton::clicked, this, [this, xid] { emit externalWindowClicked(xid); });
             m_dynamicExtButtons.insert(ew.xid, btn);
             m_centerLayout->addWidget(btn);
         } else {
             m_dynamicExtButtons[ew.xid]->setToolTip(ew.title);
+            m_dynamicExtButtons[ew.xid]->setAttention(ew.demandsAttention);
         }
     }
 
@@ -728,8 +792,92 @@ QRect Taskbar::iconRectForApp(const QString &appId) const
     return QRect(width() / 2 - 20, y() + 4, 40, 40);
 }
 
+void Taskbar::setShowSeconds(bool show)
+{
+    m_showSeconds = show;
+    QSettings("Arento", "ArentoOS").setValue("taskbar/showSeconds", show);
+    m_clockPill->setFixedSize(show ? 128 : 110, 38);
+    updateClock();
+}
+
+void Taskbar::setCompactMode(bool compact)
+{
+    m_compact = compact;
+    QSettings("Arento", "ArentoOS").setValue("taskbar/compact", compact);
+    setFixedHeight(m_autoHide && !m_hovered ? 4 : (compact ? 40 : 48));
+    emit layoutHeightChanged();
+    layoutItems();
+}
+
+void Taskbar::setAutoHide(bool autoHide)
+{
+    m_autoHide = autoHide;
+    QSettings("Arento", "ArentoOS").setValue("taskbar/autoHide", autoHide);
+    setFixedHeight(m_autoHide && !m_hovered ? 4 : (m_compact ? 40 : 48));
+    emit layoutHeightChanged();
+}
+
+void Taskbar::enterEvent(QEnterEvent *e)
+{
+    m_hovered = true;
+    if (m_autoHide) {
+        setFixedHeight(m_compact ? 40 : 48);
+        emit layoutHeightChanged();
+    }
+    QWidget::enterEvent(e);
+}
+
+void Taskbar::leaveEvent(QEvent *e)
+{
+    m_hovered = false;
+    if (m_autoHide) {
+        setFixedHeight(4);
+        emit layoutHeightChanged();
+    }
+    QWidget::leaveEvent(e);
+}
+
+void Taskbar::contextMenuEvent(QContextMenuEvent *e)
+{
+    QMenu menu(this);
+    menu.addAction("Taakbeheer (Ctrl+Shift+Esc)", this, &Taskbar::taskManagerRequested);
+    menu.addAction("Taakbalkinstellingen", this, &Taskbar::taskbarSettingsRequested);
+    menu.addSeparator();
+    auto *actSec = menu.addAction("Seconden weergeven in systeemvakklok");
+    actSec->setCheckable(true);
+    actSec->setChecked(m_showSeconds);
+    connect(actSec, &QAction::toggled, this, &Taskbar::setShowSeconds);
+
+    auto *actComp = menu.addAction("Compacte taakbalk (40 px)");
+    actComp->setCheckable(true);
+    actComp->setChecked(m_compact);
+    connect(actComp, &QAction::toggled, this, &Taskbar::setCompactMode);
+
+    auto *actAuto = menu.addAction("Taakbalk automatisch verbergen");
+    actAuto->setCheckable(true);
+    actAuto->setChecked(m_autoHide);
+    connect(actAuto, &QAction::toggled, this, &Taskbar::setAutoHide);
+
+    menu.exec(e->globalPos());
+}
+
+void Taskbar::onUnityLauncherUpdate(const QString &appUri, const QVariantMap &props)
+{
+    QString appId;
+    const QString lc = appUri.toLower();
+    if (lc.contains("firefox") || lc.contains("zen") || lc.contains("chrom")) appId = "browser";
+    else if (lc.contains("terminal")) appId = "terminal";
+    else if (lc.contains("store")) appId = "store";
+    if (appId.isEmpty()) return;
+
+    const bool visible = props.value("progress-visible", false).toBool();
+    const double prog = props.value("progress", 0.0).toDouble();
+    setAppProgress(appId, visible ? qRound(prog * 100.0) : 0);
+}
+
 void Taskbar::updateClock()
 {
-    m_clockLabel->setText(QDateTime::currentDateTime().toString("HH:mm\nd/MM/yyyy"));
+    const QString fmt = m_showSeconds ? "HH:mm:ss\nd/MM/yyyy" : "HH:mm\nd/MM/yyyy";
+    m_clockLabel->setText(QDateTime::currentDateTime().toString(fmt));
     layoutItems();
 }

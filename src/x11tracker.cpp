@@ -17,6 +17,7 @@ struct X11WindowTracker::Impl
     Atom utf8String = None;
     Atom netWmState = None;
     Atom netWmStateHidden = None;
+    Atom netWmStateDemandsAttention = None;
     Atom netWmWindowType = None;
     Atom typeDesktop = None;
     Atom typeDock = None;
@@ -140,6 +141,7 @@ X11WindowTracker::X11WindowTracker(QObject *parent)
     d->utf8String = XInternAtom(d->display, "UTF8_STRING", False);
     d->netWmState = XInternAtom(d->display, "_NET_WM_STATE", False);
     d->netWmStateHidden = XInternAtom(d->display, "_NET_WM_STATE_HIDDEN", False);
+    d->netWmStateDemandsAttention = XInternAtom(d->display, "_NET_WM_STATE_DEMANDS_ATTENTION", False);
     d->netWmWindowType = XInternAtom(d->display, "_NET_WM_WINDOW_TYPE", False);
     d->typeDesktop = XInternAtom(d->display, "_NET_WM_WINDOW_TYPE_DESKTOP", False);
     d->typeDock = XInternAtom(d->display, "_NET_WM_WINDOW_TYPE_DOCK", False);
@@ -202,6 +204,7 @@ void X11WindowTracker::poll()
                     ew.title = cls.isEmpty() ? "App" : cls;
                 ew.mappedAppId = mapClassToAppId(cls);
                 ew.minimized = hasAtom(d->display, w, d->netWmState, d->netWmStateHidden);
+                ew.demandsAttention = hasAtom(d->display, w, d->netWmState, d->netWmStateDemandsAttention);
                 result << ew;
             }
             XFree(prop);

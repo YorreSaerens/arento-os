@@ -12,10 +12,12 @@ struct ExternalWindow
     QString wmClass;
     QString mappedAppId; // "browser", "terminal", or empty for other/Wine apps
     bool minimized = false;
+    bool demandsAttention = false;
 
     bool operator==(const ExternalWindow &o) const
     {
-        return xid == o.xid && title == o.title && wmClass == o.wmClass && minimized == o.minimized;
+        return xid == o.xid && title == o.title && wmClass == o.wmClass
+            && minimized == o.minimized && demandsAttention == o.demandsAttention;
     }
 };
 

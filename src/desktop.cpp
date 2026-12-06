@@ -350,6 +350,9 @@ Desktop::Desktop(QWidget *parent)
     });
     connect(m_taskbar, &Taskbar::sniItemActivated, m_sniHost, &SniHost::activateItem);
     connect(m_taskbar, &Taskbar::sniItemContextMenu, m_sniHost, &SniHost::contextMenuItem);
+    connect(m_taskbar, &Taskbar::taskManagerRequested, this, &Desktop::openTaskManager);
+    connect(m_taskbar, &Taskbar::taskbarSettingsRequested, this, &Desktop::openSettings);
+    connect(m_taskbar, &Taskbar::layoutHeightChanged, this, &Desktop::placeChildren);
 
     m_settingsDaemon = new SettingsDaemon(this);
     m_settingsDaemon->registerService();

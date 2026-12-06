@@ -29,6 +29,12 @@ public:
     void setNotificationCount(int count);
     void setAppProgress(const QString &appId, int percent);
     void setExternalTrayItems(const QList<SniTrayItem> &items);
+    void setShowSeconds(bool show);
+    void setCompactMode(bool compact);
+    void setAutoHide(bool autoHide);
+    bool showSeconds() const { return m_showSeconds; }
+    bool compactMode() const { return m_compact; }
+    bool autoHide() const { return m_autoHide; }
     QRect iconRectForApp(const QString &appId) const;
 
 signals:
@@ -51,10 +57,19 @@ signals:
     void fileDroppedOnApp(const QString &appId, const QString &filePath);
     void sniItemActivated(const QString &service, const QString &path, int x, int y);
     void sniItemContextMenu(const QString &service, const QString &path, int x, int y);
+    void taskManagerRequested();
+    void taskbarSettingsRequested();
+    void layoutHeightChanged();
 
 protected:
     void resizeEvent(QResizeEvent *e) override;
     void paintEvent(QPaintEvent *e) override;
+    void contextMenuEvent(QContextMenuEvent *e) override;
+    void enterEvent(QEnterEvent *e) override;
+    void leaveEvent(QEvent *e) override;
+
+private slots:
+    void onUnityLauncherUpdate(const QString &appUri, const QVariantMap &props);
 
 private:
     void updateClock();
@@ -101,4 +116,8 @@ private:
     QMap<unsigned long, TaskbarAppButton *> m_dynamicExtButtons;
     bool m_centered = true;
     bool m_dark = false;
+    bool m_showSeconds = false;
+    bool m_compact = false;
+    bool m_autoHide = false;
+    bool m_hovered = false;
 };

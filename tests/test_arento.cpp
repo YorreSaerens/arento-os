@@ -20,6 +20,7 @@
 #include "asyncproc.h"
 #include "acrylic.h"
 #include "snapoverlays.h"
+#include "taskbar.h"
 #include <QEventLoop>
 
 #define ARENTO_ASSERT(cond, msg) \
@@ -139,6 +140,17 @@ int main(int argc, char *argv[])
         SnapBarOverlay sb;
         sb.showInteractive(1280);
         ARENTO_ASSERT(sb.isVisible(), "SnapBarOverlay opens in interactive Win+Z mode");
+
+        // 7. Phase 3 Taskbar & Systray unit tests
+        Taskbar tb;
+        tb.setShowSeconds(true);
+        ARENTO_ASSERT(tb.showSeconds() == true, "Taskbar::setShowSeconds enables HH:mm:ss clock");
+        tb.setCompactMode(true);
+        ARENTO_ASSERT(tb.compactMode() == true && tb.height() == 40, "Taskbar::setCompactMode resizes to 40px");
+        tb.setAutoHide(true);
+        ARENTO_ASSERT(tb.autoHide() == true && tb.height() == 4, "Taskbar::setAutoHide collapses to 4px trigger strip");
+        tb.setAutoHide(false);
+        tb.setCompactMode(false);
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
