@@ -27,6 +27,7 @@
 #include "snihost.h"
 #include "settingsdaemon.h"
 #include "displaybackend.h"
+#include "fluentchrome.h"
 #include <QPropertyAnimation>
 #include <QSaveFile>
 #include <QRegularExpression>
@@ -596,6 +597,7 @@ void Desktop::createTrayPopups()
 void Desktop::applyGlobalTheme(bool dark)
 {
     m_dark = dark;
+    FluentChrome::setDarkTheme(dark);
     m_taskbar->setDarkTheme(dark);
     for (auto *tb : m_secondaryTaskbars)
         tb->setDarkTheme(dark);
@@ -1463,6 +1465,7 @@ void Desktop::hidePopups()
     if (m_altTabOverlay) m_altTabOverlay->hide();
     if (m_snapAssist) m_snapAssist->hide();
     hideAppPreview();
+    Acrylic::invalidateLiveRegion();
 }
 
 void Desktop::openWindow(const QString &appId, const QString &title, QWidget *content, const QSize &initialSize)
@@ -1586,6 +1589,8 @@ void Desktop::animatePopupShow(QWidget *popup)
 {
     if (!popup) return;
     const QPoint target = popup->pos();
+    // Capture live desktop + open windows behind the popup's final resting rectangle for real Acrylic blur
+    Acrylic::captureLiveRegion(this, QRect(target, popup->size()));
     popup->move(target.x(), target.y() + 18);
     popup->show();
     popup->raise();
@@ -2002,10 +2007,12 @@ void Desktop::syncExternalThemes(bool dark)
         "[Settings]\n"
         "gtk-application-prefer-dark-theme=%1\n"
         "gtk-theme-name=%2\n"
-        "gtk-icon-theme-name=Adwaita\n")
+        "gtk-icon-theme-name=Adwaita\n"
+        "gtk-decoration-layout=menu:minimize,maximize,close\n")
         .arg(dark ? "1" : "0", themeName);
+    const QString gtkCss = FluentChrome::generateGtkCss(dark);
 
-    // 1. Sync GTK3 & GTK4 (libadwaita / GIMP / ONLYOFFICE / Zen Browser)
+    // 1. Sync GTK3 & GTK4 (libadwaita / GIMP / ONLYOFFICE / Zen Browser) with Fluent CSD CSS
     for (const QString &sub : QStringList{"/.config/gtk-3.0", "/.config/gtk-4.0"}) {
         const QString dir = QDir::homePath() + sub;
         QDir().mkpath(dir);
@@ -2013,6 +2020,11 @@ void Desktop::syncExternalThemes(bool dark)
         if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
             f.write(gtkIni.toUtf8());
             f.commit();
+        }
+        QSaveFile css(dir + "/gtk.css");
+        if (css.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            css.write(gtkCss.toUtf8());
+            css.commit();
         }
     }
 
@@ -2049,6 +2061,9 @@ void Desktop::syncExternalThemes(bool dark)
             const QString targetTheme = dark ? "Arento-Dark" : "Arento-Light";
             xml.replace(QRegularExpression("<theme>\\s*<name>[^<]*</name>"),
                         QString("<theme>\n    <name>%1</name>").arg(targetTheme));
+            if (!xml.contains("Arento Fluent CSD") && xml.contains("</applications>")) {
+                xml.replace("</applications>", FluentChrome::generateOpenboxAppRules() + "</applications>");
+            }
             QSaveFile out(obRc);
             if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
                 out.write(xml.toUtf8());
@@ -2057,6 +2072,9 @@ void Desktop::syncExternalThemes(bool dark)
             }
         }
     }
+
+    // 5. Configure Wine X11 Driver to skip double Openbox titlebars
+    FluentChrome::applyWineDecorations(QString(), dark);
 }
 
 void Desktop::onWindowDragMoved(int id, const QPoint &desktopPos)

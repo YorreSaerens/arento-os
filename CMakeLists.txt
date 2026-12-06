@@ -41,6 +41,8 @@ add_library(arento_core STATIC
     src/store.h
     src/acrylic.cpp
     src/acrylic.h
+    src/fluentchrome.cpp
+    src/fluentchrome.h
     src/snapoverlays.cpp
     src/snapoverlays.h
     src/fileops.cpp

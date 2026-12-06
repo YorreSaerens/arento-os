@@ -12,6 +12,13 @@
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLShaderProgram>
 #include <QtMath>
+#include <QRegion>
+
+#include <X11/Xlib.h>
+#include <X11/Xatom.h>
+#undef None
+#undef Bool
+#undef Status
 
 namespace {
 
@@ -21,6 +28,8 @@ struct BackdropCache {
     QPixmap micaDark;
     QPixmap micaAltLight;
     QPixmap micaAltDark;
+    QPixmap liveRegionBlurred;
+    QRect liveRegionRect;
     bool gpuUsed = false;
 };
 
@@ -363,6 +372,82 @@ bool hasBackdrop()
     return !cache().blurredBase.isNull();
 }
 
+void captureLiveRegion(QWidget *root, const QRect &regionInRoot)
+{
+    if (!root || !regionInRoot.isValid() || regionInRoot.width() < 8 || regionInRoot.height() < 8)
+        return;
+    const QRect bounded = regionInRoot.intersected(root->rect());
+    if (!bounded.isValid())
+        return;
+
+    QPixmap snap(bounded.size());
+    snap.fill(Qt::transparent);
+    root->render(&snap, QPoint(0, 0), QRegion(bounded),
+                 QWidget::DrawWindowBackground | QWidget::DrawChildren);
+
+    const QSize smallSize(qMax(32, bounded.width() / 4), qMax(32, bounded.height() / 4));
+    QImage small = snap.toImage().scaled(smallSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    QImage blurred = fastGaussianBlur(small, 6);
+
+    auto &c = cache();
+    c.liveRegionRect = bounded;
+    c.liveRegionBlurred = QPixmap::fromImage(
+        blurred.scaled(bounded.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+}
+
+void invalidateLiveRegion()
+{
+    auto &c = cache();
+    c.liveRegionBlurred = QPixmap();
+    c.liveRegionRect = QRect();
+}
+
+bool hasLiveRegion()
+{
+    return !cache().liveRegionBlurred.isNull();
+}
+
+bool enableCompositorBlur(QWidget *w, int radius)
+{
+    if (!w) return false;
+    w->setProperty("_arento_acrylic_blur", true);
+    w->setProperty("_arento_acrylic_radius", radius);
+
+    const QString plat = QGuiApplication::platformName().toLower();
+    if (plat != "xcb")
+        return true; // Wayland / Offscreen handled by live backdrop capture + Qt translucent surface
+
+    Display *dpy = XOpenDisplay(nullptr);
+    if (!dpy) return false;
+    const Window xwin = static_cast<Window>(w->winId());
+    if (!xwin) {
+        XCloseDisplay(dpy);
+        return false;
+    }
+
+    // 1. Mark window with _ARENTO_ACRYLIC_BLUR = 1 for picom GLX dual_kawase blur rules
+    Atom arentoBlurAtom = XInternAtom(dpy, "_ARENTO_ACRYLIC_BLUR", False);
+    unsigned long one = 1;
+    XChangeProperty(dpy, xwin, arentoBlurAtom, XA_CARDINAL, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char *>(&one), 1);
+
+    // 2. Also publish standard _KDE_NET_WM_BLUR_BEHIND_REGION (x, y, w, h) for KWin / picom compatibility
+    Atom kdeBlurAtom = XInternAtom(dpy, "_KDE_NET_WM_BLUR_BEHIND_REGION", False);
+    const int inset = qMax(0, radius / 4);
+    unsigned long regionRect[4] = {
+        static_cast<unsigned long>(inset),
+        static_cast<unsigned long>(inset),
+        static_cast<unsigned long>(qMax(1, w->width() - inset * 2)),
+        static_cast<unsigned long>(qMax(1, w->height() - inset * 2))
+    };
+    XChangeProperty(dpy, xwin, kdeBlurAtom, XA_CARDINAL, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char *>(regionRect), 4);
+
+    XFlush(dpy);
+    XCloseDisplay(dpy);
+    return true;
+}
+
 bool isGpuShaderActive()
 {
     return cache().gpuUsed;
@@ -421,12 +506,16 @@ void paintMaterial(QPainter &p, const QWidget *widget, const QRect &rect, const 
             // Subtle micro-noise texture reinforcement
             p.drawTiledPixmap(rect, buildNoiseTile(4));
         } else {
-            // Acrylic frosted glass
-            if (!c.blurredBase.isNull()) {
+            // Acrylic frosted glass — prefer live behind-popup Gaussian blur when available!
+            const QRect targetInRoot(origin, rect.size());
+            if (!c.liveRegionBlurred.isNull() && c.liveRegionRect.contains(targetInRoot)) {
+                const QPoint localOff = origin - c.liveRegionRect.topLeft();
+                p.drawPixmap(rect, c.liveRegionBlurred, QRect(localOff, rect.size()));
+            } else if (!c.blurredBase.isNull()) {
                 p.drawPixmap(rect, c.blurredBase, QRect(origin, rect.size()));
             }
-            const int tintAlpha = opts.dark ? 202 : 206;
-            const QColor tint = opts.dark ? QColor(30, 30, 34, tintAlpha) : QColor(246, 248, 252, tintAlpha);
+            const int tintAlpha = opts.dark ? 196 : 204;
+            const QColor tint = opts.dark ? QColor(28, 28, 34, tintAlpha) : QColor(246, 248, 252, tintAlpha);
             p.fillRect(rect, tint);
             p.drawTiledPixmap(rect, buildNoiseTile(6));
         }

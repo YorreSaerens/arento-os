@@ -303,6 +303,11 @@ void X11WindowTracker::snapWindow(unsigned long xid, const QRect &targetRect) co
     const unsigned int nh = static_cast<unsigned int>(qMax(160, qRound(targetRect.height() * dpr)));
 
     XMoveResizeWindow(d->display, w, nx, ny, nw, nh);
+    // Mark external window as snapped so picom squares its corners to 0px dynamically
+    Atom snappedAtom = XInternAtom(d->display, "_ARENTO_SNAPPED", False);
+    unsigned long one = 1;
+    XChangeProperty(d->display, w, snappedAtom, XA_CARDINAL, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char *>(&one), 1);
     XMapRaised(d->display, w);
     XFlush(d->display);
 }

@@ -44,6 +44,8 @@ public:
     Acrylic::Material material() const { return m_material; }
     bool isMaximizedState() const { return m_maximized; }
     SnapZone snapZone() const { return m_snapZone; }
+    int effectiveCornerRadius() const { return (m_maximized || m_snapZone != SnapNone) ? 0 : 8; }
+    bool shouldShowShadow() const { return !m_maximized; }
     void toggleMaximize();
     void snapTo(SnapZone zone, bool emitSignal = true);
     QRect snapRectFor(SnapZone zone) const;
@@ -84,6 +86,7 @@ private:
     };
 
     void applyStyle();
+    void syncElevationShadow();
     int hitTestEdges(const QPoint &localPos) const;
     void updateCursorForEdges(int edges);
     void showSnapFlyout();

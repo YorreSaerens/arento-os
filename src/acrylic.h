@@ -28,6 +28,16 @@ struct SurfaceOptions {
 // Regenerate the GPU-shader (or CPU fallback) blurred desktop backdrops whenever wallpaper, color, or screen size changes.
 void updateBackdrop(const QPixmap &wallpaper, const QColor &bgColor, const QSize &desktopSize);
 
+// Capture and Gaussian-blur the live desktop + open windows behind a popup before it opens
+// (true live Acrylic behind Start Menu, Quick Settings, Notification Center, and Context Menus).
+void captureLiveRegion(QWidget *root, const QRect &regionInRoot);
+void invalidateLiveRegion();
+bool hasLiveRegion();
+
+// Request native compositor blur behind a top-level popup/menu on X11 (_KDE_NET_WM_BLUR_BEHIND_REGION
+// + _ARENTO_ACRYLIC_BLUR) and Wayland without xrender artifacts.
+bool enableCompositorBlur(QWidget *w, int radius = 8);
+
 // Paint a true Windows 11 Acrylic, Mica, or Mica Alt surface aligned to desktop coordinates,
 // with automatic focus-loss flattening when opts.active == false.
 void paintMaterial(QPainter &p, const QWidget *widget, const QRect &rect, const SurfaceOptions &opts);

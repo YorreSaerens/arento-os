@@ -13,6 +13,7 @@
 #include <QPropertyAnimation>
 #include <QParallelAnimationGroup>
 #include <QGraphicsOpacityEffect>
+#include <QGraphicsDropShadowEffect>
 #include <QEasingCurve>
 
 WinWindow::WinWindow(int id, const QString &title, QWidget *content, QWidget *parent)
@@ -136,7 +137,7 @@ void WinWindow::paintEvent(QPaintEvent *)
     QPainter p(this);
     Acrylic::SurfaceOptions opts;
     opts.material = m_material;
-    opts.radius = m_maximized ? 0 : 8;
+    opts.radius = effectiveCornerRadius();
     opts.dark = m_dark;
     opts.active = m_active;
     opts.opacity = 1.0;
@@ -150,12 +151,35 @@ void WinWindow::moveEvent(QMoveEvent *e)
         update();
 }
 
+void WinWindow::syncElevationShadow()
+{
+    // Do not interrupt an active opacity open/close/minimize animation
+    if (qobject_cast<QGraphicsOpacityEffect *>(graphicsEffect()))
+        return;
+
+    if (!shouldShowShadow()) {
+        if (qobject_cast<QGraphicsDropShadowEffect *>(graphicsEffect()))
+            setGraphicsEffect(nullptr);
+        return;
+    }
+
+    auto *shadow = qobject_cast<QGraphicsDropShadowEffect *>(graphicsEffect());
+    if (!shadow) {
+        shadow = new QGraphicsDropShadowEffect(this);
+        setGraphicsEffect(shadow);
+    }
+    shadow->setBlurRadius(m_active ? 28.0 : 16.0);
+    shadow->setOffset(0.0, m_active ? 8.0 : 4.0);
+    shadow->setColor(QColor(0, 0, 0, m_active ? (m_dark ? 115 : 72) : (m_dark ? 65 : 38)));
+}
+
 void WinWindow::applyStyle()
 {
     const QString titleColor = m_dark ? (m_active ? "#ffffff" : "#8a8a8a")
                                       : (m_active ? "#1a1a1a" : "#666666");
     const QString btnHover = m_dark ? "rgba(255, 255, 255, 18)" : "rgba(0, 0, 0, 14)";
-    const QString radius = m_maximized ? "0px" : "8px";
+    const int rad = effectiveCornerRadius();
+    const QString radius = QString("%1px").arg(rad);
 
     setStyleSheet(QString(
         "WinWindow { background: transparent; border: none; border-radius: %1; }"
@@ -166,6 +190,7 @@ void WinWindow::applyStyle()
         "QPushButton#closeBtn { border-top-right-radius: %1; }"
         "QPushButton#closeBtn:hover { background-color: #c42b1c; color: white; }")
         .arg(radius, titleColor, btnHover));
+    syncElevationShadow();
 }
 
 void WinWindow::toggleMaximize()
@@ -273,6 +298,7 @@ void WinWindow::animateOpen()
     grp->addAnimation(oAnim);
     connect(grp, &QParallelAnimationGroup::finished, this, [this] {
         setGraphicsEffect(nullptr);
+        syncElevationShadow();
     });
     grp->start(QAbstractAnimation::DeleteWhenStopped);
 }
@@ -384,6 +410,7 @@ void WinWindow::animateRestoreFrom(const QRect &taskbarRect)
     grp->addAnimation(oAnim);
     connect(grp, &QParallelAnimationGroup::finished, this, [this] {
         setGraphicsEffect(nullptr);
+        syncElevationShadow();
     });
     grp->start(QAbstractAnimation::DeleteWhenStopped);
 }
@@ -571,7 +598,11 @@ void WinWindow::mouseMoveEvent(QMouseEvent *e)
             toggleMaximize();
             m_dragOffset.setX(int(width() * ratio));
         }
-        m_snapZone = SnapNone;
+        if (m_snapZone != SnapNone) {
+            m_snapZone = SnapNone;
+            applyStyle();
+            update();
+        }
         const QPoint parentPos = mapToParent(e->pos());
         QPoint next = parentPos - m_dragOffset;
         if (m_workArea.isValid()) {

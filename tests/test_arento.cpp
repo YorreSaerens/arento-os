@@ -36,8 +36,12 @@
 #include "taskmanager.h"
 #include "fileops.h"
 #include "winwindow.h"
+#include "fluentchrome.h"
 #include <QEventLoop>
 #include <QPainter>
+#include <QMessageBox>
+#include <QMenu>
+#include <QGraphicsDropShadowEffect>
 
 #define ARENTO_ASSERT(cond, msg) \
     do { \
@@ -462,6 +466,66 @@ int main(int argc, char *argv[])
         winMica.setActive(false);
         ARENTO_ASSERT(winMica.material() == Acrylic::Material::MicaAlt && !winMica.isActiveWindowState(),
                       "WinWindow supports Mica/MicaAlt material and focus-loss flattening state");
+
+        // 21. Compositor-Acrylic, Fluent CSD Chrome & Dynamic 8px/0px Corners + Elevation Shadow tests
+        QWidget rootCanvas;
+        rootCanvas.resize(200, 200);
+        Acrylic::captureLiveRegion(&rootCanvas, QRect(10, 10, 120, 120));
+        ARENTO_ASSERT(Acrylic::hasLiveRegion(), "Acrylic::captureLiveRegion captures & blurs live region behind popups");
+        Acrylic::invalidateLiveRegion();
+        ARENTO_ASSERT(!Acrylic::hasLiveRegion(), "Acrylic::invalidateLiveRegion clears live region cache cleanly");
+
+        QMenu ctxMenu;
+        ctxMenu.addAction("Vernieuwen");
+        ARENTO_ASSERT(FluentChrome::decorateMenu(&ctxMenu, true) &&
+                      FluentChrome::isDecorated(&ctxMenu) &&
+                      ctxMenu.testAttribute(Qt::WA_TranslucentBackground) &&
+                      ctxMenu.property("_arento_acrylic_blur").toBool(),
+                      "FluentChrome upgrades QMenu context menus to rounded 8px compositor-Acrylic");
+
+        QMessageBox msgDlg;
+        msgDlg.setWindowTitle("Bevestigen");
+        msgDlg.setText("Weet u het zeker?");
+        ARENTO_ASSERT(FluentChrome::decorateDialog(&msgDlg, false) &&
+                      (msgDlg.windowFlags() & Qt::FramelessWindowHint) &&
+                      msgDlg.findChild<QWidget *>("arentoFluentTitleBar") != nullptr,
+                      "FluentChrome replaces Openbox titlebar on QMessageBox/QDialog with Fluent titlebar");
+
+        const QString gtkCss = FluentChrome::generateGtkCss(true);
+        const QString obRules = FluentChrome::generateOpenboxAppRules();
+        ARENTO_ASSERT(gtkCss.contains("border-radius: 8px") && gtkCss.contains("window.csd.maximized") &&
+                      gtkCss.contains("border-radius: 0px") && gtkCss.contains("box-shadow: none"),
+                      "FluentChrome::generateGtkCss emits 8px floating & 0px maximized/tiled GTK3/4 CSD rules");
+        ARENTO_ASSERT(obRules.contains("<application class=\"arento\"><decor>no</decor></application>") &&
+                      obRules.contains("<application class=\"*wine*\"><decor>no</decor></application>"),
+                      "FluentChrome::generateOpenboxAppRules strips Openbox decor on Arento, dialogs & Wine");
+
+        QTemporaryDir wineTmp;
+        ARENTO_ASSERT(FluentChrome::applyWineDecorations(wineTmp.path(), true) &&
+                      QFile::exists(wineTmp.path() + "/arento-fluent-csd.reg"),
+                      "FluentChrome::applyWineDecorations writes frameless X11 Driver registry file");
+
+        auto *dynContent = new QWidget;
+        WinWindow dynWin(100, "Dynamic Corners", dynContent);
+        dynWin.updateWorkArea(QRect(0, 0, 1280, 720));
+        dynWin.resize(640, 480);
+        ARENTO_ASSERT(dynWin.effectiveCornerRadius() == 8 && dynWin.shouldShowShadow() &&
+                      qobject_cast<QGraphicsDropShadowEffect *>(dynWin.graphicsEffect()) != nullptr,
+                      "Floating WinWindow has 8px rounded corners and active elevation shadow");
+
+        dynWin.snapTo(WinWindow::SnapLeft, false);
+        ARENTO_ASSERT(dynWin.effectiveCornerRadius() == 0 && dynWin.shouldShowShadow(),
+                      "Snapped WinWindow automatically squares corners to 0px");
+
+        dynWin.toggleMaximize();
+        ARENTO_ASSERT(dynWin.effectiveCornerRadius() == 0 && !dynWin.shouldShowShadow() &&
+                      dynWin.graphicsEffect() == nullptr,
+                      "Maximized WinWindow squares corners to 0px and removes elevation shadow");
+
+        dynWin.toggleMaximize();
+        ARENTO_ASSERT(dynWin.effectiveCornerRadius() == 8 && dynWin.shouldShowShadow() &&
+                      qobject_cast<QGraphicsDropShadowEffect *>(dynWin.graphicsEffect()) != nullptr,
+                      "Restored WinWindow brings back 8px rounded corners and elevation shadow");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
