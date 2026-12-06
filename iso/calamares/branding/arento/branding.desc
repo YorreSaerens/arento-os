@@ -1,0 +1,34 @@
+---
+componentName: arento
+welcomeStyleCalamares: false
+welcomeExpandingLogo: true
+windowExpanding: normal
+windowSize: 960px,620px
+windowPlacement: center
+
+strings:
+    productName:         Arento OS
+    shortProductName:    Arento
+    version:             24H2
+    shortVersion:        24H2
+    versionedName:       Arento OS 24H2
+    shortVersionedName:  Arento 24H2
+    bootloaderEntryName: Arento OS
+    productUrl:          https://github.com/YorreSaerens/arento-os
+    supportUrl:          https://github.com/YorreSaerens/arento-os/issues
+    knownIssuesUrl:      https://github.com/YorreSaerens/arento-os/issues
+    releaseNotesUrl:     https://github.com/YorreSaerens/arento-os/releases
+
+images:
+    productLogo:         "arento-logo.svg"
+    productIcon:         "arento-logo.svg"
+    productWelcome:      "arento-logo.svg"
+
+slideshow:               "show.qml"
+slideshowAPI:            2
+
+style:
+    SidebarBackground:        "#0f172a"
+    SidebarText:              "#cbd5e1"
+    SidebarTextCurrent:       "#ffffff"
+    SidebarBackgroundCurrent: "#0067c0"

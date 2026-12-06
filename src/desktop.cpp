@@ -298,6 +298,11 @@ Desktop::Desktop(QWidget *parent)
     connect(qGuiApp, &QGuiApplication::screenRemoved, this, [updateScreenBounds](QScreen *) { updateScreenBounds(); });
     if (auto *scr = QGuiApplication::primaryScreen())
         connect(scr, &QScreen::geometryChanged, this, [updateScreenBounds](const QRect &) { updateScreenBounds(); });
+
+    // Auto-launch First-Boot OOBE Wizard on freshly installed ISO systems
+    if (!QSettings("Arento", "ArentoOS").value("oobe/completed", true).toBool()) {
+        QTimer::singleShot(500, this, &Desktop::openOobeWizard);
+    }
 }
 
 void Desktop::rebuildDesktopIcons()
@@ -533,7 +538,7 @@ void Desktop::openOobeWizard()
     auto *wiz = new OobeWizard;
     connect(wiz, &OobeWizard::themeSelected, this, &Desktop::applyGlobalTheme);
     connect(wiz, &OobeWizard::alignmentSelected, m_taskbar, &Taskbar::setCentered);
-    openWindow("oobe", "Welkom bij Arento OS", wiz, QSize(700, 480));
+    openWindow("oobe", "Welkom bij Arento OS", wiz, QSize(780, 560));
     const int winId = m_nextWindowId - 1;
     connect(wiz, &OobeWizard::finishedWizard, this, [this, winId] {
         closeWindow(winId);

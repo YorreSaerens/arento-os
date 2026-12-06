@@ -1,0 +1,88 @@
+# Arento OS Plymouth Boot Splash Script
+# Pitch-black background, centered Arento OS logo, smooth 6-dot orbital spinner,
+# and clean LUKS disk encryption prompt.
+
+Window.SetBackgroundTopColor(0.0, 0.0, 0.0);
+Window.SetBackgroundBottomColor(0.0, 0.0, 0.0);
+
+screen_w = Window.GetWidth();
+screen_h = Window.GetHeight();
+cx = screen_w / 2;
+cy = screen_h / 2;
+
+# Centered Arento OS logo
+logo.image = Image("logo.png");
+logo.sprite = Sprite(logo.image);
+logo.sprite.SetX(cx - logo.image.GetWidth() / 2);
+logo.sprite.SetY(cy - logo.image.GetHeight() / 2 - 48);
+logo.sprite.SetZ(10);
+
+# Subtle "Arento OS" wordmark below logo
+brand.image = Image.Text("Arento OS", 0.92, 0.95, 0.99, 1.0, "Sans 16");
+brand.sprite = Sprite(brand.image);
+brand.sprite.SetX(cx - brand.image.GetWidth() / 2);
+brand.sprite.SetY(cy + logo.image.GetHeight() / 2 - 22);
+brand.sprite.SetZ(10);
+
+# 6-dot smooth Windows 11-style orbital spinner
+dot_img = Image("dot.png");
+dot_count = 6;
+spinner_radius = 22;
+spinner_cy = cy + logo.image.GetHeight() / 2 + 54;
+
+for (i = 0; i < dot_count; i++) {
+    dots[i].sprite = Sprite(dot_img);
+    dots[i].sprite.SetZ(15);
+}
+
+tick = 0.0;
+fun refresh_callback() {
+    tick += 0.075;
+    for (i = 0; i < dot_count; i++) {
+        phase = tick - (i * 0.42);
+        # Ease-in-out angular velocity for authentic modern spinner feel
+        angle = phase + 0.55 * Math.Sin(phase);
+        x = cx + Math.Sin(angle) * spinner_radius - dot_img.GetWidth() / 2;
+        y = spinner_cy - Math.Cos(angle) * spinner_radius - dot_img.GetHeight() / 2;
+        dots[i].sprite.SetX(x);
+        dots[i].sprite.SetY(y);
+        alpha = 0.35 + 0.65 * (0.5 + 0.5 * Math.Cos(angle));
+        dots[i].sprite.SetOpacity(alpha);
+    }
+}
+Plymouth.SetRefreshFunction(refresh_callback);
+
+# Clean LUKS disk encryption password prompt
+prompt_sprite = Sprite();
+bullets_sprite = Sprite();
+
+fun display_normal_callback() {
+    prompt_sprite.SetOpacity(0);
+    bullets_sprite.SetOpacity(0);
+}
+Plymouth.SetDisplayNormalFunction(display_normal_callback);
+
+fun display_password_callback(prompt, bullets) {
+    p_img = Image.Text(prompt, 0.85, 0.89, 0.95, 1.0, "Sans 12");
+    prompt_sprite.SetImage(p_img);
+    prompt_sprite.SetX(cx - p_img.GetWidth() / 2);
+    prompt_sprite.SetY(spinner_cy + 46);
+    prompt_sprite.SetOpacity(1);
+
+    dots_str = "";
+    for (i = 0; i < bullets; i++) {
+        dots_str = dots_str + "● ";
+    }
+    b_img = Image.Text(dots_str, 0.22, 0.74, 0.97, 1.0, "Sans 14");
+    bullets_sprite.SetImage(b_img);
+    bullets_sprite.SetX(cx - b_img.GetWidth() / 2);
+    bullets_sprite.SetY(spinner_cy + 76);
+    bullets_sprite.SetOpacity(1);
+}
+Plymouth.SetDisplayPasswordFunction(display_password_callback);
+
+# Keep boot completely silent (suppress noisy systemd text lines)
+fun message_callback(text) {
+    # Intentionally silent during normal boot
+}
+Plymouth.SetMessageFunction(message_callback);
