@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/arento-logo.svg" alt="Arento OS Logo" width="96" height="96" />
+<img src="assets/arento-logo.svg?v=2" alt="Arento OS Logo" width="96" height="96" />
 
 # Arento OS
 
@@ -15,7 +15,7 @@
 
 <br/>
 
-![Arento OS Desktop with Acrylic Blur & Start Menu](docs/acrylic-start.png)
+![Arento OS Desktop with Acrylic Blur & Start Menu](docs/acrylic-start.png?v=2)
 
 </div>
 
