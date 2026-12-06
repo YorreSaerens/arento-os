@@ -114,7 +114,7 @@ bool hasAtom(Display *dpy, Window w, Atom propAtom, Atom targetAtom)
 
 QString mapClassToAppId(const QString &cls)
 {
-    if (cls.contains("firefox") || cls.contains("chrom") || cls.contains("brave") || cls.contains("opera"))
+    if (cls.contains("zen") || cls.contains("firefox") || cls.contains("chrom") || cls.contains("brave") || cls.contains("opera"))
         return "browser";
     if (cls.contains("terminal") || cls.contains("xterm") || cls.contains("konsole") || cls.contains("alacritty"))
         return "terminal";
