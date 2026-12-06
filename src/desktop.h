@@ -6,6 +6,8 @@
 #include <QStringList>
 #include <QPoint>
 #include <QRect>
+#include <QSet>
+#include "powertoys.h"
 
 class Taskbar;
 class StartMenu;
@@ -89,6 +91,8 @@ private:
     void openRunDialog();
     void showClipboardHistory();
     void showEmojiPicker();
+    void openColorPicker();
+    void toggleAlwaysOnTop();
     void takeScreenshot();
     void showToast(const QString &title, const QString &message);
     void launchPinnedApp(const QString &appId);
@@ -155,8 +159,9 @@ private:
     QPoint m_selOrigin;
     QRect m_selRect;
 
-    // Clipboard history & Toast notification
-    QStringList m_clipHistory;
+    // Clipboard history v2 (text + images + pinning) & Always-on-Top windows
+    QList<ClipboardEntry> m_clipHistory;
+    QSet<int> m_pinnedOnTop;
     QWidget *m_toast = nullptr;
     QLabel *m_toastTitle = nullptr;
     QLabel *m_toastBody = nullptr;

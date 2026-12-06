@@ -3,6 +3,7 @@
 #include "fileops.h"
 #include "gaming.h"
 #include "security.h"
+#include "powertoys.h"
 #include <QFileSystemModel>
 #include <QPlainTextEdit>
 #include <QSettings>
@@ -1395,6 +1396,23 @@ void Explorer::showContextMenu(const QPoint &pos)
             menu.addAction("Koppelen (ISO als virtuele schijf)", this, [this, path] { mountIsoFile(path); });
         }
         menu.addAction("Comprimeren naar ZIP", this, &Explorer::compressSelected);
+        if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+            || lower.endsWith(".webp") || lower.endsWith(".bmp")) {
+            menu.addAction("Afbeelding schalen (PowerToys)...", this, [this, path] {
+                ImageResizerDialog dlg({path}, this);
+                if (dlg.exec() == QDialog::Accepted) navigate(m_currentPath, false);
+            });
+        }
+        menu.addAction("Batch-hernoemen (PowerRename)...", this, [this, path] {
+            QStringList targets;
+            if (!m_currentPath.isEmpty() && QDir(m_currentPath).exists()) {
+                const auto entries = QDir(m_currentPath).entryInfoList(QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
+                for (const QFileInfo &fi : entries) targets << fi.absoluteFilePath();
+            }
+            if (targets.isEmpty()) targets << path;
+            PowerRenameDialog dlg(targets, this);
+            if (dlg.exec() == QDialog::Accepted) navigate(m_currentPath, false);
+        });
         menu.addAction("Scannen met Arento Beveiliging", this, [this, path] { Security::scanPathWithClamAV(path, this); });
         menu.addSeparator();
         menu.addAction("Eigenschappen", this, &Explorer::showProperties);

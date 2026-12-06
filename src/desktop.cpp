@@ -167,14 +167,29 @@ Desktop::Desktop(QWidget *parent)
     m_toastTimer->setInterval(4000);
     connect(m_toastTimer, &QTimer::timeout, m_toast, &QWidget::hide);
 
-    // Track clipboard history (Win+V)
+    // Track clipboard history v2 (Win+V — Text & Images/Screenshots)
     connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [this] {
-        const QString txt = QApplication::clipboard()->text().trimmed();
+        const auto *cb = QApplication::clipboard();
+        const QPixmap pm = cb->pixmap();
+        if (!pm.isNull()) {
+            ClipboardEntry entry;
+            entry.isImage = true;
+            entry.image = pm;
+            m_clipHistory.prepend(entry);
+            while (m_clipHistory.size() > 25) m_clipHistory.removeLast();
+            return;
+        }
+        const QString txt = cb->text().trimmed();
         if (!txt.isEmpty()) {
-            m_clipHistory.removeAll(txt);
-            m_clipHistory.prepend(txt);
-            while (m_clipHistory.size() > 20)
-                m_clipHistory.removeLast();
+            for (int i = m_clipHistory.size() - 1; i >= 0; --i) {
+                if (!m_clipHistory[i].isImage && m_clipHistory[i].text == txt && !m_clipHistory[i].pinned)
+                    m_clipHistory.removeAt(i);
+            }
+            ClipboardEntry entry;
+            entry.isImage = false;
+            entry.text = txt;
+            m_clipHistory.prepend(entry);
+            while (m_clipHistory.size() > 25) m_clipHistory.removeLast();
         }
     });
 
@@ -582,6 +597,8 @@ void Desktop::openRunDialog()
     else if (cmd == "osk" || cmd == "toetsenbord") { if (m_osk) m_osk->toggleOpen(size()); }
     else if (cmd == "captions" || cmd == "ondertiteling") { if (m_captions) m_captions->toggleOpen(size()); }
     else if (cmd == "emoji") showEmojiPicker();
+    else if (cmd == "colorpicker" || cmd == "kleurkiezer") openColorPicker();
+    else if (cmd == "clipboard" || cmd == "klembord") showClipboardHistory();
     else if (cmd == "lock") lockScreen();
     else if (QDir(cmd).exists()) openExplorerAt(cmd);
     else QProcess::startDetached("/bin/sh", {"-c", cmd});
@@ -589,30 +606,39 @@ void Desktop::openRunDialog()
 
 void Desktop::showClipboardHistory()
 {
-    QDialog dlg(this);
-    dlg.setWindowTitle("Klembordgeschiedenis (Win + V)");
-    dlg.resize(340, 380);
-    auto *vl = new QVBoxLayout(&dlg);
-    vl->addWidget(new QLabel("<b>Klik op een item om opnieuw te kopiëren:</b>", &dlg));
-    auto *list = new QListWidget(&dlg);
-    if (m_clipHistory.isEmpty()) {
-        list->addItem("(Klembordgeschiedenis is nog leeg)");
-    } else {
-        for (const QString &s : m_clipHistory) {
-            auto *it = new QListWidgetItem(s.left(90), list);
-            it->setData(Qt::UserRole, s);
-        }
-    }
-    connect(list, &QListWidget::itemClicked, &dlg, [&](QListWidgetItem *it) {
-        const QVariant v = it->data(Qt::UserRole);
-        if (v.isValid()) {
-            QApplication::clipboard()->setText(v.toString());
-            showToast("Klembord", "Gekopieerd naar klembord.");
-            dlg.accept();
-        }
+    ClipboardHistoryDialog dlg(m_clipHistory, m_dark, this);
+    connect(&dlg, &ClipboardHistoryDialog::entryChosen, this, [this](const QString &msg) {
+        showToast("Klembord v2", msg);
     });
-    vl->addWidget(list, 1);
     dlg.exec();
+}
+
+void Desktop::openColorPicker()
+{
+    auto *scr = QGuiApplication::primaryScreen();
+    const QPixmap pm = scr ? scr->grabWindow(0) : QPixmap();
+    ColorPickerDialog dlg(pm.toImage(), m_dark, this);
+    if (dlg.exec() == QDialog::Accepted && !dlg.pickedHex().isEmpty()) {
+        showToast("Kleurkiezer (Win+Shift+C)", QString("%1 gekopieerd naar klembord.").arg(dlg.pickedHex()));
+    }
+}
+
+void Desktop::toggleAlwaysOnTop()
+{
+    if (m_windows.contains(m_activeWindowId)) {
+        if (m_pinnedOnTop.contains(m_activeWindowId)) {
+            m_pinnedOnTop.remove(m_activeWindowId);
+            showToast("Altijd op voorgrond", "Venster losgemaakt van voorgrond.");
+        } else {
+            m_pinnedOnTop.insert(m_activeWindowId);
+            m_windows[m_activeWindowId]->raise();
+            showToast("Altijd op voorgrond", "Venster vastgepind op voorgrond (Win+Ctrl+T).");
+        }
+        raiseOverlays();
+    } else if (m_x11 && m_x11->activeWindowXid() != 0) {
+        PowerToys::toggleX11AlwaysOnTop(m_x11->activeWindowXid());
+        showToast("Altijd op voorgrond", "Externe app omgeschakeld op voorgrond (Win+Ctrl+T).");
+    }
 }
 
 void Desktop::showEmojiPicker()
@@ -1668,13 +1694,19 @@ void Desktop::keyPressEvent(QKeyEvent *e)
     if ((mods & (Qt::ControlModifier | Qt::ShiftModifier)) == (Qt::ControlModifier | Qt::ShiftModifier)
         && e->key() == Qt::Key_Escape) {
         openTaskManager();
+    } else if ((mods & (Qt::ControlModifier | Qt::ShiftModifier)) == (Qt::ControlModifier | Qt::ShiftModifier)
+               && e->key() == Qt::Key_V) {
+        PowerToys::pastePlainText();
     } else if ((mods & Qt::MetaModifier) && (mods & Qt::ShiftModifier) && e->key() == Qt::Key_S) {
         takeScreenshot();
+    } else if ((mods & Qt::MetaModifier) && (mods & Qt::ShiftModifier) && e->key() == Qt::Key_C) {
+        openColorPicker();
     } else if ((mods & (Qt::ControlModifier | Qt::MetaModifier)) == (Qt::ControlModifier | Qt::MetaModifier)) {
         if (e->key() == Qt::Key_Left) switchVirtualDesktop(m_currentDesktop - 1);
         else if (e->key() == Qt::Key_Right) switchVirtualDesktop(m_currentDesktop + 1);
         else if (e->key() == Qt::Key_O && m_osk) m_osk->toggleOpen(size());
         else if (e->key() == Qt::Key_L && m_captions) m_captions->toggleOpen(size());
+        else if (e->key() == Qt::Key_T) toggleAlwaysOnTop();
     } else if (mods & Qt::MetaModifier) {
         const QRect workArea(0, 0, width(), height() - m_taskbar->height());
         if (e->key() == Qt::Key_E) openExplorerAt();
