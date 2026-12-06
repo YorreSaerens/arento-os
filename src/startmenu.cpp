@@ -215,6 +215,7 @@ StartMenu::StartMenu(QWidget *parent)
         m.setStyleSheet("QMenu { background: #f8f8fa; color: #1a1a1a; border: 1px solid #d4d4d4; border-radius: 8px; padding: 4px; }"
                         "QMenu::item { padding: 8px 20px; border-radius: 4px; }"
                         "QMenu::item:selected { background: #e5e5e9; }");
+        m.addAction("Vergrendelen (Win + L)", this, [this] { emit openAppRequested("lock"); });
         m.addAction("Afmelden", this, &StartMenu::shutdownRequested);
         m.addAction("Opnieuw opstarten", [] { QProcess::startDetached("systemctl", {"reboot"}); });
         m.addAction("Afsluiten", [] { QProcess::startDetached("systemctl", {"poweroff"}); });
