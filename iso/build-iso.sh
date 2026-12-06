@@ -55,6 +55,11 @@ xfce4-terminal
 firefox-esr
 dbus-x11
 network-manager
+network-manager-openvpn
+wireguard-tools
+qrencode
+freerdp2-x11
+x11vnc
 bluez
 pipewire
 pipewire-audio
