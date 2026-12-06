@@ -1,0 +1,531 @@
+#include "accessibility.h"
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QGridLayout>
+#include <QScrollArea>
+#include <QTabWidget>
+#include <QLabel>
+#include <QPushButton>
+#include <QLineEdit>
+#include <QTimer>
+#include <QMouseEvent>
+#include <QCursor>
+#include <QGuiApplication>
+#include <QScreen>
+#include <QApplication>
+#include <QClipboard>
+#include <QProcess>
+#include <QSettings>
+#include <QFile>
+#include <QDir>
+
+// ============================================================================
+// 1. MagnifierOverlay (Windows 11 Vergrootglas — Win + '+' / '-')
+// ============================================================================
+MagnifierOverlay::MagnifierOverlay(QWidget *parent)
+    : QWidget(parent)
+{
+    setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
+    setFixedSize(400, 260);
+    setStyleSheet(
+        "MagnifierOverlay { background: #1c1f26; border: 2px solid #0067c0; border-radius: 12px; }"
+        "QPushButton { background: #2d323e; color: #f8fafc; border: 1px solid #3f4656; border-radius: 6px; padding: 3px 10px; font-size: 13px; font-weight: bold; }"
+        "QPushButton:hover { background: #0067c0; }");
+
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(8, 6, 8, 8);
+    vl->setSpacing(6);
+
+    auto *bar = new QHBoxLayout();
+    auto *title = new QLabel("🔍  <b>Vergrootglas</b>", this);
+    title->setStyleSheet("color: #f8fafc; font-size: 12px;");
+    m_zoomLbl = new QLabel("200%", this);
+    m_zoomLbl->setStyleSheet("color: #38bdf8; font-size: 12px; font-weight: bold;");
+
+    auto *outBtn = new QPushButton("−", this);
+    outBtn->setFixedSize(28, 24);
+    auto *inBtn = new QPushButton("+", this);
+    inBtn->setFixedSize(28, 24);
+    auto *closeBtn = new QPushButton("×", this);
+    closeBtn->setFixedSize(28, 24);
+
+    connect(outBtn, &QPushButton::clicked, this, &MagnifierOverlay::zoomOut);
+    connect(inBtn, &QPushButton::clicked, this, &MagnifierOverlay::zoomIn);
+    connect(closeBtn, &QPushButton::clicked, this, [this] {
+        m_timer->stop();
+        hide();
+    });
+
+    bar->addWidget(title);
+    bar->addSpacing(8);
+    bar->addWidget(m_zoomLbl);
+    bar->addStretch();
+    bar->addWidget(outBtn);
+    bar->addWidget(inBtn);
+    bar->addWidget(closeBtn);
+    vl->addLayout(bar);
+
+    m_canvas = new QLabel(this);
+    m_canvas->setFixedSize(384, 212);
+    m_canvas->setStyleSheet("background: #0f172a; border: 1px solid #334155; border-radius: 6px;");
+    m_canvas->setAlignment(Qt::AlignCenter);
+    vl->addWidget(m_canvas);
+
+    m_timer = new QTimer(this);
+    m_timer->setInterval(55);
+    connect(m_timer, &QTimer::timeout, this, &MagnifierOverlay::captureFrame);
+}
+
+void MagnifierOverlay::setZoom(double factor)
+{
+    m_zoom = qBound(1.25, factor, 5.0);
+    m_zoomLbl->setText(QString("%1%").arg(qRound(m_zoom * 100)));
+}
+
+void MagnifierOverlay::toggleOpen()
+{
+    if (isVisible()) {
+        m_timer->stop();
+        hide();
+    } else {
+        move(440, 40);
+        show();
+        raise();
+        m_timer->start();
+        captureFrame();
+    }
+}
+
+void MagnifierOverlay::zoomIn()
+{
+    setZoom(m_zoom + 0.5);
+    if (!isVisible()) toggleOpen();
+}
+
+void MagnifierOverlay::zoomOut()
+{
+    if (m_zoom <= 1.5) {
+        m_timer->stop();
+        hide();
+        return;
+    }
+    setZoom(m_zoom - 0.5);
+}
+
+void MagnifierOverlay::captureFrame()
+{
+    auto *scr = QGuiApplication::primaryScreen();
+    if (!scr || !isVisible()) return;
+    const QPoint cur = QCursor::pos();
+    const int srcW = qMax(32, qRound(m_canvas->width() / m_zoom));
+    const int srcH = qMax(24, qRound(m_canvas->height() / m_zoom));
+    const QRect sg = scr->geometry();
+    const int sx = qBound(sg.left(), cur.x() - srcW / 2, sg.right() - srcW);
+    const int sy = qBound(sg.top(), cur.y() - srcH / 2, sg.bottom() - srcH);
+    const QPixmap shot = scr->grabWindow(0, sx, sy, srcW, srcH);
+    if (!shot.isNull())
+        m_canvas->setPixmap(shot.scaled(m_canvas->size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+}
+
+void MagnifierOverlay::mousePressEvent(QMouseEvent *e)
+{
+    if (e->button() == Qt::LeftButton)
+        m_dragOffset = e->globalPosition().toPoint() - frameGeometry().topLeft();
+}
+
+void MagnifierOverlay::mouseMoveEvent(QMouseEvent *e)
+{
+    if (e->buttons() & Qt::LeftButton)
+        move(e->globalPosition().toPoint() - m_dragOffset);
+}
+
+// ============================================================================
+// 2. OnScreenKeyboard (Windows 11 Schermtoetsenbord — Touch & 2-in-1)
+// ============================================================================
+OnScreenKeyboard::OnScreenKeyboard(QWidget *parent)
+    : QWidget(parent)
+{
+    setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool | Qt::WindowDoesNotAcceptFocus);
+    setAttribute(Qt::WA_ShowWithoutActivating, true);
+    setFixedSize(780, 252);
+    setStyleSheet(
+        "OnScreenKeyboard { background: #1e2028; border: 1px solid #3f4656; border-radius: 14px; }"
+        "QPushButton { background: #2d313d; color: #f8fafc; border: 1px solid #404656; border-radius: 6px; font-size: 13px; font-weight: 500; min-height: 36px; }"
+        "QPushButton:hover { background: #3b4254; }"
+        "QPushButton:pressed { background: #0067c0; }"
+        "QPushButton#accentKey { background: #0067c0; color: white; border: none; font-weight: bold; }");
+
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(12, 8, 12, 10);
+    vl->setSpacing(6);
+
+    auto *hdr = new QHBoxLayout();
+    auto *lbl = new QLabel("⌨️  <b>Arento Schermtoetsenbord</b> <span style='color:#94a3b8;font-size:11px;'>(sleep om te verplaatsen)</span>", this);
+    lbl->setStyleSheet("color: #f8fafc; font-size: 12px;");
+    auto *closeBtn = new QPushButton("×", this);
+    closeBtn->setFixedSize(28, 24);
+    connect(closeBtn, &QPushButton::clicked, this, &QWidget::hide);
+    hdr->addWidget(lbl);
+    hdr->addStretch();
+    hdr->addWidget(closeBtn);
+    vl->addLayout(hdr);
+
+    const QList<QStringList> rows = {
+        {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="},
+        {"a", "z", "e", "r", "t", "y", "u", "i", "o", "p", "@"},
+        {"q", "s", "d", "f", "g", "h", "j", "k", "l", "m", "."},
+        {"w", "x", "c", "v", "b", "n", ",", ";", ":", "?", "!"}
+    };
+
+    for (int r = 0; r < rows.size(); ++r) {
+        auto *rl = new QHBoxLayout();
+        rl->setSpacing(5);
+        if (r == 3) {
+            auto *shiftBtn = new QPushButton("⇧ Shift", this);
+            shiftBtn->setCheckable(true);
+            shiftBtn->setFixedWidth(74);
+            connect(shiftBtn, &QPushButton::toggled, this, [this](bool on) { m_shift = on; });
+            rl->addWidget(shiftBtn);
+        }
+        for (const QString &k : rows[r]) {
+            auto *btn = new QPushButton(k.toUpper(), this);
+            btn->setFocusPolicy(Qt::NoFocus);
+            connect(btn, &QPushButton::clicked, this, [this, k] {
+                sendKey(m_shift ? k.toUpper() : k, false);
+            });
+            rl->addWidget(btn, 1);
+        }
+        if (r == 0) {
+            auto *bs = new QPushButton("⌫", this);
+            bs->setFocusPolicy(Qt::NoFocus);
+            bs->setFixedWidth(64);
+            connect(bs, &QPushButton::clicked, this, [this] { sendKey("BackSpace", true); });
+            rl->addWidget(bs);
+        } else if (r == 2) {
+            auto *ent = new QPushButton("↵ Enter", this);
+            ent->setObjectName("accentKey");
+            ent->setFocusPolicy(Qt::NoFocus);
+            ent->setFixedWidth(84);
+            connect(ent, &QPushButton::clicked, this, [this] { sendKey("Return", true); });
+            rl->addWidget(ent);
+        }
+        vl->addLayout(rl);
+    }
+
+    auto *bot = new QHBoxLayout();
+    bot->setSpacing(6);
+    auto *tabBtn = new QPushButton("Tab", this); tabBtn->setFixedWidth(70); tabBtn->setFocusPolicy(Qt::NoFocus);
+    auto *spaceBtn = new QPushButton("Spatiebalk", this); spaceBtn->setFocusPolicy(Qt::NoFocus);
+    auto *leftBtn = new QPushButton("←", this); leftBtn->setFixedWidth(48); leftBtn->setFocusPolicy(Qt::NoFocus);
+    auto *rightBtn = new QPushButton("→", this); rightBtn->setFixedWidth(48); rightBtn->setFocusPolicy(Qt::NoFocus);
+    connect(tabBtn, &QPushButton::clicked, this, [this] { sendKey("Tab", true); });
+    connect(spaceBtn, &QPushButton::clicked, this, [this] { sendKey("space", true); });
+    connect(leftBtn, &QPushButton::clicked, this, [this] { sendKey("Left", true); });
+    connect(rightBtn, &QPushButton::clicked, this, [this] { sendKey("Right", true); });
+    bot->addWidget(tabBtn);
+    bot->addWidget(spaceBtn, 1);
+    bot->addWidget(leftBtn);
+    bot->addWidget(rightBtn);
+    vl->addLayout(bot);
+}
+
+void OnScreenKeyboard::toggleOpen(const QSize &desktopSize)
+{
+    if (isVisible()) {
+        hide();
+    } else {
+        move((desktopSize.width() - width()) / 2, desktopSize.height() - height() - 62);
+        show();
+        raise();
+    }
+}
+
+void OnScreenKeyboard::sendKey(const QString &text, bool isSpecial)
+{
+    if (isSpecial)
+        QProcess::startDetached("xdotool", {"key", "--clearmodifiers", text});
+    else
+        QProcess::startDetached("xdotool", {"type", "--clearmodifiers", text});
+}
+
+void OnScreenKeyboard::mousePressEvent(QMouseEvent *e)
+{
+    if (e->button() == Qt::LeftButton)
+        m_dragOffset = e->globalPosition().toPoint() - frameGeometry().topLeft();
+}
+
+void OnScreenKeyboard::mouseMoveEvent(QMouseEvent *e)
+{
+    if (e->buttons() & Qt::LeftButton)
+        move(e->globalPosition().toPoint() - m_dragOffset);
+}
+
+// ============================================================================
+// 3. LiveCaptionsBar (Windows 11 Liveondertiteling)
+// ============================================================================
+LiveCaptionsBar::LiveCaptionsBar(QWidget *parent)
+    : QWidget(parent)
+{
+    setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
+    setFixedSize(640, 68);
+    setStyleSheet("LiveCaptionsBar { background: rgba(18, 20, 26, 235); border: 1px solid #334155; border-radius: 12px; }");
+
+    auto *hl = new QHBoxLayout(this);
+    hl->setContentsMargins(16, 10, 14, 10);
+    auto *badge = new QLabel("CC", this);
+    badge->setFixedSize(32, 24);
+    badge->setAlignment(Qt::AlignCenter);
+    badge->setStyleSheet("background:#0067c0; color:white; font-weight:bold; font-size:12px; border-radius:5px;");
+
+    m_text = new QLabel("Liveondertiteling gereed — luistert naar systeemaudio (PipeWire / Nederlands)...", this);
+    m_text->setStyleSheet("color: #f8fafc; font-size: 13px;");
+    m_text->setWordWrap(true);
+
+    auto *closeBtn = new QPushButton("×", this);
+    closeBtn->setFixedSize(26, 26);
+    closeBtn->setStyleSheet("QPushButton { background:transparent; color:#cbd5e1; border:none; font-size:16px; } QPushButton:hover { color:white; }");
+    connect(closeBtn, &QPushButton::clicked, this, &QWidget::hide);
+
+    hl->addWidget(badge);
+    hl->addSpacing(10);
+    hl->addWidget(m_text, 1);
+    hl->addWidget(closeBtn);
+}
+
+void LiveCaptionsBar::toggleOpen(const QSize &desktopSize)
+{
+    if (isVisible()) {
+        hide();
+    } else {
+        move((desktopSize.width() - width()) / 2, 18);
+        show();
+        raise();
+    }
+}
+
+// ============================================================================
+// 4. EmojiPickerDialog v2 (Win + . — Zoekbalk, Emoji, Kaomoji & Symbolen)
+// ============================================================================
+struct PickerEntry { const char *glyph; const char *keywords; };
+
+static const PickerEntry kEmojis[] = {
+    {"😀", "smile blij lach happy"}, {"😂", "lach tranen lol funny"}, {"😍", "liefde hartjes love"},
+    {"😎", "cool zonnebril"}, {"🤔", "denk think hmm"}, {"🥳", "feest party"},
+    {"😭", "huilen sad cry"}, {"😡", "boos angry"}, {"🤯", "mindblown wow"},
+    {"👍", "duim ok goed like"}, {"👎", "duim omlaag"}, {"👏", "applaus klappen"},
+    {"🙏", "bedankt please thanks"}, {"💪", "sterk spierballen strong"}, {"🤝", "handdruk deal"},
+    {"❤️", "hart liefde love red"}, {"💙", "blauw hart arento"}, {"🔥", "vuur fire lit hot"},
+    {"✨", "sterren sparkle nieuw"}, {"🎉", "feest confetti party"}, {"🚀", "raket snel launch rocket"},
+    {"✅", "vinkje klaar check ok"}, {"❌", "kruis fout cancel"}, {"⚠️", "waarschuwing alert"},
+    {"💻", "laptop pc computer"}, {"🖥️", "desktop monitor scherm"}, {"📱", "telefoon mobiel phone"},
+    {"📁", "map folder verkenner"}, {"🔒", "slot veilig lock security"}, {"🔑", "sleutel key"},
+    {"🎮", "game gaming controller"}, {"🎵", "muziek music audio"}, {"📷", "camera foto photo"},
+    {"☀️", "zon weer sun"}, {"🌙", "maan nacht donker moon"}, {"⚡", "bliksem snel stroom"},
+    {"🌍", "wereld aarde taal globe"}, {"🇧🇪", "belgie vlag be"}, {"🇳🇱", "nederland vlag nl"},
+    {"☕", "koffie coffee"}, {"🍕", "pizza eten food"}, {"🏆", "trofee winnen win"}
+};
+
+static const PickerEntry kKaomojis[] = {
+    {"(•‿•)", "blij smile happy"}, {"(✿◠‿◠)", "lief cute happy"}, {"¯\\_(ツ)_/¯", "shrug weet niet"},
+    {"(╯°□°)╯︵ ┻━┻", "tafel boos flip table"}, {"┬─┬ノ( º _ ºノ)", "tafel terug calm"},
+    {"(☞ﾟヮﾟ)☞", "wijs cool hey"}, {"༼ つ ◕_◕ ༽つ", "knuffel hug give"}, {"(ಥ﹏ಥ)", "huilen sad cry"},
+    {"(¬‿¬)", "slim smirk"}, {"(ง'̀-'́)ง", "vecht fight ready"}, {"♥‿♥", "liefde love"},
+    {"(づ｡◕‿‿◕｡)づ", "knuffel hug"}, {"(•_•) ( •_•)>⌐■-■ (⌐■_■)", "cool sunglasses"},
+    {"(☉_☉)", "verrast shock"}, {"(^_^)/", "zwaai hallo hi"}, {"(T_T)", "verdrietig sad"}
+};
+
+static const PickerEntry kSymbols[] = {
+    {"€", "euro geld currency"}, {"£", "pond pound currency"}, {"$", "dollar geld currency"},
+    {"¥", "yen currency"}, {"©", "copyright"}, {"®", "registered"},
+    {"™", "trademark merk"}, {"°", "graden degree temp"}, {"±", "plus min math"},
+    {"×", "maal keer multiply"}, {"÷", "delen divide"}, {"≠", "niet gelijk"},
+    {"≤", "kleiner gelijk"}, {"≥", "groter gelijk"}, {"∞", "oneindig infinity"},
+    {"√", "wortel sqrt"}, {"π", "pi wiskunde"}, {"∑", "som sum"},
+    {"→", "pijl rechts arrow"}, {"←", "pijl links arrow"}, {"↑", "pijl omhoog arrow"},
+    {"↓", "pijl omlaag arrow"}, {"↔", "pijl beide"}, {"•", "punt bullet"},
+    {"…", "puntjes ellipsis"}, {"—", "streep dash"}, {"§", "paragraaf"},
+    {"★", "ster star"}, {"✓", "vinkje check"}, {"♪", "muziek note"}
+};
+
+EmojiPickerDialog::EmojiPickerDialog(bool dark, QWidget *parent)
+    : QDialog(parent), m_dark(dark)
+{
+    setWindowTitle("Emoji, Kaomoji & Symbolen (Win + .)");
+    setFixedSize(410, 420);
+    setStyleSheet(dark
+        ? "QDialog { background:#20232a; color:#f4f4f5; }"
+          "QLineEdit { background:#2b2f38; color:#f4f4f5; border:1px solid #3f4656; border-radius:8px; padding:7px 12px; font-size:13px; }"
+          "QTabWidget::pane { border:1px solid #3f4656; border-radius:8px; background:#252830; }"
+          "QTabBar::tab { background:#2b2f38; color:#cbd5e1; padding:7px 14px; border-radius:6px; margin-right:4px; }"
+          "QTabBar::tab:selected { background:#0067c0; color:white; font-weight:bold; }"
+        : "QDialog { background:#f3f6fb; color:#18181b; }"
+          "QLineEdit { background:#ffffff; color:#18181b; border:1px solid #cbd5e1; border-radius:8px; padding:7px 12px; font-size:13px; }"
+          "QTabWidget::pane { border:1px solid #dcdfe6; border-radius:8px; background:#ffffff; }"
+          "QTabBar::tab { background:#e2e8f0; color:#334155; padding:7px 14px; border-radius:6px; margin-right:4px; }"
+          "QTabBar::tab:selected { background:#0067c0; color:white; font-weight:bold; }");
+
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(14, 12, 14, 12);
+    vl->setSpacing(10);
+
+    m_search = new QLineEdit(this);
+    m_search->setPlaceholderText("🔍  Zoek emoji, kaomoji of symbool (bv. hart, euro, pijl)...");
+    vl->addWidget(m_search);
+
+    auto *tabs = new QTabWidget(this);
+    auto makeScrollHost = [&](QWidget *&hostOut) {
+        auto *sa = new QScrollArea(tabs);
+        sa->setWidgetResizable(true);
+        sa->setFrameShape(QFrame::NoFrame);
+        hostOut = new QWidget(sa);
+        sa->setWidget(hostOut);
+        return sa;
+    };
+
+    tabs->addTab(makeScrollHost(m_emojiHost),   "😀 Emoji");
+    tabs->addTab(makeScrollHost(m_kaomojiHost), "¯\\_(ツ)_/¯ Kaomoji");
+    tabs->addTab(makeScrollHost(m_symbolHost),  "€£© Symbolen");
+    vl->addWidget(tabs, 1);
+
+    auto refreshAll = [this](const QString &q) {
+        populateGrid(m_emojiHost, q, 0);
+        populateGrid(m_kaomojiHost, q, 1);
+        populateGrid(m_symbolHost, q, 2);
+    };
+    connect(m_search, &QLineEdit::textChanged, this, refreshAll);
+    refreshAll("");
+    m_search->setFocus();
+}
+
+void EmojiPickerDialog::populateGrid(QWidget *container, const QString &filter, int mode)
+{
+    if (container->layout()) {
+        QLayoutItem *it;
+        while ((it = container->layout()->takeAt(0))) {
+            delete it->widget();
+            delete it;
+        }
+        delete container->layout();
+    }
+    auto *grid = new QGridLayout(container);
+    grid->setContentsMargins(8, 8, 8, 8);
+    grid->setSpacing(6);
+
+    const QString q = filter.trimmed().toLower();
+    const int cols = (mode == 1) ? 2 : 6;
+    const PickerEntry *list = (mode == 0) ? kEmojis : (mode == 1 ? kKaomojis : kSymbols);
+    const int count = (mode == 0) ? int(std::size(kEmojis))
+                    : (mode == 1 ? int(std::size(kKaomojis)) : int(std::size(kSymbols)));
+
+    const QString btnStyle = m_dark
+        ? "QPushButton { background:#2f333e; color:#f8fafc; border:1px solid #3f4656; border-radius:8px; font-size:%1px; padding:6px; }"
+          "QPushButton:hover { background:#0067c0; border-color:#38bdf8; }"
+        : "QPushButton { background:#f8fafc; color:#18181b; border:1px solid #e2e8f0; border-radius:8px; font-size:%1px; padding:6px; }"
+          "QPushButton:hover { background:#e5f1fb; border-color:#0067c0; }";
+
+    int idx = 0;
+    for (int i = 0; i < count; ++i) {
+        const QString glyph = QString::fromUtf8(list[i].glyph);
+        const QString kw = QString::fromUtf8(list[i].keywords);
+        if (!q.isEmpty() && !kw.contains(q) && !glyph.contains(q))
+            continue;
+        auto *b = new QPushButton(glyph, container);
+        b->setStyleSheet(btnStyle.arg(mode == 1 ? 12 : (mode == 0 ? 20 : 16)));
+        b->setMinimumHeight(mode == 1 ? 38 : 44);
+        b->setToolTip(kw);
+        connect(b, &QPushButton::clicked, this, [this, glyph] {
+            m_selected = glyph;
+            QApplication::clipboard()->setText(glyph);
+            accept();
+        });
+        grid->addWidget(b, idx / cols, idx % cols);
+        ++idx;
+    }
+    grid->setRowStretch(idx / cols + 1, 1);
+}
+
+// ============================================================================
+// 5. System Accessibility & i18n Helpers
+// ============================================================================
+namespace Accessibility {
+
+static QString primaryOutputName()
+{
+    QProcess p;
+    p.start("xrandr", {"--query"});
+    if (!p.waitForFinished(2000)) return {};
+    for (const QString &ln : QString::fromUtf8(p.readAllStandardOutput()).split('\n')) {
+        if (ln.contains(" connected"))
+            return ln.split(' ').first();
+    }
+    return {};
+}
+
+void applyColorFilter(const QString &mode)
+{
+    QSettings("Arento", "ArentoOS").setValue("accessibility/colorFilter", mode);
+    const QString out = primaryOutputName();
+    if (out.isEmpty()) return;
+
+    // Color-blindness / visual comfort gamma profiles via xrandr
+    QString gamma = "1.0:1.0:1.0";
+    if (mode == "Deuteranopie")     gamma = "1.05:0.82:1.0";
+    else if (mode == "Protanopie")  gamma = "0.80:1.02:1.0";
+    else if (mode == "Tritanopie")  gamma = "1.0:0.96:0.78";
+    else if (mode == "Grijswaarden") gamma = "0.92:0.92:0.92";
+
+    QProcess::startDetached("xrandr", {"--output", out, "--gamma", gamma});
+}
+
+void setScreenReader(bool enabled)
+{
+    QSettings("Arento", "ArentoOS").setValue("accessibility/screenReader", enabled);
+    QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "toolkit-accessibility", enabled ? "true" : "false"});
+    if (enabled)
+        QProcess::startDetached("orca", {"--replace"});
+    else
+        QProcess::startDetached("pkill", {"-x", "orca"});
+}
+
+void applyHighContrast(const QString &themeName)
+{
+    QSettings("Arento", "ArentoOS").setValue("accessibility/highContrast", themeName);
+    if (themeName == "Geen" || themeName.isEmpty()) {
+        qApp->setStyleSheet("");
+        return;
+    }
+    if (themeName == "Nachthemel") {
+        qApp->setStyleSheet("QWidget { background-color: #000000; color: #ffffff; } QPushButton { border: 2px solid #d6b4fc; color: #ffffff; background: #111111; }");
+    } else if (themeName == "Water") {
+        qApp->setStyleSheet("QWidget { background-color: #161b22; color: #ffffff; } QPushButton { border: 2px solid #8ee3f0; color: #ffffff; background: #1f2937; }");
+    } else if (themeName == "Woestijn") {
+        qApp->setStyleSheet("QWidget { background-color: #fffaf0; color: #2b2118; } QPushButton { border: 2px solid #903909; color: #2b2118; background: #fef3c7; }");
+    } else if (themeName == "Schemering") {
+        qApp->setStyleSheet("QWidget { background-color: #2d3236; color: #ffffff; } QPushButton { border: 2px solid #a1bfde; color: #ffffff; background: #374151; }");
+    }
+}
+
+void setSystemLanguage(const QString &langLabel)
+{
+    QSettings("Arento", "ArentoOS").setValue("locale/language", langLabel);
+    QString code = "nl_BE.UTF-8";
+    if (langLabel.contains("Nederland"))     code = "nl_NL.UTF-8";
+    else if (langLabel.contains("English"))  code = "en_US.UTF-8";
+    else if (langLabel.contains("Français")) code = "fr_BE.UTF-8";
+    else if (langLabel.contains("Deutsch"))  code = "de_DE.UTF-8";
+
+    const QString cfgDir = QDir::homePath() + "/.config/arento";
+    QDir().mkpath(cfgDir);
+    QFile f(cfgDir + "/locale.env");
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(QString("export LANG=%1\nexport LC_ALL=%1\n").arg(code).toUtf8());
+        f.close();
+    }
+}
+
+QString currentSystemLanguage()
+{
+    return QSettings("Arento", "ArentoOS").value("locale/language", "Nederlands (België)").toString();
+}
+
+} // namespace Accessibility

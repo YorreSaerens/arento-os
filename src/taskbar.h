@@ -24,6 +24,10 @@ public:
     void setLanguageLabel(const QString &label);
     void setDarkTheme(bool dark);
     void setCentered(bool centered);
+    void setItemsVisible(bool showSearch, bool showTaskView, bool showWidgets);
+    void setNotificationCount(int count);
+    void setAppProgress(const QString &appId, int percent);
+    QRect iconRectForApp(const QString &appId) const;
 
 signals:
     void widgetsClicked();
@@ -41,9 +45,12 @@ signals:
     void externalWindowClicked(unsigned long xid);
     void appHovered(const QString &appId, const QPoint &globalTopCenter);
     void appHoverLeft();
+    void jumpActionRequested(const QString &appId, const QString &actionKey);
+    void fileDroppedOnApp(const QString &appId, const QString &filePath);
 
 protected:
     void resizeEvent(QResizeEvent *e) override;
+    void paintEvent(QPaintEvent *e) override;
 
 private:
     void updateClock();
@@ -66,6 +73,8 @@ private:
 
     // Right: Chevron, Language, Unified Quick Settings pill, Unified Clock+Bell pill, Show Desktop sliver
     QWidget *m_trayBox;
+    QLabel *m_micDot = nullptr;
+    QLabel *m_camDot = nullptr;
     QPushButton *m_chevronBtn;
     QPushButton *m_langBtn;
     QPushButton *m_qsPill;
@@ -75,6 +84,7 @@ private:
     QPushButton *m_clockPill;
     QLabel *m_clockLabel;
     QLabel *m_bellIcon = nullptr;
+    QLabel *m_notifBadge = nullptr;
     QPushButton *m_showDesktopBtn;
     QTimer *m_timer;
 

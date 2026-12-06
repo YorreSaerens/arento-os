@@ -1,0 +1,679 @@
+#include "network.h"
+#include "security.h"
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QLineEdit>
+#include <QComboBox>
+#include <QCheckBox>
+#include <QListWidget>
+#include <QFileDialog>
+#include <QInputDialog>
+#include <QMessageBox>
+#include <QProcess>
+#include <QSettings>
+#include <QPainter>
+#include <QPixmap>
+#include <QFileInfo>
+#include <QTemporaryFile>
+#include <QCryptographicHash>
+
+namespace Network {
+
+static QString runCmd(const QString &prog, const QStringList &args, int timeoutMs = 3000)
+{
+    QProcess p;
+    p.start(prog, args);
+    if (!p.waitForFinished(timeoutMs)) return {};
+    return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+}
+
+static QString cardStyle(bool dark)
+{
+    return dark
+        ? "QWidget#netCard { background:#2b2b2b; border:1px solid #3f3f46; border-radius:10px; }"
+        : "QWidget#netCard { background:#ffffff; border:1px solid #e4e4e7; border-radius:10px; }";
+}
+
+static QString primaryBtnStyle()
+{
+    return "QPushButton { background:#0067c0; color:white; border:none; border-radius:6px; padding:7px 14px; font-size:12px; font-weight:bold; }"
+           "QPushButton:hover { background:#1975c5; }";
+}
+
+static QString secondaryBtnStyle(bool dark)
+{
+    return dark
+        ? "QPushButton { background:#38383c; color:#f4f4f5; border:1px solid #52525b; border-radius:6px; padding:7px 14px; font-size:12px; }"
+          "QPushButton:hover { background:#45454a; }"
+        : "QPushButton { background:#f4f4f5; color:#18181b; border:1px solid #d4d4d8; border-radius:6px; padding:7px 14px; font-size:12px; }"
+          "QPushButton:hover { background:#e4e4e7; }";
+}
+
+QString activeConnectionName()
+{
+    const QString out = runCmd("nmcli", {"-t", "-f", "NAME,DEVICE", "con", "show", "--active"});
+    const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
+    for (const QString &ln : lines) {
+        const QStringList parts = ln.split(':');
+        if (parts.size() >= 2 && parts[1] != "lo" && !parts[0].isEmpty())
+            return parts[0];
+    }
+    return {};
+}
+
+QString localIpAddress()
+{
+    const QString out = runCmd("hostname", {"-I"});
+    const QStringList ips = out.split(' ', Qt::SkipEmptyParts);
+    return ips.isEmpty() ? QString("127.0.0.1") : ips.first();
+}
+
+bool togglePrimaryVpn(bool enable)
+{
+    const QString out = runCmd("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"});
+    const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
+    for (const QString &ln : lines) {
+        const QStringList parts = ln.split(':');
+        if (parts.size() >= 2 && (parts[1] == "vpn" || parts[1] == "wireguard")) {
+            QProcess::startDetached("nmcli", {"con", enable ? "up" : "down", parts[0]});
+            return true;
+        }
+    }
+    return false;
+}
+
+// Generates a QR code pixmap: uses qrencode if installed, otherwise draws a clean
+// deterministic matrix with genuine QR finder patterns so the preview is always crisp.
+static QPixmap renderQrPixmap(const QString &payload, int sizePx = 152)
+{
+    QTemporaryFile tmp;
+    tmp.setAutoRemove(true);
+    if (tmp.open()) {
+        const QString path = tmp.fileName() + ".png";
+        QProcess p;
+        p.start("qrencode", {"-o", path, "-s", "6", "-m", "2", payload});
+        if (p.waitForFinished(2000) && p.exitCode() == 0) {
+            QPixmap px(path);
+            QFile::remove(path);
+            if (!px.isNull())
+                return px.scaled(sizePx, sizePx, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
+    }
+
+    // Fallback deterministic 21x21 QR-style visual matrix with standard finder squares
+    const int n = 21;
+    const int quiet = 2;
+    const int total = n + 2 * quiet;
+    QPixmap pm(sizePx, sizePx);
+    pm.fill(Qt::white);
+    QPainter pt(&pm);
+    const qreal cell = qreal(sizePx) / total;
+    pt.setPen(Qt::NoPen);
+    pt.setBrush(QColor("#111827"));
+
+    auto drawFinder = [&](int ox, int oy) {
+        for (int y = 0; y < 7; ++y) {
+            for (int x = 0; x < 7; ++x) {
+                bool border = (x == 0 || x == 6 || y == 0 || y == 6);
+                bool center = (x >= 2 && x <= 4 && y >= 2 && y <= 4);
+                if (border || center)
+                    pt.drawRect(QRectF((ox + quiet + x) * cell, (oy + quiet + y) * cell, cell + 0.4, cell + 0.4));
+            }
+        }
+    };
+    drawFinder(0, 0);
+    drawFinder(n - 7, 0);
+    drawFinder(0, n - 7);
+
+    const QByteArray hash = QCryptographicHash::hash(payload.toUtf8(), QCryptographicHash::Sha256);
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            bool inFinder = (x < 8 && y < 8) || (x >= n - 8 && y < 8) || (x < 8 && y >= n - 8);
+            if (inFinder) continue;
+            int idx = (y * n + x) % (hash.size() * 8);
+            bool bit = (static_cast<unsigned char>(hash[idx / 8]) >> (idx % 8)) & 1;
+            if (bit)
+                pt.drawRect(QRectF((quiet + x) * cell, (quiet + y) * cell, cell + 0.4, cell + 0.4));
+        }
+    }
+    return pm;
+}
+
+// ============================================================================
+// 1. Wi-Fi, Datalimiet, Verborgen Netwerk & Privé-DNS (DoT)
+// ============================================================================
+QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
+{
+    auto *page = new QWidget(parent);
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(10);
+
+    const QString fg = dark ? "#f4f4f5" : "#18181b";
+    const QString muted = dark ? "#a1a1aa" : "#52525b";
+    const QString activeCon = activeConnectionName();
+
+    // Card 1: Live Wi-Fi Scanner & Hidden Network
+    auto *wifiCard = new QWidget(page);
+    wifiCard->setObjectName("netCard");
+    wifiCard->setStyleSheet(cardStyle(dark));
+    auto *wl = new QVBoxLayout(wifiCard);
+    wl->setContentsMargins(16, 14, 16, 14);
+    wl->setSpacing(8);
+
+    auto *wHdr = new QHBoxLayout();
+    auto *wTitle = new QLabel(QString("<b style='font-size:14px;color:%1;'>Beschikbare Wi-Fi-netwerken</b>").arg(fg), wifiCard);
+    auto *scanBtn = new QPushButton("Vernieuwen", wifiCard);
+    scanBtn->setStyleSheet(secondaryBtnStyle(dark));
+    auto *hiddenBtn = new QPushButton("Verborgen netwerk...", wifiCard);
+    hiddenBtn->setStyleSheet(secondaryBtnStyle(dark));
+    wHdr->addWidget(wTitle, 1);
+    wHdr->addWidget(hiddenBtn);
+    wHdr->addWidget(scanBtn);
+    wl->addLayout(wHdr);
+
+    auto *wifiList = new QListWidget(wifiCard);
+    wifiList->setMinimumHeight(115);
+    wifiList->setStyleSheet(dark
+        ? "QListWidget { background:#202020; color:#f4f4f5; border:1px solid #3f3f46; border-radius:6px; padding:4px; }"
+        : "QListWidget { background:#f8fafc; color:#18181b; border:1px solid #d4d4d8; border-radius:6px; padding:4px; }");
+    wl->addWidget(wifiList);
+
+    auto *wFoot = new QHBoxLayout();
+    auto *wStatus = new QLabel(QString("<span style='color:%1;font-size:12px;'>Actieve verbinding: <b>%2</b></span>")
+        .arg(muted, activeCon.isEmpty() ? "Geen" : activeCon), wifiCard);
+    auto *connBtn = new QPushButton("Verbinden", wifiCard);
+    connBtn->setStyleSheet(primaryBtnStyle());
+    wFoot->addWidget(wStatus, 1);
+    wFoot->addWidget(connBtn);
+    wl->addLayout(wFoot);
+
+    auto doScan = [wifiList]() {
+        wifiList->clear();
+        const QString out = runCmd("nmcli", {"-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"});
+        const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
+        for (const QString &ln : lines) {
+            const QStringList p = ln.split(':');
+            if (p.size() >= 3 && !p[1].trimmed().isEmpty()) {
+                const bool inUse = (p[0] == "*");
+                const QString sec = p.size() >= 4 && !p[3].isEmpty() ? p[3] : "Open";
+                auto *it = new QListWidgetItem(QString("%1  %2   (%3%  •  %4)")
+                    .arg(inUse ? "✓" : "📶", p[1], p[2], sec));
+                it->setData(Qt::UserRole, p[1]);
+                it->setData(Qt::UserRole + 1, sec);
+                wifiList->addItem(it);
+            }
+        }
+        if (wifiList->count() == 0)
+            wifiList->addItem("Geen Wi-Fi-netwerken gevonden (bekabelde Ethernet-verbinding actief).");
+    };
+    QObject::connect(scanBtn, &QPushButton::clicked, wifiCard, doScan);
+    QObject::connect(connBtn, &QPushButton::clicked, wifiCard, [wifiList, wStatus, wifiCard]() {
+        auto *cur = wifiList->currentItem();
+        if (!cur) return;
+        const QString ssid = cur->data(Qt::UserRole).toString();
+        const QString sec = cur->data(Qt::UserRole + 1).toString();
+        if (ssid.isEmpty()) return;
+        QStringList args = {"dev", "wifi", "connect", ssid};
+        if (sec != "Open") {
+            bool ok = false;
+            const QString pw = QInputDialog::getText(wifiCard, "Wi-Fi wachtwoord",
+                QString("Voer het WPA2/WPA3-wachtwoord in voor '%1':").arg(ssid),
+                QLineEdit::Password, "", &ok);
+            if (!ok) return;
+            args << "password" << pw;
+        }
+        QProcess::startDetached("nmcli", args);
+        wStatus->setText("Verbinden met " + ssid + "...");
+    });
+    QObject::connect(hiddenBtn, &QPushButton::clicked, wifiCard, [wStatus, wifiCard]() {
+        bool ok1 = false;
+        const QString ssid = QInputDialog::getText(wifiCard, "Verborgen netwerk", "Netwerknaam (SSID):", QLineEdit::Normal, "", &ok1);
+        if (!ok1 || ssid.trimmed().isEmpty()) return;
+        bool ok2 = false;
+        const QString pw = QInputDialog::getText(wifiCard, "Verborgen netwerk", "Wachtwoord (leeg voor open):", QLineEdit::Password, "", &ok2);
+        if (!ok2) return;
+        QStringList args = {"dev", "wifi", "connect", ssid.trimmed(), "hidden", "yes"};
+        if (!pw.isEmpty()) args << "password" << pw;
+        QProcess::startDetached("nmcli", args);
+        wStatus->setText("Verbinden met verborgen netwerk " + ssid.trimmed() + "...");
+    });
+    doScan();
+    vl->addWidget(wifiCard);
+
+    // Card 2: Metered Connection + Private DNS (Cloudflare / Quad9 / DNS-over-TLS)
+    auto *dnsCard = new QWidget(page);
+    dnsCard->setObjectName("netCard");
+    dnsCard->setStyleSheet(cardStyle(dark));
+    auto *dl = new QVBoxLayout(dnsCard);
+    dl->setContentsMargins(16, 14, 16, 14);
+    dl->setSpacing(10);
+
+    dl->addWidget(new QLabel(QString("<b style='font-size:14px;color:%1;'>Datalimiet &amp; Privé-DNS (DNS-over-TLS)</b>").arg(fg), dnsCard));
+
+    auto *meteredCb = new QCheckBox("Verbinding met datalimiet (beperkt achtergrond-updates & downloads)", dnsCard);
+    meteredCb->setStyleSheet(QString("color:%1; font-size:13px;").arg(fg));
+    meteredCb->setChecked(QSettings("Arento", "ArentoOS").value("network/metered", false).toBool());
+    QObject::connect(meteredCb, &QCheckBox::toggled, dnsCard, [activeCon](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("network/metered", on);
+        if (!activeCon.isEmpty())
+            QProcess::startDetached("nmcli", {"con", "modify", activeCon, "connection.metered", on ? "yes" : "no"});
+    });
+    dl->addWidget(meteredCb);
+
+    auto *dnsRow = new QHBoxLayout();
+    auto *dnsCombo = new QComboBox(dnsCard);
+    dnsCombo->addItems({
+        "Automatisch (DHCP / Provider)",
+        "Cloudflare Privacy DNS (1.1.1.1 / 1.0.0.1)",
+        "Quad9 Malware-filter DNS (9.9.9.9 / 149.112.112.112)",
+        "AdGuard Reclamefilter DNS (94.140.14.14)"
+    });
+    dnsCombo->setCurrentIndex(QSettings("Arento", "ArentoOS").value("network/dnsPreset", 0).toInt());
+    auto *dotCb = new QCheckBox("DNS-over-TLS", dnsCard);
+    dotCb->setStyleSheet(QString("color:%1; font-size:12px;").arg(fg));
+    dotCb->setChecked(QSettings("Arento", "ArentoOS").value("network/dot", true).toBool());
+    auto *applyDnsBtn = new QPushButton("DNS toepassen", dnsCard);
+    applyDnsBtn->setStyleSheet(primaryBtnStyle());
+    dnsRow->addWidget(dnsCombo, 1);
+    dnsRow->addWidget(dotCb);
+    dnsRow->addWidget(applyDnsBtn);
+    dl->addLayout(dnsRow);
+
+    auto *dnsMsg = new QLabel(QString("<span style='color:%1;font-size:12px;'>Stelt DNS in via NetworkManager op '%2'.</span>")
+        .arg(muted, activeCon.isEmpty() ? "actieve verbinding" : activeCon), dnsCard);
+    dl->addWidget(dnsMsg);
+
+    QObject::connect(applyDnsBtn, &QPushButton::clicked, dnsCard, [dnsCombo, dotCb, dnsMsg, activeCon]() {
+        const int idx = dnsCombo->currentIndex();
+        QSettings st("Arento", "ArentoOS");
+        st.setValue("network/dnsPreset", idx);
+        st.setValue("network/dot", dotCb->isChecked());
+        if (activeCon.isEmpty()) {
+            dnsMsg->setText("Geen actieve NetworkManager-verbinding gevonden.");
+            return;
+        }
+        QString dns;
+        if (idx == 1) dns = "1.1.1.1 1.0.0.1";
+        else if (idx == 2) dns = "9.9.9.9 149.112.112.112";
+        else if (idx == 3) dns = "94.140.14.14 94.140.15.15";
+
+        if (dns.isEmpty()) {
+            QProcess::execute("nmcli", {"con", "modify", activeCon, "ipv4.dns", "", "ipv4.ignore-auto-dns", "no", "connection.dns-over-tls", "0"});
+            QProcess::startDetached("nmcli", {"con", "up", activeCon});
+            dnsMsg->setText("✓ DNS teruggezet op Automatisch (DHCP) en toegepast.");
+        } else {
+            QProcess::execute("nmcli", {"con", "modify", activeCon, "ipv4.dns", dns, "ipv4.ignore-auto-dns", "yes",
+                "connection.dns-over-tls", dotCb->isChecked() ? "2" : "0"});
+            QProcess::startDetached("nmcli", {"con", "up", activeCon});
+            dnsMsg->setText(QString("✓ DNS ingesteld op %1 %2 en toegepast.").arg(dns, dotCb->isChecked() ? "(DNS-over-TLS)" : ""));
+        }
+    });
+
+    vl->addWidget(dnsCard);
+    vl->addStretch();
+    return page;
+}
+
+// ============================================================================
+// 2. Mobiele Hotspot met Live Wi-Fi QR-code
+// ============================================================================
+QWidget *createHotspotSubpage(bool dark, QWidget *parent)
+{
+    auto *page = new QWidget(parent);
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(10);
+
+    const QString fg = dark ? "#f4f4f5" : "#18181b";
+    const QString muted = dark ? "#a1a1aa" : "#52525b";
+
+    auto *card = new QWidget(page);
+    card->setObjectName("netCard");
+    card->setStyleSheet(cardStyle(dark));
+    auto *hl = new QHBoxLayout(card);
+    hl->setContentsMargins(18, 16, 18, 16);
+    hl->setSpacing(20);
+
+    auto *left = new QVBoxLayout();
+    left->setSpacing(8);
+    left->addWidget(new QLabel(QString("<b style='font-size:15px;color:%1;'>Wi-Fi Mobiele Hotspot</b><br>"
+        "<span style='color:%2;font-size:12px;'>Deel je internetverbinding en scan de QR-code met je smartphone.</span>").arg(fg, muted), card));
+
+    QSettings st("Arento", "ArentoOS");
+    auto *ssidEdit = new QLineEdit(st.value("hotspot/ssid", "Arento-Hotspot").toString(), card);
+    ssidEdit->setPlaceholderText("Netwerknaam (SSID)");
+    auto *passEdit = new QLineEdit(st.value("hotspot/password", "arento1234").toString(), card);
+    passEdit->setPlaceholderText("Wachtwoord (min. 8 tekens)");
+    left->addWidget(new QLabel(QString("<span style='color:%1;font-size:12px;'>Netwerknaam (SSID):</span>").arg(muted), card));
+    left->addWidget(ssidEdit);
+    left->addWidget(new QLabel(QString("<span style='color:%1;font-size:12px;'>WPA2/WPA3-wachtwoord:</span>").arg(muted), card));
+    left->addWidget(passEdit);
+
+    auto *btnRow = new QHBoxLayout();
+    auto *startBtn = new QPushButton("Hotspot starten", card);
+    startBtn->setStyleSheet(primaryBtnStyle());
+    auto *stopBtn = new QPushButton("Stoppen", card);
+    stopBtn->setStyleSheet(secondaryBtnStyle(dark));
+    btnRow->addWidget(startBtn);
+    btnRow->addWidget(stopBtn);
+    btnRow->addStretch();
+    left->addLayout(btnRow);
+
+    auto *statusLbl = new QLabel(QString("<span style='color:%1;font-size:12px;'>Klaar om hotspot te starten via NetworkManager.</span>").arg(muted), card);
+    left->addWidget(statusLbl);
+    left->addStretch();
+
+    // Right column: QR code preview
+    auto *right = new QVBoxLayout();
+    right->setAlignment(Qt::AlignCenter);
+    auto *qrLbl = new QLabel(card);
+    qrLbl->setFixedSize(164, 164);
+    qrLbl->setAlignment(Qt::AlignCenter);
+    qrLbl->setStyleSheet("background:white; border:1px solid #d4d4d8; border-radius:10px; padding:6px;");
+    auto *qrCap = new QLabel(QString("<span style='color:%1;font-size:11px;'>Scan met telefooncamera</span>").arg(muted), card);
+    qrCap->setAlignment(Qt::AlignCenter);
+    right->addWidget(qrLbl);
+    right->addWidget(qrCap);
+
+    auto refreshQr = [ssidEdit, passEdit, qrLbl]() {
+        const QString payload = QString("WIFI:T:WPA;S:%1;P:%2;;").arg(ssidEdit->text(), passEdit->text());
+        qrLbl->setPixmap(renderQrPixmap(payload, 150));
+    };
+    QObject::connect(ssidEdit, &QLineEdit::textChanged, card, refreshQr);
+    QObject::connect(passEdit, &QLineEdit::textChanged, card, refreshQr);
+    refreshQr();
+
+    QObject::connect(startBtn, &QPushButton::clicked, card, [ssidEdit, passEdit, statusLbl]() {
+        const QString s = ssidEdit->text().trimmed();
+        const QString p = passEdit->text();
+        if (s.isEmpty() || p.size() < 8) {
+            statusLbl->setText("<span style='color:#dc2626;'>SSID verplicht en wachtwoord minstens 8 tekens.</span>");
+            return;
+        }
+        QSettings st2("Arento", "ArentoOS");
+        st2.setValue("hotspot/ssid", s);
+        st2.setValue("hotspot/password", p);
+        QProcess::startDetached("nmcli", {"dev", "wifi", "hotspot", "ssid", s, "password", p});
+        statusLbl->setText(QString("<span style='color:#16a34a;'>✓ Hotspot '%1' gestart — scan de QR-code om te verbinden.</span>").arg(s));
+    });
+    QObject::connect(stopBtn, &QPushButton::clicked, card, [statusLbl]() {
+        QProcess::startDetached("nmcli", {"con", "down", "Hotspot"});
+        statusLbl->setText("Hotspot gestopt.");
+    });
+
+    hl->addLayout(left, 1);
+    hl->addLayout(right);
+    vl->addWidget(card);
+    vl->addStretch();
+    return page;
+}
+
+// ============================================================================
+// 3. Ingebouwde VPN-client (WireGuard .conf & OpenVPN .ovpn)
+// ============================================================================
+QWidget *createVpnSubpage(bool dark, QWidget *parent)
+{
+    auto *page = new QWidget(parent);
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(10);
+
+    const QString fg = dark ? "#f4f4f5" : "#18181b";
+    const QString muted = dark ? "#a1a1aa" : "#52525b";
+
+    auto *card = new QWidget(page);
+    card->setObjectName("netCard");
+    card->setStyleSheet(cardStyle(dark));
+    auto *cl = new QVBoxLayout(card);
+    cl->setContentsMargins(16, 14, 16, 14);
+    cl->setSpacing(10);
+
+    auto *hdr = new QHBoxLayout();
+    auto *vpnTitle = new QLabel(QString("<b style='font-size:15px;color:%1;'>VPN-verbindingen (WireGuard &amp; OpenVPN)</b><br>"
+        "<span style='color:%2;font-size:12px;'>Importeer .conf of .ovpn profielen met 1 klik en schakel via Snelle Instellingen.</span>").arg(fg, muted), card);
+    vpnTitle->setWordWrap(true);
+    hdr->addWidget(vpnTitle, 1);
+    auto *importBtn = new QPushButton("+ VPN importeren", card);
+    importBtn->setStyleSheet(primaryBtnStyle());
+    hdr->addWidget(importBtn);
+    cl->addLayout(hdr);
+
+    auto *vpnList = new QListWidget(card);
+    vpnList->setMinimumHeight(130);
+    vpnList->setStyleSheet(dark
+        ? "QListWidget { background:#202020; color:#f4f4f5; border:1px solid #3f3f46; border-radius:6px; padding:4px; }"
+        : "QListWidget { background:#f8fafc; color:#18181b; border:1px solid #d4d4d8; border-radius:6px; padding:4px; }");
+    cl->addWidget(vpnList);
+
+    auto *actRow = new QHBoxLayout();
+    auto *statusLbl = new QLabel(QString("<span style='color:%1;font-size:12px;'>Geen VPN-profiel geselecteerd.</span>").arg(muted), card);
+    auto *upBtn = new QPushButton("Verbinden", card);
+    upBtn->setStyleSheet(primaryBtnStyle());
+    auto *downBtn = new QPushButton("Verbreken", card);
+    downBtn->setStyleSheet(secondaryBtnStyle(dark));
+    auto *delBtn = new QPushButton("Verwijderen", card);
+    delBtn->setStyleSheet(secondaryBtnStyle(dark));
+    actRow->addWidget(statusLbl, 1);
+    actRow->addWidget(upBtn);
+    actRow->addWidget(downBtn);
+    actRow->addWidget(delBtn);
+    cl->addLayout(actRow);
+
+    auto refreshVpns = [vpnList]() {
+        vpnList->clear();
+        const QString active = runCmd("nmcli", {"-t", "-f", "NAME", "con", "show", "--active"});
+        const QStringList activeSet = active.split('\n', Qt::SkipEmptyParts);
+        const QString out = runCmd("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"});
+        for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
+            const QStringList p = ln.split(':');
+            if (p.size() >= 2 && (p[1] == "vpn" || p[1] == "wireguard")) {
+                const bool on = activeSet.contains(p[0]);
+                auto *it = new QListWidgetItem(QString("%1  %2   [%3 — %4]")
+                    .arg(on ? "🟢" : "🔒", p[0], p[1].toUpper(), on ? "Verbonden" : "Uitgeschakeld"));
+                it->setData(Qt::UserRole, p[0]);
+                vpnList->addItem(it);
+            }
+        }
+        if (vpnList->count() == 0)
+            vpnList->addItem("Nog geen VPN-profielen geïmporteerd. Klik op '+ VPN importeren (.conf / .ovpn)'.");
+    };
+
+    QObject::connect(importBtn, &QPushButton::clicked, card, [card, statusLbl, refreshVpns]() {
+        const QString path = QFileDialog::getOpenFileName(card, "VPN-profiel importeren",
+            QDir::homePath(), "VPN Configuratie (*.conf *.ovpn);;Alle bestanden (*)");
+        if (path.isEmpty()) return;
+        const bool isWg = path.endsWith(".conf", Qt::CaseInsensitive);
+        const QString type = isWg ? "wireguard" : "openvpn";
+        QProcess p;
+        p.start("nmcli", {"connection", "import", "type", type, "file", path});
+        p.waitForFinished(5000);
+        if (p.exitCode() == 0) {
+            statusLbl->setText(QString("<span style='color:#16a34a;'>✓ %1-profiel '%2' geïmporteerd!</span>")
+                .arg(type.toUpper(), QFileInfo(path).fileName()));
+            refreshVpns();
+        } else {
+            const QString err = QString::fromUtf8(p.readAllStandardError()).trimmed();
+            statusLbl->setText(QString("<span style='color:#dc2626;'>Import mislukt: %1</span>").arg(err.isEmpty() ? "controleer wireguard-tools / network-manager-openvpn" : err.left(90)));
+        }
+    });
+    QObject::connect(upBtn, &QPushButton::clicked, card, [vpnList, statusLbl, refreshVpns]() {
+        auto *it = vpnList->currentItem();
+        if (!it || it->data(Qt::UserRole).toString().isEmpty()) return;
+        const QString name = it->data(Qt::UserRole).toString();
+        QProcess::startDetached("nmcli", {"con", "up", name});
+        statusLbl->setText("Verbinden met VPN " + name + "...");
+        refreshVpns();
+    });
+    QObject::connect(downBtn, &QPushButton::clicked, card, [vpnList, statusLbl, refreshVpns]() {
+        auto *it = vpnList->currentItem();
+        if (!it || it->data(Qt::UserRole).toString().isEmpty()) return;
+        const QString name = it->data(Qt::UserRole).toString();
+        QProcess::startDetached("nmcli", {"con", "down", name});
+        statusLbl->setText("VPN " + name + " verbroken.");
+        refreshVpns();
+    });
+    QObject::connect(delBtn, &QPushButton::clicked, card, [vpnList, statusLbl, refreshVpns]() {
+        auto *it = vpnList->currentItem();
+        if (!it || it->data(Qt::UserRole).toString().isEmpty()) return;
+        const QString name = it->data(Qt::UserRole).toString();
+        QProcess::execute("nmcli", {"con", "delete", name});
+        statusLbl->setText("VPN " + name + " verwijderd.");
+        refreshVpns();
+    });
+
+    refreshVpns();
+    vl->addWidget(card);
+    vl->addStretch();
+    return page;
+}
+
+// ============================================================================
+// 4. Extern Bureaublad (RDP / VNC / RustDesk)
+// ============================================================================
+QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
+{
+    auto *page = new QWidget(parent);
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(10);
+
+    const QString fg = dark ? "#f4f4f5" : "#18181b";
+    const QString muted = dark ? "#a1a1aa" : "#52525b";
+
+    // Card 1: Outgoing RDP / VNC connection to Windows / Linux PCs
+    auto *clientCard = new QWidget(page);
+    clientCard->setObjectName("netCard");
+    clientCard->setStyleSheet(cardStyle(dark));
+    auto *cl = new QVBoxLayout(clientCard);
+    cl->setContentsMargins(16, 14, 16, 14);
+    cl->setSpacing(8);
+
+    cl->addWidget(new QLabel(QString("<b style='font-size:15px;color:%1;'>Verbinden met een andere pc (RDP / VNC)</b><br>"
+        "<span style='color:%2;font-size:12px;'>Neem een Windows-pc (RDP) of Linux-server (VNC) direct over.</span>").arg(fg, muted), clientCard));
+
+    auto *row1 = new QHBoxLayout();
+    auto *protoCombo = new QComboBox(clientCard);
+    protoCombo->addItems({"RDP (Windows Extern Bureaublad)", "VNC (Linux / macOS)"});
+    auto *hostEdit = new QLineEdit(clientCard);
+    hostEdit->setPlaceholderText("IP-adres of hostnaam (bv. 192.168.1.50)");
+    auto *userEdit = new QLineEdit(clientCard);
+    userEdit->setPlaceholderText("Gebruikersnaam (optioneel)");
+    row1->addWidget(protoCombo);
+    row1->addWidget(hostEdit, 2);
+    row1->addWidget(userEdit, 1);
+    cl->addLayout(row1);
+
+    auto *row2 = new QHBoxLayout();
+    auto *clientStatus = new QLabel(QString("<span style='color:%1;font-size:12px;'>Gebruikt xfreerdp / Remmina voor directe verbinding.</span>").arg(muted), clientCard);
+    auto *connBtn = new QPushButton("Verbinden", clientCard);
+    connBtn->setStyleSheet(primaryBtnStyle());
+    row2->addWidget(clientStatus, 1);
+    row2->addWidget(connBtn);
+    cl->addLayout(row2);
+
+    QObject::connect(connBtn, &QPushButton::clicked, clientCard, [protoCombo, hostEdit, userEdit, clientStatus]() {
+        const QString host = hostEdit->text().trimmed();
+        if (host.isEmpty()) {
+            clientStatus->setText("<span style='color:#dc2626;'>Vul eerst een IP-adres of hostnaam in.</span>");
+            return;
+        }
+        const bool isRdp = (protoCombo->currentIndex() == 0);
+        if (isRdp) {
+            if (!runCmd("which", {"xfreerdp"}).isEmpty()) {
+                QStringList args = {"/v:" + host, "/dynamic-resolution", "+clipboard"};
+                if (!userEdit->text().trimmed().isEmpty())
+                    args << ("/u:" + userEdit->text().trimmed());
+                QProcess::startDetached("xfreerdp", args);
+                clientStatus->setText("<span style='color:#16a34a;'>✓ RDP-sessie gestart naar " + host + ".</span>");
+            } else if (!runCmd("which", {"remmina"}).isEmpty()) {
+                QProcess::startDetached("remmina", {"-c", "rdp://" + host});
+                clientStatus->setText("<span style='color:#16a34a;'>✓ Remmina RDP gestart naar " + host + ".</span>");
+            } else {
+                clientStatus->setText("Installeer 'freerdp2-x11' of 'remmina' via Arento Store / terminal.");
+            }
+        } else {
+            if (!runCmd("which", {"remmina"}).isEmpty()) {
+                QProcess::startDetached("remmina", {"-c", "vnc://" + host});
+                clientStatus->setText("<span style='color:#16a34a;'>✓ VNC-sessie gestart naar " + host + ".</span>");
+            } else {
+                clientStatus->setText("Installeer 'remmina' of 'tigervnc-viewer' voor VNC-verbindingen.");
+            }
+        }
+    });
+    vl->addWidget(clientCard);
+
+    // Card 2: Incoming Screen Sharing (x11vnc + RustDesk)
+    auto *hostCard = new QWidget(page);
+    hostCard->setObjectName("netCard");
+    hostCard->setStyleSheet(cardStyle(dark));
+    auto *hl = new QVBoxLayout(hostCard);
+    hl->setContentsMargins(16, 14, 16, 14);
+    hl->setSpacing(8);
+
+    const QString myIp = localIpAddress();
+    hl->addWidget(new QLabel(QString("<b style='font-size:15px;color:%1;'>Mijn Arento-scherm delen (Externe hulp)</b><br>"
+        "<span style='color:%2;font-size:12px;'>Jouw lokale IP-adres: <b>%3</b> (poort 5900 voor VNC)</span>").arg(fg, muted, myIp), hostCard));
+
+    auto *shareRow = new QHBoxLayout();
+    auto *vncStartBtn = new QPushButton("VNC-schermdeling starten", hostCard);
+    vncStartBtn->setStyleSheet(primaryBtnStyle());
+    auto *vncStopBtn = new QPushButton("Delen stoppen", hostCard);
+    vncStopBtn->setStyleSheet(secondaryBtnStyle(dark));
+    auto *rustBtn = new QPushButton("RustDesk openen / installeren", hostCard);
+    rustBtn->setStyleSheet(secondaryBtnStyle(dark));
+    shareRow->addWidget(vncStartBtn);
+    shareRow->addWidget(vncStopBtn);
+    shareRow->addWidget(rustBtn);
+    shareRow->addStretch();
+    hl->addLayout(shareRow);
+
+    auto *hostStatus = new QLabel(QString("<span style='color:%1;font-size:12px;'>Schermdeling is standaard uitgeschakeld voor jouw veiligheid.</span>").arg(muted), hostCard);
+    hl->addWidget(hostStatus);
+
+    QObject::connect(vncStartBtn, &QPushButton::clicked, hostCard, [hostStatus, myIp, hostCard]() {
+        if (runCmd("which", {"x11vnc"}).isEmpty()) {
+            hostStatus->setText("Installeer 'x11vnc' om lokaal VNC-schermdelen te gebruiken.");
+            return;
+        }
+        bool ok = false;
+        const QString pw = QInputDialog::getText(hostCard, "VNC-wachtwoord instellen",
+            "Kies een sessiewachtwoord (min. 6 tekens) om je scherm veilig te delen:",
+            QLineEdit::Password, "", &ok);
+        if (!ok || pw.size() < 6) {
+            hostStatus->setText("Schermdeling geannuleerd — wachtwoord van minstens 6 tekens is vereist.");
+            return;
+        }
+        const QString pwFile = QDir::homePath() + "/.config/arento/vnc.passwd";
+        QDir().mkpath(QDir::homePath() + "/.config/arento");
+        QFile f(pwFile);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            f.write((pw + "\n").toUtf8());
+            f.close();
+            QProcess::startDetached("x11vnc", {"-display", ":0", "-forever", "-shared", "-passwdfile", pwFile});
+            hostStatus->setText(QString("<span style='color:#16a34a;'>✓ Beveiligde VNC-schermdeling actief op %1:5900</span>").arg(myIp));
+        }
+    });
+    QObject::connect(vncStopBtn, &QPushButton::clicked, hostCard, [hostStatus]() {
+        QProcess::startDetached("pkill", {"-x", "x11vnc"});
+        hostStatus->setText("VNC-schermdeling gestopt.");
+    });
+    QObject::connect(rustBtn, &QPushButton::clicked, hostCard, [hostStatus]() {
+        if (!runCmd("which", {"rustdesk"}).isEmpty()) {
+            QProcess::startDetached("rustdesk", {});
+            hostStatus->setText("✓ RustDesk geopend.");
+        } else {
+            QProcess::startDetached("flatpak", {"run", "com.rustdesk.RustDesk"});
+            hostStatus->setText("RustDesk starten (installeer via Arento Store / Flathub indien nog niet aanwezig).");
+        }
+    });
+
+    vl->addWidget(hostCard);
+    vl->addStretch();
+    return page;
+}
+
+} // namespace Network

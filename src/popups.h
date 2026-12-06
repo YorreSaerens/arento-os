@@ -18,6 +18,9 @@ public:
 signals:
     void openSettingsRequested();
 
+protected:
+    void paintEvent(QPaintEvent *e) override;
+
 private:
     QWidget *buildMainPage();
     QWidget *buildWifiSubpage();
@@ -27,14 +30,22 @@ private:
     QWidget *buildSoundOutputSubpage();
     void refreshWifiList();
     void refreshBluetoothList();
+    void refreshSoundMixer();
+    void refreshMediaControls();
     void setNightLight(bool on);
 
     QStackedWidget *m_stack;
     QStackedWidget *m_gridPages;
     QWidget *m_wifiListBox = nullptr;
     QWidget *m_btListBox = nullptr;
+    QWidget *m_soundMixerBox = nullptr;
+    QWidget *m_mediaCard = nullptr;
+    QLabel *m_mediaTitle = nullptr;
+    QLabel *m_mediaSub = nullptr;
+    QString m_activeMediaService;
     QPushButton *m_dot1 = nullptr;
     QPushButton *m_dot2 = nullptr;
+    bool m_dark = false;
 };
 
 class NotificationCalendarPopup : public QWidget
@@ -43,9 +54,21 @@ class NotificationCalendarPopup : public QWidget
 public:
     explicit NotificationCalendarPopup(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
+    void addNotification(const QString &appName, const QString &title, const QString &body);
+    int unreadCount() const { return m_notifCount; }
+
+signals:
+    void unreadCountChanged(int count);
 
 private:
     void updateFocusLabel();
+    void rebuildNotifEmptyState();
+
+    QWidget *m_notifListBox = nullptr;
+    QLabel *m_notifEmptyLbl = nullptr;
+    QPushButton *m_clearAllBtn = nullptr;
+    QPushButton *m_dndBtn = nullptr;
+    int m_notifCount = 0;
 
     QLabel *m_focusLabel;
     QPushButton *m_focusBtn;
@@ -65,9 +88,24 @@ public:
 
 signals:
     void openAppRequested(const QString &appId);
+    void openPathRequested(const QString &path);
+
+protected:
+    void paintEvent(QPaintEvent *e) override;
 
 private:
+    void updateResults(const QString &query);
+
     QLineEdit *m_input;
+    QWidget *m_instantCard = nullptr;
+    QLabel *m_instantTitle = nullptr;
+    QLabel *m_instantValue = nullptr;
+    QPushButton *m_instantCopy = nullptr;
+    QString m_lastAnswer;
+    QWidget *m_fileResultsBox = nullptr;
+    QPushButton *m_webBtn = nullptr;
+    QList<QPushButton *> m_appBtns;
+    bool m_dark = false;
 };
 
 class KeyboardPopup : public QWidget
@@ -107,4 +145,15 @@ public:
 
 signals:
     void openSettingsRequested();
+
+protected:
+    void paintEvent(QPaintEvent *e) override;
+
+private:
+    void refreshSystemStats();
+    QLabel *m_cpuLbl = nullptr;
+    QLabel *m_ramLbl = nullptr;
+    qint64 m_prevIdle = 0;
+    qint64 m_prevTotal = 0;
+    bool m_dark = false;
 };

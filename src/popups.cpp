@@ -1,5 +1,7 @@
 #include "popups.h"
 #include "icons.h"
+#include "acrylic.h"
+#include "network.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -12,15 +14,128 @@
 #include <QCalendarWidget>
 #include <QPlainTextEdit>
 #include <QScrollArea>
+#include <QCheckBox>
 #include <QProcess>
 #include <QTimer>
 #include <QDate>
+#include <QTime>
 #include <QLocale>
 #include <QStyle>
 #include <QInputDialog>
+#include <QSettings>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QStandardPaths>
+#include <QClipboard>
+#include <QApplication>
+#include <QUrl>
+#include <QRegularExpression>
+#include <QPainter>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusInterface>
+#include <QDBusReply>
 #include <functional>
+#include <cmath>
 
 namespace {
+
+// Lightweight recursive-descent math parser for Universal Search inline calculator
+struct MathParser {
+    QString s;
+    int i = 0;
+    bool ok = true;
+    void skip() { while (i < s.size() && s[i].isSpace()) ++i; }
+    double parseExpr() {
+        double v = parseTerm();
+        while (ok) {
+            skip();
+            if (i < s.size() && s[i] == '+') { ++i; v += parseTerm(); }
+            else if (i < s.size() && s[i] == '-') { ++i; v -= parseTerm(); }
+            else break;
+        }
+        return v;
+    }
+    double parseTerm() {
+        double v = parseFactor();
+        while (ok) {
+            skip();
+            if (i < s.size() && (s[i] == '*' || s[i] == 'x' || s[i] == 'X')) { ++i; v *= parseFactor(); }
+            else if (i < s.size() && s[i] == '/') {
+                ++i;
+                const double d = parseFactor();
+                if (qFuzzyIsNull(d)) { ok = false; return 0; }
+                v /= d;
+            } else break;
+        }
+        return v;
+    }
+    double parseFactor() {
+        skip();
+        if (i < s.size() && s[i] == '(') {
+            ++i;
+            double v = parseExpr();
+            skip();
+            if (i < s.size() && s[i] == ')') ++i;
+            else ok = false;
+            return v;
+        }
+        if (i < s.size() && s[i] == '-') { ++i; return -parseFactor(); }
+        const int start = i;
+        while (i < s.size() && (s[i].isDigit() || s[i] == '.' || s[i] == ',')) ++i;
+        if (i == start) { ok = false; return 0; }
+        QString tok = s.mid(start, i - start).replace(',', '.');
+        bool numOk = false;
+        const double val = tok.toDouble(&numOk);
+        if (!numOk) ok = false;
+        return val;
+    }
+};
+
+bool tryEvaluateMath(const QString &q, QString &outAnswer)
+{
+    if (!q.contains(QRegularExpression("[+\\-*/xX]")) || !q.contains(QRegularExpression("\\d")))
+        return false;
+    MathParser mp{q.trimmed(), 0, true};
+    const double val = mp.parseExpr();
+    mp.skip();
+    if (!mp.ok || mp.i != mp.s.size() || !std::isfinite(val))
+        return false;
+    outAnswer = (qAbs(val - qRound64(val)) < 1e-9)
+        ? QString::number(qRound64(val))
+        : QString::number(val, 'f', 4).remove(QRegularExpression("0+$")).remove(QRegularExpression("\\.$"));
+    return true;
+}
+
+bool tryEvaluateUnits(const QString &q, QString &outTitle, QString &outAnswer)
+{
+    static const QRegularExpression re("^\\s*(-?\\d+(?:[.,]\\d+)?)\\s*([a-zA-Z°]+)\\s+(?:in|to|naar)\\s+([a-zA-Z°]+)\\s*$",
+                                       QRegularExpression::CaseInsensitiveOption);
+    const auto m = re.match(q);
+    if (!m.hasMatch()) return false;
+    const double v = m.captured(1).replace(',', '.').toDouble();
+    const QString u1 = m.captured(2).toLower();
+    const QString u2 = m.captured(3).toLower();
+
+    auto fmt = [](double r, const QString &unit) {
+        return QString("%1 %2").arg(QString::number(r, 'f', 2), unit);
+    };
+    if (u1 == "usd" && u2 == "eur") { outTitle = "Valuta (indicatief)"; outAnswer = fmt(v * 0.92, "EUR"); return true; }
+    if (u1 == "eur" && u2 == "usd") { outTitle = "Valuta (indicatief)"; outAnswer = fmt(v * 1.09, "USD"); return true; }
+    if (u1 == "gbp" && u2 == "eur") { outTitle = "Valuta (indicatief)"; outAnswer = fmt(v * 1.18, "EUR"); return true; }
+    if (u1 == "eur" && u2 == "gbp") { outTitle = "Valuta (indicatief)"; outAnswer = fmt(v * 0.85, "GBP"); return true; }
+    if (u1 == "km" && (u2 == "mi" || u2 == "miles")) { outTitle = "Afstand"; outAnswer = fmt(v * 0.621371, "mijl"); return true; }
+    if ((u1 == "mi" || u1 == "miles") && u2 == "km") { outTitle = "Afstand"; outAnswer = fmt(v * 1.60934, "km"); return true; }
+    if (u1 == "kg" && (u2 == "lb" || u2 == "lbs")) { outTitle = "Gewicht"; outAnswer = fmt(v * 2.20462, "lbs"); return true; }
+    if ((u1 == "lb" || u1 == "lbs") && u2 == "kg") { outTitle = "Gewicht"; outAnswer = fmt(v * 0.453592, "kg"); return true; }
+    if ((u1 == "c" || u1 == "°c") && (u2 == "f" || u2 == "°f")) { outTitle = "Temperatuur"; outAnswer = fmt(v * 9.0 / 5.0 + 32.0, "°F"); return true; }
+    if ((u1 == "f" || u1 == "°f") && (u2 == "c" || u2 == "°c")) { outTitle = "Temperatuur"; outAnswer = fmt((v - 32.0) * 5.0 / 9.0, "°C"); return true; }
+    if (u1 == "cm" && u2 == "in") { outTitle = "Lengte"; outAnswer = fmt(v / 2.54, "inch"); return true; }
+    if (u1 == "in" && u2 == "cm") { outTitle = "Lengte"; outAnswer = fmt(v * 2.54, "cm"); return true; }
+    return false;
+}
+
 QWidget *makeToggleRow(const QString &title, const QString &subtitle, bool initial, QWidget *parent)
 {
     auto *row = new QWidget(parent);
@@ -122,6 +237,51 @@ void QuickSettingsPopup::resetToMain()
 {
     m_stack->setCurrentIndex(0);
     m_gridPages->setCurrentIndex(0);
+    refreshMediaControls();
+    refreshSoundMixer();
+}
+
+void QuickSettingsPopup::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    Acrylic::paintSurface(p, this, rect(), 12, m_dark, false);
+}
+
+void QuickSettingsPopup::refreshMediaControls()
+{
+    if (!m_mediaCard || !m_mediaTitle || !m_mediaSub)
+        return;
+    m_activeMediaService.clear();
+    auto bus = QDBusConnection::sessionBus();
+    if (bus.isConnected() && bus.interface()) {
+        const QStringList services = bus.interface()->registeredServiceNames().value();
+        for (const QString &svc : services) {
+            if (svc.startsWith("org.mpris.MediaPlayer2.")) {
+                m_activeMediaService = svc;
+                break;
+            }
+        }
+    }
+    if (m_activeMediaService.isEmpty()) {
+        m_mediaCard->hide();
+        return;
+    }
+    QDBusInterface props(m_activeMediaService, "/org/mpris/MediaPlayer2",
+                         "org.freedesktop.DBus.Properties", bus);
+    QDBusReply<QVariant> metaRep = props.call("Get", "org.mpris.MediaPlayer2.Player", "Metadata");
+    QString title = m_activeMediaService.section('.', 3);
+    QString artist = "Actieve mediaspeler";
+    if (metaRep.isValid()) {
+        const QVariantMap map = qdbus_cast<QVariantMap>(metaRep.value());
+        if (!map.value("xesam:title").toString().isEmpty())
+            title = map.value("xesam:title").toString();
+        const QStringList artists = map.value("xesam:artist").toStringList();
+        if (!artists.isEmpty())
+            artist = artists.join(", ");
+    }
+    m_mediaTitle->setText("<b>" + title.left(34) + "</b>");
+    m_mediaSub->setText(artist.left(38));
+    m_mediaCard->show();
 }
 
 QWidget *QuickSettingsPopup::buildMainPage()
@@ -133,8 +293,45 @@ QWidget *QuickSettingsPopup::buildMainPage()
 
     auto *body = new QWidget(page);
     auto *bl = new QVBoxLayout(body);
-    bl->setContentsMargins(16, 16, 10, 14);
-    bl->setSpacing(14);
+    bl->setContentsMargins(16, 14, 10, 12);
+    bl->setSpacing(12);
+
+    // Live MPRIS2 Media Controls Card (shown automatically when Spotify / Zen / VLC plays)
+    m_mediaCard = new QWidget(body);
+    m_mediaCard->setStyleSheet("QWidget { background: rgba(0,103,192,20); border: 1px solid rgba(0,103,192,50); border-radius: 8px; }");
+    auto *mhl = new QHBoxLayout(m_mediaCard);
+    mhl->setContentsMargins(10, 8, 10, 8);
+    mhl->setSpacing(6);
+    auto *mInfo = new QVBoxLayout();
+    mInfo->setSpacing(1);
+    m_mediaTitle = new QLabel("<b>Media</b>", m_mediaCard);
+    m_mediaTitle->setStyleSheet("font-size: 12px; border: none; background: transparent;");
+    m_mediaSub = new QLabel("", m_mediaCard);
+    m_mediaSub->setStyleSheet("font-size: 10px; color: #71717a; border: none; background: transparent;");
+    mInfo->addWidget(m_mediaTitle);
+    mInfo->addWidget(m_mediaSub);
+    mhl->addLayout(mInfo, 1);
+
+    auto makeMediaBtn = [&](const QString &sym, const QString &method) {
+        auto *b = new QPushButton(sym, m_mediaCard);
+        b->setFixedSize(28, 28);
+        b->setFocusPolicy(Qt::NoFocus);
+        b->setStyleSheet("QPushButton { background: transparent; border: none; border-radius: 6px; font-size: 13px; }"
+                         "QPushButton:hover { background: rgba(128,128,128,35); }");
+        connect(b, &QPushButton::clicked, this, [this, method] {
+            if (m_activeMediaService.isEmpty()) return;
+            QDBusInterface player(m_activeMediaService, "/org/mpris/MediaPlayer2",
+                                  "org.mpris.MediaPlayer2.Player", QDBusConnection::sessionBus());
+            player.asyncCall(method);
+            QTimer::singleShot(250, this, &QuickSettingsPopup::refreshMediaControls);
+        });
+        return b;
+    };
+    mhl->addWidget(makeMediaBtn("\u23EE", "Previous"));
+    mhl->addWidget(makeMediaBtn("\u23EF", "PlayPause"));
+    mhl->addWidget(makeMediaBtn("\u23ED", "Next"));
+    m_mediaCard->hide();
+    bl->addWidget(m_mediaCard);
 
     auto makeSplitTile = [&](std::function<QIcon(int, const QColor &)> iconFn, const QString &caption, bool initialOn, int subPageIdx, QWidget *parent, std::function<void(bool)> onToggle = nullptr) {
         auto *wrap = new QWidget(parent);
@@ -215,6 +412,9 @@ QWidget *QuickSettingsPopup::buildMainPage()
     g2->addWidget(makeSplitTile(WinIcons::castScreen, "Beeldscherm",     true,  0, p2), 0, 2);
     g2->addWidget(makeSplitTile(WinIcons::project,    "Projecteren",     false, 0, p2), 1, 0);
     g2->addWidget(makeSplitTile(WinIcons::battery,    "Energieverbruik", false, 4, p2), 1, 1);
+    g2->addWidget(makeSplitTile(WinIcons::network,    "VPN",             false, 0, p2, [](bool on) {
+        Network::togglePrimaryVpn(on);
+    }), 1, 2);
 
     m_gridPages->addWidget(p1);
     m_gridPages->addWidget(p2);
@@ -554,26 +754,26 @@ QWidget *QuickSettingsPopup::buildSoundOutputSubpage()
     auto *page = new QWidget(this);
     auto *outer = new QVBoxLayout(page);
     outer->setContentsMargins(0, 0, 0, 0);
-    auto *body = new QWidget(page);
+    auto *scroll = new QScrollArea(page);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    auto *body = new QWidget(scroll);
     auto *vl = new QVBoxLayout(body);
     vl->setContentsMargins(16, 14, 16, 14);
     vl->setSpacing(8);
     auto *badge = new QLabel("Win + Ctrl + V", body);
     badge->setStyleSheet("color: #52525b; background: #ffffff; border: 1px solid #cccccc; border-radius: 4px; padding: 2px 6px; font-size: 10px;");
-    vl->addWidget(makeSubHeader("Geluidsuitvoer", m_stack, body, badge));
-    vl->addWidget(new QLabel("<b>Uitvoerapparaat</b>", body));
-    for (const char *out : {"Standaard geluidsapparaat (PulseAudio / PipeWire)", "VirtualBox HD Audio"}) {
-        auto *b = new QPushButton(out, body);
-        b->setStyleSheet("QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #e2e2e6; border-left: 3px solid #0067c0; border-radius: 6px; padding: 10px 12px; text-align: left; font-size: 12px; }"
-                         "QPushButton:hover { background: #f2f2f5; }");
-        vl->addWidget(b);
-    }
-    vl->addSpacing(8);
-    vl->addWidget(new QLabel("<b>Ruimtelijk geluid</b>", body));
-    auto *sp = new QLabel("Uit", body);
-    sp->setStyleSheet("color: #52525b; font-size: 12px;");
-    vl->addWidget(sp);
+    vl->addWidget(makeSubHeader("Volumemixer & uitvoer", m_stack, body, badge));
+
+    m_soundMixerBox = new QWidget(body);
+    auto *ml = new QVBoxLayout(m_soundMixerBox);
+    ml->setContentsMargins(0, 0, 0, 0);
+    ml->setSpacing(8);
+    vl->addWidget(m_soundMixerBox);
     vl->addStretch();
+    scroll->setWidget(body);
+
+    refreshSoundMixer();
 
     auto *footer = new QWidget(page);
     footer->setObjectName("qsFooter");
@@ -586,9 +786,88 @@ QWidget *QuickSettingsPopup::buildSoundOutputSubpage()
     fl->addWidget(more);
     fl->addStretch();
 
-    outer->addWidget(body, 1);
+    outer->addWidget(scroll, 1);
     outer->addWidget(footer);
     return page;
+}
+
+void QuickSettingsPopup::refreshSoundMixer()
+{
+    if (!m_soundMixerBox) return;
+    auto *ml = qobject_cast<QVBoxLayout *>(m_soundMixerBox->layout());
+    if (!ml) return;
+    while (QLayoutItem *it = ml->takeAt(0)) {
+        if (it->widget()) it->widget()->deleteLater();
+        delete it;
+    }
+
+    ml->addWidget(new QLabel("<b>Uitvoerapparaat</b>", m_soundMixerBox));
+    QProcess sp;
+    sp.start("pactl", {"list", "short", "sinks"});
+    QStringList sinks;
+    if (sp.waitForFinished(800)) {
+        for (const QString &ln : QString::fromUtf8(sp.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts)) {
+            const QString name = ln.section('\t', 1, 1).trimmed();
+            if (!name.isEmpty()) sinks << name;
+        }
+    }
+    if (sinks.isEmpty()) sinks << "Standaard geluidsapparaat (PulseAudio / PipeWire)";
+    for (const QString &sink : sinks) {
+        auto *b = new QPushButton(sink, m_soundMixerBox);
+        b->setStyleSheet("QPushButton { background: rgba(128,128,128,22); border: 1px solid rgba(128,128,128,45); border-left: 3px solid #0067c0; border-radius: 6px; padding: 8px 10px; text-align: left; font-size: 11px; }"
+                         "QPushButton:hover { background: rgba(0,103,192,35); }");
+        connect(b, &QPushButton::clicked, this, [sink] {
+            QProcess::startDetached("pactl", {"set-default-sink", sink});
+        });
+        ml->addWidget(b);
+    }
+
+    ml->addSpacing(6);
+    ml->addWidget(new QLabel("<b>Volumemixer per app</b>", m_soundMixerBox));
+    QProcess inp;
+    inp.start("pactl", {"list", "sink-inputs"});
+    int streamCount = 0;
+    if (inp.waitForFinished(900)) {
+        const QString out = QString::fromUtf8(inp.readAllStandardOutput());
+        const QStringList blocks = out.split("Sink Input #", Qt::SkipEmptyParts);
+        for (const QString &blk : blocks) {
+            const QString idxStr = blk.section('\n', 0, 0).trimmed();
+            bool ok = false;
+            const int idx = idxStr.toInt(&ok);
+            if (!ok) continue;
+            QString appName = QString("App #%1").arg(idx);
+            const QRegularExpression appRe("application\\.name\\s*=\\s*\"([^\"]+)\"");
+            const auto am = appRe.match(blk);
+            if (am.hasMatch()) appName = am.captured(1);
+            int curVol = 100;
+            const QRegularExpression volRe("(\\d+)%");
+            const auto vm = volRe.match(blk);
+            if (vm.hasMatch()) curVol = qBound(0, vm.captured(1).toInt(), 150);
+
+            auto *row = new QWidget(m_soundMixerBox);
+            auto *rvl = new QVBoxLayout(row);
+            rvl->setContentsMargins(4, 2, 4, 2);
+            rvl->setSpacing(2);
+            auto *lbl = new QLabel(QString("%1 — %2%").arg(appName).arg(curVol), row);
+            lbl->setStyleSheet("font-size: 11px;");
+            auto *sl = new QSlider(Qt::Horizontal, row);
+            sl->setRange(0, 120);
+            sl->setValue(qMin(120, curVol));
+            connect(sl, &QSlider::valueChanged, this, [idx, appName, lbl](int v) {
+                lbl->setText(QString("%1 — %2%").arg(appName).arg(v));
+                QProcess::startDetached("pactl", {"set-sink-input-volume", QString::number(idx), QString("%1%").arg(v)});
+            });
+            rvl->addWidget(lbl);
+            rvl->addWidget(sl);
+            ml->addWidget(row);
+            ++streamCount;
+        }
+    }
+    if (streamCount == 0) {
+        auto *none = new QLabel("Geen actieve audio-apps op dit moment.", m_soundMixerBox);
+        none->setStyleSheet("color: #71717a; font-size: 11px;");
+        ml->addWidget(none);
+    }
 }
 
 // ============================================================================
@@ -607,30 +886,65 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(10);
 
-    // Top card: Meldingen
+    // Top card: Meldingen (with live history + Niet storen + Alles wissen)
     auto *notifCard = new QWidget(this);
     notifCard->setObjectName("notifCard");
-    notifCard->setFixedHeight(140);
+    notifCard->setFixedHeight(190);
     notifCard->setStyleSheet(
         "QWidget#notifCard { background-color: rgba(238, 238, 241, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
         "QLabel { color: #1a1a1a; background: transparent; }"
         "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 5px; padding: 4px 10px; font-size: 11px; }"
         "QPushButton:hover { background: #f2f2f5; }");
     auto *nl = new QVBoxLayout(notifCard);
-    nl->setContentsMargins(16, 14, 16, 14);
+    nl->setContentsMargins(14, 12, 14, 12);
+    nl->setSpacing(6);
     auto *nh = new QHBoxLayout;
     auto *nt = new QLabel("<b>Meldingen</b>", notifCard);
     nt->setStyleSheet("font-size: 14px;");
-    auto *dnd = new QPushButton("\U0001F515 Niet storen", notifCard);
-    dnd->setFocusPolicy(Qt::NoFocus);
+    m_clearAllBtn = new QPushButton("Alles wissen", notifCard);
+    m_clearAllBtn->setFocusPolicy(Qt::NoFocus);
+    m_clearAllBtn->hide();
+    connect(m_clearAllBtn, &QPushButton::clicked, this, [this] {
+        if (auto *vl = qobject_cast<QVBoxLayout *>(m_notifListBox->layout())) {
+            while (QLayoutItem *it = vl->takeAt(0)) {
+                if (it->widget()) it->widget()->deleteLater();
+                delete it;
+            }
+        }
+        m_notifCount = 0;
+        rebuildNotifEmptyState();
+    });
+    m_dndBtn = new QPushButton("\U0001F515 Niet storen", notifCard);
+    m_dndBtn->setCheckable(true);
+    m_dndBtn->setChecked(QSettings("Arento", "ArentoOS").value("notifications/dnd", false).toBool());
+    m_dndBtn->setFocusPolicy(Qt::NoFocus);
+    connect(m_dndBtn, &QPushButton::toggled, this, [](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("notifications/dnd", on);
+    });
     nh->addWidget(nt);
     nh->addStretch();
-    nh->addWidget(dnd);
+    nh->addWidget(m_clearAllBtn);
+    nh->addWidget(m_dndBtn);
     nl->addLayout(nh);
-    auto *ne = new QLabel("Geen nieuwe meldingen", notifCard);
-    ne->setAlignment(Qt::AlignCenter);
-    ne->setStyleSheet("color: #52525b; font-size: 12px;");
-    nl->addWidget(ne, 1);
+
+    auto *nScroll = new QScrollArea(notifCard);
+    nScroll->setWidgetResizable(true);
+    nScroll->setFrameShape(QFrame::NoFrame);
+    nScroll->setStyleSheet("QScrollArea { background: transparent; }");
+    m_notifListBox = new QWidget(nScroll);
+    m_notifListBox->setStyleSheet("background: transparent;");
+    auto *nll = new QVBoxLayout(m_notifListBox);
+    nll->setContentsMargins(0, 0, 0, 0);
+    nll->setSpacing(6);
+    nScroll->setWidget(m_notifListBox);
+
+    m_notifEmptyLbl = new QLabel("Geen nieuwe meldingen", notifCard);
+    m_notifEmptyLbl->setAlignment(Qt::AlignCenter);
+    m_notifEmptyLbl->setStyleSheet("color: #52525b; font-size: 12px;");
+    nl->addWidget(m_notifEmptyLbl, 1);
+    nl->addWidget(nScroll, 1);
+    nScroll->hide();
+    m_notifListBox->setProperty("scrollOwner", QVariant::fromValue<QWidget *>(nScroll));
     root->addWidget(notifCard);
 
     // Bottom card: Calendar + Focus timer footer
@@ -702,15 +1016,23 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
             m_focusSecondsLeft = m_focusMinutes * 60;
             m_focusBtn->setText("\u25A0  Stoppen");
             m_focusTimer->start(1000);
+            if (m_dndBtn) m_dndBtn->setChecked(true);
         } else {
             m_focusTimer->stop();
             m_focusBtn->setText("\u25B6  Focus");
+            if (m_dndBtn) m_dndBtn->setChecked(false);
         }
         updateFocusLabel();
     });
     connect(m_focusTimer, &QTimer::timeout, this, [this] {
         if (m_focusSecondsLeft > 0) --m_focusSecondsLeft;
-        else { m_focusRunning = false; m_focusTimer->stop(); m_focusBtn->setText("\u25B6  Focus"); }
+        else {
+            m_focusRunning = false;
+            m_focusTimer->stop();
+            m_focusBtn->setText("\u25B6  Focus");
+            if (m_dndBtn) m_dndBtn->setChecked(false);
+            addNotification("Focus", "Focussessie voltooid!", "Goed gewerkt — Niet storen is weer uitgeschakeld.");
+        }
         updateFocusLabel();
     });
     updateFocusLabel();
@@ -737,6 +1059,58 @@ void NotificationCalendarPopup::updateFocusLabel()
     }
 }
 
+void NotificationCalendarPopup::addNotification(const QString &appName, const QString &title, const QString &body)
+{
+    if (!m_notifListBox) return;
+    auto *vl = qobject_cast<QVBoxLayout *>(m_notifListBox->layout());
+    if (!vl) return;
+
+    auto *item = new QWidget(m_notifListBox);
+    item->setStyleSheet("QWidget { background: rgba(128,128,128,22); border-radius: 8px; }");
+    auto *il = new QVBoxLayout(item);
+    il->setContentsMargins(10, 6, 10, 6);
+    il->setSpacing(2);
+
+    auto *top = new QHBoxLayout();
+    auto *appLbl = new QLabel(QString("<b>%1</b>  •  %2").arg(appName, QTime::currentTime().toString("HH:mm")), item);
+    appLbl->setStyleSheet("font-size: 10px; color: #71717a; background: transparent;");
+    auto *xBtn = new QPushButton("\u2715", item);
+    xBtn->setFixedSize(18, 18);
+    xBtn->setStyleSheet("QPushButton { border: none; background: transparent; font-size: 10px; padding: 0; }");
+    connect(xBtn, &QPushButton::clicked, this, [this, item] {
+        item->deleteLater();
+        m_notifCount = qMax(0, m_notifCount - 1);
+        rebuildNotifEmptyState();
+    });
+    top->addWidget(appLbl, 1);
+    top->addWidget(xBtn);
+
+    auto *tLbl = new QLabel(QString("<b>%1</b>").arg(title), item);
+    tLbl->setStyleSheet("font-size: 12px; background: transparent;");
+    auto *bLbl = new QLabel(body, item);
+    bLbl->setWordWrap(true);
+    bLbl->setStyleSheet("font-size: 11px; color: #71717a; background: transparent;");
+    il->addLayout(top);
+    il->addWidget(tLbl);
+    if (!body.isEmpty()) il->addWidget(bLbl);
+
+    vl->insertWidget(0, item);
+    ++m_notifCount;
+    rebuildNotifEmptyState();
+}
+
+void NotificationCalendarPopup::rebuildNotifEmptyState()
+{
+    const bool hasAny = (m_notifCount > 0);
+    if (m_notifEmptyLbl) m_notifEmptyLbl->setVisible(!hasAny);
+    if (m_clearAllBtn) m_clearAllBtn->setVisible(hasAny);
+    if (m_notifListBox) {
+        if (auto *sc = m_notifListBox->property("scrollOwner").value<QWidget *>())
+            sc->setVisible(hasAny);
+    }
+    emit unreadCountChanged(m_notifCount);
+}
+
 // ============================================================================
 // 3. SearchPopup (Exact Windows 11 Light Mode — screenshot 15)
 // ============================================================================
@@ -747,42 +1121,67 @@ SearchPopup::SearchPopup(QWidget *parent)
     setFixedSize(620, 560);
     setAttribute(Qt::WA_StyledBackground, true);
     setObjectName("searchPop");
-    setStyleSheet(
-        "QWidget#searchPop { background-color: rgba(242, 242, 245, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
-        "QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-bottom: 2px solid #0067c0; border-radius: 17px; padding: 9px 16px; font-size: 13px; }"
-        "QLabel { color: #1a1a1a; background: transparent; }"
-        "QPushButton#sItem { background: transparent; color: #1a1a1a; border: none; border-radius: 6px; padding: 8px 12px; text-align: left; font-size: 13px; }"
-        "QPushButton#sItem:hover { background: rgba(0,0,0,10); }");
 
     auto *vl = new QVBoxLayout(this);
-    vl->setContentsMargins(24, 20, 24, 20);
-    vl->setSpacing(10);
+    vl->setContentsMargins(24, 20, 24, 18);
+    vl->setSpacing(8);
 
-    m_input->setPlaceholderText("Zoeken naar apps, instellingen en bestanden...");
+    m_input->setPlaceholderText("Zoeken naar apps, bestanden, rekenen (25*48) of omrekenen (100 usd in eur)...");
     vl->addWidget(m_input);
 
-    auto *hdr = new QLabel("<b>Recente zoekopdrachten</b>", this);
-    hdr->setStyleSheet("font-size: 14px;");
+    // Instant Calculator / Unit Converter Answer Card
+    m_instantCard = new QWidget(this);
+    m_instantCard->setStyleSheet("QWidget { background: rgba(0,103,192,22); border: 1px solid rgba(0,103,192,65); border-radius: 10px; }");
+    auto *icl = new QHBoxLayout(m_instantCard);
+    icl->setContentsMargins(16, 12, 16, 12);
+    auto *iTxt = new QVBoxLayout();
+    m_instantTitle = new QLabel("Rekenmachine", m_instantCard);
+    m_instantTitle->setStyleSheet("font-size: 11px; color: #0067c0; font-weight: bold; border: none; background: transparent;");
+    m_instantValue = new QLabel("= 0", m_instantCard);
+    m_instantValue->setStyleSheet("font-size: 22px; font-weight: bold; border: none; background: transparent;");
+    iTxt->addWidget(m_instantTitle);
+    iTxt->addWidget(m_instantValue);
+    m_instantCopy = new QPushButton("Kopiëren", m_instantCard);
+    m_instantCopy->setStyleSheet("QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: bold; }");
+    connect(m_instantCopy, &QPushButton::clicked, this, [this] {
+        QApplication::clipboard()->setText(m_lastAnswer);
+        hide();
+    });
+    icl->addLayout(iTxt, 1);
+    icl->addWidget(m_instantCopy);
+    m_instantCard->hide();
+    vl->addWidget(m_instantCard);
+
+    auto *hdr = new QLabel("<b>Apps &amp; Systeem</b>", this);
+    hdr->setStyleSheet("font-size: 13px;");
     vl->addWidget(hdr);
 
     struct Entry { const char *name; const char *sub; const char *app; QIcon icon; };
     const Entry entries[] = {
-        {"Verkenner",    "Systeem", "explorer",   WinIcons::explorer(26)},
-        {"Instellingen", "App",     "settings",   WinIcons::settings(26)},
-        {"Browser",      "App",     "browser",    WinIcons::browser(26)},
-        {"Terminal",     "App",     "terminal",   WinIcons::terminal(26)},
-        {"Kladblok",     "App",     "notepad",    WinIcons::notepad(26)},
-        {"Rekenmachine", "App",     "calculator", WinIcons::calculator(26)},
-        {"Taakbeheer",   "Systeem", "taskmgr",    WinIcons::settings(26)},
-        {"Deze pc",      "Systeem", "thispc",     WinIcons::thisPc(26)},
-        {"Prullenbak",   "Systeem", "trash",      WinIcons::trash(26)},
+        {"Verkenner",    "Systeem", "explorer",   WinIcons::explorer(24)},
+        {"Instellingen", "App",     "settings",   WinIcons::settings(24)},
+        {"Arento Store", "App",     "store",      WinIcons::store(24)},
+        {"Zen Browser",  "App",     "browser",    WinIcons::browser(24)},
+        {"ONLYOFFICE",   "App",     "onlyoffice", WinIcons::fileDoc(24)},
+        {"Terminal",     "App",     "terminal",   WinIcons::terminal(24)},
+        {"Kladblok",        "App",     "notepad",    WinIcons::notepad(24)},
+        {"Rekenmachine",    "App",     "calculator", WinIcons::calculator(24)},
+        {"Knipprogramma",   "App",     "snip",       WinIcons::search(24, QColor("#0067c0"))},
+        {"Plaknotities",    "App",     "sticky",     WinIcons::notepad(24)},
+        {"Geluidsrecorder", "App",     "recorder",   WinIcons::volume(24, QColor("#dc2626"))},
+        {"Schijfbeheer",        "Systeem", "disks",      WinIcons::thisPc(24)},
+        {"Stuurprogramma's",    "Systeem", "drivers",    WinIcons::settings(24)},
+        {"Arento Beveiliging",  "Systeem", "security",   WinIcons::settings(24)},
+        {"Camera",              "App",     "camera",     WinIcons::fluentGlyph("camera", 24, QColor("#0067c0"))},
+        {"Taakbeheer",      "Systeem", "taskmgr",    WinIcons::settings(24)},
+        {"Deze pc",      "Systeem", "thispc",     WinIcons::thisPc(24)},
+        {"Prullenbak",   "Systeem", "trash",      WinIcons::trash(24)},
     };
-    QList<QPushButton *> btns;
     for (const auto &e : entries) {
         auto *b = new QPushButton(QString("   %1   —   %2").arg(e.name, e.sub), this);
         b->setObjectName("sItem");
         b->setIcon(e.icon);
-        b->setIconSize(QSize(24, 24));
+        b->setIconSize(QSize(22, 22));
         b->setFocusPolicy(Qt::NoFocus);
         const QString appId = e.app;
         connect(b, &QPushButton::clicked, this, [this, appId] {
@@ -790,20 +1189,127 @@ SearchPopup::SearchPopup(QWidget *parent)
             emit openAppRequested(appId);
         });
         vl->addWidget(b);
-        btns << b;
+        m_appBtns << b;
     }
+
+    // Dynamic file search results container
+    m_fileResultsBox = new QWidget(this);
+    auto *fvl = new QVBoxLayout(m_fileResultsBox);
+    fvl->setContentsMargins(0, 4, 0, 0);
+    fvl->setSpacing(4);
+    m_fileResultsBox->hide();
+    vl->addWidget(m_fileResultsBox);
+
+    // Web search action
+    m_webBtn = new QPushButton(this);
+    m_webBtn->setObjectName("sItem");
+    m_webBtn->setIcon(WinIcons::browser(22));
+    m_webBtn->setIconSize(QSize(22, 22));
+    m_webBtn->setFocusPolicy(Qt::NoFocus);
+    connect(m_webBtn, &QPushButton::clicked, this, [this] {
+        const QString url = "https://duckduckgo.com/?q=" + QString::fromUtf8(QUrl::toPercentEncoding(m_input->text().trimmed()));
+        QProcess::startDetached("xdg-open", {url});
+        hide();
+    });
+    m_webBtn->hide();
+    vl->addWidget(m_webBtn);
     vl->addStretch();
 
-    connect(m_input, &QLineEdit::textChanged, this, [btns](const QString &t) {
-        const QString q = t.trimmed().toLower();
-        for (auto *b : btns)
-            b->setVisible(q.isEmpty() || b->text().toLower().contains(q));
-    });
+    connect(m_input, &QLineEdit::textChanged, this, &SearchPopup::updateResults);
+    setDarkTheme(false);
+}
+
+void SearchPopup::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    Acrylic::paintSurface(p, this, rect(), 12, m_dark, false);
+}
+
+void SearchPopup::updateResults(const QString &t)
+{
+    const QString q = t.trimmed();
+    const QString ql = q.toLower();
+
+    // 1. Instant Calculator or Unit/Currency Conversion
+    QString ans, unitTitle;
+    if (tryEvaluateUnits(q, unitTitle, ans)) {
+        m_lastAnswer = ans;
+        m_instantTitle->setText(unitTitle);
+        m_instantValue->setText("= " + ans);
+        m_instantCard->show();
+    } else if (tryEvaluateMath(q, ans)) {
+        m_lastAnswer = ans;
+        m_instantTitle->setText("Rekenmachine (inline)");
+        m_instantValue->setText("= " + ans);
+        m_instantCard->show();
+    } else {
+        m_instantCard->hide();
+    }
+
+    // 2. Filter apps
+    int shownApps = 0;
+    for (auto *b : m_appBtns) {
+        const bool match = ql.isEmpty() || b->text().toLower().contains(ql);
+        b->setVisible(match && (ql.isEmpty() ? shownApps < 8 : true));
+        if (b->isVisible()) ++shownApps;
+    }
+
+    // 3. Live file search in Documents / Downloads / Desktop / Pictures
+    if (auto *fvl = qobject_cast<QVBoxLayout *>(m_fileResultsBox->layout())) {
+        while (QLayoutItem *it = fvl->takeAt(0)) {
+            if (it->widget()) it->widget()->deleteLater();
+            delete it;
+        }
+        int foundFiles = 0;
+        if (ql.size() >= 2) {
+            const QStringList dirs = {
+                QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
+                QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),
+                QStandardPaths::writableLocation(QStandardPaths::DesktopLocation),
+                QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+            };
+            for (const QString &d : dirs) {
+                if (d.isEmpty() || !QDir(d).exists()) continue;
+                for (const QFileInfo &fi : QDir(d).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot)) {
+                    if (fi.fileName().toLower().contains(ql)) {
+                        if (foundFiles == 0) {
+                            auto *fh = new QLabel("<b>Bestanden op deze pc</b>", m_fileResultsBox);
+                            fh->setStyleSheet("font-size: 12px; margin-top: 4px;");
+                            fvl->addWidget(fh);
+                        }
+                        auto *fb = new QPushButton("   " + fi.fileName() + "   —   " + fi.dir().dirName(), m_fileResultsBox);
+                        fb->setObjectName("sItem");
+                        fb->setIcon(fi.isDir() ? WinIcons::folder(20) : WinIcons::fileDoc(20));
+                        fb->setIconSize(QSize(20, 20));
+                        fb->setFocusPolicy(Qt::NoFocus);
+                        const QString fp = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
+                        connect(fb, &QPushButton::clicked, this, [this, fp] {
+                            hide();
+                            emit openPathRequested(fp);
+                        });
+                        fvl->addWidget(fb);
+                        if (++foundFiles >= 4) break;
+                    }
+                }
+                if (foundFiles >= 4) break;
+            }
+        }
+        m_fileResultsBox->setVisible(foundFiles > 0);
+    }
+
+    // 4. Web search option
+    if (!q.isEmpty()) {
+        m_webBtn->setText(QString("   Op internet zoeken naar \"%1\"").arg(q));
+        m_webBtn->show();
+    } else {
+        m_webBtn->hide();
+    }
 }
 
 void SearchPopup::focusInput()
 {
     m_input->clear();
+    updateResults(QString());
     m_input->setFocus();
 }
 
@@ -1018,27 +1524,84 @@ WidgetsPopup::WidgetsPopup(QWidget *parent)
     mcl->addWidget(mlist);
     grid->addWidget(mCard, 0, 1);
 
+    // Live System Monitor Card (CPU % & RAM GB)
     auto *sCard = new QWidget(board);
     sCard->setObjectName("wCard");
     auto *scl = new QVBoxLayout(sCard);
     scl->setContentsMargins(16, 14, 16, 14);
     scl->setSpacing(6);
-    scl->addWidget(new QLabel("<b>Arento OS</b>", sCard));
-    auto *stxt = new QLabel("• Debian Linux 12 kernel\n• Wine 8.0 klaar voor .exe apps\n• 100% gratis alternatief", sCard);
-    stxt->setStyleSheet("color: #3f3f46; font-size: 12px;");
-    scl->addWidget(stxt);
+    scl->addWidget(new QLabel("<b>Systeemmonitor (Live)</b>", sCard));
+    m_cpuLbl = new QLabel("CPU: meten...", sCard);
+    m_cpuLbl->setStyleSheet("font-size: 13px; font-weight: bold; color: #0067c0;");
+    m_ramLbl = new QLabel("Geheugen: meten...", sCard);
+    m_ramLbl->setStyleSheet("font-size: 12px;");
+    scl->addWidget(m_cpuLbl);
+    scl->addWidget(m_ramLbl);
+    scl->addStretch();
     grid->addWidget(sCard, 1, 0);
 
+    auto *statTimer = new QTimer(this);
+    connect(statTimer, &QTimer::timeout, this, &WidgetsPopup::refreshSystemStats);
+    statTimer->start(2000);
+    refreshSystemStats();
+
+    // Interactive To-Do List Widget (persisted in QSettings)
     auto *nCard = new QWidget(board);
     nCard->setObjectName("wCard");
     auto *ncl = new QVBoxLayout(nCard);
     ncl->setContentsMargins(14, 12, 14, 12);
     ncl->setSpacing(6);
-    ncl->addWidget(new QLabel("<b>Snelle notitie</b>", nCard));
-    auto *ne = new QPlainTextEdit(nCard);
-    ne->setPlaceholderText("Schrijf hier een snelle notitie...");
-    ne->setFixedHeight(96);
-    ncl->addWidget(ne);
+    ncl->addWidget(new QLabel("<b>Takenlijst</b>", nCard));
+    auto *todoRow = new QHBoxLayout();
+    auto *todoIn = new QLineEdit(nCard);
+    todoIn->setPlaceholderText("Nieuwe taak toevoegen...");
+    auto *todoAdd = new QPushButton("+", nCard);
+    todoAdd->setFixedSize(28, 28);
+    todoAdd->setStyleSheet("QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; font-weight: bold; }");
+    todoRow->addWidget(todoIn, 1);
+    todoRow->addWidget(todoAdd);
+    ncl->addLayout(todoRow);
+
+    auto *todoBox = new QWidget(nCard);
+    auto *todoVl = new QVBoxLayout(todoBox);
+    todoVl->setContentsMargins(0, 0, 0, 0);
+    todoVl->setSpacing(3);
+    ncl->addWidget(todoBox);
+
+    auto addTodoItem = [todoBox, todoVl](const QString &txt, bool save) {
+        if (txt.trimmed().isEmpty()) return;
+        auto *chk = new QCheckBox(txt.trimmed(), todoBox);
+        chk->setStyleSheet("font-size: 12px;");
+        connect(chk, &QCheckBox::toggled, chk, [chk, txt](bool done) {
+            if (done) {
+                QSettings cfg("Arento", "ArentoOS");
+                QStringList list = cfg.value("widgets/todos").toStringList();
+                list.removeAll(txt);
+                cfg.setValue("widgets/todos", list);
+                chk->deleteLater();
+            }
+        });
+        todoVl->addWidget(chk);
+        if (save) {
+            QSettings cfg("Arento", "ArentoOS");
+            QStringList list = cfg.value("widgets/todos").toStringList();
+            list << txt.trimmed();
+            cfg.setValue("widgets/todos", list);
+        }
+    };
+    const QStringList savedTodos = QSettings("Arento", "ArentoOS").value("widgets/todos").toStringList();
+    if (savedTodos.isEmpty()) {
+        addTodoItem("Arento Store verkennen", false);
+        addTodoItem("Zen Browser instellen", false);
+    } else {
+        for (const QString &t : savedTodos) addTodoItem(t, false);
+    }
+    auto submitTodo = [todoIn, addTodoItem] {
+        addTodoItem(todoIn->text(), true);
+        todoIn->clear();
+    };
+    connect(todoAdd, &QPushButton::clicked, this, submitTodo);
+    connect(todoIn, &QLineEdit::returnPressed, this, submitTodo);
     grid->addWidget(nCard, 1, 1);
 
     bl->addLayout(grid);
@@ -1050,9 +1613,10 @@ WidgetsPopup::WidgetsPopup(QWidget *parent)
 
 void QuickSettingsPopup::setDarkTheme(bool dark)
 {
+    m_dark = dark;
     if (dark) {
         setStyleSheet(
-            "QWidget#qsRoot { background-color: rgba(34, 34, 38, 252); border: 1px solid rgba(255,255,255,24); border-radius: 12px; }"
+            "QWidget#qsRoot { background-color: transparent; border: none; border-radius: 12px; }"
             "QLabel { color: #f3f3f3; background: transparent; }"
             "QWidget#qsFooter { background-color: #1c1c20; border-top: 1px solid #303036; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
             "QPushButton#qsLink { color: #f3f3f3; background: transparent; border: none; font-size: 12px; padding: 6px 8px; border-radius: 6px; text-align: left; }"
@@ -1064,7 +1628,7 @@ void QuickSettingsPopup::setDarkTheme(bool dark)
             "QPushButton#qsArrow:hover { background: #383840; }");
     } else {
         setStyleSheet(
-            "QWidget#qsRoot { background-color: rgba(238, 238, 241, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
+            "QWidget#qsRoot { background-color: transparent; border: none; border-radius: 12px; }"
             "QLabel { color: #1a1a1a; background: transparent; }"
             "QWidget#qsFooter { background-color: #e3e3e7; border-top: 1px solid #d4d4d8; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
             "QPushButton#qsLink { color: #1a1a1a; background: transparent; border: none; font-size: 12px; padding: 6px 8px; border-radius: 6px; text-align: left; }"
@@ -1101,16 +1665,17 @@ void NotificationCalendarPopup::setDarkTheme(bool dark)
 
 void SearchPopup::setDarkTheme(bool dark)
 {
+    m_dark = dark;
     if (dark) {
         setStyleSheet(
-            "SearchPopup { background-color: rgba(34, 34, 38, 252); border: 1px solid rgba(255,255,255,24); border-radius: 12px; }"
+            "SearchPopup { background-color: transparent; border: none; border-radius: 12px; }"
             "QLabel { color: #f3f3f3; background: transparent; }"
             "QLineEdit { background: #202020; color: #ffffff; border: 1px solid #404040; border-bottom: 2px solid #60cdff; border-radius: 17px; padding: 8px 14px; font-size: 13px; }"
             "QPushButton { color: #f3f3f3; background: transparent; border: none; border-radius: 6px; padding: 8px 12px; text-align: left; font-size: 13px; }"
             "QPushButton:hover { background: rgba(255,255,255,14); }");
     } else {
         setStyleSheet(
-            "SearchPopup { background-color: rgba(242, 242, 245, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
+            "SearchPopup { background-color: transparent; border: none; border-radius: 12px; }"
             "QLabel { color: #1a1a1a; background: transparent; }"
             "QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-bottom: 2px solid #0067c0; border-radius: 17px; padding: 8px 14px; font-size: 13px; }"
             "QPushButton { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; padding: 8px 12px; text-align: left; font-size: 13px; }"
@@ -1150,18 +1715,63 @@ void TrayOverflowPopup::setDarkTheme(bool dark)
     }
 }
 
+void WidgetsPopup::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    Acrylic::paintSurface(p, this, rect(), 12, m_dark, false);
+}
+
+void WidgetsPopup::refreshSystemStats()
+{
+    // Read live CPU % from /proc/stat
+    QFile sf("/proc/stat");
+    if (sf.open(QIODevice::ReadOnly)) {
+        const QString line = QString::fromUtf8(sf.readLine()).trimmed();
+        const QStringList p = line.split(QRegularExpression("\\s+"));
+        if (p.size() >= 5) {
+            qint64 idle = p[4].toLongLong();
+            qint64 total = 0;
+            for (int i = 1; i < p.size(); ++i) total += p[i].toLongLong();
+            if (m_prevTotal > 0 && total > m_prevTotal) {
+                const double pct = 100.0 * (1.0 - double(idle - m_prevIdle) / double(total - m_prevTotal));
+                if (m_cpuLbl) m_cpuLbl->setText(QString("CPU-gebruik: %1%").arg(qBound(0, qRound(pct), 100)));
+            }
+            m_prevIdle = idle;
+            m_prevTotal = total;
+        }
+    }
+    // Read live RAM from /proc/meminfo (readAll() because /proc files report size 0)
+    QFile mf("/proc/meminfo");
+    if (mf.open(QIODevice::ReadOnly)) {
+        qint64 memTotal = 0, memAvail = 0;
+        const QStringList lines = QString::fromUtf8(mf.readAll()).split('\n', Qt::SkipEmptyParts);
+        for (const QString &ln : lines) {
+            if (ln.startsWith("MemTotal:")) memTotal = ln.split(QRegularExpression("\\s+")).value(1).toLongLong();
+            else if (ln.startsWith("MemAvailable:")) memAvail = ln.split(QRegularExpression("\\s+")).value(1).toLongLong();
+        }
+        if (memTotal > 0 && m_ramLbl) {
+            const double totGb = memTotal / (1024.0 * 1024.0);
+            const double usedGb = (memTotal - memAvail) / (1024.0 * 1024.0);
+            m_ramLbl->setText(QString("Geheugen: %1 / %2 GB (%3%)")
+                .arg(usedGb, 0, 'f', 1).arg(totGb, 0, 'f', 1)
+                .arg(qRound((usedGb / totGb) * 100.0)));
+        }
+    }
+}
+
 void WidgetsPopup::setDarkTheme(bool dark)
 {
+    m_dark = dark;
     if (dark) {
         setStyleSheet(
-            "WidgetsPopup { background-color: rgba(30, 30, 34, 250); border: 1px solid rgba(255,255,255,24); border-radius: 12px; }"
+            "WidgetsPopup { background-color: transparent; border: none; border-radius: 12px; }"
             "QWidget#rail { background: #1e1e22; border-right: 1px solid #303036; border-top-left-radius: 12px; border-bottom-left-radius: 12px; }"
             "QWidget#wCard { background: #28282e; border: 1px solid #3a3a42; border-radius: 10px; }"
             "QLabel { color: #f3f3f3; background: transparent; }"
             "QPlainTextEdit { background: #1e1e22; color: #f3f3f3; border: 1px solid #3a3a42; border-radius: 6px; padding: 6px; font-size: 12px; }");
     } else {
         setStyleSheet(
-            "WidgetsPopup { background-color: rgba(240, 240, 245, 250); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
+            "WidgetsPopup { background-color: transparent; border: none; border-radius: 12px; }"
             "QWidget#rail { background: #e8e8ee; border-right: 1px solid #d4d4dc; border-top-left-radius: 12px; border-bottom-left-radius: 12px; }"
             "QWidget#wCard { background: #ffffff; border: 1px solid #e0e0e6; border-radius: 10px; }"
             "QLabel { color: #1a1a1a; background: transparent; }"

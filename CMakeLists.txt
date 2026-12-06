@@ -5,11 +5,10 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Widgets DBus)
 find_package(X11 REQUIRED)
 
-add_executable(arento
-    src/main.cpp
+add_library(arento_core STATIC
     src/desktop.cpp
     src/desktop.h
     src/taskbar.cpp
@@ -32,6 +31,43 @@ add_executable(arento
     src/taskmanager.h
     src/apps.cpp
     src/apps.h
+    src/store.cpp
+    src/store.h
+    src/acrylic.cpp
+    src/acrylic.h
+    src/snapoverlays.cpp
+    src/snapoverlays.h
+    src/fileops.cpp
+    src/fileops.h
+    src/dbusnotify.cpp
+    src/dbusnotify.h
+    src/winapps.cpp
+    src/winapps.h
+    src/gaming.cpp
+    src/gaming.h
+    src/hardware.cpp
+    src/hardware.h
+    src/security.cpp
+    src/security.h
+    src/recovery.cpp
+    src/recovery.h
+    src/network.cpp
+    src/network.h
+    src/accessibility.cpp
+    src/accessibility.h
+    src/powertoys.cpp
+    src/powertoys.h
 )
-target_link_libraries(arento PRIVATE Qt6::Widgets X11::X11)
+target_include_directories(arento_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(arento_core PUBLIC Qt6::Widgets Qt6::DBus X11::X11)
+target_compile_options(arento_core PRIVATE -Wall -Wextra)
+
+add_executable(arento src/main.cpp)
+target_link_libraries(arento PRIVATE arento_core)
 target_compile_options(arento PRIVATE -Wall -Wextra)
+
+enable_testing()
+add_executable(test_arento tests/test_arento.cpp)
+target_link_libraries(test_arento PRIVATE arento_core)
+target_compile_options(test_arento PRIVATE -Wall -Wextra)
+add_test(NAME arento_ui_and_core_tests COMMAND test_arento)

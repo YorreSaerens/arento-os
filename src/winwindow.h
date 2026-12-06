@@ -2,6 +2,8 @@
 #include <QWidget>
 #include <QPoint>
 #include <QRect>
+#include <QElapsedTimer>
+#include <functional>
 
 class QLabel;
 class QPushButton;
@@ -20,7 +22,10 @@ public:
         SnapTopLeft,
         SnapTopRight,
         SnapBottomLeft,
-        SnapBottomRight
+        SnapBottomRight,
+        SnapLeftThird,
+        SnapCenterThird,
+        SnapRightThird
     };
 
     explicit WinWindow(int id, const QString &title, QWidget *content, QWidget *parent = nullptr);
@@ -29,19 +34,32 @@ public:
     int id() const { return m_id; }
     QString title() const;
     QWidget *contentWidget() const { return m_content; }
+    void setTitleBarContent(QWidget *customWidget);
     void setTitle(const QString &title);
     void setActive(bool active);
     void setDarkTheme(bool dark);
     bool isMaximizedState() const { return m_maximized; }
+    SnapZone snapZone() const { return m_snapZone; }
     void toggleMaximize();
-    void snapTo(SnapZone zone);
+    void snapTo(SnapZone zone, bool emitSignal = true);
+    QRect snapRectFor(SnapZone zone) const;
     void updateWorkArea(const QRect &workArea);
+
+    // 60fps smooth window animations
+    void animateOpen();
+    void animateClose(std::function<void()> onFinished);
+    void animateMinimizeTo(const QRect &taskbarRect);
+    void animateRestoreFrom(const QRect &taskbarRect);
 
 signals:
     void activated(int id);
     void minimizeRequested(int id);
     void closeRequested(int id);
     void titleChanged(int id, const QString &title);
+    void snapped(int id, WinWindow::SnapZone zone);
+    void dragMoved(int id, const QPoint &desktopPos);
+    void dragFinished(int id, const QPoint &desktopPos, bool *handled);
+    void aeroShakeTriggered(int id);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -84,5 +102,14 @@ private:
     QPoint m_resizeStartGlobal;
     QRect m_resizeStartGeom;
     QRect m_normalGeometry;
+    QRect m_preMinimizeGeom;
     QRect m_workArea;
+    SnapZone m_snapZone = SnapNone;
+
+    // Aero Shake detector
+    int m_lastDragX = 0;
+    int m_lastShakeDir = 0;
+    int m_shakeReversals = 0;
+    QElapsedTimer m_shakeTimer;
+    bool m_closing = false;
 };

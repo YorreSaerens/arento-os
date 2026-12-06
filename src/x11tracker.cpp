@@ -1,5 +1,7 @@
 #include "x11tracker.h"
 #include <QTimer>
+#include <QGuiApplication>
+#include <QScreen>
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
@@ -114,7 +116,8 @@ bool hasAtom(Display *dpy, Window w, Atom propAtom, Atom targetAtom)
 
 QString mapClassToAppId(const QString &cls)
 {
-    if (cls.contains("firefox") || cls.contains("chrom") || cls.contains("brave") || cls.contains("opera"))
+    if (cls == "zen" || cls.startsWith("zen-") || cls.contains("zen-browser")
+        || cls.contains("firefox") || cls.contains("chrom") || cls.contains("brave") || cls.contains("opera"))
         return "browser";
     if (cls.contains("terminal") || cls.contains("xterm") || cls.contains("konsole") || cls.contains("alacritty"))
         return "terminal";
@@ -249,4 +252,45 @@ void X11WindowTracker::minimizeAll()
             XIconifyWindow(d->display, static_cast<Window>(ew.xid), DefaultScreen(d->display));
     }
     XFlush(d->display);
+}
+
+void X11WindowTracker::snapWindow(unsigned long xid, const QRect &targetRect) const
+{
+    if (!d->display || xid == 0 || !targetRect.isValid())
+        return;
+    ScopedX11ErrorGuard guard(d->display);
+    const Window w = static_cast<Window>(xid);
+
+    // Clear maximized state first via _NET_WM_STATE
+    Atom maxV = XInternAtom(d->display, "_NET_WM_STATE_MAXIMIZED_VERT", False);
+    Atom maxH = XInternAtom(d->display, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
+    XEvent ev;
+    std::memset(&ev, 0, sizeof(ev));
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = w;
+    ev.xclient.message_type = d->netWmState;
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = 0; // _NET_WM_STATE_REMOVE
+    ev.xclient.data.l[1] = static_cast<long>(maxV);
+    ev.xclient.data.l[2] = static_cast<long>(maxH);
+    XSendEvent(d->display, d->root, False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+
+    XMoveResizeWindow(d->display, w,
+                      targetRect.x(), targetRect.y(),
+                      static_cast<unsigned int>(qMax(200, targetRect.width())),
+                      static_cast<unsigned int>(qMax(160, targetRect.height())));
+    XMapRaised(d->display, w);
+    XFlush(d->display);
+}
+
+QPixmap X11WindowTracker::captureWindowThumbnail(unsigned long xid, const QSize &maxSize) const
+{
+    if (xid == 0)
+        return QPixmap();
+    if (auto *scr = QGuiApplication::primaryScreen()) {
+        QPixmap pm = scr->grabWindow(static_cast<WId>(xid));
+        if (!pm.isNull())
+            return pm.scaled(maxSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    return QPixmap();
 }

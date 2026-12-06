@@ -8,6 +8,10 @@
 #include <QApplication>
 #include <QTimer>
 #include <QEvent>
+#include <QPropertyAnimation>
+#include <QParallelAnimationGroup>
+#include <QGraphicsOpacityEffect>
+#include <QEasingCurve>
 
 WinWindow::WinWindow(int id, const QString &title, QWidget *content, QWidget *parent)
     : QWidget(parent)
@@ -72,6 +76,21 @@ WinWindow::~WinWindow()
         m_snapFlyout->deleteLater();
 }
 
+void WinWindow::setTitleBarContent(QWidget *customWidget)
+{
+    if (!customWidget)
+        return;
+    m_titleBar->setFixedHeight(48);
+    for (auto *btn : {m_minBtn, m_maxBtn, m_closeBtn})
+        btn->setFixedSize(46, 48);
+    m_titleLabel->hide();
+    customWidget->setParent(m_titleBar);
+    if (auto *hl = qobject_cast<QHBoxLayout *>(m_titleBar->layout())) {
+        hl->setContentsMargins(10, 0, 0, 0);
+        hl->insertWidget(0, customWidget, 1);
+    }
+}
+
 QString WinWindow::title() const
 {
     return m_titleLabel->text();
@@ -126,48 +145,221 @@ void WinWindow::applyStyle()
 void WinWindow::toggleMaximize()
 {
     hideSnapFlyout();
+    m_snapZone = SnapNone;
+    QRect target;
     if (!m_maximized) {
         m_normalGeometry = geometry();
         m_maximized = true;
         m_maxBtn->setText("\u2750");
-        if (m_workArea.isValid())
-            setGeometry(m_workArea);
+        target = m_workArea.isValid() ? m_workArea : geometry();
     } else {
         m_maximized = false;
         m_maxBtn->setText("\u25A1");
-        if (m_normalGeometry.isValid())
-            setGeometry(m_normalGeometry);
+        target = m_normalGeometry.isValid() ? m_normalGeometry : geometry();
     }
     applyStyle();
+    if (target.isValid() && target != geometry()) {
+        auto *anim = new QPropertyAnimation(this, "geometry", this);
+        anim->setDuration(150);
+        anim->setEasingCurve(QEasingCurve::OutCubic);
+        anim->setStartValue(geometry());
+        anim->setEndValue(target);
+        anim->start(QAbstractAnimation::DeleteWhenStopped);
+    }
 }
 
-void WinWindow::snapTo(SnapZone zone)
+QRect WinWindow::snapRectFor(SnapZone zone) const
 {
-    hideSnapFlyout();
-    if (!m_workArea.isValid() || zone == SnapNone)
-        return;
-    if (!m_maximized && !m_normalGeometry.isValid())
-        m_normalGeometry = geometry();
-    m_maximized = false;
-    m_maxBtn->setText("\u25A1");
-
+    if (!m_workArea.isValid())
+        return geometry();
     const int x = m_workArea.x();
     const int y = m_workArea.y();
     const int w = m_workArea.width();
     const int h = m_workArea.height();
 
     switch (zone) {
-    case SnapLeft:          setGeometry(x, y, w / 2, h); break;
-    case SnapRight:         setGeometry(x + w / 2, y, w - w / 2, h); break;
-    case SnapLeftTwoThirds: setGeometry(x, y, (w * 2) / 3, h); break;
-    case SnapRightOneThird: setGeometry(x + (w * 2) / 3, y, w - (w * 2) / 3, h); break;
-    case SnapTopLeft:       setGeometry(x, y, w / 2, h / 2); break;
-    case SnapTopRight:      setGeometry(x + w / 2, y, w - w / 2, h / 2); break;
-    case SnapBottomLeft:    setGeometry(x, y + h / 2, w / 2, h - h / 2); break;
-    case SnapBottomRight:   setGeometry(x + w / 2, y + h / 2, w - w / 2, h - h / 2); break;
-    default: break;
+    case SnapLeft:          return QRect(x, y, w / 2, h);
+    case SnapRight:         return QRect(x + w / 2, y, w - w / 2, h);
+    case SnapLeftTwoThirds: return QRect(x, y, (w * 2) / 3, h);
+    case SnapRightOneThird: return QRect(x + (w * 2) / 3, y, w - (w * 2) / 3, h);
+    case SnapTopLeft:       return QRect(x, y, w / 2, h / 2);
+    case SnapTopRight:      return QRect(x + w / 2, y, w - w / 2, h / 2);
+    case SnapBottomLeft:    return QRect(x, y + h / 2, w / 2, h - h / 2);
+    case SnapBottomRight:   return QRect(x + w / 2, y + h / 2, w - w / 2, h - h / 2);
+    case SnapLeftThird:     return QRect(x, y, w / 3, h);
+    case SnapCenterThird:   return QRect(x + w / 3, y, w / 3, h);
+    case SnapRightThird:    return QRect(x + (w * 2) / 3, y, w - (w * 2) / 3, h);
+    default:                return geometry();
     }
+}
+
+void WinWindow::snapTo(SnapZone zone, bool emitSignal)
+{
+    hideSnapFlyout();
+    if (!m_workArea.isValid() || zone == SnapNone)
+        return;
+    if (!m_maximized && m_snapZone == SnapNone)
+        m_normalGeometry = geometry();
+    m_maximized = false;
+    m_snapZone = zone;
+    m_maxBtn->setText("\u25A1");
     applyStyle();
+
+    const QRect target = snapRectFor(zone);
+    auto *anim = new QPropertyAnimation(this, "geometry", this);
+    anim->setDuration(145);
+    anim->setEasingCurve(QEasingCurve::OutCubic);
+    anim->setStartValue(geometry());
+    anim->setEndValue(target);
+    anim->start(QAbstractAnimation::DeleteWhenStopped);
+
+    if (emitSignal)
+        emit snapped(m_id, zone);
+}
+
+void WinWindow::animateOpen()
+{
+    const QRect finalGeom = geometry();
+    const int dx = qMax(14, finalGeom.width() / 28);
+    const int dy = qMax(10, finalGeom.height() / 28);
+    const QRect startGeom = finalGeom.adjusted(dx, dy, -dx, -dy);
+
+    auto *eff = new QGraphicsOpacityEffect(this);
+    eff->setOpacity(0.0);
+    setGraphicsEffect(eff);
+    setGeometry(startGeom);
+    show();
+
+    auto *grp = new QParallelAnimationGroup(this);
+    auto *gAnim = new QPropertyAnimation(this, "geometry", grp);
+    gAnim->setDuration(165);
+    gAnim->setEasingCurve(QEasingCurve::OutCubic);
+    gAnim->setStartValue(startGeom);
+    gAnim->setEndValue(finalGeom);
+
+    auto *oAnim = new QPropertyAnimation(eff, "opacity", grp);
+    oAnim->setDuration(155);
+    oAnim->setEasingCurve(QEasingCurve::OutCubic);
+    oAnim->setStartValue(0.0);
+    oAnim->setEndValue(1.0);
+
+    grp->addAnimation(gAnim);
+    grp->addAnimation(oAnim);
+    connect(grp, &QParallelAnimationGroup::finished, this, [this] {
+        setGraphicsEffect(nullptr);
+    });
+    grp->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void WinWindow::animateClose(std::function<void()> onFinished)
+{
+    if (m_closing)
+        return;
+    m_closing = true;
+    hideSnapFlyout();
+
+    const QRect cur = geometry();
+    const int dx = qMax(12, cur.width() / 32);
+    const int dy = qMax(8, cur.height() / 32);
+    const QRect endGeom = cur.adjusted(dx, dy, -dx, -dy);
+
+    auto *eff = new QGraphicsOpacityEffect(this);
+    eff->setOpacity(1.0);
+    setGraphicsEffect(eff);
+
+    auto *grp = new QParallelAnimationGroup(this);
+    auto *gAnim = new QPropertyAnimation(this, "geometry", grp);
+    gAnim->setDuration(130);
+    gAnim->setEasingCurve(QEasingCurve::InCubic);
+    gAnim->setStartValue(cur);
+    gAnim->setEndValue(endGeom);
+
+    auto *oAnim = new QPropertyAnimation(eff, "opacity", grp);
+    oAnim->setDuration(125);
+    oAnim->setEasingCurve(QEasingCurve::InCubic);
+    oAnim->setStartValue(1.0);
+    oAnim->setEndValue(0.0);
+
+    grp->addAnimation(gAnim);
+    grp->addAnimation(oAnim);
+    connect(grp, &QParallelAnimationGroup::finished, this, [onFinished] {
+        if (onFinished) onFinished();
+    });
+    grp->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void WinWindow::animateMinimizeTo(const QRect &taskbarRect)
+{
+    if (!isVisible())
+        return;
+    hideSnapFlyout();
+    m_preMinimizeGeom = geometry();
+
+    const QRect target = taskbarRect.isValid()
+        ? QRect(taskbarRect.center().x() - 60, taskbarRect.top() - 10, 120, 40)
+        : QRect(x() + width() / 2 - 60, y() + height(), 120, 40);
+
+    auto *eff = new QGraphicsOpacityEffect(this);
+    eff->setOpacity(1.0);
+    setGraphicsEffect(eff);
+
+    auto *grp = new QParallelAnimationGroup(this);
+    auto *gAnim = new QPropertyAnimation(this, "geometry", grp);
+    gAnim->setDuration(175);
+    gAnim->setEasingCurve(QEasingCurve::InCubic);
+    gAnim->setStartValue(m_preMinimizeGeom);
+    gAnim->setEndValue(target);
+
+    auto *oAnim = new QPropertyAnimation(eff, "opacity", grp);
+    oAnim->setDuration(160);
+    oAnim->setEasingCurve(QEasingCurve::InCubic);
+    oAnim->setStartValue(1.0);
+    oAnim->setEndValue(0.0);
+
+    grp->addAnimation(gAnim);
+    grp->addAnimation(oAnim);
+    connect(grp, &QParallelAnimationGroup::finished, this, [this] {
+        hide();
+        setGraphicsEffect(nullptr);
+        if (m_preMinimizeGeom.isValid())
+            setGeometry(m_preMinimizeGeom);
+    });
+    grp->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void WinWindow::animateRestoreFrom(const QRect &taskbarRect)
+{
+    const QRect finalGeom = m_preMinimizeGeom.isValid() ? m_preMinimizeGeom : geometry();
+    const QRect startGeom = taskbarRect.isValid()
+        ? QRect(taskbarRect.center().x() - 60, taskbarRect.top() - 10, 120, 40)
+        : QRect(finalGeom.center().x() - 60, finalGeom.bottom(), 120, 40);
+
+    auto *eff = new QGraphicsOpacityEffect(this);
+    eff->setOpacity(0.0);
+    setGraphicsEffect(eff);
+    setGeometry(startGeom);
+    show();
+    raise();
+
+    auto *grp = new QParallelAnimationGroup(this);
+    auto *gAnim = new QPropertyAnimation(this, "geometry", grp);
+    gAnim->setDuration(185);
+    gAnim->setEasingCurve(QEasingCurve::OutCubic);
+    gAnim->setStartValue(startGeom);
+    gAnim->setEndValue(finalGeom);
+
+    auto *oAnim = new QPropertyAnimation(eff, "opacity", grp);
+    oAnim->setDuration(170);
+    oAnim->setEasingCurve(QEasingCurve::OutCubic);
+    oAnim->setStartValue(0.0);
+    oAnim->setEndValue(1.0);
+
+    grp->addAnimation(gAnim);
+    grp->addAnimation(oAnim);
+    connect(grp, &QParallelAnimationGroup::finished, this, [this] {
+        setGraphicsEffect(nullptr);
+    });
+    grp->start(QAbstractAnimation::DeleteWhenStopped);
 }
 
 void WinWindow::showSnapFlyout()
@@ -315,6 +507,10 @@ void WinWindow::mousePressEvent(QMouseEvent *e)
         if (m_titleBar->geometry().contains(e->pos())) {
             m_dragging = true;
             m_dragOffset = e->pos();
+            m_lastDragX = mapToParent(e->pos()).x();
+            m_lastShakeDir = 0;
+            m_shakeReversals = 0;
+            m_shakeTimer.restart();
             e->accept();
             return;
         }
@@ -349,11 +545,36 @@ void WinWindow::mouseMoveEvent(QMouseEvent *e)
             toggleMaximize();
             m_dragOffset.setX(int(width() * ratio));
         }
-        QPoint next = mapToParent(e->pos()) - m_dragOffset;
+        m_snapZone = SnapNone;
+        const QPoint parentPos = mapToParent(e->pos());
+        QPoint next = parentPos - m_dragOffset;
         if (m_workArea.isValid()) {
             next.setY(qBound(0, next.y(), m_workArea.height() - m_titleBar->height()));
         }
         move(next);
+
+        // Aero Shake detection: 3 rapid horizontal reversals within 650ms
+        const int dx = parentPos.x() - m_lastDragX;
+        if (qAbs(dx) >= 20) {
+            const int dir = dx > 0 ? 1 : -1;
+            if (m_shakeTimer.elapsed() > 650) {
+                m_shakeReversals = 0;
+                m_shakeTimer.restart();
+            }
+            if (m_lastShakeDir != 0 && dir != m_lastShakeDir) {
+                ++m_shakeReversals;
+                m_shakeTimer.restart();
+                if (m_shakeReversals >= 3) {
+                    m_shakeReversals = 0;
+                    m_lastShakeDir = 0;
+                    emit aeroShakeTriggered(m_id);
+                }
+            }
+            m_lastShakeDir = dir;
+            m_lastDragX = parentPos.x();
+        }
+
+        emit dragMoved(m_id, parentPos);
         e->accept();
         return;
     }
@@ -365,12 +586,16 @@ void WinWindow::mouseReleaseEvent(QMouseEvent *e)
 {
     if (m_dragging && m_workArea.isValid()) {
         const QPoint parentPos = mapToParent(e->pos());
-        if (parentPos.x() <= 10)
-            snapTo(SnapLeft);
-        else if (parentPos.x() >= m_workArea.width() - 10)
-            snapTo(SnapRight);
-        else if (parentPos.y() <= 4 && !m_maximized)
-            toggleMaximize();
+        bool handled = false;
+        emit dragFinished(m_id, parentPos, &handled);
+        if (!handled) {
+            if (parentPos.x() <= 10)
+                snapTo(SnapLeft);
+            else if (parentPos.x() >= m_workArea.width() - 10)
+                snapTo(SnapRight);
+            else if (parentPos.y() <= 4 && !m_maximized)
+                toggleMaximize();
+        }
     }
     m_dragging = false;
     m_resizeEdges = EdgeNone;

@@ -1,5 +1,7 @@
 #include "taskbar.h"
 #include "icons.h"
+#include "acrylic.h"
+#include "security.h"
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QPushButton>
@@ -14,6 +16,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QEnterEvent>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QMimeData>
+#include <QUrl>
 #include <functional>
 
 class TaskbarAppButton : public QPushButton
@@ -28,8 +34,15 @@ public:
         setToolTip(tooltip);
         setFocusPolicy(Qt::NoFocus);
         setAttribute(Qt::WA_Hover, true);
+        setAcceptDrops(true);
         setContextMenuPolicy(Qt::CustomContextMenu);
         applyStyle();
+    }
+
+    void setProgress(int pct)
+    {
+        m_progress = qBound(0, pct, 100);
+        update();
     }
 
     void setAppState(bool open, bool active)
@@ -53,8 +66,22 @@ public:
 
     std::function<void()> onEnter;
     std::function<void()> onLeave;
+    std::function<void(const QString &)> onFileDropped;
 
 protected:
+    void dragEnterEvent(QDragEnterEvent *e) override
+    {
+        if (e->mimeData() && e->mimeData()->hasUrls())
+            e->acceptProposedAction();
+    }
+    void dropEvent(QDropEvent *e) override
+    {
+        if (e->mimeData() && e->mimeData()->hasUrls() && onFileDropped) {
+            const QString p = e->mimeData()->urls().first().toLocalFile();
+            if (!p.isEmpty()) onFileDropped(p);
+            e->acceptProposedAction();
+        }
+    }
     void enterEvent(QEnterEvent *e) override
     {
         if (onEnter) onEnter();
@@ -68,11 +95,18 @@ protected:
     void paintEvent(QPaintEvent *e) override
     {
         QPushButton::paintEvent(e);
-        if (!m_open)
-            return;
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
         p.setPen(Qt::NoPen);
+        if (m_progress > 0 && m_progress < 100) {
+            p.setBrush(QColor(22, 163, 74, 52));
+            p.drawRoundedRect(QRectF(2, 2, (width() - 4) * (m_progress / 100.0), height() - 4), 5, 5);
+            p.setBrush(QColor("#16a34a"));
+            p.drawRoundedRect(QRectF(4, height() - 4, (width() - 8) * (m_progress / 100.0), 3), 1.5, 1.5);
+            return;
+        }
+        if (!m_open)
+            return;
         const qreal pillW = m_active ? 16.0 : 6.0;
         const qreal pillH = 3.0;
         const qreal x = (width() - pillW) / 2.0;
@@ -102,6 +136,7 @@ private:
     bool m_open = false;
     bool m_active = false;
     bool m_dark = false;
+    int m_progress = 0;
 };
 
 namespace {
@@ -185,6 +220,7 @@ Taskbar::Taskbar(QWidget *parent)
     const Pinned pinned[] = {
         {"explorer", "Verkenner",    WinIcons::explorer(28)},
         {"browser",  "Browser",      WinIcons::browser(28)},
+        {"store",    "Arento Store", WinIcons::store(28)},
         {"terminal", "Terminal",     WinIcons::terminal(28)},
         {"settings", "Instellingen", WinIcons::settings(28)},
     };
@@ -213,6 +249,27 @@ Taskbar::Taskbar(QWidget *parent)
         });
         connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, appId, tip](const QPoint &pos) {
             QMenu m(this);
+            // Rich Windows 11 Jump Lists per pinned app
+            if (appId == "explorer") {
+                m.addAction("Thuis", this, [this] { emit jumpActionRequested("explorer", "home"); });
+                m.addAction("Downloads", this, [this] { emit jumpActionRequested("explorer", "downloads"); });
+                m.addAction("Documenten", this, [this] { emit jumpActionRequested("explorer", "documents"); });
+                m.addAction("Bureaublad", this, [this] { emit jumpActionRequested("explorer", "desktop"); });
+                m.addAction("Deze pc", this, [this] { emit jumpActionRequested("explorer", "thispc"); });
+                m.addSeparator();
+            } else if (appId == "browser") {
+                m.addAction("Nieuw venster", this, [this] { emit jumpActionRequested("browser", "new"); });
+                m.addAction("Nieuw privévenster", this, [this] { emit jumpActionRequested("browser", "private"); });
+                m.addSeparator();
+            } else if (appId == "settings") {
+                m.addAction("Beeldscherm", this, [this] { emit jumpActionRequested("settings", "display"); });
+                m.addAction("Geluid", this, [this] { emit jumpActionRequested("settings", "sound"); });
+                m.addAction("Netwerk en internet", this, [this] { emit jumpActionRequested("settings", "network"); });
+                m.addSeparator();
+            } else if (appId == "store") {
+                m.addAction("Arento Store openen", this, [this] { emit pinnedAppClicked("store"); });
+                m.addSeparator();
+            }
             m.addAction(QString("%1 openen").arg(tip), this, [this, appId] { emit pinnedAppClicked(appId); });
             int openId = -1;
             for (auto it = m_windowAppId.cbegin(); it != m_windowAppId.cend(); ++it) {
@@ -230,6 +287,9 @@ Taskbar::Taskbar(QWidget *parent)
         };
         btn->onLeave = [this] {
             emit appHoverLeft();
+        };
+        btn->onFileDropped = [this, appId](const QString &filePath) {
+            emit fileDroppedOnApp(appId, filePath);
         };
         m_centerLayout->addWidget(btn);
     }
@@ -276,8 +336,15 @@ Taskbar::Taskbar(QWidget *parent)
     m_bellIcon = new QLabel(m_clockPill);
     m_bellIcon->setStyleSheet("background: transparent;");
     m_bellIcon->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_notifBadge = new QLabel(m_clockPill);
+    m_notifBadge->setAlignment(Qt::AlignCenter);
+    m_notifBadge->setFixedSize(18, 18);
+    m_notifBadge->setStyleSheet("background: #0067c0; color: white; border-radius: 9px; font-size: 10px; font-weight: bold;");
+    m_notifBadge->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_notifBadge->hide();
     cl->addWidget(m_clockLabel);
     cl->addWidget(m_bellIcon);
+    cl->addWidget(m_notifBadge);
 
     // Far-right Show Desktop sliver
     m_showDesktopBtn->setObjectName("showDesktop");
@@ -288,7 +355,34 @@ Taskbar::Taskbar(QWidget *parent)
     auto *trayLayout = new QHBoxLayout(m_trayBox);
     trayLayout->setContentsMargins(0, 0, 0, 0);
     trayLayout->setSpacing(2);
+
+    // Privacy indicator dots (Orange = Mic active, Green = Camera active)
+    m_micDot = new QLabel(m_trayBox);
+    m_micDot->setFixedSize(10, 10);
+    m_micDot->setToolTip("Privacy-indicator: Microfoon is actief in gebruik");
+    m_micDot->setStyleSheet("background: #f97316; border-radius: 5px;");
+    m_micDot->hide();
+    m_camDot = new QLabel(m_trayBox);
+    m_camDot->setFixedSize(10, 10);
+    m_camDot->setToolTip("Privacy-indicator: Camera is actief in gebruik");
+    m_camDot->setStyleSheet("background: #22c55e; border-radius: 5px;");
+    m_camDot->hide();
+
+    trayLayout->addWidget(m_micDot);
+    trayLayout->addWidget(m_camDot);
     trayLayout->addWidget(m_chevronBtn);
+
+    auto *privTimer = new QTimer(this);
+    connect(privTimer, &QTimer::timeout, this, [this] {
+        const bool mic = Security::isMicrophoneInUse();
+        const bool cam = Security::isCameraInUse();
+        if (m_micDot->isVisible() != mic || m_camDot->isVisible() != cam) {
+            m_micDot->setVisible(mic);
+            m_camDot->setVisible(cam);
+            layoutItems();
+        }
+    });
+    privTimer->start(4000);
     trayLayout->addWidget(m_langBtn);
     trayLayout->addWidget(m_qsPill);
     trayLayout->addWidget(m_clockPill);
@@ -398,12 +492,20 @@ void Taskbar::setCentered(bool centered)
     layoutItems();
 }
 
+void Taskbar::setItemsVisible(bool showSearch, bool showTaskView, bool showWidgets)
+{
+    m_search->setVisible(showSearch);
+    m_taskView->setVisible(showTaskView);
+    m_widgetsBtn->setVisible(showWidgets);
+    layoutItems();
+}
+
 void Taskbar::setDarkTheme(bool dark)
 {
     m_dark = dark;
     if (dark) {
         setStyleSheet(
-            "Taskbar { background-color: rgba(28, 28, 32, 242); border-top: 1px solid rgba(255, 255, 255, 24); }"
+            "Taskbar { background: transparent; border-top: 1px solid rgba(255, 255, 255, 24); }"
             "QPushButton#winPill { background: transparent; border: none; border-radius: 6px; padding: 0 8px; color: white; }"
             "QPushButton#winPill:hover { background: rgba(255, 255, 255, 22); }"
             "QPushButton#iconBtn { background: transparent; border: none; border-radius: 6px; padding: 4px; }"
@@ -418,7 +520,7 @@ void Taskbar::setDarkTheme(bool dark)
         if (m_weatherText) m_weatherText->setStyleSheet("color: white; font-size: 12px; background: transparent;");
     } else {
         setStyleSheet(
-            "Taskbar { background-color: rgba(243, 243, 243, 244); border-top: 1px solid rgba(0, 0, 0, 22); }"
+            "Taskbar { background: transparent; border-top: 1px solid rgba(0, 0, 0, 22); }"
             "QPushButton#winPill { background: transparent; border: none; border-radius: 6px; padding: 0 8px; color: #1a1a1a; }"
             "QPushButton#winPill:hover { background: rgba(0, 0, 0, 14); }"
             "QPushButton#iconBtn { background: transparent; border: none; border-radius: 6px; padding: 4px; }"
@@ -534,6 +636,41 @@ void Taskbar::resizeEvent(QResizeEvent *e)
 {
     QWidget::resizeEvent(e);
     layoutItems();
+}
+
+void Taskbar::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    Acrylic::paintSurface(p, this, rect(), 0, m_dark, false);
+}
+
+void Taskbar::setNotificationCount(int count)
+{
+    if (!m_notifBadge) return;
+    if (count > 0) {
+        m_notifBadge->setText(count > 9 ? "9+" : QString::number(count));
+        m_notifBadge->show();
+        m_clockPill->setFixedSize(130, 38);
+    } else {
+        m_notifBadge->hide();
+        m_clockPill->setFixedSize(110, 38);
+    }
+    layoutItems();
+}
+
+void Taskbar::setAppProgress(const QString &appId, int percent)
+{
+    if (auto *btn = m_pinnedButtons.value(appId, nullptr))
+        btn->setProgress(percent);
+}
+
+QRect Taskbar::iconRectForApp(const QString &appId) const
+{
+    if (auto *btn = m_pinnedButtons.value(appId, nullptr)) {
+        const QPoint topLeft = btn->mapTo(parentWidget(), QPoint(0, 0));
+        return QRect(topLeft, btn->size());
+    }
+    return QRect(width() / 2 - 20, y() + 4, 40, 40);
 }
 
 void Taskbar::updateClock()
