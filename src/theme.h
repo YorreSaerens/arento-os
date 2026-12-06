@@ -1,0 +1,99 @@
+#pragma once
+#include <QApplication>
+#include <QColor>
+#include <QPalette>
+#include <QSettings>
+#include <QString>
+
+// Central Arento OS Design System — Single Source of Truth for colors, spacing, radii, typography & motion
+namespace ArentoTheme {
+
+struct Tokens {
+    QColor bgBase;
+    QColor bgSurface;
+    QColor bgElevated;
+    QColor borderSubtle;
+    QColor textPrimary;
+    QColor textSecondary;
+    QColor accent;
+    QColor accentHover;
+    QColor danger;
+    QColor success;
+    QColor warning;
+    int radiusSm = 6;
+    int radiusMd = 10;
+    int radiusLg = 12;
+    int animFastMs = 167;
+    int animNormalMs = 250;
+};
+
+inline Tokens tokens(bool dark)
+{
+    const QSettings cfg("Arento", "ArentoOS");
+    const bool animOn = cfg.value("ui/animations", true).toBool();
+    const QString accentHex = cfg.value("ui/accent", dark ? "#60cdff" : "#0067c0").toString();
+
+    Tokens t;
+    t.accent = QColor(accentHex.isEmpty() ? (dark ? "#60cdff" : "#0067c0") : accentHex);
+    t.accentHover = dark ? t.accent.lighter(115) : t.accent.darker(110);
+    t.danger = QColor("#c42b1c");
+    t.success = QColor("#16a34a");
+    t.warning = QColor("#f59e0b");
+    t.animFastMs = animOn ? 167 : 0;
+    t.animNormalMs = animOn ? 250 : 0;
+
+    if (dark) {
+        t.bgBase        = QColor("#1c1c20");
+        t.bgSurface     = QColor("#26262c");
+        t.bgElevated    = QColor("#2f2f38");
+        t.borderSubtle  = QColor("#3c3c46");
+        t.textPrimary   = QColor("#f3f3f3");
+        t.textSecondary = QColor("#a1a1aa");
+    } else {
+        t.bgBase        = QColor("#f3f3f6");
+        t.bgSurface     = QColor("#ffffff");
+        t.bgElevated    = QColor("#ececf0");
+        t.borderSubtle  = QColor("#d4d4d8");
+        t.textPrimary   = QColor("#1a1a1a");
+        t.textSecondary = QColor("#5f5f68");
+    }
+    return t;
+}
+
+inline QPalette buildPalette(bool dark)
+{
+    const Tokens t = tokens(dark);
+    QPalette pal;
+    pal.setColor(QPalette::Window, t.bgBase);
+    pal.setColor(QPalette::WindowText, t.textPrimary);
+    pal.setColor(QPalette::Base, t.bgSurface);
+    pal.setColor(QPalette::AlternateBase, t.bgElevated);
+    pal.setColor(QPalette::ToolTipBase, t.bgElevated);
+    pal.setColor(QPalette::ToolTipText, t.textPrimary);
+    pal.setColor(QPalette::Text, t.textPrimary);
+    pal.setColor(QPalette::Button, t.bgSurface);
+    pal.setColor(QPalette::ButtonText, t.textPrimary);
+    pal.setColor(QPalette::BrightText, Qt::white);
+    pal.setColor(QPalette::Highlight, t.accent);
+    pal.setColor(QPalette::HighlightedText, dark ? QColor("#000000") : QColor("#ffffff"));
+    pal.setColor(QPalette::PlaceholderText, t.textSecondary);
+    return pal;
+}
+
+inline void applyAppTheme(QApplication *app, bool dark)
+{
+    if (!app) return;
+    app->setPalette(buildPalette(dark));
+    const Tokens t = tokens(dark);
+    // Ensure native Qt dialogs (QMessageBox, QFileDialog, QInputDialog, QMenu) follow Arento dark/light theme
+    app->setStyleSheet(QString(
+        "QDialog, QMessageBox, QFileDialog { background: %1; color: %2; }"
+        "QMenu { background: %3; color: %2; border: 1px solid %4; border-radius: 8px; padding: 4px; }"
+        "QMenu::item { padding: 6px 18px; border-radius: 5px; }"
+        "QMenu::item:selected { background: %5; color: %6; }"
+        "QToolTip { background: %3; color: %2; border: 1px solid %4; border-radius: 6px; padding: 4px 8px; }")
+        .arg(t.bgBase.name(), t.textPrimary.name(), t.bgSurface.name(),
+             t.borderSubtle.name(), t.accent.name(), dark ? "#000000" : "#ffffff"));
+}
+
+} // namespace ArentoTheme

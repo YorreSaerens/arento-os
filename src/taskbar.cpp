@@ -68,6 +68,7 @@ public:
         setIconSize(QSize(26, 26));
         setFixedSize(42, 42);
         setToolTip(tooltip);
+        setAccessibleName(tooltip);
         setFocusPolicy(Qt::NoFocus);
         setAttribute(Qt::WA_Hover, true);
         setAcceptDrops(true);

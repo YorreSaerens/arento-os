@@ -944,6 +944,14 @@ QWidget *SettingsApp::createSystemPage()
                 else { idx = 3; QProcess::startDetached("xset", {"-dpms"}); }
                 QSettings("Arento", "ArentoOS").setValue("power/dpms", idx);
             }));
+        vl->addWidget(makeToggleRow("power", "Energiebesparingsmodus (animaties & achtergrondsync beperken)",
+            "Schakelt UI-animaties uit en activeert het energiebesparingsprofiel voor langere accuduur",
+            cfg.value("power/saverMode", false).toBool(), m_dark, sub, [](bool on) {
+                QSettings c("Arento", "ArentoOS");
+                c.setValue("power/saverMode", on);
+                c.setValue("ui/animations", !on);
+                QProcess::startDetached("powerprofilesctl", {"set", on ? "power-saver" : "balanced"});
+            }));
         vl->addWidget(makeToggleRow("power", "Accubescherming (laadlimiet op 80%)",
             Hardware::hasBatteryChargeLimit() ? "Beperkt opladen tot 80% voor een langere levensduur van de laptopaccu"
                                               : "Hardware-laadlimiet niet gedetecteerd (alleen ondersteunde laptops)",
@@ -1721,7 +1729,7 @@ QWidget *SettingsApp::createTaskbarSubpage()
 
     const bool isCentered = QSettings("Arento", "ArentoOS").value("taskbar/centered", true).toBool();
     auto *behExp = new WinExpanderCard("taskbar", "Gedrag van taakbalk", "Taakbalkuitlijning en badges, automatisch verbergen en meerdere beeldschermen", m_dark, true, page);
-    behExp->addChild(makeComboRow("", "Uitlijning van taakbalkpictogrammen", "Kies Centreren (Windows 11) of Links",
+    behExp->addChild(makeComboRow("", "Uitlijning van taakbalkpictogrammen", "Kies Centreren (standaard Arento) of Links",
         {"Centreren", "Links"}, isCentered ? 0 : 1, m_dark, behExp, [this](const QString &val) {
             const bool centered = (val == "Centreren");
             QSettings("Arento", "ArentoOS").setValue("taskbar/centered", centered);
@@ -2251,33 +2259,34 @@ void SettingsApp::showSearchResults(const QString &query)
         std::function<void()> open;
     };
     const QList<SearchTarget> index = {
-        {"Beeldscherm & resolutie", "beeldscherm resolutie scherm xrandr hdr schaal", "display", [this] { m_nav->setCurrentRow(1); pushSubpage("Beeldscherm", createDisplaySubpage()); }},
-        {"Nachtlamp", "nachtlamp nacht licht blauw gamma", "night", [this] { m_nav->setCurrentRow(1); pushSubpage("Beeldscherm", createDisplaySubpage()); pushSubpage("Nachtlamp", createNightLightSubpage()); }},
-        {"Geluid & volume", "geluid audio volume speaker uitvoer pactl", "sound", [this] { m_nav->setCurrentRow(1); pushSubpage("Geluid", createSoundSubpage()); }},
-        {"Opslag & schijven", "opslag schijf ruimte gb disk", "storage", [this] { m_nav->setCurrentRow(1); pushSubpage("Opslag", createStorageSubpage()); }},
-        {"Info & specificaties", "info over cpu ram kernel naam versie", "info", [this] { m_nav->setCurrentRow(1); pushSubpage("Info", createAboutSubpage()); }},
-        {"Bluetooth", "bluetooth draadloos scannen", "bluetooth", [this] { m_nav->setCurrentRow(2); }},
-        {"Muis", "muis snelheid linkshandig aanwijzer", "mouse", [this] { m_nav->setCurrentRow(2); pushSubpage("Muis", createMouseSubpage()); }},
-        {"Printers en scanners", "printer scanner cups afdrukken", "printer", [this] { m_nav->setCurrentRow(2); pushSubpage("Printers en scanners", createPrintersSubpage()); }},
-        {"USB-apparaten", "usb apparaat lsusb", "usb", [this] { m_nav->setCurrentRow(2); pushSubpage("USB", createUsbSubpage()); }},
+        {"Beeldscherm & resolutie", "beeldscherm resolutie scherm display monitor xrandr hdr schaal scaling", "display", [this] { m_nav->setCurrentRow(1); pushSubpage("Beeldscherm", createDisplaySubpage()); }},
+        {"Nachtlamp", "nachtlamp nacht licht night light blauw gamma", "night", [this] { m_nav->setCurrentRow(1); pushSubpage("Beeldscherm", createDisplaySubpage()); pushSubpage("Nachtlamp", createNightLightSubpage()); }},
+        {"Geluid & volume", "geluid audio sound volume speaker microfoon mic uitvoer pactl pipewire", "sound", [this] { m_nav->setCurrentRow(1); pushSubpage("Geluid", createSoundSubpage()); }},
+        {"Energie & batterij", "energie batterij battery power slaapstand sleep profiel besparing", "power", [this] { m_nav->setCurrentRow(1); }},
+        {"Opslag & schijven", "opslag storage schijf ruimte gb disk", "storage", [this] { m_nav->setCurrentRow(1); pushSubpage("Opslag", createStorageSubpage()); }},
+        {"Info & specificaties", "info about over cpu ram kernel naam versie", "info", [this] { m_nav->setCurrentRow(1); pushSubpage("Info", createAboutSubpage()); }},
+        {"Bluetooth", "bluetooth draadloos wireless oordopjes scannen", "bluetooth", [this] { m_nav->setCurrentRow(2); }},
+        {"Muis & touchpad", "muis mouse touchpad trackpad snelheid linkshandig aanwijzer", "mouse", [this] { m_nav->setCurrentRow(2); pushSubpage("Muis", createMouseSubpage()); }},
+        {"Printers en scanners", "printer scanner cups afdrukken print", "printer", [this] { m_nav->setCurrentRow(2); pushSubpage("Printers en scanners", createPrintersSubpage()); }},
+        {"USB-apparaten", "usb apparaat device lsusb", "usb", [this] { m_nav->setCurrentRow(2); pushSubpage("USB", createUsbSubpage()); }},
         {"Camera's", "camera webcam video", "camera", [this] { m_nav->setCurrentRow(2); pushSubpage("Camera's", createCamerasSubpage()); }},
-        {"Ethernet & IP-adres", "ethernet ip netwerk wifi internet", "globe", [this] { m_nav->setCurrentRow(3); pushSubpage("Ethernet", createEthernetSubpage()); }},
+        {"Ethernet, Wi-Fi & IP-adres", "ethernet ip netwerk network wifi vpn internet", "globe", [this] { m_nav->setCurrentRow(3); pushSubpage("Ethernet", createEthernetSubpage()); }},
         {"Proxy", "proxy http server", "proxy", [this] { m_nav->setCurrentRow(3); pushSubpage("Proxy", createProxySubpage()); }},
-        {"Achtergrond & wallpaper", "achtergrond wallpaper kleur bloom", "image", [this] { m_nav->setCurrentRow(4); pushSubpage("Achtergrond", createBackgroundSubpage()); }},
-        {"Kleuren (Licht / Donker)", "kleur licht donker dark mode thema transparantie", "palette", [this] { m_nav->setCurrentRow(4); pushSubpage("Kleuren", createColorsSubpage()); }},
-        {"Taakbalk", "taakbalk centreren links zoeken widgets taakweergave", "taskbar", [this] { m_nav->setCurrentRow(4); pushSubpage("Taakbalk", createTaskbarSubpage()); }},
-        {"Vergrendelingsscherm", "vergrendelen lock win+l scherm", "lock", [this] { m_nav->setCurrentRow(4); pushSubpage("Vergrendelingsscherm", createLockScreenSubpage()); }},
-        {"Lettertypen", "lettertype font tekst", "font", [this] { m_nav->setCurrentRow(4); pushSubpage("Lettertypen", createFontsSubpage()); }},
-        {"Geïnstalleerde apps", "apps programma verwijderen openen", "apps", [this] { m_nav->setCurrentRow(5); pushSubpage("Geïnstalleerde apps", createInstalledAppsSubpage()); }},
-        {"Standaard-apps", "standaard browser fotos wine", "check", [this] { m_nav->setCurrentRow(5); pushSubpage("Standaard-apps", createDefaultAppsSubpage()); }},
-        {"Opstart-apps", "opstarten autostart boot", "power", [this] { m_nav->setCurrentRow(5); pushSubpage("Opstarten", createStartupAppsSubpage()); }},
-        {"Pincode & Aanmeldingsopties", "pincode wachtwoord aanmelden win+l account", "key", [this] { m_nav->setCurrentRow(6); pushSubpage("Aanmeldingsopties", createSignInOptionsSubpage()); }},
-        {"Datum en tijd", "datum tijd klok tijdzone ntp", "clock", [this] { m_nav->setCurrentRow(7); pushSubpage("Datum en tijd", createDateTimeSubpage()); }},
-        {"Toetsenbordindeling (Typen)", "toetsenbord azerty qwerty belgie nederland typen", "keyboard", [this] { m_nav->setCurrentRow(7); pushSubpage("Typen", createTypingSubpage()); }},
-        {"Tekstgrootte", "tekstgrootte schaal lettergrootte toegankelijkheid", "font", [this] { m_nav->setCurrentRow(9); pushSubpage("Tekstgrootte", createTextSizeSubpage()); }},
-        {"Contrastthema's", "contrast thema water woestijn nachthemel", "contrast", [this] { m_nav->setCurrentRow(9); pushSubpage("Contrastthema's", createContrastThemesSubpage()); }},
-        {"Firewall & Privacy", "firewall ufw privacy microfoon camera beveiliging", "lock", [this] { m_nav->setCurrentRow(10); }},
-        {"Arento Update", "update bijwerken apt versie", "gear", [this] { m_nav->setCurrentRow(11); }},
+        {"Achtergrond & wallpaper", "achtergrond wallpaper background kleur bloom", "image", [this] { m_nav->setCurrentRow(4); pushSubpage("Achtergrond", createBackgroundSubpage()); }},
+        {"Kleuren (Licht / Donker)", "kleur color licht light donker dark mode thema theme transparantie", "palette", [this] { m_nav->setCurrentRow(4); pushSubpage("Kleuren", createColorsSubpage()); }},
+        {"Taakbalk", "taakbalk taskbar centreren links zoeken widgets taakweergave", "taskbar", [this] { m_nav->setCurrentRow(4); pushSubpage("Taakbalk", createTaskbarSubpage()); }},
+        {"Vergrendelingsscherm", "vergrendelen lock screen win+l scherm", "lock", [this] { m_nav->setCurrentRow(4); pushSubpage("Vergrendelingsscherm", createLockScreenSubpage()); }},
+        {"Lettertypen", "lettertype font tekst typography", "font", [this] { m_nav->setCurrentRow(4); pushSubpage("Lettertypen", createFontsSubpage()); }},
+        {"Geïnstalleerde apps", "apps programma installed verwijderen openen", "apps", [this] { m_nav->setCurrentRow(5); pushSubpage("Geïnstalleerde apps", createInstalledAppsSubpage()); }},
+        {"Standaard-apps", "standaard default browser fotos wine mailto", "check", [this] { m_nav->setCurrentRow(5); pushSubpage("Standaard-apps", createDefaultAppsSubpage()); }},
+        {"Opstart-apps", "opstarten startup autostart boot", "power", [this] { m_nav->setCurrentRow(5); pushSubpage("Opstarten", createStartupAppsSubpage()); }},
+        {"Pincode & Aanmeldingsopties", "pincode pin wachtwoord password aanmelden login win+l account", "key", [this] { m_nav->setCurrentRow(6); pushSubpage("Aanmeldingsopties", createSignInOptionsSubpage()); }},
+        {"Datum en tijd", "datum date tijd time klok clock tijdzone timezone ntp", "clock", [this] { m_nav->setCurrentRow(7); pushSubpage("Datum en tijd", createDateTimeSubpage()); }},
+        {"Toetsenbordindeling (Typen)", "toetsenbord keyboard azerty qwerty belgie nederland typen taal language", "keyboard", [this] { m_nav->setCurrentRow(7); pushSubpage("Typen", createTypingSubpage()); }},
+        {"Tekstgrootte", "tekstgrootte text size schaal lettergrootte toegankelijkheid accessibility", "font", [this] { m_nav->setCurrentRow(9); pushSubpage("Tekstgrootte", createTextSizeSubpage()); }},
+        {"Contrastthema's", "contrast thema water woestijn nachthemel kleurenblind", "contrast", [this] { m_nav->setCurrentRow(9); pushSubpage("Contrastthema's", createContrastThemesSubpage()); }},
+        {"Firewall & Privacy", "firewall ufw privacy microfoon camera machtigingen permissions beveiliging security", "lock", [this] { m_nav->setCurrentRow(10); }},
+        {"Arento Update", "update bijwerken apt firmware flatpak versie", "gear", [this] { m_nav->setCurrentRow(11); }},
     };
 
     int found = 0;

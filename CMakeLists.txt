@@ -68,6 +68,10 @@ add_library(arento_core STATIC
     src/appindex.h
     src/sysapps.cpp
     src/sysapps.h
+    src/aiassistant.cpp
+    src/aiassistant.h
+    src/theme.h
+    src/pluginapi.h
 )
 target_include_directories(arento_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(arento_core PUBLIC Qt6::Widgets Qt6::DBus X11::X11)

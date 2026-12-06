@@ -212,6 +212,7 @@ QList<SystemActionEntry> matchSystemActions(const QString &query, int maxResults
         {"taskmgr",       "Taakbeheer (Ctrl+Shift+Esc)", "CPU, geheugen en actieve processen bekijken",      "taakbeheer task manager cpu ram proces"},
         {"eventviewer",   "Logboeken openen",            "Systeemgebeurtenissen & fouten (systemd journal)", "logboeken event viewer journalctl logs fouten"},
         {"devicemanager", "Apparaatbeheer openen",       "PCI, USB, schijven & invoerapparaten bekijken",    "apparaatbeheer device manager hardware pci usb"},
+        {"ai",            "Arento AI openen",            "Lokale privacy-first AI-assistent (Ollama)",       "ai assistent copilot llm ollama hulp"},
         {"oobe",          "Eerste configuratie (OOBE)",  "Start de 6-stappen instelwizard opnieuw",          "oobe welkom wizard configuratie"}
     };
 
@@ -223,6 +224,46 @@ QList<SystemActionEntry> matchSystemActions(const QString &query, int maxResults
         }
     }
     return out;
+}
+
+QList<DesktopActionEntry> parseDesktopActions(const QString &desktopContent)
+{
+    QList<DesktopActionEntry> actions;
+    DesktopActionEntry cur;
+    bool inAction = false;
+    auto flush = [&]() {
+        if (inAction && !cur.name.isEmpty() && !cur.execCmd.isEmpty())
+            actions.append(cur);
+        cur = DesktopActionEntry{};
+    };
+    for (const QString &raw : desktopContent.split('\n')) {
+        const QString ln = raw.trimmed();
+        if (ln.startsWith('[') && ln.endsWith(']')) {
+            flush();
+            if (ln.startsWith("[Desktop Action ")) {
+                inAction = true;
+                cur.id = ln.mid(16, ln.size() - 17).trimmed();
+            } else {
+                inAction = false;
+            }
+            continue;
+        }
+        if (!inAction) continue;
+        if (ln.startsWith("Name=") && cur.name.isEmpty())
+            cur.name = ln.mid(5).trimmed();
+        else if (ln.startsWith("Exec="))
+            cur.execCmd = ln.mid(5).trimmed();
+    }
+    flush();
+    return actions;
+}
+
+QList<DesktopActionEntry> desktopActionsForFile(const QString &desktopPath)
+{
+    QFile f(desktopPath);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return {};
+    return parseDesktopActions(QString::fromUtf8(f.readAll()));
 }
 
 } // namespace AppIndex

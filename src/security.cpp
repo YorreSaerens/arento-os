@@ -11,6 +11,7 @@
 #include <QProcess>
 #include <QSettings>
 #include <QCryptographicHash>
+#include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QDir>
 #include <QFile>
@@ -172,6 +173,14 @@ static QString hashPin(const QString &pin)
         QCryptographicHash::hash(("arento-pin-v1:" + pin).toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
+static QString hashPinSalted(const QString &pin, const QByteArray &salt)
+{
+    QByteArray cur = salt + ":arento-pin:" + pin.toUtf8();
+    for (int i = 0; i < 10000; ++i)
+        cur = QCryptographicHash::hash(cur, QCryptographicHash::Sha256);
+    return QString("v2:%1:%2").arg(QString::fromLatin1(salt.toHex()), QString::fromLatin1(cur.toHex()));
+}
+
 bool hasPinConfigured()
 {
     return !QSettings("Arento", "ArentoOS").value("security/pinHash").toString().isEmpty();
@@ -179,7 +188,10 @@ bool hasPinConfigured()
 
 void setPin(const QString &pin)
 {
-    QSettings("Arento", "ArentoOS").setValue("security/pinHash", hashPin(pin));
+    QByteArray salt(16, Qt::Uninitialized);
+    for (int i = 0; i < 16; ++i)
+        salt[i] = static_cast<char>(QRandomGenerator::system()->generate() & 0xFF);
+    QSettings("Arento", "ArentoOS").setValue("security/pinHash", hashPinSalted(pin, salt));
 }
 
 void clearPin()
@@ -190,7 +202,14 @@ void clearPin()
 bool verifyPin(const QString &pin)
 {
     const QString saved = QSettings("Arento", "ArentoOS").value("security/pinHash").toString();
-    return !saved.isEmpty() && saved == hashPin(pin);
+    if (saved.isEmpty()) return false;
+    if (saved.startsWith("v2:")) {
+        const QStringList parts = saved.split(':');
+        if (parts.size() != 3) return false;
+        const QByteArray salt = QByteArray::fromHex(parts[1].toLatin1());
+        return saved == hashPinSalted(pin, salt);
+    }
+    return saved == hashPin(pin);
 }
 
 bool isMicrophoneInUse()

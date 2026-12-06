@@ -89,6 +89,8 @@ private:
     void openSecurityCenter();
     void openEventViewer();
     void openDeviceManager();
+    void openAiAssistant();
+    void runSystemAction(const QString &act);
     void openTerminal(const QString &dir = QString());
     void openSnippingTool(const QPixmap &initialSnip = QPixmap());
     void openOobeWizard();

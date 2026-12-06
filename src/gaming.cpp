@@ -58,6 +58,18 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
         vl->setContentsMargins(18, 16, 18, 16);
         vl->setSpacing(10);
         vl->addWidget(new QLabel(QString("<b style='font-size:15px;'>%1</b>").arg(fi.fileName()), &dlg));
+
+        // SmartScreen-style download zone warning for files in ~/Downloads or /tmp
+        const QString canon = fi.canonicalFilePath();
+        const QString dlDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+        if ((!dlDir.isEmpty() && canon.startsWith(dlDir)) || canon.startsWith("/tmp/")) {
+            auto *warn = new QLabel(
+                "<b>Arento SmartScreen-waarschuwing:</b> Dit uitvoerbare bestand staat in Downloads of /tmp. "
+                "Start alleen .exe/.msi-bestanden van bronnen die je vertrouwt.", &dlg);
+            warn->setWordWrap(true);
+            warn->setStyleSheet("background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; border-radius: 6px; padding: 8px; font-size: 11px;");
+            vl->addWidget(warn);
+        }
         auto *sub = new QLabel(QString("Geïsoleerde Wine-prefix: <code>~/.local/share/arento/wine-prefixes/%1</code>").arg(slug), &dlg);
         sub->setWordWrap(true);
         sub->setStyleSheet("font-size: 11px; color: #71717a;");

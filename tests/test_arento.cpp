@@ -25,7 +25,9 @@
 #include "dbusnotify.h"
 #include "sysapps.h"
 #include "store.h"
-#include "gaming.h"
+#include "theme.h"
+#include "pluginapi.h"
+#include "aiassistant.h"
 #include <QEventLoop>
 
 #define ARENTO_ASSERT(cond, msg) \
@@ -199,6 +201,40 @@ int main(int argc, char *argv[])
         const auto steamPair = Gaming::parseSteamManifest(sampleAcf);
         ARENTO_ASSERT(steamPair.first == "730" && steamPair.second == "Counter-Strike 2",
                       "Gaming::parseSteamManifest extracts Steam AppID and title");
+
+        // 11. Phase 11-24 Design System, Plug-in API, Local AI, Jump Lists & Salted PIN tests
+        const auto tLight = ArentoTheme::tokens(false);
+        const auto tDark  = ArentoTheme::tokens(true);
+        ARENTO_ASSERT(tLight.bgBase.lightness() > tDark.bgBase.lightness(),
+                      "ArentoTheme::tokens produces distinct light & dark base colors");
+
+        auto &reg = ArentoPlugin::Registry::instance();
+        reg.clearForTests();
+        reg.registerSearchProvider({"unit", "UnitProvider", [](const QString &q) {
+            return QList<ArentoPlugin::SearchResult>{{"r1", "Result:" + q, "sub", {}}};
+        }});
+        const auto pRes = reg.querySearch("test");
+        ARENTO_ASSERT(pRes.size() == 1 && pRes.first().title == "Result:test",
+                      "ArentoPlugin::Registry dispatches custom SearchProvider queries");
+        reg.clearForTests();
+
+        ARENTO_ASSERT(ArentoAiApp::matchLocalAction("zet donkere modus aan") == "dark_on" &&
+                      ArentoAiApp::matchLocalAction("open logboeken") == "eventviewer" &&
+                      ArentoAiApp::matchLocalAction("vertel een mop").isEmpty(),
+                      "ArentoAiApp::matchLocalAction resolves offline system commands");
+
+        const QString sampleDesktop =
+            "[Desktop Entry]\nName=Firefox\nExec=firefox %u\n"
+            "[Desktop Action new-private-window]\nName=Nieuw privévenster\nExec=firefox --private-window\n";
+        const auto jumpActs = AppIndex::parseDesktopActions(sampleDesktop);
+        ARENTO_ASSERT(jumpActs.size() == 1 && jumpActs[0].id == "new-private-window" &&
+                      jumpActs[0].execCmd == "firefox --private-window",
+                      "AppIndex::parseDesktopActions extracts external app Jump Lists");
+
+        Security::setPin("123456");
+        ARENTO_ASSERT(Security::hasPinConfigured() && Security::verifyPin("123456") && !Security::verifyPin("000000"),
+                      "Security::setPin/verifyPin uses per-user salted SHA-256 verification");
+        Security::clearPin();
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

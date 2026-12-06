@@ -1,0 +1,47 @@
+name: Release Arento OS (.deb)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-deb:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Qt6, X11 and packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake qt6-base-dev libqt6svg6 libx11-dev dpkg-dev
+
+      - name: Build Release binary & run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+          ctest --test-dir build --output-on-failure
+
+      - name: Package .deb
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if [ -z "$VER" ] || [ "$VER" = "main" ]; then VER="24.2.0"; fi
+          chmod +x packaging/build-deb.sh
+          BUILD_DIR="${PWD}/build" ./packaging/build-deb.sh "$VER" amd64
+          sha256sum "arento-os_${VER}_amd64.deb" > "arento-os_${VER}_amd64.deb.sha256"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            arento-os_*.deb
+            arento-os_*.deb.sha256

@@ -20,6 +20,12 @@ struct SystemActionEntry {
     QString keywords;
 };
 
+struct DesktopActionEntry {
+    QString id;
+    QString name;
+    QString execCmd;
+};
+
 namespace AppIndex {
 
 // Scans all system, user & Flatpak .desktop files (cached, sorted A-Z)
@@ -27,6 +33,10 @@ QList<DesktopAppEntry> allApps(bool forceRefresh = false);
 QList<DesktopAppEntry> searchApps(const QString &query, int maxResults = 8);
 QIcon iconForApp(const DesktopAppEntry &app, int size = 24);
 void launchApp(const DesktopAppEntry &app);
+
+// Parses [Desktop Action ...] Jump List entries from a .desktop file
+QList<DesktopActionEntry> parseDesktopActions(const QString &desktopContent);
+QList<DesktopActionEntry> desktopActionsForFile(const QString &desktopPath);
 
 // Parses freedesktop ~/.local/share/recently-used.xbel for real recent documents
 QStringList recentFiles(int maxResults = 8);

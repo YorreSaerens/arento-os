@@ -15,6 +15,8 @@
 #include "dbusnotify.h"
 #include "winapps.h"
 #include "sysapps.h"
+#include "aiassistant.h"
+#include "theme.h"
 #include "gaming.h"
 #include "hardware.h"
 #include "security.h"
@@ -524,21 +526,7 @@ void Desktop::createTrayPopups()
     m_searchPopup = new SearchPopup(this);
     m_searchPopup->hide();
     connect(m_searchPopup, &SearchPopup::openAppRequested, this, &Desktop::launchPinnedApp);
-    connect(m_searchPopup, &SearchPopup::systemActionRequested, this, [this](const QString &act) {
-        if (act == "dark_on")          applyGlobalTheme(true);
-        else if (act == "dark_off")    applyGlobalTheme(false);
-        else if (act == "lock")        lockScreen();
-        else if (act == "colorpicker") openColorPicker();
-        else if (act == "magnifier")   { if (m_magnifier) m_magnifier->toggleOpen(); }
-        else if (act == "osk")         { if (m_osk) m_osk->toggleOpen(size()); }
-        else if (act == "snip")        takeScreenshot();
-        else if (act == "security")    openSecurityCenter();
-        else if (act == "drivers")     openDriverManager();
-        else if (act == "taskmgr")       openTaskManager();
-        else if (act == "eventviewer")   openEventViewer();
-        else if (act == "devicemanager") openDeviceManager();
-        else if (act == "oobe")          openOobeWizard();
-    });
+    connect(m_searchPopup, &SearchPopup::systemActionRequested, this, &Desktop::runSystemAction);
 
     m_widgetsPanel = new WidgetsPopup(this);
     m_widgetsPanel->hide();
@@ -640,7 +628,10 @@ void Desktop::applyGlobalTheme(bool dark)
             ev->setDarkTheme(dark);
         else if (auto *devm = qobject_cast<DeviceManagerApp *>(win->contentWidget()))
             devm->setDarkTheme(dark);
+        else if (auto *ai = qobject_cast<ArentoAiApp *>(win->contentWidget()))
+            ai->setDarkTheme(dark);
     }
+    ArentoTheme::applyAppTheme(qApp, dark);
 }
 
 void Desktop::openExplorerAt(const QString &path)
@@ -742,6 +733,7 @@ void Desktop::openRunDialog()
     else if (cmd == "taskmgr" || cmd == "taakbeheer") openTaskManager();
     else if (cmd == "eventvwr" || cmd == "logboeken") openEventViewer();
     else if (cmd == "devmgmt" || cmd == "devmgmt.msc" || cmd == "apparaatbeheer") openDeviceManager();
+    else if (cmd == "ai" || cmd == "copilot") openAiAssistant();
     else if (cmd == "notepad" || cmd == "kladblok") openNotepad();
     else if (cmd == "calc" || cmd == "rekenmachine") openCalculator();
     else if (cmd == "settings" || cmd == "instellingen") openSettings();
@@ -927,6 +919,32 @@ void Desktop::openDeviceManager()
     openWindow("devicemanager", "Apparaatbeheer", dm, QSize(780, 540));
 }
 
+void Desktop::openAiAssistant()
+{
+    auto *ai = new ArentoAiApp;
+    ai->setDarkTheme(m_dark);
+    connect(ai, &ArentoAiApp::systemActionRequested, this, &Desktop::runSystemAction);
+    openWindow("ai", "Arento AI", ai, QSize(560, 520));
+}
+
+void Desktop::runSystemAction(const QString &act)
+{
+    if (act == "dark_on")            applyGlobalTheme(true);
+    else if (act == "dark_off")      applyGlobalTheme(false);
+    else if (act == "lock")          lockScreen();
+    else if (act == "colorpicker")   openColorPicker();
+    else if (act == "magnifier")     { if (m_magnifier) m_magnifier->toggleOpen(); }
+    else if (act == "osk")           { if (m_osk) m_osk->toggleOpen(size()); }
+    else if (act == "snip")          takeScreenshot();
+    else if (act == "security")      openSecurityCenter();
+    else if (act == "drivers")       openDriverManager();
+    else if (act == "taskmgr")       openTaskManager();
+    else if (act == "eventviewer")   openEventViewer();
+    else if (act == "devicemanager") openDeviceManager();
+    else if (act == "ai")            openAiAssistant();
+    else if (act == "oobe")          openOobeWizard();
+}
+
 void Desktop::openTerminal(const QString &dir)
 {
     auto *trm = new ArentoTerminalApp(dir);
@@ -984,6 +1002,8 @@ void Desktop::launchPinnedApp(const QString &appId)
         openEventViewer();
     else if (appId == "devicemanager")
         openDeviceManager();
+    else if (appId == "ai")
+        openAiAssistant();
     else if (appId == "oobe")
         openOobeWizard();
     else if (appId == "lock")

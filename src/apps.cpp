@@ -1285,7 +1285,7 @@ OobeWizard::OobeWizard(QWidget *parent)
     l2->addWidget(new QLabel("<b style='font-size:21px;'>Personaliseer je bureaublad</b><br>"
                              "<span style='color:#52525b;'>Kies je kleurmodus, taakbalk-uitlijning en accentkleur (direct live zichtbaar).</span>", p2));
     auto *themeRow = new QHBoxLayout();
-    auto *bLight = new QPushButton("☀️  Licht thema\nHeldere Windows 11-stijl", p2);
+    auto *bLight = new QPushButton("☀️  Licht thema\nHeldere Arento-stijl", p2);
     bLight->setObjectName("optBtn"); bLight->setCheckable(true); bLight->setChecked(true);
     auto *bDark = new QPushButton("🌙  Donker thema\nRustig voor de ogen", p2);
     bDark->setObjectName("optBtn"); bDark->setCheckable(true);
@@ -1294,7 +1294,7 @@ OobeWizard::OobeWizard(QWidget *parent)
     l2->addLayout(themeRow);
 
     auto *alignRow = new QHBoxLayout();
-    auto *bCenter = new QPushButton("⬜  Taakbalk gecentreerd\nModerne Windows 11-indeling", p2);
+    auto *bCenter = new QPushButton("⬜  Taakbalk gecentreerd\nModerne Arento-indeling", p2);
     bCenter->setObjectName("optBtn"); bCenter->setCheckable(true); bCenter->setChecked(true);
     auto *bLeft = new QPushButton("◧  Taakbalk links uitgelijnd\nKlassieke Windows 10-indeling", p2);
     bLeft->setObjectName("optBtn"); bLeft->setCheckable(true);

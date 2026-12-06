@@ -4,6 +4,11 @@
 #include <QIcon>
 #include <QCommandLineParser>
 #include <QSettings>
+#include <QTranslator>
+#include <QLocale>
+#include <QProcess>
+#include <QStandardPaths>
+#include <iostream>
 #include "desktop.h"
 #include "explorer.h"
 #include "settings.h"
@@ -11,18 +16,81 @@
 #include "security.h"
 #include "hardware.h"
 #include "recovery.h"
+#include "sysapps.h"
+#include "aiassistant.h"
+#include "theme.h"
+
+static int runCliSubcommand(int argc, char *argv[])
+{
+    if (argc < 2) return -1;
+    const QString cmd = QString::fromLocal8Bit(argv[1]).toLower();
+    if (cmd == "version" || cmd == "--version" || cmd == "-v") {
+        std::cout << "Arento OS Shell 1.0 (GNU GPLv3)\n";
+        return 0;
+    }
+    if (cmd == "install" || cmd == "remove" || cmd == "search" || cmd == "update") {
+        const QString pkg = argc >= 3 ? QString::fromLocal8Bit(argv[2]) : QString();
+        const bool hasFlatpak = !QStandardPaths::findExecutable("flatpak").isEmpty();
+        QProcess p;
+        p.setProcessChannelMode(QProcess::ForwardedChannels);
+        if (cmd == "update") {
+            if (hasFlatpak) {
+                p.start("flatpak", {"update", "-y", "--user"});
+                p.waitForFinished(-1);
+                return p.exitCode();
+            }
+            std::cerr << "arento: flatpak niet gevonden.\n";
+            return 1;
+        }
+        if (pkg.isEmpty()) {
+            std::cerr << "Gebruik: arento " << cmd.toStdString() << " <pakketnaam>\n";
+            return 2;
+        }
+        if (cmd == "search" && hasFlatpak) {
+            p.start("flatpak", {"search", pkg});
+            p.waitForFinished(-1);
+            return p.exitCode();
+        }
+        if (cmd == "install" && hasFlatpak) {
+            p.start("flatpak", {"install", "-y", "--user", "flathub", pkg});
+            p.waitForFinished(-1);
+            return p.exitCode();
+        }
+        if (cmd == "remove" && hasFlatpak) {
+            p.start("flatpak", {"uninstall", "-y", "--user", pkg});
+            p.waitForFinished(-1);
+            return p.exitCode();
+        }
+        return 1;
+    }
+    return -1;
+}
 
 int main(int argc, char *argv[])
 {
+    // Winget-style package CLI (`arento install|remove|search|update|version`) works headless
+    const int cliRc = runCliSubcommand(argc, argv);
+    if (cliRc >= 0)
+        return cliRc;
+
     QApplication app(argc, argv);
     app.setApplicationName("Arento OS");
     app.setOrganizationName("Arento");
     QIcon::setThemeName("Adwaita");
     QIcon::setFallbackThemeName("hicolor");
 
-    // Multi-process standalone app mode: `arento --app=explorer|settings|store|security|drivers`
-    // Allows running core Arento apps in isolated OS processes so a single app crash
-    // never brings down the taskbar or desktop shell.
+    // Internationalization (QTranslator loads /usr/share/arento/translations/arento_<locale>.qm if present)
+    QTranslator translator;
+    const QString lang = QSettings("Arento", "ArentoOS").value("i18n/locale", QLocale::system().name()).toString();
+    if (translator.load("arento_" + lang, "/usr/share/arento/translations")
+        || translator.load("arento_" + lang, QCoreApplication::applicationDirPath() + "/translations")) {
+        app.installTranslator(&translator);
+    }
+
+    const bool darkInit = QSettings("Arento", "ArentoOS").value("theme/dark", false).toBool();
+    ArentoTheme::applyAppTheme(&app, darkInit);
+
+    // Multi-process standalone app mode: `arento --app=explorer|settings|store|security|drivers|recovery|eventviewer|devicemanager|ai`
     QString standaloneApp;
     for (int i = 1; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
@@ -33,32 +101,43 @@ int main(int argc, char *argv[])
     }
 
     if (!standaloneApp.isEmpty()) {
-        const bool dark = QSettings("Arento", "ArentoOS").value("theme/dark", false).toBool();
         QWidget *w = nullptr;
         if (standaloneApp == "explorer") {
             auto *ex = new Explorer;
-            ex->setDarkTheme(dark);
+            ex->setDarkTheme(darkInit);
             w = ex;
         } else if (standaloneApp == "settings") {
             auto *st = new SettingsApp;
-            st->setDarkTheme(dark);
+            st->setDarkTheme(darkInit);
             w = st;
         } else if (standaloneApp == "store") {
             auto *sr = new StoreAppV2;
-            sr->setDarkTheme(dark);
+            sr->setDarkTheme(darkInit);
             w = sr;
         } else if (standaloneApp == "security") {
             auto *sc = new SecurityCenterApp;
-            sc->setDarkTheme(dark);
+            sc->setDarkTheme(darkInit);
             w = sc;
         } else if (standaloneApp == "drivers") {
             auto *dr = new DriverManagerApp;
-            dr->setDarkTheme(dark);
+            dr->setDarkTheme(darkInit);
             w = dr;
         } else if (standaloneApp == "recovery") {
-            w = new RecoveryCenterWidget(dark);
+            w = new RecoveryCenterWidget(darkInit);
             w->setWindowTitle("Arento Systeemherstel");
             w->resize(820, 560);
+        } else if (standaloneApp == "eventviewer") {
+            auto *ev = new EventViewerApp;
+            ev->setDarkTheme(darkInit);
+            w = ev;
+        } else if (standaloneApp == "devicemanager") {
+            auto *dm = new DeviceManagerApp;
+            dm->setDarkTheme(darkInit);
+            w = dm;
+        } else if (standaloneApp == "ai") {
+            auto *ai = new ArentoAiApp;
+            ai->setDarkTheme(darkInit);
+            w = ai;
         }
         if (w) {
             w->setAttribute(Qt::WA_DeleteOnClose);
