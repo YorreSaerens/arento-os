@@ -1,6 +1,7 @@
 #include "popups.h"
 #include "icons.h"
 #include "acrylic.h"
+#include "network.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -411,6 +412,9 @@ QWidget *QuickSettingsPopup::buildMainPage()
     g2->addWidget(makeSplitTile(WinIcons::castScreen, "Beeldscherm",     true,  0, p2), 0, 2);
     g2->addWidget(makeSplitTile(WinIcons::project,    "Projecteren",     false, 0, p2), 1, 0);
     g2->addWidget(makeSplitTile(WinIcons::battery,    "Energieverbruik", false, 4, p2), 1, 1);
+    g2->addWidget(makeSplitTile(WinIcons::network,    "VPN",             false, 0, p2, [](bool on) {
+        Network::togglePrimaryVpn(on);
+    }), 1, 2);
 
     m_gridPages->addWidget(p1);
     m_gridPages->addWidget(p2);

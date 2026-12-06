@@ -4,6 +4,7 @@
 #include "hardware.h"
 #include "security.h"
 #include "recovery.h"
+#include "network.h"
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QGridLayout>
@@ -1456,31 +1457,19 @@ QWidget *SettingsApp::createNetworkPage()
     vl->addWidget(makeToggleRow("bluetooth", "Wi-Fi", "Verbinding maken met draadloze netwerken", true, m_dark, page, [](bool on) {
         QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"});
     }));
+    vl->addWidget(makeNavRow("wifi", "Wi-Fi, Datalimiet & Privé-DNS", "Netwerken scannen, verborgen netwerken, Cloudflare/Quad9 DNS-over-TLS", page,
+        [this] { pushSubpage("Wi-Fi & DNS", Network::createWifiAdvancedSubpage(m_dark)); }));
     vl->addWidget(makeToggleRow("airplane", "Vliegtuigstand", "Alle draadloze communicatie stoppen", false, m_dark, page, [](bool on) {
         QProcess::startDetached("nmcli", {"radio", "all", on ? "off" : "on"});
     }));
     vl->addWidget(makeNavRow("globe", "Ethernet", "IP-adres, interface en verbindingsdetails", page,
         [this] { pushSubpage("Ethernet", createEthernetSubpage()); }));
-    vl->addWidget(makeNavRow("lock", "VPN", "NetworkManager VPN-verbindingen bekijken", page, [this] {
-        auto *sub = new QWidget;
-        auto *sl = new QVBoxLayout(sub);
-        sl->setContentsMargins(0, 4, 0, 0);
-        const QString out = runQuickCmd("nmcli", {"-t", "-f", "NAME,TYPE", "connection", "show"});
-        sl->addWidget(makeInfoCard("Actieve verbindingen", out.isEmpty() ? "Geen VPN geconfigureerd" : out.left(120), sub));
-        sl->addStretch();
-        pushSubpage("VPN", sub);
-    }));
-    vl->addWidget(makeNavRow("hotspot", "Mobiele hotspot", "Uw internetverbinding delen via Wi-Fi", page, [this] {
-        auto *sub = new QWidget;
-        auto *sl = new QVBoxLayout(sub);
-        sl->setContentsMargins(0, 4, 0, 0);
-        sl->addWidget(makeToggleRow("hotspot", "Mobiele hotspot inschakelen", "Deelt uw internetverbinding via nmcli", false, m_dark, sub, [](bool on) {
-            if (on) QProcess::startDetached("nmcli", {"dev", "wifi", "hotspot", "ssid", "Arento-Hotspot", "password", "arento1234"});
-            else QProcess::startDetached("nmcli", {"con", "down", "Hotspot"});
-        }));
-        sl->addStretch();
-        pushSubpage("Mobiele hotspot", sub);
-    }));
+    vl->addWidget(makeNavRow("lock", "VPN (WireGuard & OpenVPN)", "Importeer .conf / .ovpn profielen met 1 klik", page,
+        [this] { pushSubpage("VPN", Network::createVpnSubpage(m_dark)); }));
+    vl->addWidget(makeNavRow("hotspot", "Mobiele hotspot & QR-code", "Deel je internetverbinding met scanbare Wi-Fi QR-code", page,
+        [this] { pushSubpage("Mobiele hotspot", Network::createHotspotSubpage(m_dark)); }));
+    vl->addWidget(makeNavRow("monitor", "Extern Bureaublad (RDP / VNC / RustDesk)", "Verbind met Windows-pc's of deel je Arento-scherm", page,
+        [this] { pushSubpage("Extern Bureaublad", Network::createRemoteDesktopSubpage(m_dark)); }));
     vl->addWidget(makeNavRow("proxy", "Proxy", "Proxyserver voor Wi-Fi- en Ethernet-verbindingen", page,
         [this] { pushSubpage("Proxy", createProxySubpage()); }));
     vl->addStretch();
