@@ -1,4 +1,8 @@
 #include "accessibility.h"
+#include "asyncproc.h"
+#include <QPointer>
+#include <QRegularExpression>
+#include <QStandardPaths>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -261,13 +265,14 @@ void OnScreenKeyboard::mouseMoveEvent(QMouseEvent *e)
 }
 
 // ============================================================================
-// 3. LiveCaptionsBar (Windows 11 Liveondertiteling)
+// 3. LiveCaptionsBar (PipeWire monitor + local whisper.cpp / Vosk)
 // ============================================================================
 LiveCaptionsBar::LiveCaptionsBar(QWidget *parent)
     : QWidget(parent)
+    , m_pulse(new QTimer(this))
 {
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
-    setFixedSize(640, 68);
+    setFixedSize(660, 76);
     setStyleSheet("LiveCaptionsBar { background: rgba(18, 20, 26, 235); border: 1px solid #334155; border-radius: 12px; }");
 
     auto *hl = new QHBoxLayout(this);
@@ -277,29 +282,132 @@ LiveCaptionsBar::LiveCaptionsBar(QWidget *parent)
     badge->setAlignment(Qt::AlignCenter);
     badge->setStyleSheet("background:#0067c0; color:white; font-weight:bold; font-size:12px; border-radius:5px;");
 
-    m_text = new QLabel("Liveondertiteling gereed — luistert naar systeemaudio (PipeWire / Nederlands)...", this);
+    m_text = new QLabel(tr("Liveondertiteling gereed — detecteert lokale spraakengine (whisper.cpp / Vosk)..."), this);
     m_text->setStyleSheet("color: #f8fafc; font-size: 13px;");
     m_text->setWordWrap(true);
+    m_text->setAccessibleName("Live ondertiteling tekst");
 
-    auto *closeBtn = new QPushButton("×", this);
+    auto *closeBtn = new QPushButton("\u00D7", this);
     closeBtn->setFixedSize(26, 26);
+    closeBtn->setAccessibleName("Live ondertiteling sluiten");
     closeBtn->setStyleSheet("QPushButton { background:transparent; color:#cbd5e1; border:none; font-size:16px; } QPushButton:hover { color:white; }");
-    connect(closeBtn, &QPushButton::clicked, this, &QWidget::hide);
+    connect(closeBtn, &QPushButton::clicked, this, [this] {
+        stopCaptureLoop();
+        hide();
+    });
 
     hl->addWidget(badge);
     hl->addSpacing(10);
     hl->addWidget(m_text, 1);
     hl->addWidget(closeBtn);
+
+    m_pulse->setInterval(4500);
+    connect(m_pulse, &QTimer::timeout, this, &LiveCaptionsBar::captureAndTranscribeChunk);
+}
+
+LiveCaptionsBar::~LiveCaptionsBar()
+{
+    stopCaptureLoop();
+}
+
+QString LiveCaptionsBar::cleanTranscriptLine(const QString &raw)
+{
+    QString s = raw;
+    // Strip whisper.cpp timestamps: [00:00:00.000 --> 00:00:04.000]
+    s.remove(QRegularExpression("\\[\\d{2}:\\d{2}:\\d{2}\\.\\d{3}\\s*-->\\s*\\d{2}:\\d{2}:\\d{2}\\.\\d{3}\\]"));
+    s.remove(QRegularExpression("\\[BLANK_AUDIO\\]", QRegularExpression::CaseInsensitiveOption));
+    s.remove(QRegularExpression("\\([^\\)]{1,24}\\)"));
+    return s.simplified();
+}
+
+void LiveCaptionsBar::startCaptureLoop()
+{
+    // Detect local whisper.cpp or Vosk CLI
+    const QString whisperBin = !QStandardPaths::findExecutable("whisper-cli").isEmpty()
+        ? "whisper-cli" : QStandardPaths::findExecutable("whisper-cpp");
+    const QString voskBin = QStandardPaths::findExecutable("vosk-transcriber");
+
+    if (!whisperBin.isEmpty()) {
+        m_engine = whisperBin;
+        const QStringList candidates = {
+            QDir::homePath() + "/.local/share/arento/models/ggml-base.bin",
+            QDir::homePath() + "/.local/share/arento/models/ggml-tiny.bin",
+            "/usr/share/whisper/ggml-base.bin"
+        };
+        for (const QString &c : candidates) {
+            if (QFile::exists(c)) { m_modelPath = c; break; }
+        }
+    } else if (!voskBin.isEmpty()) {
+        m_engine = voskBin;
+    } else {
+        m_engine.clear();
+    }
+
+    if (m_engine.isEmpty()) {
+        m_text->setText(tr("Liveondertiteling (PipeWire): installeer 'whisper-cli' of 'vosk-transcriber' + model in ~/.local/share/arento/models/ voor 100% lokale spraakherkenning."));
+        return;
+    }
+    m_text->setText(tr("Luistert live naar PipeWire-systeemaudio (%1)...").arg(QFileInfo(m_engine).fileName()));
+    m_pulse->start();
+    captureAndTranscribeChunk();
+}
+
+void LiveCaptionsBar::stopCaptureLoop()
+{
+    if (m_pulse) m_pulse->stop();
+    m_busy = false;
+}
+
+void LiveCaptionsBar::captureAndTranscribeChunk()
+{
+    if (m_busy || !isVisible() || m_engine.isEmpty()) return;
+    m_busy = true;
+    const QString wav = QDir::tempPath() + "/arento-caption-chunk.wav";
+    QPointer<LiveCaptionsBar> self(this);
+
+    // Capture 4s of PipeWire/PulseAudio monitor source (16kHz mono PCM)
+    const QString recCmd = QString(
+        "MON=$(pactl get-default-sink 2>/dev/null).monitor; "
+        "if command -v ffmpeg >/dev/null 2>&1; then "
+        "  ffmpeg -y -f pulse -i \"$MON\" -t 4 -ar 16000 -ac 1 \"%1\" >/dev/null 2>&1; "
+        "elif command -v arecord >/dev/null 2>&1; then "
+        "  arecord -d 4 -r 16000 -c 1 -f S16_LE -q \"%1\"; "
+        "fi").arg(wav);
+
+    AsyncProc::run("sh", {"-c", recCmd}, this, [self, wav](int code, const QString &, const QString &) {
+        if (!self || !self->isVisible()) return;
+        if (code != 0 || !QFile::exists(wav)) {
+            self->m_busy = false;
+            return;
+        }
+        QStringList args;
+        if (self->m_engine.contains("whisper")) {
+            if (!self->m_modelPath.isEmpty()) args << "-m" << self->m_modelPath;
+            args << "-l" << "auto" << "-nt" << "-f" << wav;
+        } else {
+            args << "-i" << wav;
+        }
+        AsyncProc::run(self->m_engine, args, self, [self, wav](int, const QString &out, const QString &) {
+            QFile::remove(wav);
+            if (!self) return;
+            self->m_busy = false;
+            const QString clean = cleanTranscriptLine(out);
+            if (!clean.isEmpty())
+                self->m_text->setText(clean);
+        });
+    });
 }
 
 void LiveCaptionsBar::toggleOpen(const QSize &desktopSize)
 {
     if (isVisible()) {
+        stopCaptureLoop();
         hide();
     } else {
         move((desktopSize.width() - width()) / 2, 18);
         show();
         raise();
+        startCaptureLoop();
     }
 }
 
@@ -507,12 +615,15 @@ void applyHighContrast(const QString &themeName)
 
 void setSystemLanguage(const QString &langLabel)
 {
-    QSettings("Arento", "ArentoOS").setValue("locale/language", langLabel);
+    QSettings cfg("Arento", "ArentoOS");
+    cfg.setValue("locale/language", langLabel);
     QString code = "nl_BE.UTF-8";
-    if (langLabel.contains("Nederland"))     code = "nl_NL.UTF-8";
-    else if (langLabel.contains("English"))  code = "en_US.UTF-8";
-    else if (langLabel.contains("Français")) code = "fr_BE.UTF-8";
-    else if (langLabel.contains("Deutsch"))  code = "de_DE.UTF-8";
+    QString qmLocale = "nl";
+    if (langLabel.contains("Nederland"))     { code = "nl_NL.UTF-8"; qmLocale = "nl"; }
+    else if (langLabel.contains("English"))  { code = "en_US.UTF-8"; qmLocale = "en"; }
+    else if (langLabel.contains("Français")) { code = "fr_BE.UTF-8"; qmLocale = "fr"; }
+    else if (langLabel.contains("Deutsch"))  { code = "de_DE.UTF-8"; qmLocale = "de"; }
+    cfg.setValue("i18n/locale", qmLocale);
 
     const QString cfgDir = QDir::homePath() + "/.config/arento";
     QDir().mkpath(cfgDir);

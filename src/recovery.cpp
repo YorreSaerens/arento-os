@@ -48,11 +48,15 @@ UpdateCenterWidget::UpdateCenterWidget(bool dark, QWidget *parent)
     m_instBtn = new QPushButton("Alles installeren", hero);
     m_instBtn->setObjectName("secondaryBtn");
     m_instBtn->hide();
+    auto *offlineBtn = new QPushButton("Offline-update bij herstart", hero);
+    offlineBtn->setObjectName("secondaryBtn");
     connect(m_checkBtn, &QPushButton::clicked, this, &UpdateCenterWidget::checkAllUpdates);
     connect(m_instBtn, &QPushButton::clicked, this, &UpdateCenterWidget::installAllUpdates);
+    connect(offlineBtn, &QPushButton::clicked, this, &UpdateCenterWidget::scheduleOfflineUpdate);
 
     hl->addWidget(ic);
     hl->addLayout(txtCol, 1);
+    hl->addWidget(offlineBtn);
     hl->addWidget(m_instBtn);
     hl->addWidget(m_checkBtn);
     vl->addWidget(hero);
@@ -195,6 +199,37 @@ void UpdateCenterWidget::installAllUpdates()
     fp->start("flatpak", {"update", "-y", "--user", "--noninteractive"});
 }
 
+void UpdateCenterWidget::scheduleOfflineUpdate()
+{
+    m_bar->show();
+    m_headline->setText("<b style='font-size:17px;'>Offline-update voorbereiden (pk-offline-update)...</b>");
+    const bool hasPkcon = !QStandardPaths::findExecutable("pkcon").isEmpty();
+    QString out;
+    if (hasPkcon) {
+        const bool dlOk = Security::runElevatedCommand(
+            "Updates downloaden voor offline installatie", "pkcon", {"update", "--only-download", "-y"}, this, &out, 300000);
+        if (dlOk && Security::runElevatedCommand("Offline-update plannen bij volgende herstart", "pkcon", {"offline-trigger"}, this, &out, 30000)) {
+            m_bar->hide();
+            m_headline->setText("<b style='font-size:17px;'>Offline-update gepland bij herstart</b>");
+            m_aptLbl->setText("\u2705 Pakketten gedownload — worden veilig geïnstalleerd tijdens het herstarten (pk-offline-update).");
+            if (QMessageBox::question(this, "Nu herstarten?",
+                    "Offline-updates staan klaar voor installatie.\nWil je de pc nu herstarten om ze veilig toe te passen?",
+                    QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
+                QProcess::startDetached("systemctl", {"reboot"});
+            }
+            return;
+        }
+    } else {
+        if (Security::runElevatedCommand("Updates vooraf downloaden (APT)", "apt-get", {"upgrade", "-d", "-y"}, this, &out, 300000)) {
+            m_bar->hide();
+            m_headline->setText("<b style='font-size:17px;'>Updates gedownload (installeer packagekit voor pk-offline-update)</b>");
+            return;
+        }
+    }
+    m_bar->hide();
+    m_headline->setText("<b style='font-size:17px;'>Offline-update geannuleerd of mislukt</b>");
+}
+
 // ============================================================================
 // 2. RecoveryCenterWidget (Snapshots + File History Backup + Factory Reset)
 // ============================================================================
@@ -271,11 +306,18 @@ RecoveryCenterWidget::RecoveryCenterWidget(bool dark, QWidget *parent)
     auto *rSub = new QLabel("Herstel alle Arento OS-instellingen (thema, taakbalk, vastgemaakte mappen) naar de standaardwaarden zonder je persoonlijke bestanden te verwijderen.", rstCard);
     rSub->setObjectName("cardMuted");
     rSub->setWordWrap(true);
+    auto *rstRow = new QHBoxLayout();
     auto *rstBtn = new QPushButton("Instellingen resetten (Bestanden behouden)", rstCard);
-    rstBtn->setStyleSheet("QPushButton { background: #c42b1c; color: white; border: none; border-radius: 6px; padding: 7px 14px; font-weight: bold; font-size: 12px; }");
+    rstBtn->setObjectName("secondaryBtn");
+    auto *fullRstBtn = new QPushButton("Volledige fabrieksreset (Terug naar OOBE)", rstCard);
+    fullRstBtn->setStyleSheet("QPushButton { background: #c42b1c; color: white; border: none; border-radius: 6px; padding: 7px 14px; font-weight: bold; font-size: 12px; }");
     connect(rstBtn, &QPushButton::clicked, this, &RecoveryCenterWidget::resetSettingsKeepFiles);
+    connect(fullRstBtn, &QPushButton::clicked, this, &RecoveryCenterWidget::fullFactoryReset);
+    rstRow->addWidget(rstBtn);
+    rstRow->addWidget(fullRstBtn);
+    rstRow->addStretch();
     rl->addWidget(rSub);
-    rl->addWidget(rstBtn, 0, Qt::AlignLeft);
+    rl->addLayout(rstRow);
     vl->addWidget(rstCard);
 
     vl->addStretch();
@@ -351,4 +393,24 @@ void RecoveryCenterWidget::resetSettingsKeepFiles()
     QSettings("Arento", "ArentoOS").clear();
     QDir(QDir::homePath() + "/.config/arento").removeRecursively();
     QMessageBox::information(this, "Arento OS", "Instellingen zijn hersteld naar de standaardwaarden!");
+}
+
+void RecoveryCenterWidget::fullFactoryReset()
+{
+    if (QMessageBox::critical(this, "Volledige fabrieksreset",
+            "WAARSCHUWING: Dit wist alle Arento-instellingen, caches, Wine-prefixes, opstart-apps en zet de OOBE-wizard opnieuw aan.\n\nPersoonlijke documenten in ~/Documenten blijven ongemoeid tenzij je ze handmatig verwijdert.\n\nWeet je zeker dat je wilt doorgaan?",
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return;
+    QSettings("Arento", "ArentoOS").clear();
+    QSettings("Arento", "ArentoOS").setValue("oobe/completed", false);
+    QDir(QDir::homePath() + "/.config/Arento").removeRecursively();
+    QDir(QDir::homePath() + "/.config/arento").removeRecursively();
+    QDir(QDir::homePath() + "/.local/share/arento").removeRecursively();
+    QDir(QDir::homePath() + "/.cache/thumbnails").removeRecursively();
+    QDir(QDir::homePath() + "/.config/autostart").removeRecursively();
+    if (QMessageBox::question(this, "Fabrieksreset voltooid",
+            "Je gebruikersomgeving is teruggezet naar fabrieksstaat.\nWil je nu afmelden om Arento OS opnieuw in te stellen via de OOBE?",
+            QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
+        QProcess::startDetached("loginctl", {"terminate-user", qEnvironmentVariable("USER")});
+    }
 }

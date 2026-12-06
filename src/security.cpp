@@ -10,6 +10,10 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QSettings>
+#include <QFileDialog>
+#include <QApplication>
+#include <QClipboard>
+#include <QRegularExpression>
 #include <QCryptographicHash>
 #include <QRandomGenerator>
 #include <QStandardPaths>
@@ -232,6 +236,73 @@ bool isCameraInUse()
     return p.waitForFinished(400) && p.exitCode() == 0;
 }
 
+QStringList parseLuksDevices(const QString &lsblkOut)
+{
+    QStringList devs;
+    for (const QString &raw : lsblkOut.split('\n', Qt::SkipEmptyParts)) {
+        const QStringList p = raw.simplified().split(' ');
+        if (p.size() >= 2 && p[1].compare("crypto_LUKS", Qt::CaseInsensitive) == 0)
+            devs << p[0];
+    }
+    return devs;
+}
+
+QStringList detectLuksDevices()
+{
+    QProcess p;
+    p.start("lsblk", {"-rn", "-o", "PATH,FSTYPE"});
+    if (p.waitForFinished(1000))
+        return parseLuksDevices(QString::fromUtf8(p.readAllStandardOutput()));
+    return {};
+}
+
+bool enrollTpm2ForLuks(const QString &luksDev, QWidget *parent)
+{
+    if (QStandardPaths::findExecutable("systemd-cryptenroll").isEmpty()) {
+        QMessageBox::information(parent, "TPM2-ontgrendeling", "systemd-cryptenroll is niet geïnstalleerd op dit systeem.");
+        return false;
+    }
+    QString out;
+    const bool ok = runElevatedCommand("TPM2 automatische ontgrendeling registreren voor " + luksDev,
+                                       "systemd-cryptenroll", {"--tpm2-device=auto", luksDev}, parent, &out, 60000);
+    if (ok)
+        QMessageBox::information(parent, "TPM2 geregistreerd", "TPM2-chip is gekoppeld aan " + luksDev + ".");
+    return ok;
+}
+
+bool generateLuksRecoveryKey(const QString &luksDev, QWidget *parent)
+{
+    if (QStandardPaths::findExecutable("systemd-cryptenroll").isEmpty()) {
+        QMessageBox::information(parent, "Herstelsleutel", "systemd-cryptenroll is niet geïnstalleerd op dit systeem.");
+        return false;
+    }
+    QString out;
+    if (!runElevatedCommand("LUKS2-herstelsleutel aanmaken voor " + luksDev,
+                            "systemd-cryptenroll", {"--recovery-key", luksDev}, parent, &out, 60000))
+        return false;
+
+    const QString key = out.trimmed().isEmpty() ? "(Controleer terminaluitvoer van systemd-cryptenroll)" : out.trimmed();
+    QMessageBox box(parent);
+    box.setWindowTitle("LUKS2-herstelsleutel (Bewaar veilig!)");
+    box.setText("<b>Je nieuwe LUKS2-herstelsleutel voor " + luksDev.toHtmlEscaped() + ":</b>\n\n" + key);
+    auto *copyBtn = box.addButton("Kopiëren", QMessageBox::ActionRole);
+    auto *saveBtn = box.addButton("Opslaan als .txt...", QMessageBox::ActionRole);
+    box.addButton(QMessageBox::Ok);
+    box.exec();
+    if (box.clickedButton() == copyBtn) {
+        QApplication::clipboard()->setText(key);
+    } else if (box.clickedButton() == saveBtn) {
+        const QString p = QFileDialog::getSaveFileName(parent, "Herstelsleutel opslaan",
+            QDir::homePath() + "/arento-luks2-herstelsleutel.txt", "Tekstbestand (*.txt)");
+        if (!p.isEmpty()) {
+            QFile f(p);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Text))
+                f.write(("Arento OS LUKS2 Herstelsleutel (" + luksDev + "):\n" + key + "\n").toUtf8());
+        }
+    }
+    return true;
+}
+
 } // namespace Security
 
 // ============================================================================
@@ -311,9 +382,27 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
             m_scanLog->setText("Tip: beheer Flatpak-permissies per app direct op elke detailpagina in Arento Store v3.");
         }), 1, 0);
 
-    // Card 4: Disk Encryption (LUKS2 / TPM 2.0)
-    grid->addWidget(makeSecCard("\U0001F512", "Apparaatversleuteling (LUKS2 / TPM)", m_encStatus,
-        "Schijfstatus vernieuwen", [this] { refreshStatus(); }), 1, 1);
+    // Card 4: Disk Encryption (LUKS2 / TPM 2.0 + Recovery Key via systemd-cryptenroll)
+    grid->addWidget(makeSecCard("\U0001F512", "Apparaatversleuteling (LUKS2 / TPM2)", m_encStatus,
+        "TPM2 & Herstelsleutel beheren...", [this] {
+            const QStringList devs = Security::detectLuksDevices();
+            if (devs.isEmpty()) {
+                QMessageBox::information(this, "LUKS2 / TPM2",
+                    "Geen LUKS2-versleutelde partitie gedetecteerd op dit systeem.\nKies bij installatie in Calamares voor 'Schijf versleutelen' om LUKS2 + TPM2 te activeren.");
+                return;
+            }
+            const QString dev = devs.first();
+            QMessageBox dlg(this);
+            dlg.setWindowTitle("LUKS2 + TPM2 Beheer (" + dev + ")");
+            dlg.setText("Kies een actie voor versleuteld volume <b>" + dev + "</b>:");
+            auto *tpmBtn = dlg.addButton("TPM2 auto-unlock registreren", QMessageBox::ActionRole);
+            auto *keyBtn = dlg.addButton("Herstelsleutel aanmaken...", QMessageBox::ActionRole);
+            dlg.addButton(QMessageBox::Cancel);
+            dlg.exec();
+            if (dlg.clickedButton() == tpmBtn) Security::enrollTpm2ForLuks(dev, this);
+            else if (dlg.clickedButton() == keyBtn) Security::generateLuksRecoveryKey(dev, this);
+            refreshStatus();
+        }), 1, 1);
 
     vl->addLayout(grid, 1);
 

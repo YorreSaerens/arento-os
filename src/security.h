@@ -26,6 +26,12 @@ bool verifyPin(const QString &pin);
 // Probe mic / camera active usage for taskbar privacy dots
 bool isMicrophoneInUse();
 bool isCameraInUse();
+
+// LUKS2 + TPM2 & BitLocker-style Recovery Key management (systemd-cryptenroll)
+QStringList parseLuksDevices(const QString &lsblkOut);
+QStringList detectLuksDevices();
+bool enrollTpm2ForLuks(const QString &luksDev, QWidget *parent = nullptr);
+bool generateLuksRecoveryKey(const QString &luksDev, QWidget *parent = nullptr);
 } // namespace Security
 
 // Windows 11-style User Account Control (UAC) Dialog

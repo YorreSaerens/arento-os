@@ -290,6 +290,21 @@ int main(int argc, char *argv[])
         const auto wifis = SysBackends::parseNmcliWifi("*:ThuisWiFi:92:WPA2\n :GastNet:45:WPA2\n*:ThuisWiFi:92:WPA2\n");
         ARENTO_ASSERT(wifis.size() == 2 && wifis[0].inUse && wifis[0].ssid == "ThuisWiFi" && wifis[0].signal == 92,
                       "SysBackends::parseNmcliWifi parses and deduplicates Wi-Fi scan results");
+
+        // 14. Phase 13/14/17/18 LUKS2, Live Captions & i18n unit tests
+        const auto luksDevs = Security::parseLuksDevices("/dev/sda1 vfat\n/dev/sda2 crypto_LUKS\n/dev/nvme0n1p3 ext4\n");
+        ARENTO_ASSERT(luksDevs.size() == 1 && luksDevs.first() == "/dev/sda2",
+                      "Security::parseLuksDevices detects LUKS2 encrypted partitions");
+
+        const QString cleanedCap = LiveCaptionsBar::cleanTranscriptLine("[00:00:00.000 --> 00:00:04.000] Hallo wereld (muziek) [BLANK_AUDIO]");
+        ARENTO_ASSERT(cleanedCap == "Hallo wereld",
+                      "LiveCaptionsBar::cleanTranscriptLine strips whisper timestamps & noise markers");
+
+        const QString origLang = Accessibility::currentSystemLanguage();
+        Accessibility::setSystemLanguage("English (United States)");
+        ARENTO_ASSERT(QSettings("Arento", "ArentoOS").value("i18n/locale").toString() == "en",
+                      "Accessibility::setSystemLanguage persists QTranslator locale code");
+        Accessibility::setSystemLanguage(origLang);
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

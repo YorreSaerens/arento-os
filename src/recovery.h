@@ -15,6 +15,7 @@ public:
 private:
     void checkAllUpdates();
     void installAllUpdates();
+    void scheduleOfflineUpdate();
 
     QLabel *m_headline = nullptr;
     QLabel *m_aptLbl = nullptr;
@@ -37,6 +38,7 @@ private:
     void refreshSnapshots();
     void runFileBackup();
     void resetSettingsKeepFiles();
+    void fullFactoryReset();
 
     QLabel *m_snapLbl = nullptr;
     QLabel *m_backupLbl = nullptr;

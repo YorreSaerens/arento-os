@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets DBus)
+find_package(Qt6 QUIET COMPONENTS LinguistTools)
 find_package(X11 REQUIRED)
 
 add_library(arento_core STATIC
@@ -90,3 +91,10 @@ add_executable(test_arento tests/test_arento.cpp)
 target_link_libraries(test_arento PRIVATE arento_core)
 target_compile_options(test_arento PRIVATE -Wall -Wextra)
 add_test(NAME arento_ui_and_core_tests COMMAND test_arento)
+
+if(Qt6LinguistTools_FOUND)
+    qt6_add_lrelease(arento
+        TS_FILES translations/arento_en.ts translations/arento_nl.ts
+        QM_FILES_OUTPUT_VARIABLE ARENTO_QM_FILES
+    )
+endif()

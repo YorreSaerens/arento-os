@@ -52,17 +52,26 @@ private:
     QPoint m_dragOffset;
 };
 
-// Floating Windows 11 Live Captions bar
+// Floating Arento Live Captions bar (PipeWire monitor + local whisper.cpp / Vosk)
 class LiveCaptionsBar : public QWidget
 {
     Q_OBJECT
 public:
     explicit LiveCaptionsBar(QWidget *parent = nullptr);
+    ~LiveCaptionsBar() override;
     void toggleOpen(const QSize &desktopSize);
+    static QString cleanTranscriptLine(const QString &raw);
 
 private:
+    void startCaptureLoop();
+    void stopCaptureLoop();
+    void captureAndTranscribeChunk();
+
     QLabel *m_text = nullptr;
     QTimer *m_pulse = nullptr;
+    bool m_busy = false;
+    QString m_engine;    // "whisper", "vosk", or ""
+    QString m_modelPath;
 };
 
 // Windows 11 Emoji, Kaomoji & Symbols Picker (Win + .)
