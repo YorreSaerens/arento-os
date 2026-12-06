@@ -50,6 +50,8 @@ add_executable(arento
     src/hardware.h
     src/security.cpp
     src/security.h
+    src/recovery.cpp
+    src/recovery.h
 )
 target_link_libraries(arento PRIVATE Qt6::Widgets Qt6::DBus X11::X11)
 target_compile_options(arento PRIVATE -Wall -Wextra)

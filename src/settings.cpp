@@ -3,6 +3,7 @@
 #include "gaming.h"
 #include "hardware.h"
 #include "security.h"
+#include "recovery.h"
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QGridLayout>
@@ -965,6 +966,9 @@ QWidget *SettingsApp::createSystemPage()
         auto *drv = new DriverManagerApp;
         drv->setDarkTheme(m_dark);
         pushSubpage("Stuurprogrammabeheer", drv);
+    }));
+    layout->addWidget(makeNavRow("check", "Systeemherstel & Back-up", "Timeshift-snapshots, bestandsgeschiedenis (USB/NAS) & fabrieksinstellingen", page, [this] {
+        pushSubpage("Systeemherstel & Back-up", new RecoveryCenterWidget(m_dark));
     }));
     layout->addWidget(makeNavRow("storage", "Opslag", "Opslagruimte, stations, configuratieregels", page,
         [this] { pushSubpage("Opslag", createStorageSubpage()); }));
@@ -2160,38 +2164,11 @@ QWidget *SettingsApp::createUpdatePage()
     auto *page = new QWidget;
     auto *vl = new QVBoxLayout(page);
     vl->setContentsMargins(0, 4, 0, 0);
-    vl->setSpacing(12);
-
-    auto *statusLbl = new QLabel("<b>U bent helemaal bijgewerkt</b><br><span style='color:#71717a;'>Klik hieronder om op pakketupdates te controleren.</span>", page);
-    auto *btnRow = new QHBoxLayout();
-    auto *checkBtn = new QPushButton("Naar updates zoeken", page);
-    checkBtn->setObjectName("actionBtn");
-    auto *installBtn = new QPushButton("Updates installeren", page);
-    installBtn->setObjectName("secondaryBtn");
-
-    connect(checkBtn, &QPushButton::clicked, this, [statusLbl] {
-        statusLbl->setText("<b>Controleren op updates...</b>");
-        QProcess proc;
-        proc.start("apt", {"list", "--upgradable"});
-        proc.waitForFinished(3000);
-        const auto lines = QString::fromUtf8(proc.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
-        const int avail = qMax(0, lines.size() - 1);
-        if (avail == 0)
-            statusLbl->setText("<b>U bent helemaal bijgewerkt</b><br><span style='color:#16a34a;'>Geen openstaande updates gevonden.</span>");
-        else
-            statusLbl->setText(QString("<b>%1 update(s) beschikbaar</b><br><span style='color:#71717a;'>Klik op 'Updates installeren' om bij te werken.</span>").arg(avail));
-    });
-    connect(installBtn, &QPushButton::clicked, this, [] {
-        QProcess::startDetached("x-terminal-emulator", {"-e", "sudo apt update && sudo apt upgrade -y && echo 'Updates voltooid!' || echo 'Update geannuleerd of mislukt.'; read -p 'Druk op Enter...'"});
-    });
-
-    btnRow->addWidget(checkBtn);
-    btnRow->addWidget(installBtn);
-    btnRow->addStretch();
-
-    vl->addWidget(statusLbl);
-    vl->addLayout(btnRow);
-    vl->addWidget(makeInfoCard("Huidige versie", "Arento OS v0.10-alpha (GNU GPLv3)", page));
+    vl->setSpacing(10);
+    vl->addWidget(new UpdateCenterWidget(m_dark, page));
+    vl->addWidget(makeNavRow("check", "Systeemherstel, Snapshots & Back-up", "Timeshift-herstelpunten, USB/NAS-back-up en deze pc opnieuw instellen", page, [this] {
+        pushSubpage("Systeemherstel & Back-up", new RecoveryCenterWidget(m_dark));
+    }));
     vl->addStretch();
     return page;
 }
