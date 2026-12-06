@@ -755,6 +755,23 @@ QWidget *SettingsApp::createSystemPage()
     layout->setContentsMargins(0, 4, 0, 0);
     layout->setSpacing(6);
 
+    // Windows 11 System PC Summary Header (matches video 04:34)
+    auto *sysHdr = new QHBoxLayout();
+    sysHdr->setSpacing(16);
+    auto *thumb = new QLabel(page);
+    thumb->setFixedSize(112, 68);
+    thumb->setStyleSheet("background: #0b5cad; border: 3px solid #1a1a1a; border-radius: 6px;");
+    if (QFile::exists("/usr/local/share/arento/wallpaper.jpg"))
+        thumb->setPixmap(QPixmap("/usr/local/share/arento/wallpaper.jpg").scaled(106, 62, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+    auto *pcLbl = new QLabel(QString("<b style='font-size:15px;'>%1</b><br><span style='color:#71717a;'>Arento OS v0.9-alpha • %2</span>")
+                                 .arg(QSysInfo::machineHostName(), readTotalRam()), page);
+    auto *updLbl = new QLabel("<b>Arento Update</b><br><span style='color:#16a34a;'>Up-to-date</span>", page);
+    sysHdr->addWidget(thumb);
+    sysHdr->addWidget(pcLbl, 2);
+    sysHdr->addWidget(updLbl, 1);
+    layout->addLayout(sysHdr);
+    layout->addSpacing(8);
+
     layout->addWidget(makeNavRow("display", "Beeldscherm", "Monitoren, helderheid, nachtlamp, weergaveprofiel", page,
         [this] { pushSubpage("Beeldscherm", createDisplaySubpage()); }));
     layout->addWidget(makeNavRow("sound", "Geluid", "Volumeniveaus, uitvoer, invoer, geluidsapparaten", page,
@@ -1018,6 +1035,43 @@ QWidget *SettingsApp::createBluetoothPage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(6);
 
+    // Windows 11 Bluetooth Quick Device Tiles (matches video 04:40)
+    auto *tileRow = new QHBoxLayout();
+    tileRow->setSpacing(10);
+    auto makeBtTile = [&](const QString &iconKey, const QString &name, const QString &sub, std::function<void()> onClick) {
+        auto *card = new QPushButton(page);
+        card->setObjectName("navRow");
+        card->setFixedHeight(104);
+        card->setFocusPolicy(Qt::NoFocus);
+        auto *cl = new QVBoxLayout(card);
+        cl->setContentsMargins(14, 12, 14, 12);
+        cl->setSpacing(4);
+        auto *ic = new QLabel(card);
+        ic->setAlignment(Qt::AlignCenter);
+        ic->setPixmap(WinIcons::fluentGlyph(iconKey, 24, m_dark ? QColor("#f3f3f3") : QColor("#1a1a1a")).pixmap(24, 24));
+        ic->setAttribute(Qt::WA_TransparentForMouseEvents);
+        auto *nm = new QLabel(name, card);
+        nm->setObjectName("cardTitle");
+        nm->setAlignment(Qt::AlignCenter);
+        nm->setAttribute(Qt::WA_TransparentForMouseEvents);
+        auto *sb = new QLabel(sub, card);
+        sb->setObjectName("cardMuted");
+        sb->setAlignment(Qt::AlignCenter);
+        sb->setAttribute(Qt::WA_TransparentForMouseEvents);
+        cl->addWidget(ic);
+        cl->addWidget(nm);
+        cl->addWidget(sb);
+        if (onClick) connect(card, &QPushButton::clicked, this, onClick);
+        return card;
+    };
+    tileRow->addWidget(makeBtTile("sound", "Audio-apparaten", "Klaar om te koppelen", nullptr), 1);
+    tileRow->addWidget(makeBtTile("keyboard", "Invoerapparaten", "Muis & toetsenbord", nullptr), 1);
+    tileRow->addWidget(makeBtTile("bluetooth", "+ Apparaat toevoegen", "Scannen naar apparaten", [] {
+        QProcess::startDetached("bluetoothctl", {"--timeout", "8", "scan", "on"});
+    }), 1);
+    vl->addLayout(tileRow);
+    vl->addSpacing(6);
+
     vl->addWidget(makeToggleRow("bluetooth", "Bluetooth", "Detecteerbaar als " + QSysInfo::machineHostName(), true, m_dark, page, [](bool on) {
         QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"});
     }));
@@ -1050,6 +1104,24 @@ QWidget *SettingsApp::createNetworkPage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(6);
 
+    // Windows 11 Network Header (matches video 04:46)
+    auto *netHdr = new QWidget(page);
+    netHdr->setObjectName("card");
+    auto *nhl = new QHBoxLayout(netHdr);
+    nhl->setContentsMargins(18, 16, 18, 16);
+    nhl->setSpacing(16);
+    auto *netIc = new QLabel(netHdr);
+    netIc->setPixmap(WinIcons::network(36, QColor("#0067c0")).pixmap(36, 36));
+    auto *netTxt = new QLabel("<b style='font-size:15px;'>Ethernet / Wi-Fi</b><br><span style='color:#16a34a;font-size:12px;'>\u25CF Verbonden met internet</span>", netHdr);
+    auto *netProps = new QLabel("<b>Eigenschappen</b><br><span style='color:#71717a;font-size:11px;'>Particulier netwerk</span>", netHdr);
+    auto *netUsage = new QLabel("<b>Gegevensgebruik</b><br><span style='color:#71717a;font-size:11px;'>NetworkManager actief</span>", netHdr);
+    nhl->addWidget(netIc);
+    nhl->addWidget(netTxt, 2);
+    nhl->addWidget(netProps, 1);
+    nhl->addWidget(netUsage, 1);
+    vl->addWidget(netHdr);
+    vl->addSpacing(6);
+
     vl->addWidget(makeInfoCard("Verbindingsstatus", "Verbonden met internet (NetworkManager)", page));
     vl->addWidget(makeToggleRow("bluetooth", "Wi-Fi", "Verbinding maken met draadloze netwerken", true, m_dark, page, [](bool on) {
         QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"});
@@ -1074,6 +1146,49 @@ QWidget *SettingsApp::createPersonalizationPage()
     auto *vl = new QVBoxLayout(page);
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(6);
+
+    // Windows 11 Personalization Wallpaper Preview + 3x2 Theme Grid (matches video 04:49)
+    auto *heroRow = new QHBoxLayout();
+    heroRow->setSpacing(18);
+    auto *preview = new QLabel(page);
+    preview->setFixedSize(220, 128);
+    preview->setStyleSheet("background: #0b5cad; border: 4px solid #1a1a1a; border-radius: 10px;");
+    if (QFile::exists("/usr/local/share/arento/wallpaper.jpg"))
+        preview->setPixmap(QPixmap("/usr/local/share/arento/wallpaper.jpg").scaled(212, 120, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
+
+    auto *rightHero = new QVBoxLayout();
+    rightHero->setSpacing(6);
+    rightHero->addWidget(new QLabel("Selecteer een thema dat u wilt toepassen", page));
+    auto *tGrid = new QGridLayout();
+    tGrid->setSpacing(6);
+    const QList<QPair<QString, QString>> pThemes = {
+        {"Arento Licht", "#0b5cad"}, {"Arento Donker", "#101828"}, {"Bosgroen", "#14453d"},
+        {"Dieppaars",    "#3b1d5e"}, {"Antraciet",     "#24292f"}, {"Bordeaux", "#5c1a24"}
+    };
+    for (int i = 0; i < pThemes.size(); ++i) {
+        auto *tb = new QPushButton(pThemes[i].first, page);
+        tb->setFixedHeight(44);
+        tb->setFocusPolicy(Qt::NoFocus);
+        tb->setStyleSheet(QString("QPushButton { background: %1; color: white; border: 2px solid #d4d4d8; border-radius: 6px; font-size: 11px; font-weight: 500; }"
+                                  "QPushButton:hover { border-color: #0067c0; }").arg(pThemes[i].second));
+        const QString hex = pThemes[i].second;
+        const bool isDarkTheme = (i == 1 || i == 4);
+        connect(tb, &QPushButton::clicked, this, [this, hex, isDarkTheme] {
+            QSettings cfg("Arento", "ArentoOS");
+            cfg.setValue("desktop/color", hex);
+            cfg.remove("desktop/wallpaper");
+            cfg.setValue("theme/dark", isDarkTheme);
+            emit backgroundColorChanged(hex);
+            setDarkTheme(isDarkTheme);
+            emit themeChanged(isDarkTheme);
+        });
+        tGrid->addWidget(tb, i / 3, i % 3);
+    }
+    rightHero->addLayout(tGrid);
+    heroRow->addWidget(preview);
+    heroRow->addLayout(rightHero, 1);
+    vl->addLayout(heroRow);
+    vl->addSpacing(10);
 
     vl->addWidget(makeNavRow("image", "Achtergrond", "Achtergrondafbeelding, kleur, Bloom-wallpaper", page,
         [this] { pushSubpage("Achtergrond", createBackgroundSubpage()); }));
