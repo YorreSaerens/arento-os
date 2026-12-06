@@ -74,6 +74,10 @@ timeshift
 rsync
 fwupd
 x11-xserver-utils
+xdotool
+orca
+at-spi2-core
+espeak-ng
 flatpak
 kdeconnect
 wine

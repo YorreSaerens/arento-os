@@ -25,6 +25,9 @@ class DesktopSwitchHud;
 class DbusNotificationServer;
 class GameBarOverlay;
 class OsdPopup;
+class MagnifierOverlay;
+class OnScreenKeyboard;
+class LiveCaptionsBar;
 class QToolButton;
 class QLabel;
 class QTimer;
@@ -134,6 +137,9 @@ private:
     DbusNotificationServer *m_dbusNotify = nullptr;
     GameBarOverlay *m_gameBar = nullptr;
     OsdPopup *m_osd = nullptr;
+    MagnifierOverlay *m_magnifier = nullptr;
+    OnScreenKeyboard *m_osk = nullptr;
+    LiveCaptionsBar *m_captions = nullptr;
     int m_osdVol = 75;
     int m_osdBright = 80;
     QMap<int, int> m_snapGroups; // winId -> partnerWinId
