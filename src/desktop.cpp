@@ -12,6 +12,7 @@
 #include "store.h"
 #include "acrylic.h"
 #include "snapoverlays.h"
+#include "dbusnotify.h"
 #include <QPropertyAnimation>
 #include <QSaveFile>
 #include <QRegularExpression>
@@ -188,6 +189,38 @@ Desktop::Desktop(QWidget *parent)
     connect(m_taskbar, &Taskbar::appHoverLeft, this, [this] {
         if (m_previewHideTimer) m_previewHideTimer->start();
     });
+    connect(m_taskbar, &Taskbar::jumpActionRequested, this, [this](const QString &appId, const QString &actionKey) {
+        if (appId == "explorer") {
+            if (actionKey == "home") openExplorerAt(QDir::homePath());
+            else if (actionKey == "downloads") openExplorerAt(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));
+            else if (actionKey == "documents") openExplorerAt(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
+            else if (actionKey == "desktop") openExplorerAt(QStandardPaths::writableLocation(QStandardPaths::DesktopLocation));
+            else if (actionKey == "thispc") openExplorerAt("thispc://");
+        } else if (appId == "browser") {
+            if (actionKey == "private") {
+                QProcess chk;
+                chk.start("flatpak", {"info", "app.zen_browser.zen"});
+                if (chk.waitForFinished(600) && chk.exitCode() == 0)
+                    QProcess::startDetached("flatpak", {"run", "app.zen_browser.zen", "--private-window"});
+                else
+                    QProcess::startDetached("firefox", {"--private-window"});
+            } else {
+                launchPinnedApp("browser");
+            }
+        } else if (appId == "settings") {
+            openSettings();
+        }
+    });
+    connect(m_taskbar, &Taskbar::fileDroppedOnApp, this, [this](const QString &appId, const QString &filePath) {
+        const QFileInfo fi(filePath);
+        if (appId == "explorer") {
+            openExplorerAt(fi.isDir() ? filePath : fi.absolutePath());
+        } else if (appId == "browser") {
+            QProcess::startDetached("xdg-open", {filePath});
+        } else if (appId == "terminal") {
+            QProcess::startDetached("x-terminal-emulator", {"--working-directory", fi.isDir() ? filePath : fi.absolutePath()});
+        }
+    });
 
     m_previewHideTimer = new QTimer(this);
     m_previewHideTimer->setSingleShot(true);
@@ -230,6 +263,15 @@ Desktop::Desktop(QWidget *parent)
             m_snapGroups.insert(winId, m_activeWindowId);
         }
         activateWindow(winId);
+    });
+
+    m_dbusNotify = new DbusNotificationServer(this);
+    m_dbusNotify->registerService();
+    connect(m_dbusNotify, &DbusNotificationServer::notificationReceived, this,
+            [this](const QString &app, const QString &summary, const QString &body) {
+        if (m_calendarPopup)
+            m_calendarPopup->addNotification(app, summary, body);
+        showToast(summary, body.isEmpty() ? app : body);
     });
 
     // React dynamically to multi-monitor hotplug & resolution changes
@@ -343,6 +385,9 @@ void Desktop::createTrayPopups()
 
     m_calendarPopup = new NotificationCalendarPopup(this);
     m_calendarPopup->hide();
+    connect(m_calendarPopup, &NotificationCalendarPopup::unreadCountChanged, m_taskbar, &Taskbar::setNotificationCount);
+    if (m_searchPopup)
+        connect(m_searchPopup, &SearchPopup::openPathRequested, this, &Desktop::openExplorerAt);
 }
 
 void Desktop::applyGlobalTheme(bool dark)
@@ -1612,6 +1657,8 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         else if (e->key() == Qt::Key_L) lockScreen();
         else if (e->key() == Qt::Key_R) openRunDialog();
         else if (e->key() == Qt::Key_V) showClipboardHistory();
+        else if (e->key() == Qt::Key_W) toggleWidgets();
+        else if (e->key() == Qt::Key_N) toggleCalendar();
         else if (e->key() == Qt::Key_Period) showEmojiPicker();
         else if (e->key() == Qt::Key_Tab) showTaskView();
         else if (e->key() == Qt::Key_Left) {

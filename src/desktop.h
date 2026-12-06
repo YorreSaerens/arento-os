@@ -22,6 +22,7 @@ class SnapPreviewOverlay;
 class SnapBarOverlay;
 class SnapAssistOverlay;
 class DesktopSwitchHud;
+class DbusNotificationServer;
 class QToolButton;
 class QLabel;
 class QTimer;
@@ -120,6 +121,7 @@ private:
     SnapBarOverlay *m_snapBar = nullptr;
     SnapAssistOverlay *m_snapAssist = nullptr;
     DesktopSwitchHud *m_desktopHud = nullptr;
+    DbusNotificationServer *m_dbusNotify = nullptr;
     QMap<int, int> m_snapGroups; // winId -> partnerWinId
     QList<int> m_aeroShakenIds;
     int m_nextWindowId = 1;
