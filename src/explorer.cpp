@@ -1137,13 +1137,21 @@ void Explorer::openItem(const QModelIndex &index)
     }
     const QString ext = QFileInfo(path).suffix().toLower();
     static const QStringList imgExts = {"png", "jpg", "jpeg", "webp", "bmp", "gif"};
+    static const QStringList docExts = {"docx", "doc", "xlsx", "xls", "pptx", "ppt", "odt", "ods", "odp"};
     if (ext == "exe")
         QProcess::startDetached("wine", {path});
     else if (ext == "msi")
         QProcess::startDetached("wine", {"msiexec", "/i", path});
     else if (imgExts.contains(ext))
         emit openImageRequested(path);
-    else
+    else if (docExts.contains(ext)) {
+        QProcess chk;
+        chk.start("flatpak", {"info", "org.onlyoffice.desktopeditors"});
+        if (chk.waitForFinished(800) && chk.exitCode() == 0)
+            QProcess::startDetached("flatpak", {"run", "org.onlyoffice.desktopeditors", path});
+        else
+            QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    } else
         QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 }
 
