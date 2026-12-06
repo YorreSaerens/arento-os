@@ -25,21 +25,10 @@ StartMenu::StartMenu(QWidget *parent)
     shellRow->setContentsMargins(0, 0, 0, 0);
     shellRow->setSpacing(10);
 
-    // ---- LEFT MAIN START PANEL (matches screenshot 16) ----
-    auto *mainPanel = new QWidget(this);
+    // ---- LEFT MAIN START PANEL ----
+    m_mainPanel = new QWidget(this);
+    auto *mainPanel = m_mainPanel;
     mainPanel->setObjectName("startMain");
-    mainPanel->setStyleSheet(
-        "QWidget#startMain { background-color: rgba(240, 240, 243, 250); border: 1px solid rgba(0, 0, 0, 26); border-radius: 12px; }"
-        "QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d4; border-bottom: 2px solid #0067c0; border-radius: 17px; padding: 8px 16px; font-size: 13px; }"
-        "QLabel { color: #1a1a1a; background: transparent; }"
-        "QToolButton { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; padding: 6px 2px; font-size: 11px; }"
-        "QToolButton:hover { background: rgba(0, 0, 0, 12); }"
-        "QPushButton#pillSmall { background: #ffffff; color: #1a1a1a; border: 1px solid #d8d8d8; border-radius: 5px; padding: 4px 10px; font-size: 11px; }"
-        "QPushButton#pillSmall:hover { background: #f2f2f2; }"
-        "QWidget#catCard { background: #f7f7f9; border: 1px solid #e2e2e6; border-radius: 8px; }"
-        "QWidget#footerBar { background-color: #e6e6ea; border-top: 1px solid #d6d6dc; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
-        "QPushButton#footerBtn { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; padding: 6px 10px; font-size: 13px; }"
-        "QPushButton#footerBtn:hover { background: rgba(0, 0, 0, 12); }");
 
     auto *outer = new QVBoxLayout(mainPanel);
     outer->setContentsMargins(0, 0, 0, 0);
@@ -76,6 +65,8 @@ StartMenu::StartMenu(QWidget *parent)
         {"Rekenmachine", "calculator", WinIcons::calculator(34)},
         {"Kladblok",     "notepad",    WinIcons::notepad(34)},
         {"Taakbeheer",   "taskmgr",    WinIcons::settings(34)},
+        {"Arento Store", "store",      WinIcons::taskView(34, QColor("#0067c0"))},
+        {"Knipprogramma","snip",       WinIcons::weather(34)},
         {"Deze pc",      "thispc",     WinIcons::thisPc(34)},
         {"Prullenbak",   "trash",      WinIcons::trash(34)},
     };
@@ -236,15 +227,11 @@ StartMenu::StartMenu(QWidget *parent)
     outer->addWidget(body, 1);
     outer->addWidget(footer);
 
-    // ---- RIGHT SIDE PANEL: "Je mobiele apparaat" (exact match to screenshot 16) ----
-    auto *phonePanel = new QWidget(this);
+    // ---- RIGHT SIDE PANEL: "Je mobiele apparaat" ----
+    m_phonePanel = new QWidget(this);
+    auto *phonePanel = m_phonePanel;
     phonePanel->setFixedWidth(236);
     phonePanel->setObjectName("phonePanel");
-    phonePanel->setStyleSheet(
-        "QWidget#phonePanel { background-color: rgba(240, 240, 243, 250); border: 1px solid rgba(0, 0, 0, 26); border-radius: 12px; }"
-        "QLabel { color: #1a1a1a; background: transparent; }"
-        "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d4; border-radius: 6px; padding: 7px 10px; font-size: 12px; }"
-        "QPushButton:hover { background: #f0f0f0; }");
     auto *pl = new QVBoxLayout(phonePanel);
     pl->setContentsMargins(18, 28, 18, 18);
     pl->setSpacing(12);
@@ -292,6 +279,50 @@ StartMenu::StartMenu(QWidget *parent)
         for (auto *b : appButtons)
             b->setVisible(q.isEmpty() || b->text().toLower().contains(q));
     });
+    setDarkTheme(false);
+}
+
+void StartMenu::setDarkTheme(bool dark)
+{
+    if (!m_mainPanel || !m_phonePanel)
+        return;
+    if (dark) {
+        m_mainPanel->setStyleSheet(
+            "QWidget#startMain { background-color: rgba(34, 34, 38, 250); border: 1px solid rgba(255, 255, 255, 24); border-radius: 12px; }"
+            "QLineEdit { background: #202020; color: #ffffff; border: 1px solid #404040; border-bottom: 2px solid #60cdff; border-radius: 17px; padding: 8px 16px; font-size: 13px; }"
+            "QLabel { color: #f3f3f3; background: transparent; }"
+            "QToolButton { color: #f3f3f3; background: transparent; border: none; border-radius: 6px; padding: 6px 2px; font-size: 11px; }"
+            "QToolButton:hover { background: rgba(255, 255, 255, 16); }"
+            "QPushButton#pillSmall { background: #2d2d2d; color: #f3f3f3; border: 1px solid #404040; border-radius: 5px; padding: 4px 10px; font-size: 11px; }"
+            "QPushButton#pillSmall:hover { background: #383838; }"
+            "QWidget#catCard { background: #2b2b2f; border: 1px solid #3c3c42; border-radius: 8px; }"
+            "QWidget#footerBar { background-color: #1c1c20; border-top: 1px solid #303036; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
+            "QPushButton#footerBtn { color: #f3f3f3; background: transparent; border: none; border-radius: 6px; padding: 6px 10px; font-size: 13px; }"
+            "QPushButton#footerBtn:hover { background: rgba(255, 255, 255, 16); }");
+        m_phonePanel->setStyleSheet(
+            "QWidget#phonePanel { background-color: rgba(34, 34, 38, 250); border: 1px solid rgba(255, 255, 255, 24); border-radius: 12px; }"
+            "QLabel { color: #f3f3f3; background: transparent; }"
+            "QPushButton { background: #2d2d2d; color: #f3f3f3; border: 1px solid #404040; border-radius: 6px; padding: 7px 10px; font-size: 12px; }"
+            "QPushButton:hover { background: #3a3a3a; }");
+    } else {
+        m_mainPanel->setStyleSheet(
+            "QWidget#startMain { background-color: rgba(240, 240, 243, 250); border: 1px solid rgba(0, 0, 0, 26); border-radius: 12px; }"
+            "QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d4; border-bottom: 2px solid #0067c0; border-radius: 17px; padding: 8px 16px; font-size: 13px; }"
+            "QLabel { color: #1a1a1a; background: transparent; }"
+            "QToolButton { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; padding: 6px 2px; font-size: 11px; }"
+            "QToolButton:hover { background: rgba(0, 0, 0, 12); }"
+            "QPushButton#pillSmall { background: #ffffff; color: #1a1a1a; border: 1px solid #d8d8d8; border-radius: 5px; padding: 4px 10px; font-size: 11px; }"
+            "QPushButton#pillSmall:hover { background: #f2f2f2; }"
+            "QWidget#catCard { background: #f7f7f9; border: 1px solid #e2e2e6; border-radius: 8px; }"
+            "QWidget#footerBar { background-color: #e6e6ea; border-top: 1px solid #d6d6dc; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
+            "QPushButton#footerBtn { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; padding: 6px 10px; font-size: 13px; }"
+            "QPushButton#footerBtn:hover { background: rgba(0, 0, 0, 12); }");
+        m_phonePanel->setStyleSheet(
+            "QWidget#phonePanel { background-color: rgba(240, 240, 243, 250); border: 1px solid rgba(0, 0, 0, 26); border-radius: 12px; }"
+            "QLabel { color: #1a1a1a; background: transparent; }"
+            "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d4; border-radius: 6px; padding: 7px 10px; font-size: 12px; }"
+            "QPushButton:hover { background: #f0f0f0; }");
+    }
 }
 
 void StartMenu::focusSearch()

@@ -45,6 +45,11 @@ private:
     void toggleQuickSettings();
     void toggleCalendar();
     void showTaskView();
+    void switchVirtualDesktop(int desktopIndex);
+    void rebuildVirtualDesktopBar();
+    void showAltTabOverlay();
+    void showAppPreview(const QString &appId, const QPoint &globalTopCenter);
+    void hideAppPreview();
     void toggleShowDesktop();
     void hidePopups();
     void placeChildren();
@@ -84,6 +89,15 @@ private:
     QWidget *m_iconArea;
     QList<QToolButton *> m_desktopIcons;
     QMap<int, WinWindow *> m_windows;
+    QMap<int, QString> m_windowAppIds;
+    QMap<int, int> m_windowDesktop;
+    int m_currentDesktop = 0;
+    int m_desktopCount = 2;
+    QWidget *m_vdeskBar = nullptr;
+    QWidget *m_altTabOverlay = nullptr;
+    int m_altTabIdx = 0;
+    QWidget *m_previewPopup = nullptr;
+    QTimer *m_previewHideTimer = nullptr;
     int m_nextWindowId = 1;
     int m_activeWindowId = -1;
     bool m_dark = false;

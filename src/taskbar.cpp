@@ -13,6 +13,8 @@
 #include <QProcess>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QEnterEvent>
+#include <functional>
 
 class TaskbarAppButton : public QPushButton
 {
@@ -49,7 +51,20 @@ public:
         update();
     }
 
+    std::function<void()> onEnter;
+    std::function<void()> onLeave;
+
 protected:
+    void enterEvent(QEnterEvent *e) override
+    {
+        if (onEnter) onEnter();
+        QPushButton::enterEvent(e);
+    }
+    void leaveEvent(QEvent *e) override
+    {
+        if (onLeave) onLeave();
+        QPushButton::leaveEvent(e);
+    }
     void paintEvent(QPaintEvent *e) override
     {
         QPushButton::paintEvent(e);
@@ -210,6 +225,12 @@ Taskbar::Taskbar(QWidget *parent)
             m.exec(btn->mapToGlobal(pos));
         });
         m_pinnedButtons.insert(appId, btn);
+        btn->onEnter = [this, btn, appId] {
+            emit appHovered(appId, btn->mapToGlobal(QPoint(btn->width() / 2, 0)));
+        };
+        btn->onLeave = [this] {
+            emit appHoverLeft();
+        };
         m_centerLayout->addWidget(btn);
     }
 
