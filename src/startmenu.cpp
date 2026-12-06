@@ -271,8 +271,20 @@ StartMenu::StartMenu(QWidget *parent)
 
     auto *btnRow = new QHBoxLayout;
     btnRow->setSpacing(8);
-    btnRow->addWidget(new QPushButton("Android\u2122", phonePanel));
-    btnRow->addWidget(new QPushButton("iPhone\u00AE", phonePanel));
+    auto *btnAnd = new QPushButton("Android\u2122", phonePanel);
+    auto *btnIos = new QPushButton("iPhone\u00AE", phonePanel);
+    connect(btnAnd, &QPushButton::clicked, this, [this] {
+        hide();
+        if (!QProcess::startDetached("kdeconnect-app", {}))
+            emit openAppRequested("store");
+    });
+    connect(btnIos, &QPushButton::clicked, this, [this] {
+        hide();
+        if (!QProcess::startDetached("flatpak", {"run", "org.localsend.localsend_app"}))
+            emit openAppRequested("store");
+    });
+    btnRow->addWidget(btnAnd);
+    btnRow->addWidget(btnIos);
     pl->addLayout(btnRow);
     pl->addStretch();
 
