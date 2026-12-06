@@ -38,6 +38,8 @@ add_executable(arento
     src/acrylic.h
     src/snapoverlays.cpp
     src/snapoverlays.h
+    src/fileops.cpp
+    src/fileops.h
 )
 target_link_libraries(arento PRIVATE Qt6::Widgets X11::X11)
 target_compile_options(arento PRIVATE -Wall -Wextra)
