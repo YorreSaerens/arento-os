@@ -16,8 +16,12 @@ signals:
     void openPathRequested(const QString &path);
     void shutdownRequested();
 
+protected:
+    void paintEvent(QPaintEvent *e) override;
+
 private:
     QLineEdit *m_search;
     QWidget *m_mainPanel = nullptr;
     QWidget *m_phonePanel = nullptr;
+    bool m_dark = false;
 };

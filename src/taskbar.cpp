@@ -1,5 +1,6 @@
 #include "taskbar.h"
 #include "icons.h"
+#include "acrylic.h"
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QPushButton>
@@ -412,7 +413,7 @@ void Taskbar::setDarkTheme(bool dark)
     m_dark = dark;
     if (dark) {
         setStyleSheet(
-            "Taskbar { background-color: rgba(28, 28, 32, 242); border-top: 1px solid rgba(255, 255, 255, 24); }"
+            "Taskbar { background: transparent; border-top: 1px solid rgba(255, 255, 255, 24); }"
             "QPushButton#winPill { background: transparent; border: none; border-radius: 6px; padding: 0 8px; color: white; }"
             "QPushButton#winPill:hover { background: rgba(255, 255, 255, 22); }"
             "QPushButton#iconBtn { background: transparent; border: none; border-radius: 6px; padding: 4px; }"
@@ -427,7 +428,7 @@ void Taskbar::setDarkTheme(bool dark)
         if (m_weatherText) m_weatherText->setStyleSheet("color: white; font-size: 12px; background: transparent;");
     } else {
         setStyleSheet(
-            "Taskbar { background-color: rgba(243, 243, 243, 244); border-top: 1px solid rgba(0, 0, 0, 22); }"
+            "Taskbar { background: transparent; border-top: 1px solid rgba(0, 0, 0, 22); }"
             "QPushButton#winPill { background: transparent; border: none; border-radius: 6px; padding: 0 8px; color: #1a1a1a; }"
             "QPushButton#winPill:hover { background: rgba(0, 0, 0, 14); }"
             "QPushButton#iconBtn { background: transparent; border: none; border-radius: 6px; padding: 4px; }"
@@ -543,6 +544,21 @@ void Taskbar::resizeEvent(QResizeEvent *e)
 {
     QWidget::resizeEvent(e);
     layoutItems();
+}
+
+void Taskbar::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    Acrylic::paintSurface(p, this, rect(), 0, m_dark, false);
+}
+
+QRect Taskbar::iconRectForApp(const QString &appId) const
+{
+    if (auto *btn = m_pinnedButtons.value(appId, nullptr)) {
+        const QPoint topLeft = btn->mapTo(parentWidget(), QPoint(0, 0));
+        return QRect(topLeft, btn->size());
+    }
+    return QRect(width() / 2 - 20, y() + 4, 40, 40);
 }
 
 void Taskbar::updateClock()

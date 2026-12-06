@@ -7,7 +7,15 @@ dbus-update-activation-environment --systemd DISPLAY XAUTHORITY 2>/dev/null || t
 openbox &
 sleep 0.5
 if command -v picom >/dev/null 2>&1; then
-    picom --backend xrender --shadow --fading --fade-delta=5 -b 2>/dev/null || true
+    PICOM_CFG=""
+    [ -f /etc/xdg/arento/picom.conf ] && PICOM_CFG="--config /etc/xdg/arento/picom.conf"
+    # Use GLX + dual_kawase blur when hardware OpenGL is available; fall back to xrender safely
+    if command -v glxinfo >/dev/null 2>&1 && glxinfo -B 2>/dev/null | grep -qi "direct rendering: yes" && ! glxinfo -B 2>/dev/null | grep -qi "llvmpipe"; then
+        picom $PICOM_CFG --backend glx --blur-method dual_kawase --blur-strength 6 -b 2>/dev/null \
+            || picom $PICOM_CFG --backend xrender -b 2>/dev/null || true
+    else
+        picom $PICOM_CFG --backend xrender -b 2>/dev/null || true
+    fi
 fi
 
 exec /usr/local/bin/arento
