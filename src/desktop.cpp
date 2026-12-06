@@ -1456,22 +1456,48 @@ void Desktop::toggleCalendar()
 
 void Desktop::syncExternalThemes(bool dark)
 {
-    // 1. Sync GTK3 dark mode preference so external GTK/Electron/Zen/ONLYOFFICE apps follow Arento OS
-    const QString gtkDir = QDir::homePath() + "/.config/gtk-3.0";
-    QDir().mkpath(gtkDir);
-    const QString gtkPath = gtkDir + "/settings.ini";
-    QSaveFile gtkFile(gtkPath);
-    if (gtkFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        const QString content = QString(
-            "[Settings]\n"
-            "gtk-application-prefer-dark-theme=%1\n"
-            "gtk-theme-name=%2\n")
-            .arg(dark ? "1" : "0", dark ? "Adwaita-dark" : "Adwaita");
-        gtkFile.write(content.toUtf8());
-        gtkFile.commit();
+    const QString themeName = dark ? "Adwaita-dark" : "Adwaita";
+    const QString gtkIni = QString(
+        "[Settings]\n"
+        "gtk-application-prefer-dark-theme=%1\n"
+        "gtk-theme-name=%2\n"
+        "gtk-icon-theme-name=Adwaita\n")
+        .arg(dark ? "1" : "0", themeName);
+
+    // 1. Sync GTK3 & GTK4 (libadwaita / GIMP / ONLYOFFICE / Zen Browser)
+    for (const QString &sub : QStringList{"/.config/gtk-3.0", "/.config/gtk-4.0"}) {
+        const QString dir = QDir::homePath() + sub;
+        QDir().mkpath(dir);
+        QSaveFile f(dir + "/settings.ini");
+        if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            f.write(gtkIni.toUtf8());
+            f.commit();
+        }
     }
 
-    // 2. Sync Openbox titlebar theme (Arento-Dark vs Arento-Light) and reconfigure live
+    // 2. Sync xdg-desktop-portal / GNOME / Firefox / Chromium / Electron color-scheme
+    QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "color-scheme",
+                                          dark ? "prefer-dark" : "prefer-light"});
+    QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "gtk-theme", themeName});
+
+    // 3. Sync Qt5 & Qt6 external apps (qt5ct / qt6ct)
+    const QString qtIni = QString(
+        "[Appearance]\n"
+        "style=Fusion\n"
+        "icon_theme=Adwaita\n"
+        "color_scheme_path=%1\n")
+        .arg(dark ? "/usr/share/qt6ct/colors/darker.conf" : "/usr/share/qt6ct/colors/airy.conf");
+    for (const QString &sub : QStringList{"/.config/qt5ct/qt5ct.conf", "/.config/qt6ct/qt6ct.conf"}) {
+        const QString full = QDir::homePath() + sub;
+        QDir().mkpath(QFileInfo(full).absolutePath());
+        QSaveFile f(full);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            f.write(qtIni.toUtf8());
+            f.commit();
+        }
+    }
+
+    // 4. Sync Openbox titlebar theme (Arento-Dark vs Arento-Light) and reconfigure live
     const QString obRc = QDir::homePath() + "/.config/openbox/rc.xml";
     if (QFile::exists(obRc)) {
         QFile in(obRc);

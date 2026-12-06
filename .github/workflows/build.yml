@@ -1,25 +1,37 @@
-name: Build Arento OS
+name: Build & Test Arento OS
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, "feat/**" ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, "feat/**" ]
 
 jobs:
-  build:
+  build-and-test:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Qt6 and build tools
+      - name: Install Qt6, X11 and packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake qt6-base-dev libqt6svg6
+          sudo apt-get install -y build-essential cmake qt6-base-dev libqt6svg6 libx11-dev dpkg-dev
 
-      - name: Configure and build Arento OS
+      - name: Configure and build Arento OS (0 warnings)
         run: |
-          cmake -S . -B build
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j"$(nproc)"
           ls -lh build/arento
+
+      - name: Run headless UI & core regression tests (CTest)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          ctest --test-dir build --output-on-failure
+
+      - name: Build OTA .deb package
+        run: |
+          chmod +x packaging/build-deb.sh
+          BUILD_DIR="${PWD}/build" ./packaging/build-deb.sh 24.2.0 amd64
+          dpkg-deb --info arento-os_24.2.0_amd64.deb

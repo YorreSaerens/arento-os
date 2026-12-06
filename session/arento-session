@@ -2,7 +2,10 @@
 export QT_QPA_PLATFORM=xcb
 export XDG_CURRENT_DESKTOP=Arento
 
-dbus-update-activation-environment --systemd DISPLAY XAUTHORITY 2>/dev/null || true
+# Apply user-selected display language (from Settings -> Tijd en taal)
+[ -f "$HOME/.config/arento/locale.env" ] && . "$HOME/.config/arento/locale.env"
+
+dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP LANG LC_ALL 2>/dev/null || true
 
 openbox &
 sleep 0.5
@@ -18,4 +21,30 @@ if command -v picom >/dev/null 2>&1; then
     fi
 fi
 
-exec /usr/local/bin/arento
+# Arento Shell Crash-Recovery Watchdog:
+# Restarts the desktop shell within 0.4s if it ever crashes — without closing any open user apps!
+LOG_DIR="$HOME/.local/share/arento"
+mkdir -p "$LOG_DIR"
+CRASH_COUNT=0
+LAST_CRASH=0
+
+while true; do
+    /usr/local/bin/arento
+    RC=$?
+    # Clean exit (logout / shutdown / SIGTERM)
+    if [ "$RC" -eq 0 ] || [ "$RC" -eq 143 ]; then
+        exit 0
+    fi
+    NOW=$(date +%s)
+    if [ $((NOW - LAST_CRASH)) -gt 60 ]; then
+        CRASH_COUNT=0
+    fi
+    CRASH_COUNT=$((CRASH_COUNT + 1))
+    LAST_CRASH=$NOW
+    echo "$(date -Iseconds) [watchdog] arento exited with code $RC (restart #$CRASH_COUNT)" >> "$LOG_DIR/crash.log"
+    if [ "$CRASH_COUNT" -ge 8 ]; then
+        echo "$(date -Iseconds) [watchdog] too many crashes in 60s, stopping watchdog." >> "$LOG_DIR/crash.log"
+        exit "$RC"
+    fi
+    sleep 0.4
+done
