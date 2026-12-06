@@ -27,9 +27,51 @@
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QRegularExpression>
+#include <QPainter>
+#include <QAbstractButton>
 #include <algorithm>
 
 namespace {
+class WinToggleSwitch : public QAbstractButton
+{
+public:
+    explicit WinToggleSwitch(bool initial, bool dark, QWidget *parent = nullptr)
+        : QAbstractButton(parent), m_dark(dark)
+    {
+        setCheckable(true);
+        setChecked(initial);
+        setFixedSize(40, 20);
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF track = rect().adjusted(0.8, 0.8, -0.8, -0.8);
+        const qreal radius = track.height() / 2.0;
+
+        if (isChecked()) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_dark ? QColor("#60cdff") : QColor("#0067c0"));
+            p.drawRoundedRect(track, radius, radius);
+            p.setBrush(m_dark ? QColor("#000000") : QColor("#ffffff"));
+            p.drawEllipse(QPointF(width() - 10.0, height() / 2.0), 6.0, 6.0);
+        } else {
+            p.setPen(QPen(m_dark ? QColor("#9a9aa2") : QColor("#7a7a82"), 1.2));
+            p.setBrush(m_dark ? QColor("#2a2a30") : QColor("#ffffff"));
+            p.drawRoundedRect(track, radius, radius);
+            p.setPen(Qt::NoPen);
+            p.setBrush(m_dark ? QColor("#cccccc") : QColor("#5a5a62"));
+            p.drawEllipse(QPointF(10.0, height() / 2.0), 6.0, 6.0);
+        }
+    }
+
+private:
+    bool m_dark = false;
+};
 QString readTotalRam()
 {
     QFile f("/proc/meminfo");
@@ -147,20 +189,9 @@ QWidget *makeToggleRow(const QString &iconKey, const QString &title, const QStri
 
     auto *st = new QLabel(init ? "Aan" : "Uit", card);
     st->setObjectName("cardSub");
-    auto *sw = new QPushButton(card);
-    sw->setCheckable(true);
-    sw->setChecked(init);
-    sw->setFixedSize(44, 22);
-    sw->setFocusPolicy(Qt::NoFocus);
-    auto apply = [sw, st](bool on) {
+    auto *sw = new WinToggleSwitch(init, dark, card);
+    QObject::connect(sw, &QAbstractButton::toggled, card, [st, onChange](bool on) {
         st->setText(on ? "Aan" : "Uit");
-        sw->setStyleSheet(on
-            ? "QPushButton { background: #0067c0; border: none; border-radius: 11px; }"
-            : "QPushButton { background: #8a8a93; border: 1px solid #71717a; border-radius: 11px; }");
-    };
-    apply(init);
-    QObject::connect(sw, &QPushButton::toggled, card, [apply, onChange](bool on) {
-        apply(on);
         if (onChange) onChange(on);
     });
 
