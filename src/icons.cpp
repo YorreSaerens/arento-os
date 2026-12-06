@@ -611,4 +611,135 @@ QIcon bell(int size, const QColor &ink)
     return QIcon(pm);
 }
 
+QIcon userPerson(int size, const QColor &ink)
+{
+    QPixmap pm = makeCanvas(size);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    const qreal w = size, h = size;
+    p.setPen(QPen(ink, qMax(1.3, size * 0.08), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(Qt::NoBrush);
+    p.drawEllipse(QRectF(w * 0.32, h * 0.16, w * 0.36, h * 0.34));
+    p.drawArc(QRectF(w * 0.18, h * 0.56, w * 0.64, h * 0.42), 15 * 16, 150 * 16);
+    return QIcon(pm);
+}
+
+QIcon fluentGlyph(const QString &key, int size, const QColor &ink)
+{
+    if (key == "sound") return volume(size, ink);
+    if (key == "bell") return bell(size, ink);
+    if (key == "bluetooth") return bluetooth(size, ink);
+    if (key == "wifi" || key == "ethernet") return network(size, ink);
+    if (key == "airplane") return airplane(size, ink);
+    if (key == "night") return nightLight(size, ink);
+    if (key == "hotspot") return hotspot(size, ink);
+    if (key == "multitask" || key == "start") return taskView(size, ink);
+    if (key == "user") return userPerson(size, ink);
+    if (key == "scale" || key == "search") return search(size, ink);
+    if (key == "captions") return captions(size, ink);
+
+    QPixmap pm = makeCanvas(size);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    const qreal w = size, h = size;
+    p.setPen(QPen(ink, qMax(1.25, size * 0.075), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(Qt::NoBrush);
+
+    if (key == "display" || key == "hdr" || key == "video") {
+        p.drawRoundedRect(QRectF(w * 0.12, h * 0.18, w * 0.76, h * 0.50), 2, 2);
+        p.drawLine(QPointF(w * 0.34, h * 0.82), QPointF(w * 0.66, h * 0.82));
+        p.drawLine(QPointF(w * 0.50, h * 0.68), QPointF(w * 0.50, h * 0.82));
+    } else if (key == "focus" || key == "clock") {
+        p.drawEllipse(QRectF(w * 0.16, h * 0.16, w * 0.68, h * 0.68));
+        p.drawLine(QPointF(w * 0.50, h * 0.50), QPointF(w * 0.50, h * 0.30));
+        p.drawLine(QPointF(w * 0.50, h * 0.50), QPointF(w * 0.66, h * 0.56));
+    } else if (key == "power") {
+        p.drawArc(QRectF(w * 0.20, h * 0.22, w * 0.60, h * 0.60), 125 * 16, 290 * 16);
+        p.drawLine(QPointF(w * 0.50, h * 0.14), QPointF(w * 0.50, h * 0.46));
+    } else if (key == "storage" || key == "usb") {
+        p.drawRoundedRect(QRectF(w * 0.14, h * 0.24, w * 0.72, h * 0.52), 2.5, 2.5);
+        p.drawLine(QPointF(w * 0.14, h * 0.58), QPointF(w * 0.86, h * 0.58));
+        p.drawPoint(QPointF(w * 0.72, h * 0.68));
+    } else if (key == "check") {
+        p.drawEllipse(QRectF(w * 0.14, h * 0.14, w * 0.72, h * 0.72));
+        p.drawLine(QPointF(w * 0.34, h * 0.52), QPointF(w * 0.46, h * 0.64));
+        p.drawLine(QPointF(w * 0.46, h * 0.64), QPointF(w * 0.68, h * 0.38));
+    } else if (key == "clipboard") {
+        p.drawRoundedRect(QRectF(w * 0.22, h * 0.20, w * 0.56, h * 0.66), 2, 2);
+        p.drawRoundedRect(QRectF(w * 0.36, h * 0.12, w * 0.28, h * 0.14), 1.5, 1.5);
+    } else if (key == "info") {
+        p.drawEllipse(QRectF(w * 0.16, h * 0.16, w * 0.68, h * 0.68));
+        p.drawLine(QPointF(w * 0.50, h * 0.46), QPointF(w * 0.50, h * 0.68));
+        p.drawPoint(QPointF(w * 0.50, h * 0.34));
+    } else if (key == "lock" || key == "vpn" || key == "key") {
+        p.drawRoundedRect(QRectF(w * 0.22, h * 0.44, w * 0.56, h * 0.40), 2, 2);
+        p.drawArc(QRectF(w * 0.32, h * 0.18, w * 0.36, h * 0.46), 0, 180 * 16);
+    } else if (key == "keyboard") {
+        p.drawRoundedRect(QRectF(w * 0.12, h * 0.28, w * 0.76, h * 0.44), 2, 2);
+        p.drawLine(QPointF(w * 0.30, h * 0.60), QPointF(w * 0.70, h * 0.60));
+        p.drawLine(QPointF(w * 0.24, h * 0.44), QPointF(w * 0.34, h * 0.44));
+        p.drawLine(QPointF(w * 0.45, h * 0.44), QPointF(w * 0.55, h * 0.44));
+        p.drawLine(QPointF(w * 0.66, h * 0.44), QPointF(w * 0.76, h * 0.44));
+    } else if (key == "mouse") {
+        p.drawRoundedRect(QRectF(w * 0.28, h * 0.14, w * 0.44, h * 0.72), w * 0.22, w * 0.22);
+        p.drawLine(QPointF(w * 0.50, h * 0.26), QPointF(w * 0.50, h * 0.40));
+    } else if (key == "printer") {
+        p.drawRoundedRect(QRectF(w * 0.16, h * 0.38, w * 0.68, h * 0.34), 2, 2);
+        p.drawRect(QRectF(w * 0.30, h * 0.18, w * 0.40, h * 0.20));
+        p.drawRect(QRectF(w * 0.30, h * 0.58, w * 0.40, h * 0.24));
+    } else if (key == "phone") {
+        p.drawRoundedRect(QRectF(w * 0.28, h * 0.14, w * 0.44, h * 0.72), 2.5, 2.5);
+        p.drawLine(QPointF(w * 0.44, h * 0.76), QPointF(w * 0.56, h * 0.76));
+    } else if (key == "camera") {
+        p.drawRoundedRect(QRectF(w * 0.14, h * 0.28, w * 0.72, h * 0.52), 2.5, 2.5);
+        p.drawEllipse(QRectF(w * 0.36, h * 0.40, w * 0.28, h * 0.28));
+    } else if (key == "image") {
+        p.drawRoundedRect(QRectF(w * 0.14, h * 0.20, w * 0.72, h * 0.60), 2, 2);
+        p.drawLine(QPointF(w * 0.18, h * 0.70), QPointF(w * 0.44, h * 0.48));
+        p.drawLine(QPointF(w * 0.44, h * 0.48), QPointF(w * 0.62, h * 0.64));
+        p.drawLine(QPointF(w * 0.62, h * 0.64), QPointF(w * 0.80, h * 0.46));
+    } else if (key == "palette" || key == "contrast") {
+        p.drawEllipse(QRectF(w * 0.16, h * 0.16, w * 0.68, h * 0.68));
+        p.drawLine(QPointF(w * 0.50, h * 0.16), QPointF(w * 0.50, h * 0.84));
+    } else if (key == "taskbar") {
+        p.drawRoundedRect(QRectF(w * 0.12, h * 0.20, w * 0.76, h * 0.60), 2, 2);
+        p.drawLine(QPointF(w * 0.12, h * 0.64), QPointF(w * 0.88, h * 0.64));
+    } else if (key == "apps") {
+        p.drawRoundedRect(QRectF(w * 0.16, h * 0.16, w * 0.28, h * 0.28), 1.5, 1.5);
+        p.drawRoundedRect(QRectF(w * 0.56, h * 0.16, w * 0.28, h * 0.28), 1.5, 1.5);
+        p.drawRoundedRect(QRectF(w * 0.16, h * 0.56, w * 0.28, h * 0.28), 1.5, 1.5);
+        p.drawRoundedRect(QRectF(w * 0.56, h * 0.56, w * 0.28, h * 0.28), 1.5, 1.5);
+    } else if (key == "globe" || key == "proxy") {
+        p.drawEllipse(QRectF(w * 0.16, h * 0.16, w * 0.68, h * 0.68));
+        p.drawEllipse(QRectF(w * 0.34, h * 0.16, w * 0.32, h * 0.68));
+        p.drawLine(QPointF(w * 0.16, h * 0.50), QPointF(w * 0.84, h * 0.50));
+    } else if (key == "mic") {
+        p.drawRoundedRect(QRectF(w * 0.36, h * 0.16, w * 0.28, h * 0.42), w * 0.14, w * 0.14);
+        p.drawArc(QRectF(w * 0.24, h * 0.36, w * 0.52, h * 0.34), 180 * 16, 180 * 16);
+        p.drawLine(QPointF(w * 0.50, h * 0.70), QPointF(w * 0.50, h * 0.84));
+    } else if (key == "rotate") {
+        p.drawArc(QRectF(w * 0.18, h * 0.18, w * 0.64, h * 0.64), 30 * 16, 280 * 16);
+        p.drawLine(QPointF(w * 0.74, h * 0.22), QPointF(w * 0.74, h * 0.40));
+        p.drawLine(QPointF(w * 0.58, h * 0.40), QPointF(w * 0.74, h * 0.40));
+    } else if (key == "font") {
+        p.drawLine(QPointF(w * 0.22, h * 0.78), QPointF(w * 0.46, h * 0.22));
+        p.drawLine(QPointF(w * 0.46, h * 0.22), QPointF(w * 0.70, h * 0.78));
+        p.drawLine(QPointF(w * 0.32, h * 0.58), QPointF(w * 0.60, h * 0.58));
+    } else if (key == "game") {
+        p.drawRoundedRect(QRectF(w * 0.12, h * 0.30, w * 0.76, h * 0.42), 5, 5);
+        p.drawLine(QPointF(w * 0.26, h * 0.51), QPointF(w * 0.42, h * 0.51));
+        p.drawLine(QPointF(w * 0.34, h * 0.43), QPointF(w * 0.34, h * 0.59));
+        p.drawPoint(QPointF(w * 0.66, h * 0.46));
+        p.drawPoint(QPointF(w * 0.74, h * 0.56));
+    } else if (key == "location") {
+        p.drawEllipse(QRectF(w * 0.30, h * 0.16, w * 0.40, h * 0.40));
+        p.drawLine(QPointF(w * 0.34, h * 0.48), QPointF(w * 0.50, h * 0.84));
+        p.drawLine(QPointF(w * 0.66, h * 0.48), QPointF(w * 0.50, h * 0.84));
+    } else {
+        p.drawEllipse(QRectF(w * 0.26, h * 0.26, w * 0.48, h * 0.48));
+        p.drawEllipse(QRectF(w * 0.40, h * 0.40, w * 0.20, h * 0.20));
+    }
+    return QIcon(pm);
+}
+
 } // namespace WinIcons
