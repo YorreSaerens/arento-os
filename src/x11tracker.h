@@ -2,6 +2,8 @@
 #include <QObject>
 #include <QList>
 #include <QString>
+#include <QPixmap>
+#include <QRect>
 
 struct ExternalWindow
 {
@@ -26,6 +28,10 @@ public:
 
     void toggleWindow(unsigned long xid);
     void minimizeAll();
+    void snapWindow(unsigned long xid, const QRect &targetRect) const;
+    QPixmap captureWindowThumbnail(unsigned long xid, const QSize &maxSize = QSize(220, 130)) const;
+    unsigned long activeWindowXid() const { return m_lastActive; }
+    QList<ExternalWindow> windows() const { return m_lastWindows; }
 
 signals:
     void windowsChanged(const QList<ExternalWindow> &windows, unsigned long activeXid);

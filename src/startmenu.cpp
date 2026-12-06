@@ -1,5 +1,7 @@
 #include "startmenu.h"
 #include "icons.h"
+#include "acrylic.h"
+#include <QPainter>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -301,11 +303,12 @@ StartMenu::StartMenu(QWidget *parent)
 
 void StartMenu::setDarkTheme(bool dark)
 {
+    m_dark = dark;
     if (!m_mainPanel || !m_phonePanel)
         return;
     if (dark) {
         m_mainPanel->setStyleSheet(
-            "QWidget#startMain { background-color: rgba(34, 34, 38, 250); border: 1px solid rgba(255, 255, 255, 24); border-radius: 12px; }"
+            "QWidget#startMain { background-color: transparent; border: none; border-radius: 12px; }"
             "QLineEdit { background: #202020; color: #ffffff; border: 1px solid #404040; border-bottom: 2px solid #60cdff; border-radius: 17px; padding: 8px 16px; font-size: 13px; }"
             "QLabel { color: #f3f3f3; background: transparent; }"
             "QToolButton { color: #f3f3f3; background: transparent; border: none; border-radius: 6px; padding: 6px 2px; font-size: 11px; }"
@@ -317,13 +320,13 @@ void StartMenu::setDarkTheme(bool dark)
             "QPushButton#footerBtn { color: #f3f3f3; background: transparent; border: none; border-radius: 6px; padding: 6px 10px; font-size: 13px; }"
             "QPushButton#footerBtn:hover { background: rgba(255, 255, 255, 16); }");
         m_phonePanel->setStyleSheet(
-            "QWidget#phonePanel { background-color: rgba(34, 34, 38, 250); border: 1px solid rgba(255, 255, 255, 24); border-radius: 12px; }"
+            "QWidget#phonePanel { background-color: transparent; border: none; border-radius: 12px; }"
             "QLabel { color: #f3f3f3; background: transparent; }"
             "QPushButton { background: #2d2d2d; color: #f3f3f3; border: 1px solid #404040; border-radius: 6px; padding: 7px 10px; font-size: 12px; }"
             "QPushButton:hover { background: #3a3a3a; }");
     } else {
         m_mainPanel->setStyleSheet(
-            "QWidget#startMain { background-color: rgba(240, 240, 243, 250); border: 1px solid rgba(0, 0, 0, 26); border-radius: 12px; }"
+            "QWidget#startMain { background-color: transparent; border: none; border-radius: 12px; }"
             "QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d4; border-bottom: 2px solid #0067c0; border-radius: 17px; padding: 8px 16px; font-size: 13px; }"
             "QLabel { color: #1a1a1a; background: transparent; }"
             "QToolButton { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; padding: 6px 2px; font-size: 11px; }"
@@ -335,7 +338,7 @@ void StartMenu::setDarkTheme(bool dark)
             "QPushButton#footerBtn { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; padding: 6px 10px; font-size: 13px; }"
             "QPushButton#footerBtn:hover { background: rgba(0, 0, 0, 12); }");
         m_phonePanel->setStyleSheet(
-            "QWidget#phonePanel { background-color: rgba(240, 240, 243, 250); border: 1px solid rgba(0, 0, 0, 26); border-radius: 12px; }"
+            "QWidget#phonePanel { background-color: transparent; border: none; border-radius: 12px; }"
             "QLabel { color: #1a1a1a; background: transparent; }"
             "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d4; border-radius: 6px; padding: 7px 10px; font-size: 12px; }"
             "QPushButton:hover { background: #f0f0f0; }");
@@ -346,4 +349,13 @@ void StartMenu::focusSearch()
 {
     m_search->clear();
     m_search->setFocus();
+}
+
+void StartMenu::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    if (m_mainPanel && m_mainPanel->isVisible())
+        Acrylic::paintSurface(p, this, m_mainPanel->geometry(), 12, m_dark, false);
+    if (m_phonePanel && m_phonePanel->isVisible())
+        Acrylic::paintSurface(p, this, m_phonePanel->geometry(), 12, m_dark, false);
 }

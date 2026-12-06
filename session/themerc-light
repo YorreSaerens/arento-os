@@ -1,0 +1,41 @@
+# Arento OS Windows 11 Light Openbox Theme
+border.width: 1
+padding.width: 10
+padding.height: 8
+window.handle.width: 0
+window.client.padding.width: 0
+window.client.padding.height: 0
+window.active.border.color: #d4d4d8
+window.inactive.border.color: #e4e4e7
+
+window.active.title.bg: flat solid
+window.active.title.bg.color: #f3f3f3
+window.active.label.bg: parentrelative
+window.active.label.text.color: #18181b
+window.active.button.unpressed.bg: parentrelative
+window.active.button.unpressed.image.color: #27272a
+window.active.button.hover.bg: flat solid
+window.active.button.hover.bg.color: #e4e4e7
+window.active.button.hover.image.color: #09090b
+window.active.button.pressed.bg: flat solid
+window.active.button.pressed.bg.color: #0067c0
+window.active.button.pressed.image.color: #ffffff
+
+window.inactive.title.bg: flat solid
+window.inactive.title.bg.color: #fafafa
+window.inactive.label.bg: parentrelative
+window.inactive.label.text.color: #71717a
+window.inactive.button.unpressed.bg: parentrelative
+window.inactive.button.unpressed.image.color: #a1a1aa
+
+menu.border.width: 1
+menu.border.color: #d4d4d8
+menu.title.bg: flat solid
+menu.title.bg.color: #f3f3f3
+menu.title.text.color: #18181b
+menu.items.bg: flat solid
+menu.items.bg.color: #ffffff
+menu.items.text.color: #18181b
+menu.items.active.bg: flat solid
+menu.items.active.bg.color: #0067c0
+menu.items.active.text.color: #ffffff

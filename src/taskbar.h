@@ -25,6 +25,7 @@ public:
     void setDarkTheme(bool dark);
     void setCentered(bool centered);
     void setItemsVisible(bool showSearch, bool showTaskView, bool showWidgets);
+    QRect iconRectForApp(const QString &appId) const;
 
 signals:
     void widgetsClicked();
@@ -45,6 +46,7 @@ signals:
 
 protected:
     void resizeEvent(QResizeEvent *e) override;
+    void paintEvent(QPaintEvent *e) override;
 
 private:
     void updateClock();

@@ -71,6 +71,12 @@ install -m 755 "${REPO_DIR}/build-iso-bin/arento" config/includes.chroot/usr/loc
 install -m 644 "${REPO_DIR}/assets/wallpaper.jpg" config/includes.chroot/usr/local/share/arento/wallpaper.jpg
 install -m 755 "${REPO_DIR}/session/arento-session" config/includes.chroot/usr/local/bin/arento-session
 install -m 644 "${REPO_DIR}/session/arento.desktop" config/includes.chroot/usr/share/xsessions/arento.desktop
+mkdir -p config/includes.chroot/etc/xdg/arento \
+         config/includes.chroot/usr/share/themes/Arento-Dark/openbox-3 \
+         config/includes.chroot/usr/share/themes/Arento-Light/openbox-3
+install -m 644 "${REPO_DIR}/session/picom.conf" config/includes.chroot/etc/xdg/arento/picom.conf
+install -m 644 "${REPO_DIR}/session/themerc" config/includes.chroot/usr/share/themes/Arento-Dark/openbox-3/themerc
+install -m 644 "${REPO_DIR}/session/themerc-light" config/includes.chroot/usr/share/themes/Arento-Light/openbox-3/themerc
 
 cat <<'EOF' > config/includes.chroot/etc/lightdm/lightdm.conf.d/50-arento.conf
 [Seat:*]

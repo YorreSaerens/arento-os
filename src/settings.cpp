@@ -24,6 +24,7 @@
 #include <QGuiApplication>
 #include <QScreen>
 #include <QProcess>
+#include <QTimer>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QRegularExpression>
@@ -981,14 +982,93 @@ QWidget *SettingsApp::createDisplaySubpage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(6);
 
+    // Interactive Multi-Monitor Arrangement Canvas (Windows 11 style)
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    auto *monCard = new QWidget(page);
+    monCard->setObjectName("card");
+    auto *mcl = new QVBoxLayout(monCard);
+    mcl->setContentsMargins(18, 16, 18, 16);
+    mcl->setSpacing(12);
+
+    auto *canvas = new QWidget(monCard);
+    canvas->setFixedHeight(130);
+    canvas->setStyleSheet(m_dark
+        ? "background: #141418; border: 1px solid #303038; border-radius: 8px;"
+        : "background: #eef1f5; border: 1px solid #d4d4d8; border-radius: 8px;");
+    auto *cRow = new QHBoxLayout(canvas);
+    cRow->setContentsMargins(20, 16, 20, 16);
+    cRow->setSpacing(10);
+    cRow->addStretch();
+    for (int i = 0; i < screens.size(); ++i) {
+        const QScreen *scr = screens[i];
+        auto *tile = new QPushButton(QString("%1").arg(i + 1), canvas);
+        tile->setFocusPolicy(Qt::NoFocus);
+        tile->setFixedSize(136, 86);
+        tile->setToolTip(QString("Beeldscherm %1 (%2) — %3×%4 @ %5 Hz")
+            .arg(i + 1).arg(scr->name())
+            .arg(scr->geometry().width()).arg(scr->geometry().height())
+            .arg(qRound(scr->refreshRate() > 1 ? scr->refreshRate() : 60)));
+        const bool isPrimary = (scr == QGuiApplication::primaryScreen());
+        tile->setStyleSheet(isPrimary
+            ? "QPushButton { background: #0067c0; color: white; border: 2px solid #60cdff; border-radius: 8px; font-size: 26px; font-weight: bold; }"
+            : "QPushButton { background: #3f3f46; color: white; border: 2px solid #71717a; border-radius: 8px; font-size: 24px; font-weight: bold; }");
+        cRow->addWidget(tile);
+    }
+    cRow->addStretch();
+    mcl->addWidget(canvas);
+
+    auto *monActions = new QHBoxLayout();
+    auto *monSummary = new QLabel(
+        screens.size() == 1
+            ? QString("Beeldscherm 1 (%1) — Hoofdscherm").arg(screens.first()->name())
+            : QString("%1 beeldschermen gedetecteerd").arg(screens.size()), monCard);
+    monSummary->setObjectName("cardMuted");
+    auto *idBtn = new QPushButton("Identificeren", monCard);
+    idBtn->setFocusPolicy(Qt::NoFocus);
+    idBtn->setStyleSheet(m_dark
+        ? "QPushButton { background: #2d2d34; color: #f3f3f3; border: 1px solid #45454f; border-radius: 5px; padding: 5px 14px; font-size: 12px; }"
+          "QPushButton:hover { background: #3a3a44; }"
+        : "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 5px; padding: 5px 14px; font-size: 12px; }"
+          "QPushButton:hover { background: #f3f3f3; }");
+    connect(idBtn, &QPushButton::clicked, this, [] {
+        const auto allScr = QGuiApplication::screens();
+        for (int i = 0; i < allScr.size(); ++i) {
+            auto *badge = new QLabel(QString::number(i + 1));
+            badge->setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
+            badge->setAlignment(Qt::AlignCenter);
+            badge->setFixedSize(110, 90);
+            badge->setStyleSheet("background: #0067c0; color: white; border: 2px solid #60cdff; border-radius: 10px; font-size: 42px; font-weight: bold;");
+            const QRect g = allScr[i]->geometry();
+            badge->move(g.x() + 36, g.y() + g.height() - 160);
+            badge->show();
+            QTimer::singleShot(2500, badge, &QWidget::deleteLater);
+        }
+    });
+    monActions->addWidget(monSummary);
+    monActions->addStretch();
+    monActions->addWidget(idBtn);
+    mcl->addLayout(monActions);
+    vl->addWidget(monCard);
+
     vl->addWidget(makeSectionLabel("Kleur en helderheid", page));
     vl->addWidget(makeNavRow("night", "Nachtlamp", "Warmere kleuren gebruiken om u te helpen slapen", page,
         [this] { pushSubpage("Nachtlamp", createNightLightSubpage()); }));
     vl->addWidget(makeToggleRow("hdr", "HDR", "HDR-video en games weergeven op compatibele schermen", false, m_dark, page));
 
     vl->addWidget(makeSectionLabel("Schaal en indeling", page));
-    vl->addWidget(makeComboRow("scale", "Schaal", "De grootte van tekst, apps en andere items wijzigen",
-        {"100% (aanbevolen)", "125%", "150%", "175%"}, 0, m_dark, page));
+    const QStringList scales = {"100% (aanbevolen)", "125%", "150%", "175%", "200%"};
+    const int savedScaleIdx = qBound(0, QSettings("Arento", "ArentoOS").value("display/scaleIdx", 0).toInt(), scales.size() - 1);
+    vl->addWidget(makeComboRow("scale", "Schaal", "De grootte van tekst, apps en andere items wijzigen (HiDPI)",
+        scales, savedScaleIdx, m_dark, page, [scales](const QString &val) {
+            const int idx = qMax(0, scales.indexOf(val));
+            QSettings("Arento", "ArentoOS").setValue("display/scaleIdx", idx);
+            static const double factors[] = {1.0, 1.25, 1.5, 1.75, 2.0};
+            const double inv = 1.0 / factors[idx];
+            if (auto *scr = QGuiApplication::primaryScreen()) {
+                QProcess::startDetached("xrandr", {"--output", scr->name(), "--scale",
+                    QString("%1x%1").arg(inv, 0, 'f', 2)});
+            }
+        }));
 
     const QStringList modes = queryXrandrModes();
     int curIdx = 0;
@@ -1086,12 +1166,60 @@ QWidget *SettingsApp::createAdvancedDisplaySubpage()
     vl->setSpacing(8);
 
     QString res = "1280 x 800";
+    QString outName = "Virtual1";
     double hz = 60.0;
     if (auto *scr = QGuiApplication::primaryScreen()) {
         res = QString("%1 x %2").arg(scr->geometry().width()).arg(scr->geometry().height());
+        outName = scr->name();
         if (scr->refreshRate() > 1.0) hz = scr->refreshRate();
     }
+
+    // Query live xrandr refresh rates & VRR capability
+    QStringList rates = {"60 Hz"};
+    bool vrrSupported = false;
+    {
+        QProcess xp;
+        xp.start("xrandr", {"--prop"});
+        if (xp.waitForFinished(1200)) {
+            const QString out = QString::fromUtf8(xp.readAllStandardOutput());
+            vrrSupported = out.contains("vrr_capable: 1");
+            const QString curMode = QString("%1x%2").arg(
+                QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry().width() : 1280).arg(
+                QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry().height() : 800);
+            for (const QString &line : out.split('\n')) {
+                if (line.trimmed().startsWith(curMode + " ")) {
+                    rates.clear();
+                    const QStringList toks = line.trimmed().split(QRegularExpression("\\s+"));
+                    for (int i = 1; i < toks.size(); ++i) {
+                        QString r = toks[i];
+                        r.remove('*').remove('+');
+                        bool ok = false;
+                        const double rv = r.toDouble(&ok);
+                        if (ok && rv >= 24.0)
+                            rates << QString("%1 Hz").arg(rv, 0, 'f', 0);
+                    }
+                    rates.removeDuplicates();
+                    if (rates.isEmpty()) rates << "60 Hz";
+                    break;
+                }
+            }
+        }
+    }
+
+    vl->addWidget(makeInfoCard("Beeldscherm", outName, page));
     vl->addWidget(makeInfoCard("Bureaubladmodus", QString("%1, %2 Hz").arg(res).arg(hz, 0, 'f', 0), page));
+    vl->addWidget(makeComboRow("display", "Kies een vernieuwingsfrequentie", "Een hogere frequentie zorgt voor vloeiendere bewegingen",
+        rates, 0, m_dark, page, [outName](const QString &val) {
+            const QString num = val.section(' ', 0, 0);
+            QProcess::startDetached("xrandr", {"--output", outName, "--rate", num});
+        }));
+    vl->addWidget(makeToggleRow("hdr", "Variabele vernieuwingsfrequentie (VRR / FreeSync / G-Sync)",
+        vrrSupported ? "Ondersteund door uw beeldscherm en GPU-stuurprogramma"
+                     : "Niet ondersteund door huidige virtuele/X11-uitvoer",
+        vrrSupported, m_dark, page, [outName, vrrSupported](bool on) {
+            if (vrrSupported)
+                QProcess::startDetached("xrandr", {"--output", outName, "--set", "vrr_capable", on ? "1" : "0"});
+        }));
     vl->addWidget(makeInfoCard("Bitdiepte", "8-bits (24-bits RGB)", page));
     vl->addWidget(makeInfoCard("Kleurindeling", "RGB", page));
     vl->addWidget(makeInfoCard("Kleurruimte", "Standaard dynamisch bereik (SDR)", page));
@@ -1490,7 +1618,7 @@ QWidget *SettingsApp::createColorsSubpage()
     vl->addWidget(makeToggleRow("hdr", "Transparantie-effecten", "Vensterschaduwen en fade-animaties (picom compositor)",
         QSettings("Arento", "ArentoOS").value("theme/transparency", true).toBool(), m_dark, page, [](bool on) {
             QSettings("Arento", "ArentoOS").setValue("theme/transparency", on);
-            if (on) QProcess::startDetached("picom", {"--backend", "xrender", "--shadow", "--fading", "--fade-delta=5", "-b"});
+            if (on) QProcess::startDetached("picom", {"--config", "/etc/xdg/arento/picom.conf", "--backend", "xrender", "-b"});
             else QProcess::startDetached("pkill", {"-x", "picom"});
         }));
     vl->addStretch();

@@ -18,6 +18,10 @@ class TrayOverflowPopup;
 class WidgetsPopup;
 class X11WindowTracker;
 class LockScreen;
+class SnapPreviewOverlay;
+class SnapBarOverlay;
+class SnapAssistOverlay;
+class DesktopSwitchHud;
 class QToolButton;
 class QLabel;
 class QTimer;
@@ -29,6 +33,7 @@ public:
     explicit Desktop(QWidget *parent = nullptr);
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void paintEvent(QPaintEvent *e) override;
     void resizeEvent(QResizeEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
@@ -80,6 +85,12 @@ private:
     void onTaskbarWindowClicked(int id);
     void raiseOverlays();
     void applyGlobalTheme(bool dark);
+    void syncExternalThemes(bool dark);
+    void animatePopupShow(QWidget *popup);
+    void onWindowSnapped(int id, int zoneInt);
+    void onWindowDragMoved(int id, const QPoint &desktopPos);
+    void onWindowDragFinished(int id, const QPoint &desktopPos, bool *handled);
+    void onAeroShake(int id);
     void setBackgroundColor(const QString &hexColor);
     void setWallpaper(const QString &imagePath);
 
@@ -105,6 +116,12 @@ private:
     QWidget *m_previewPopup = nullptr;
     QTimer *m_previewHideTimer = nullptr;
     LockScreen *m_lockScreen = nullptr;
+    SnapPreviewOverlay *m_snapPreview = nullptr;
+    SnapBarOverlay *m_snapBar = nullptr;
+    SnapAssistOverlay *m_snapAssist = nullptr;
+    DesktopSwitchHud *m_desktopHud = nullptr;
+    QMap<int, int> m_snapGroups; // winId -> partnerWinId
+    QList<int> m_aeroShakenIds;
     int m_nextWindowId = 1;
     int m_activeWindowId = -1;
     bool m_dark = false;
