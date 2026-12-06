@@ -1,6 +1,9 @@
 #include "startmenu.h"
 #include "icons.h"
 #include "acrylic.h"
+#include "appindex.h"
+#include <QDialog>
+#include <QListWidget>
 #include <QPainter>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -123,10 +126,19 @@ StartMenu::StartMenu(QWidget *parent)
     auto *recGrid = new QGridLayout;
     recGrid->setHorizontalSpacing(8);
     recGrid->setVerticalSpacing(4);
-    QDir home(QDir::homePath());
-    const auto entries = home.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot, QDir::Time);
+    QFileInfoList recentEntries;
+    // Prefer real freedesktop recently-used.xbel documents; supplement with recent home files
+    for (const QString &rp : AppIndex::recentFiles(6))
+        recentEntries << QFileInfo(rp);
+    if (recentEntries.size() < 6) {
+        QDir home(QDir::homePath());
+        for (const QFileInfo &fi : home.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot, QDir::Time)) {
+            if (recentEntries.size() >= 6) break;
+            recentEntries << fi;
+        }
+    }
     int rIdx = 0;
-    for (const QFileInfo &fi : entries) {
+    for (const QFileInfo &fi : recentEntries) {
         if (rIdx >= 6) break;
         const QString shortName = QFontMetrics(font()).elidedText(fi.fileName(), Qt::ElideRight, 130);
         auto *rb = new QPushButton(QString(" %1").arg(shortName), body);
@@ -134,6 +146,7 @@ StartMenu::StartMenu(QWidget *parent)
         rb->setIconSize(QSize(20, 20));
         rb->setFixedHeight(38);
         rb->setFocusPolicy(Qt::NoFocus);
+        rb->setToolTip(fi.absoluteFilePath());
         rb->setStyleSheet(
             "QPushButton { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; padding: 4px 8px; text-align: left; font-size: 11px; }"
             "QPushButton:hover { background: rgba(0, 0, 0, 10); }");
@@ -142,20 +155,51 @@ StartMenu::StartMenu(QWidget *parent)
         connect(rb, &QPushButton::clicked, this, [this, fullPath, isDir] {
             hide();
             if (isDir) emit openPathRequested(fullPath);
-            else emit openAppRequested("explorer");
+            else QProcess::startDetached("xdg-open", {fullPath});
         });
         recGrid->addWidget(rb, rIdx / 3, rIdx % 3);
         ++rIdx;
     }
     root->addLayout(recGrid);
 
-    // Alle (Weergave: Categorie) row like screenshot 16
+    // Alle (Weergave: Categorie / A-Z) row
     auto *allHeader = new QHBoxLayout;
     auto *allLbl = new QLabel("<b>Alle</b>", body);
     allLbl->setStyleSheet("font-size: 13px;");
-    auto *catBtn = new QPushButton("Weergave: Categorie \u2304", body);
+    auto *catBtn = new QPushButton("Alle apps (A\u2013Z)  \u203A", body);
     catBtn->setObjectName("pillSmall");
     catBtn->setFocusPolicy(Qt::NoFocus);
+    connect(catBtn, &QPushButton::clicked, this, [this] {
+        hide();
+        QDialog dlg(window());
+        dlg.setWindowTitle("Alle geïnstalleerde apps (A–Z)");
+        dlg.resize(440, 520);
+        auto *vl = new QVBoxLayout(&dlg);
+        auto *filter = new QLineEdit(&dlg);
+        filter->setPlaceholderText("Filter geïnstalleerde Linux / Flatpak apps...");
+        vl->addWidget(filter);
+        auto *lw = new QListWidget(&dlg);
+        const auto apps = AppIndex::allApps();
+        auto fill = [&](const QString &q) {
+            lw->clear();
+            const QString ql = q.trimmed().toLower();
+            for (int i = 0; i < apps.size(); ++i) {
+                if (!ql.isEmpty() && !apps[i].name.toLower().contains(ql)) continue;
+                auto *it = new QListWidgetItem(AppIndex::iconForApp(apps[i], 20), apps[i].name, lw);
+                it->setData(Qt::UserRole, i);
+                lw->addItem(it);
+            }
+        };
+        connect(filter, &QLineEdit::textChanged, &dlg, fill);
+        connect(lw, &QListWidget::itemActivated, &dlg, [&](QListWidgetItem *it) {
+            const int idx = it->data(Qt::UserRole).toInt();
+            if (idx >= 0 && idx < apps.size()) AppIndex::launchApp(apps[idx]);
+            dlg.accept();
+        });
+        fill("");
+        vl->addWidget(lw, 1);
+        dlg.exec();
+    });
     allHeader->addWidget(allLbl);
     allHeader->addStretch();
     allHeader->addWidget(catBtn);

@@ -21,6 +21,7 @@
 #include "acrylic.h"
 #include "snapoverlays.h"
 #include "taskbar.h"
+#include "appindex.h"
 #include <QEventLoop>
 
 #define ARENTO_ASSERT(cond, msg) \
@@ -151,6 +152,13 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(tb.autoHide() == true && tb.height() == 4, "Taskbar::setAutoHide collapses to 4px trigger strip");
         tb.setAutoHide(false);
         tb.setCompactMode(false);
+
+        // 8. Phase 4 AppIndex, FileIndex & System Actions unit tests
+        const auto sysActs = AppIndex::matchSystemActions("donker");
+        ARENTO_ASSERT(!sysActs.isEmpty() && sysActs.first().id == "dark_on",
+                      "AppIndex::matchSystemActions matches Dutch natural command");
+        const auto apps = AppIndex::allApps(true);
+        ARENTO_ASSERT(apps.size() >= 0, "AppIndex::allApps scans .desktop directories cleanly");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

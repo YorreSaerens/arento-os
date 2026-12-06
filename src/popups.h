@@ -89,6 +89,7 @@ public:
 signals:
     void openAppRequested(const QString &appId);
     void openPathRequested(const QString &path);
+    void systemActionRequested(const QString &actionId);
 
 protected:
     void paintEvent(QPaintEvent *e) override;

@@ -1,0 +1,226 @@
+#include "appindex.h"
+#include "icons.h"
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QStandardPaths>
+#include <QRegularExpression>
+#include <QProcess>
+#include <QUrl>
+#include <QXmlStreamReader>
+#include <QSet>
+#include <algorithm>
+
+namespace AppIndex {
+
+static QList<DesktopAppEntry> &appCache()
+{
+    static QList<DesktopAppEntry> cache;
+    return cache;
+}
+
+static QStringList &fileCache()
+{
+    static QStringList files;
+    return files;
+}
+
+static QString cleanExec(QString exec)
+{
+    exec.remove(QRegularExpression("%[fFuUdDnNickvm]"));
+    return exec.trimmed();
+}
+
+QList<DesktopAppEntry> allApps(bool forceRefresh)
+{
+    auto &cache = appCache();
+    if (!cache.isEmpty() && !forceRefresh)
+        return cache;
+
+    cache.clear();
+    QSet<QString> seenNames;
+    const QStringList dirs = {
+        "/usr/share/applications",
+        QDir::homePath() + "/.local/share/applications",
+        "/var/lib/flatpak/exports/share/applications",
+        QDir::homePath() + "/.local/share/flatpak/exports/share/applications"
+    };
+
+    for (const QString &dirPath : dirs) {
+        QDir d(dirPath);
+        if (!d.exists()) continue;
+        for (const QFileInfo &fi : d.entryInfoList({"*.desktop"}, QDir::Files)) {
+            QFile f(fi.absoluteFilePath());
+            if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
+            bool inEntry = false;
+            bool hidden = false;
+            DesktopAppEntry e;
+            e.desktopFile = fi.absoluteFilePath();
+
+            while (!f.atEnd()) {
+                const QString ln = QString::fromUtf8(f.readLine()).trimmed();
+                if (ln.startsWith('[')) {
+                    inEntry = (ln == "[Desktop Entry]");
+                    continue;
+                }
+                if (!inEntry) continue;
+                if (ln == "NoDisplay=true" || ln == "Hidden=true") {
+                    hidden = true;
+                    break;
+                }
+                if (ln.startsWith("Name=") && e.name.isEmpty()) e.name = ln.mid(5).trimmed();
+                else if (ln.startsWith("Comment=") && e.comment.isEmpty()) e.comment = ln.mid(8).trimmed();
+                else if (ln.startsWith("Exec=") && e.execCmd.isEmpty()) e.execCmd = cleanExec(ln.mid(5));
+                else if (ln.startsWith("Icon=") && e.iconName.isEmpty()) e.iconName = ln.mid(5).trimmed();
+                else if (ln.startsWith("Categories=")) e.categories = ln.mid(11).trimmed();
+            }
+            if (!hidden && !e.name.isEmpty() && !e.execCmd.isEmpty() && !seenNames.contains(e.name.toLower())) {
+                seenNames.insert(e.name.toLower());
+                cache.append(e);
+            }
+        }
+    }
+
+    std::sort(cache.begin(), cache.end(), [](const DesktopAppEntry &a, const DesktopAppEntry &b) {
+        return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+    });
+    return cache;
+}
+
+QList<DesktopAppEntry> searchApps(const QString &query, int maxResults)
+{
+    const QString q = query.trimmed().toLower();
+    if (q.isEmpty()) return {};
+    QList<DesktopAppEntry> out;
+    for (const auto &e : allApps()) {
+        if (e.name.toLower().contains(q) || e.comment.toLower().contains(q) || e.categories.toLower().contains(q)) {
+            out.append(e);
+            if (out.size() >= maxResults) break;
+        }
+    }
+    return out;
+}
+
+QIcon iconForApp(const DesktopAppEntry &app, int size)
+{
+    if (!app.iconName.isEmpty()) {
+        if (QFile::exists(app.iconName))
+            return QIcon(app.iconName);
+        QIcon ic = QIcon::fromTheme(app.iconName);
+        if (!ic.isNull()) return ic;
+    }
+    return WinIcons::fluentGlyph("app", size);
+}
+
+void launchApp(const DesktopAppEntry &app)
+{
+    if (app.execCmd.isEmpty()) return;
+    QStringList parts = QProcess::splitCommand(app.execCmd);
+    if (parts.isEmpty()) return;
+    const QString prog = parts.takeFirst();
+    QProcess::startDetached(prog, parts);
+}
+
+QStringList recentFiles(int maxResults)
+{
+    QStringList out;
+    const QString xbel = QDir::homePath() + "/.local/share/recently-used.xbel";
+    QFile f(xbel);
+    if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        QXmlStreamReader xml(&f);
+        QStringList allPaths;
+        while (!xml.atEnd()) {
+            xml.readNext();
+            if (xml.isStartElement() && xml.name() == QStringLiteral("bookmark")) {
+                const QString href = xml.attributes().value("href").toString();
+                if (href.startsWith("file://")) {
+                    const QString local = QUrl(href).toLocalFile();
+                    if (!local.isEmpty() && QFileInfo::exists(local))
+                        allPaths.append(local);
+                }
+            }
+        }
+        // Most recently appended entries are at the bottom of recently-used.xbel
+        for (int i = allPaths.size() - 1; i >= 0 && out.size() < maxResults; --i) {
+            if (!out.contains(allPaths[i]))
+                out.append(allPaths[i]);
+        }
+    }
+    return out;
+}
+
+void refreshFileIndex()
+{
+    auto &files = fileCache();
+    files.clear();
+    const QList<QStandardPaths::StandardLocation> locs = {
+        QStandardPaths::DocumentsLocation,
+        QStandardPaths::DownloadLocation,
+        QStandardPaths::DesktopLocation,
+        QStandardPaths::PicturesLocation,
+        QStandardPaths::MusicLocation,
+        QStandardPaths::MoviesLocation
+    };
+    for (auto loc : locs) {
+        const QString d = QStandardPaths::writableLocation(loc);
+        if (d.isEmpty() || !QDir(d).exists()) continue;
+        for (const QFileInfo &fi : QDir(d).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot)) {
+            files.append(fi.absoluteFilePath());
+            if (fi.isDir() && !fi.isSymLink()) {
+                for (const QFileInfo &sub : QDir(fi.absoluteFilePath()).entryInfoList(QDir::Files | QDir::NoDotAndDotDot)) {
+                    files.append(sub.absoluteFilePath());
+                    if (files.size() >= 2500) return;
+                }
+            }
+            if (files.size() >= 2500) return;
+        }
+    }
+}
+
+QStringList searchFiles(const QString &query, int maxResults)
+{
+    const QString q = query.trimmed().toLower();
+    if (q.size() < 2) return {};
+    if (fileCache().isEmpty())
+        refreshFileIndex();
+
+    QStringList out;
+    for (const QString &p : fileCache()) {
+        if (QFileInfo(p).fileName().toLower().contains(q)) {
+            out.append(p);
+            if (out.size() >= maxResults) break;
+        }
+    }
+    return out;
+}
+
+QList<SystemActionEntry> matchSystemActions(const QString &query, int maxResults)
+{
+    const QString q = query.trimmed().toLower();
+    if (q.size() < 2) return {};
+
+    static const QList<SystemActionEntry> kActions = {
+        {"dark_on",     "Donkere modus inschakelen",   "Schakel Arento OS en alle apps naar donker thema", "donker dark nacht thema mode"},
+        {"dark_off",    "Lichte modus inschakelen",    "Schakel Arento OS en alle apps naar licht thema",  "licht light dag thema mode"},
+        {"lock",        "Scherm vergrendelen (Win+L)", "Vergrendel je sessie direct",                      "vergrendel lock slot"},
+        {"colorpicker", "Kleurkiezer (Win+Shift+C)",   "Pik elke kleur van je scherm (HEX/RGB/HSL)",       "kleur color picker hex rgb"},
+        {"magnifier",   "Vergrootglas (Win+Plus)",     "Open het live schermvergrootglas",                 "vergrootglas zoom magnifier"},
+        {"osk",         "Schermtoetsenbord",           "Open het touch-toetsenbord",                       "toetsenbord osk keyboard touch"},
+        {"snip",        "Knipprogramma (Win+Shift+S)", "Maak een schermafbeelding of OCR-knipsel",         "knip screenshot schermfoto snip"},
+        {"security",    "Arento Beveiliging openen",   "Firewall, ClamAV-scanner & LUKS2/TPM",             "beveiliging firewall virus clamav security"},
+        {"drivers",     "Stuurprogrammabeheer openen", "GPU, Wi-Fi & Audio drivers beheren",               "driver stuurprogramma nvidia gpu hardware"},
+        {"taskmgr",     "Taakbeheer (Ctrl+Shift+Esc)", "CPU, geheugen en actieve processen bekijken",      "taakbeheer task manager cpu ram proces"},
+        {"oobe",        "Eerste configuratie (OOBE)",  "Start de 6-stappen instelwizard opnieuw",          "oobe welkom wizard configuratie"}
+    };
+
+    QList<SystemActionEntry> out;
+    for (const auto &a : kActions) {
+        if (a.title.toLower().contains(q) || a.keywords.contains(q)) {
+            out.append(a);
+            if (out.size() >= maxResults) break;
+        }
+    }
+    return out;
+}
+
+} // namespace AppIndex

@@ -2,6 +2,7 @@
 #include "icons.h"
 #include "acrylic.h"
 #include "network.h"
+#include "appindex.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -1254,47 +1255,79 @@ void SearchPopup::updateResults(const QString &t)
         if (b->isVisible()) ++shownApps;
     }
 
-    // 3. Live file search in Documents / Downloads / Desktop / Pictures
+    // 3. System Actions + External .desktop Apps + Instant Indexed Files
     if (auto *fvl = qobject_cast<QVBoxLayout *>(m_fileResultsBox->layout())) {
         while (QLayoutItem *it = fvl->takeAt(0)) {
             if (it->widget()) it->widget()->deleteLater();
             delete it;
         }
-        int foundFiles = 0;
+        int totalDynamic = 0;
         if (ql.size() >= 2) {
-            const QStringList dirs = {
-                QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
-                QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),
-                QStandardPaths::writableLocation(QStandardPaths::DesktopLocation),
-                QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
-            };
-            for (const QString &d : dirs) {
-                if (d.isEmpty() || !QDir(d).exists()) continue;
-                for (const QFileInfo &fi : QDir(d).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot)) {
-                    if (fi.fileName().toLower().contains(ql)) {
-                        if (foundFiles == 0) {
-                            auto *fh = new QLabel("<b>Bestanden op deze pc</b>", m_fileResultsBox);
-                            fh->setStyleSheet("font-size: 12px; margin-top: 4px;");
-                            fvl->addWidget(fh);
-                        }
-                        auto *fb = new QPushButton("   " + fi.fileName() + "   —   " + fi.dir().dirName(), m_fileResultsBox);
-                        fb->setObjectName("sItem");
-                        fb->setIcon(fi.isDir() ? WinIcons::folder(20) : WinIcons::fileDoc(20));
-                        fb->setIconSize(QSize(20, 20));
-                        fb->setFocusPolicy(Qt::NoFocus);
-                        const QString fp = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
-                        connect(fb, &QPushButton::clicked, this, [this, fp] {
-                            hide();
-                            emit openPathRequested(fp);
-                        });
-                        fvl->addWidget(fb);
-                        if (++foundFiles >= 4) break;
-                    }
+            // 3a. Natural Dutch/English System Actions
+            const auto actions = AppIndex::matchSystemActions(q, 3);
+            if (!actions.isEmpty()) {
+                auto *ah = new QLabel("<b>Systeemacties</b>", m_fileResultsBox);
+                ah->setStyleSheet("font-size: 12px; margin-top: 4px;");
+                fvl->addWidget(ah);
+                for (const auto &act : actions) {
+                    auto *ab = new QPushButton("   ⚡  " + act.title + "   —   " + act.subtitle, m_fileResultsBox);
+                    ab->setObjectName("sItem");
+                    ab->setFocusPolicy(Qt::NoFocus);
+                    const QString aid = act.id;
+                    connect(ab, &QPushButton::clicked, this, [this, aid] {
+                        hide();
+                        emit systemActionRequested(aid);
+                    });
+                    fvl->addWidget(ab);
+                    ++totalDynamic;
                 }
-                if (foundFiles >= 4) break;
+            }
+
+            // 3b. Installed Linux / Flatpak .desktop Apps
+            const auto extApps = AppIndex::searchApps(q, 4);
+            if (!extApps.isEmpty()) {
+                auto *eh = new QLabel("<b>Geïnstalleerde apps (.desktop / Flatpak)</b>", m_fileResultsBox);
+                eh->setStyleSheet("font-size: 12px; margin-top: 4px;");
+                fvl->addWidget(eh);
+                for (const auto &app : extApps) {
+                    auto *eb = new QPushButton("   " + app.name, m_fileResultsBox);
+                    eb->setObjectName("sItem");
+                    eb->setIcon(AppIndex::iconForApp(app, 20));
+                    eb->setIconSize(QSize(20, 20));
+                    eb->setFocusPolicy(Qt::NoFocus);
+                    connect(eb, &QPushButton::clicked, this, [this, app] {
+                        hide();
+                        AppIndex::launchApp(app);
+                    });
+                    fvl->addWidget(eb);
+                    ++totalDynamic;
+                }
+            }
+
+            // 3c. Instant in-memory File Index search
+            const QStringList files = AppIndex::searchFiles(q, 4);
+            if (!files.isEmpty()) {
+                auto *fh = new QLabel("<b>Bestanden op deze pc</b>", m_fileResultsBox);
+                fh->setStyleSheet("font-size: 12px; margin-top: 4px;");
+                fvl->addWidget(fh);
+                for (const QString &fPath : files) {
+                    const QFileInfo fi(fPath);
+                    auto *fb = new QPushButton("   " + fi.fileName() + "   —   " + fi.dir().dirName(), m_fileResultsBox);
+                    fb->setObjectName("sItem");
+                    fb->setIcon(fi.isDir() ? WinIcons::folder(20) : WinIcons::fileDoc(20));
+                    fb->setIconSize(QSize(20, 20));
+                    fb->setFocusPolicy(Qt::NoFocus);
+                    const QString fp = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
+                    connect(fb, &QPushButton::clicked, this, [this, fp] {
+                        hide();
+                        emit openPathRequested(fp);
+                    });
+                    fvl->addWidget(fb);
+                    ++totalDynamic;
+                }
             }
         }
-        m_fileResultsBox->setVisible(foundFiles > 0);
+        m_fileResultsBox->setVisible(totalDynamic > 0);
     }
 
     // 4. Web search option
@@ -1514,13 +1547,24 @@ WidgetsPopup::WidgetsPopup(QWidget *parent)
     auto *mcl = new QVBoxLayout(mCard);
     mcl->setContentsMargins(16, 14, 16, 14);
     mcl->setSpacing(6);
-    mcl->addWidget(new QLabel("<b>Aanbevolen voor u (Markten)</b>", mCard));
+    mcl->addWidget(new QLabel("<b>Media (MPRIS2) &amp; Markten</b>", mCard));
+    auto *nowLbl = new QLabel("Geen actieve mediaspeler — open Spotify, VLC of browser", mCard);
+    nowLbl->setWordWrap(true);
+    nowLbl->setStyleSheet("font-size: 11px; color: #52525b;");
+    auto *medBtns = new QHBoxLayout();
+    auto *bPrev = new QPushButton("\u23EE", mCard); bPrev->setFixedSize(30, 26); bPrev->setFocusPolicy(Qt::NoFocus);
+    auto *bPlay = new QPushButton("\u23EF", mCard); bPlay->setFixedSize(34, 26); bPlay->setFocusPolicy(Qt::NoFocus);
+    auto *bNext = new QPushButton("\u23ED", mCard); bNext->setFixedSize(30, 26); bNext->setFocusPolicy(Qt::NoFocus);
+    connect(bPrev, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"previous"}); });
+    connect(bPlay, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"play-pause"}); });
+    connect(bNext, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"next"}); });
+    medBtns->addWidget(bPrev); medBtns->addWidget(bPlay); medBtns->addWidget(bNext); medBtns->addStretch();
+    mcl->addWidget(nowLbl);
+    mcl->addLayout(medBtns);
     auto *mlist = new QLabel(
-        "BEL 20     <span style='color:#16a34a;font-weight:bold;'>+0,60%</span><br>"
-        "NASDAQ     <span style='color:#dc2626;font-weight:bold;'>-2,37%</span><br>"
-        "AEX-index  <span style='color:#16a34a;font-weight:bold;'>+0,11%</span><br>"
-        "EUR/USD    <span style='color:#16a34a;font-weight:bold;'>+0,08%</span>", mCard);
-    mlist->setStyleSheet("font-size: 12px; color: #1a1a1a;");
+        "BEL 20 <span style='color:#16a34a;font-weight:bold;'>+0,60%</span>  •  "
+        "AEX <span style='color:#16a34a;font-weight:bold;'>+0,11%</span>", mCard);
+    mlist->setStyleSheet("font-size: 11px; color: #52525b;");
     mcl->addWidget(mlist);
     grid->addWidget(mCard, 0, 1);
 
