@@ -660,7 +660,14 @@ void Desktop::launchPinnedApp(const QString &appId)
         openTaskManager();
     else if (appId == "store")
         openArentoStore();
-    else if (appId == "photos")
+    else if (appId == "onlyoffice") {
+        QProcess chk;
+        chk.start("flatpak", {"info", "org.onlyoffice.desktopeditors"});
+        if (chk.waitForFinished(1000) && chk.exitCode() == 0)
+            QProcess::startDetached("flatpak", {"run", "org.onlyoffice.desktopeditors"});
+        else
+            openArentoStore();
+    } else if (appId == "photos")
         openPhotoViewer();
     else if (appId == "paint")
         openPaint();

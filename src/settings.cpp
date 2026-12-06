@@ -1673,6 +1673,9 @@ QWidget *SettingsApp::createDefaultAppsSubpage()
     const bool hasZen = !runQuickCmd("flatpak", {"info", "app.zen_browser.zen"}, 800).isEmpty()
                      || !QStandardPaths::findExecutable("zen-browser").isEmpty();
     vl->addWidget(makeInfoCard("Webbrowser (HTTP / HTTPS)", hasZen ? "Zen Browser (Open Source — MPL 2.0)" : "Firefox ESR", page));
+    const bool hasOnlyOffice = !runQuickCmd("flatpak", {"info", "org.onlyoffice.desktopeditors"}, 800).isEmpty()
+                            || !QStandardPaths::findExecutable("onlyoffice-desktopeditors").isEmpty();
+    vl->addWidget(makeInfoCard("Documenten (.docx, .xlsx, .pptx)", hasOnlyOffice ? "ONLYOFFICE Desktop (Open Source — AGPLv3)" : "LibreOffice", page));
     vl->addWidget(makeInfoCard("Afbeeldingen (.png, .jpg, .webp)", "Arento Foto's", page));
     vl->addWidget(makeInfoCard("Bestandsbeheer", "Arento Verkenner", page));
     vl->addWidget(makeInfoCard("Windows-programma's (.exe, .msi)", "Wine 8.0", page));

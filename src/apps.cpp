@@ -830,6 +830,7 @@ void StoreApp::rebuildCards()
         {"Blender",         "Creatief",     "Professioneel 3D-modelleren en animatie (GPLv2+)",               "sudo apt update && sudo apt install -y blender", "blender", ""},
         {"Inkscape",        "Creatief",     "Vectorillustraties en logo-ontwerp (GPLv2+)",                    "sudo apt update && sudo apt install -y inkscape", "inkscape", ""},
         {"Kdenlive",        "Creatief",     "Video-editor met meerdere sporen (GPLv3)",                       "sudo apt update && sudo apt install -y kdenlive", "kdenlive", ""},
+        {"ONLYOFFICE",      "Kantoor",      "Modern Microsoft Office-alternatief voor .docx, .xlsx, .pptx (AGPLv3)", "flatpak install -y --user flathub org.onlyoffice.desktopeditors", "onlyoffice-desktopeditors", "org.onlyoffice.desktopeditors"},
         {"LibreOffice",     "Kantoor",      "Tekstverwerker, spreadsheets en presentaties (MPL 2.0)",         "sudo apt update && sudo apt install -y libreoffice", "libreoffice", ""},
         {"VSCodium",        "Ontwikkeling", "100% open-source code-editor zonder telemetrie (MIT)",           "flatpak install -y --user flathub com.vscodium.codium", "codium", "com.vscodium.codium"},
         {"Discord",         "Gaming",       "Spraak-, video- en tekstchat (via Flathub)",                     "flatpak install -y --user flathub com.discordapp.Discord", "discord", "com.discordapp.Discord"},
