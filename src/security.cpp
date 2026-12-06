@@ -1,4 +1,5 @@
 #include "security.h"
+#include "asyncproc.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -14,6 +15,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QEventLoop>
+#include <QTimer>
+#include <QApplication>
 
 UacDialog::UacDialog(const QString &actionTitle, const QString &commandPreview, QWidget *parent)
     : QDialog(parent)
@@ -91,22 +95,53 @@ namespace Security {
 bool runElevatedCommand(const QString &actionTitle, const QString &program,
                         const QStringList &args, QWidget *parent, QString *outputOut, int timeoutMs)
 {
-    UacDialog dlg(actionTitle, program + " " + args.join(' '), parent);
-    if (dlg.exec() != QDialog::Accepted)
-        return false;
+    // Prefer native PolicyKit (pkexec) when policy is installed; fall back to Arento UAC + sudo -S
+    const bool hasPkexec = !QStandardPaths::findExecutable("pkexec").isEmpty()
+                        && qEnvironmentVariableIsSet("DISPLAY")
+                        && QFile::exists("/usr/share/polkit-1/actions/org.arento.policy");
 
     QProcess proc;
-    QStringList sudoArgs = {"-S", "-p", "", program};
-    sudoArgs.append(args);
-    proc.start("sudo", sudoArgs);
+    QString password;
+    if (hasPkexec) {
+        QStringList pkArgs = {program};
+        pkArgs.append(args);
+        proc.start("pkexec", pkArgs);
+    } else {
+        UacDialog dlg(actionTitle, program + " " + args.join(' '), parent);
+        if (dlg.exec() != QDialog::Accepted)
+            return false;
+        password = dlg.password();
+        QStringList sudoArgs = {"-S", "-p", "", program};
+        sudoArgs.append(args);
+        proc.start("sudo", sudoArgs);
+    }
+
     if (!proc.waitForStarted(3000))
         return false;
-    proc.write((dlg.password() + "\n").toUtf8());
-    proc.closeWriteChannel();
-    const bool finished = proc.waitForFinished(timeoutMs);
+
+    if (!hasPkexec) {
+        proc.write((password + "\n").toUtf8());
+        proc.closeWriteChannel();
+    }
+
+    // Non-blocking event loop keeps desktop responsive during long admin tasks
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    bool timedOut = false;
+    QObject::connect(&proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), &loop, &QEventLoop::quit);
+    QObject::connect(&timer, &QTimer::timeout, &loop, [&]() {
+        timedOut = true;
+        proc.kill();
+        loop.quit();
+    });
+    timer.start(timeoutMs);
+    if (proc.state() != QProcess::NotRunning)
+        loop.exec();
+
     if (outputOut)
         *outputOut = QString::fromUtf8(proc.readAllStandardOutput() + proc.readAllStandardError()).trimmed();
-    return finished && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
+    return !timedOut && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
 }
 
 void scanPathWithClamAV(const QString &path, QWidget *parent)
@@ -120,14 +155,15 @@ void scanPathWithClamAV(const QString &path, QWidget *parent)
         }
         return;
     }
-    QProcess p;
-    p.start("clamscan", {"--no-summary", "-r", path});
-    p.waitForFinished(30000);
-    const QString out = QString::fromUtf8(p.readAllStandardOutput()).trimmed();
-    if (p.exitCode() == 0)
-        QMessageBox::information(parent, "Arento Beveiliging", QString("Geen bedreigingen gevonden in:\n%1").arg(path));
-    else
-        QMessageBox::warning(parent, "Arento Beveiliging — Bedreiging gedetecteerd!", out.isEmpty() ? "Scan waarschuwing." : out);
+    QPointer<QWidget> safeParent(parent);
+    QObject *ctx = parent ? static_cast<QObject *>(parent) : static_cast<QObject *>(qApp);
+    AsyncProc::run("clamscan", {"--no-summary", "-r", path}, ctx,
+                   [safeParent, path](int code, const QString &out, const QString &) {
+        if (code == 0)
+            QMessageBox::information(safeParent, "Arento Beveiliging", QString("Geen bedreigingen gevonden in:\n%1").arg(path));
+        else
+            QMessageBox::warning(safeParent, "Arento Beveiliging — Bedreiging gedetecteerd!", out.isEmpty() ? "Scan waarschuwing." : out);
+    });
 }
 
 static QString hashPin(const QString &pin)

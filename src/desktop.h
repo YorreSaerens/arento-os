@@ -30,6 +30,9 @@ class OsdPopup;
 class MagnifierOverlay;
 class OnScreenKeyboard;
 class LiveCaptionsBar;
+class GlobalHotkeyManager;
+class SniHost;
+class SettingsDaemon;
 class QToolButton;
 class QLabel;
 class QTimer;
@@ -144,6 +147,9 @@ private:
     MagnifierOverlay *m_magnifier = nullptr;
     OnScreenKeyboard *m_osk = nullptr;
     LiveCaptionsBar *m_captions = nullptr;
+    GlobalHotkeyManager *m_globalHotkeys = nullptr;
+    SniHost *m_sniHost = nullptr;
+    SettingsDaemon *m_settingsDaemon = nullptr;
     int m_osdVol = 75;
     int m_osdBright = 80;
     QMap<int, int> m_snapGroups; // winId -> partnerWinId

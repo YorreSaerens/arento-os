@@ -1,0 +1,17 @@
+[Unit]
+Description=Arento OS Desktop Shell
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/arento
+Restart=on-failure
+RestartSec=0.4
+StartLimitIntervalSec=60
+StartLimitBurst=8
+Environment=QT_QPA_PLATFORM=xcb
+Environment=XDG_CURRENT_DESKTOP=Arento
+
+[Install]
+WantedBy=graphical-session.target

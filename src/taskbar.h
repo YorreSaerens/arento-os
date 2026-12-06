@@ -3,6 +3,7 @@
 #include <QMap>
 #include <QList>
 #include "x11tracker.h"
+#include "snihost.h"
 
 class QPushButton;
 class QLabel;
@@ -27,6 +28,7 @@ public:
     void setItemsVisible(bool showSearch, bool showTaskView, bool showWidgets);
     void setNotificationCount(int count);
     void setAppProgress(const QString &appId, int percent);
+    void setExternalTrayItems(const QList<SniTrayItem> &items);
     QRect iconRectForApp(const QString &appId) const;
 
 signals:
@@ -47,6 +49,8 @@ signals:
     void appHoverLeft();
     void jumpActionRequested(const QString &appId, const QString &actionKey);
     void fileDroppedOnApp(const QString &appId, const QString &filePath);
+    void sniItemActivated(const QString &service, const QString &path, int x, int y);
+    void sniItemContextMenu(const QString &service, const QString &path, int x, int y);
 
 protected:
     void resizeEvent(QResizeEvent *e) override;
@@ -73,6 +77,7 @@ private:
 
     // Right: Chevron, Language, Unified Quick Settings pill, Unified Clock+Bell pill, Show Desktop sliver
     QWidget *m_trayBox;
+    QWidget *m_sniBox = nullptr;
     QLabel *m_micDot = nullptr;
     QLabel *m_camDot = nullptr;
     QPushButton *m_chevronBtn;
