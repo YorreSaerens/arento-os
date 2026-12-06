@@ -9,6 +9,7 @@
 #include "x11tracker.h"
 #include "taskmanager.h"
 #include "apps.h"
+#include "store.h"
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QContextMenuEvent>
@@ -238,7 +239,7 @@ void Desktop::rebuildDesktopIcons()
     addIcon("Verkenner", WinIcons::explorer(48), [this] { openExplorerAt(QDir::homePath()); });
     addIcon("Browser", WinIcons::browser(48), [] { launchDefaultBrowser(); });
     addIcon("Instellingen", WinIcons::settings(48), [this] { openSettings(); });
-    addIcon("Arento Store", WinIcons::taskView(48, QColor("#60cdff")), [this] { openArentoStore(); });
+    addIcon("Arento Store", WinIcons::store(48), [this] { openArentoStore(); });
 
     // Also display real files & folders from ~/Desktop (~/Bureaublad)
     const QString deskPath = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
@@ -336,7 +337,7 @@ void Desktop::applyGlobalTheme(bool dark)
             pa->setDarkTheme(dark);
         else if (auto *ca = qobject_cast<ClockApp *>(win->contentWidget()))
             ca->setDarkTheme(dark);
-        else if (auto *st = qobject_cast<StoreApp *>(win->contentWidget()))
+        else if (auto *st = qobject_cast<StoreAppV2 *>(win->contentWidget()))
             st->setDarkTheme(dark);
     }
 }
@@ -373,12 +374,10 @@ void Desktop::openTaskManager()
 
 void Desktop::openArentoStore()
 {
-    auto *st = new StoreApp;
+    auto *st = new StoreAppV2;
     st->setDarkTheme(m_dark);
-    connect(st, &StoreApp::installStarted, this, [this](const QString &name) {
-        showToast("Arento Store", QString("%1 installeren via Terminal...").arg(name));
-    });
-    openWindow("store", "Arento Store", st, QSize(860, 580));
+    connect(st, &StoreAppV2::toastRequested, this, &Desktop::showToast);
+    openWindow("store", "Arento Store", st, QSize(1040, 680));
 }
 
 void Desktop::openPhotoViewer(const QString &path)

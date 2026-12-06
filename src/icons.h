@@ -15,6 +15,7 @@ QIcon trash(int size = 48);
 QIcon browser(int size = 48);
 QIcon terminal(int size = 48);
 QIcon settings(int size = 48);
+QIcon store(int size = 48);
 QIcon weather(int size = 24);
 
 // Crisp thin-line Fluent UI icons (tintable for light/active states)

@@ -41,6 +41,58 @@ QIcon startLogo(int size)
     return QIcon(pm);
 }
 
+QIcon store(int size)
+{
+    QPixmap pm = makeCanvas(size);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+
+    // Top arched shopping-bag handle
+    const qreal hw = size * 0.34;
+    const qreal hh = size * 0.24;
+    const qreal hx = (size - hw) / 2.0;
+    const qreal hy = size * 0.09;
+    QPen handlePen(QColor("#0078d4"), qMax(2.0, size * 0.068), Qt::SolidLine, Qt::RoundCap);
+    p.setPen(handlePen);
+    p.setBrush(Qt::NoBrush);
+    p.drawArc(QRectF(hx, hy, hw, hh * 1.45), 0 * 16, 180 * 16);
+
+    // Rounded shopping-bag body with crisp Fluent light-to-ice-blue gradient
+    QRectF bag(size * 0.11, size * 0.26, size * 0.78, size * 0.65);
+    QLinearGradient bagGrad(bag.topLeft(), bag.bottomRight());
+    bagGrad.setColorAt(0.0, QColor("#ffffff"));
+    bagGrad.setColorAt(0.55, QColor("#eef6ff"));
+    bagGrad.setColorAt(1.0, QColor("#d4e9ff"));
+    p.setBrush(bagGrad);
+    p.setPen(QPen(QColor(0, 103, 192, 90), qMax(1.0, size * 0.028)));
+    p.drawRoundedRect(bag, size * 0.12, size * 0.12);
+
+    // Subtle top lip bar inside the bag
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0, 120, 212, 24));
+    p.drawRoundedRect(QRectF(bag.left() + 1, bag.top() + 1, bag.width() - 2, size * 0.11),
+                      size * 0.09, size * 0.09);
+
+    // Vibrant 2x2 Arento Store emblem in the center of the bag
+    const qreal tile = size * 0.16;
+    const qreal gap = size * 0.045;
+    const qreal total = tile * 2 + gap;
+    const qreal bx = (size - total) / 2.0;
+    const qreal by = bag.top() + (bag.height() - total) / 2.0 + size * 0.025;
+    const qreal tr = qMax(1.5, size * 0.038);
+
+    p.setBrush(QColor("#f97316")); // warm orange
+    p.drawRoundedRect(QRectF(bx, by, tile, tile), tr, tr);
+    p.setBrush(QColor("#22c55e")); // vibrant green
+    p.drawRoundedRect(QRectF(bx + tile + gap, by, tile, tile), tr, tr);
+    p.setBrush(QColor("#0078d4")); // Fluent blue
+    p.drawRoundedRect(QRectF(bx, by + tile + gap, tile, tile), tr, tr);
+    p.setBrush(QColor("#eab308")); // warm yellow
+    p.drawRoundedRect(QRectF(bx + tile + gap, by + tile + gap, tile, tile), tr, tr);
+
+    return QIcon(pm);
+}
+
 QIcon folder(int size)
 {
     QPixmap pm = makeCanvas(size);

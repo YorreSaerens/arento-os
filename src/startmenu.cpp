@@ -65,7 +65,7 @@ StartMenu::StartMenu(QWidget *parent)
         {"Rekenmachine", "calculator", WinIcons::calculator(34)},
         {"Kladblok",     "notepad",    WinIcons::notepad(34)},
         {"Taakbeheer",   "taskmgr",    WinIcons::settings(34)},
-        {"Arento Store", "store",      WinIcons::taskView(34, QColor("#0067c0"))},
+        {"Arento Store", "store",      WinIcons::store(34)},
         {"ONLYOFFICE",   "onlyoffice", WinIcons::fileDoc(34)},
         {"Foto's",       "photos",     WinIcons::weather(34)},
         {"Paint",        "paint",      WinIcons::notepad(34)},

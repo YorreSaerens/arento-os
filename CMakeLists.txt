@@ -32,6 +32,8 @@ add_executable(arento
     src/taskmanager.h
     src/apps.cpp
     src/apps.h
+    src/store.cpp
+    src/store.h
 )
 target_link_libraries(arento PRIVATE Qt6::Widgets X11::X11)
 target_compile_options(arento PRIVATE -Wall -Wextra)
