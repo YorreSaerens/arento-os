@@ -17,6 +17,7 @@
 #include "gaming.h"
 #include "hardware.h"
 #include "security.h"
+#include "accessibility.h"
 #include <QPropertyAnimation>
 #include <QSaveFile>
 #include <QRegularExpression>
@@ -255,6 +256,9 @@ Desktop::Desktop(QWidget *parent)
     m_gameBar = new GameBarOverlay(this);
     m_osd = new OsdPopup(this);
     m_osd->setDarkTheme(m_dark);
+    m_magnifier = new MagnifierOverlay(this);
+    m_osk = new OnScreenKeyboard(this);
+    m_captions = new LiveCaptionsBar(this);
     connect(m_gameBar, &GameBarOverlay::screenshotRequested, this, &Desktop::takeScreenshot);
     connect(m_gameBar, &GameBarOverlay::toastRequested, this, &Desktop::showToast);
     connect(m_gameBar, &GameBarOverlay::openStoreGamingRequested, this, &Desktop::openArentoStore);
@@ -574,6 +578,10 @@ void Desktop::openRunDialog()
     else if (cmd == "clock" || cmd == "klok") openClock();
     else if (cmd == "store") openArentoStore();
     else if (cmd == "oobe") openOobeWizard();
+    else if (cmd == "magnifier" || cmd == "vergrootglas") { if (m_magnifier) m_magnifier->toggleOpen(); }
+    else if (cmd == "osk" || cmd == "toetsenbord") { if (m_osk) m_osk->toggleOpen(size()); }
+    else if (cmd == "captions" || cmd == "ondertiteling") { if (m_captions) m_captions->toggleOpen(size()); }
+    else if (cmd == "emoji") showEmojiPicker();
     else if (cmd == "lock") lockScreen();
     else if (QDir(cmd).exists()) openExplorerAt(cmd);
     else QProcess::startDetached("/bin/sh", {"-c", cmd});
@@ -609,31 +617,10 @@ void Desktop::showClipboardHistory()
 
 void Desktop::showEmojiPicker()
 {
-    QDialog dlg(this);
-    dlg.setWindowTitle("Emoji-kiezer (Win + .)");
-    dlg.resize(340, 260);
-    auto *grid = new QGridLayout(&dlg);
-    const char *emojis[] = {
-        "\U0001F600", "\U0001F602", "\U0001F60D", "\U0001F60E", "\U0001F914", "\U0001F44D",
-        "\U0001F525", "\u2764\uFE0F", "\U0001F389", "\U0001F680", "\u2705", "\u274C",
-        "\U0001F4BB", "\U0001F4C1", "\U0001F3AE", "\U0001F3B5", "\u2600\uFE0F", "\u26A1",
-    };
-    int idx = 0;
-    for (const char *em : emojis) {
-        const QString s = QString::fromUtf8(em);
-        auto *b = new QPushButton(s, &dlg);
-        b->setFixedSize(46, 46);
-        b->setStyleSheet("QPushButton { font-size: 22px; border: 1px solid #d4d4d8; border-radius: 8px; background: #ffffff; }"
-                         "QPushButton:hover { background: #e5f1fb; }");
-        connect(b, &QPushButton::clicked, &dlg, [this, s, &dlg] {
-            QApplication::clipboard()->setText(s);
-            showToast("Emoji gekopieerd", QString("%1 staat op je klembord (Ctrl+V om te plakken).").arg(s));
-            dlg.accept();
-        });
-        grid->addWidget(b, idx / 6, idx % 6);
-        ++idx;
+    EmojiPickerDialog dlg(m_dark, this);
+    if (dlg.exec() == QDialog::Accepted && !dlg.selectedText().isEmpty()) {
+        showToast("Gekopieerd (Win + .)", QString("%1 staat op je klembord (Ctrl+V om te plakken).").arg(dlg.selectedText()));
     }
-    dlg.exec();
 }
 
 void Desktop::takeScreenshot()
@@ -1686,6 +1673,8 @@ void Desktop::keyPressEvent(QKeyEvent *e)
     } else if ((mods & (Qt::ControlModifier | Qt::MetaModifier)) == (Qt::ControlModifier | Qt::MetaModifier)) {
         if (e->key() == Qt::Key_Left) switchVirtualDesktop(m_currentDesktop - 1);
         else if (e->key() == Qt::Key_Right) switchVirtualDesktop(m_currentDesktop + 1);
+        else if (e->key() == Qt::Key_O && m_osk) m_osk->toggleOpen(size());
+        else if (e->key() == Qt::Key_L && m_captions) m_captions->toggleOpen(size());
     } else if (mods & Qt::MetaModifier) {
         const QRect workArea(0, 0, width(), height() - m_taskbar->height());
         if (e->key() == Qt::Key_E) openExplorerAt();
@@ -1698,6 +1687,8 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         else if (e->key() == Qt::Key_N) toggleCalendar();
         else if (e->key() == Qt::Key_G && m_gameBar) m_gameBar->toggleVisible(size());
         else if (e->key() == Qt::Key_Period) showEmojiPicker();
+        else if ((e->key() == Qt::Key_Plus || e->key() == Qt::Key_Equal) && m_magnifier) m_magnifier->zoomIn();
+        else if (e->key() == Qt::Key_Minus && m_magnifier) m_magnifier->zoomOut();
         else if (e->key() == Qt::Key_Tab) showTaskView();
         else if (e->key() == Qt::Key_Left) {
             if (m_windows.contains(m_activeWindowId))

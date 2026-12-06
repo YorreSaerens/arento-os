@@ -5,6 +5,7 @@
 #include "security.h"
 #include "recovery.h"
 #include "network.h"
+#include "accessibility.h"
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QGridLayout>
@@ -1906,12 +1907,21 @@ QWidget *SettingsApp::createTimeLanguagePage()
 
     vl->addWidget(makeNavRow("clock", "Datum en tijd", "Tijdzones, automatische klok, synchronisatie", page,
         [this] { pushSubpage("Datum en tijd", createDateTimeSubpage()); }));
-    vl->addWidget(makeNavRow("globe", "Taal en regio", "Nederlands (België / Nederland) & systeemtaal", page, [this] {
+    vl->addWidget(makeNavRow("globe", "Taal en regio", "Weergavetaal (NL / EN / FR / DE) & systeem-locale", page, [this] {
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
-        sl->addWidget(makeInfoCard("Weergavetaal", "Nederlands (Arento OS)", sub));
-        sl->addWidget(makeInfoCard("Systeem-locale (LANG)", qEnvironmentVariable("LANG", "nl_BE.UTF-8"), sub));
+        sl->setSpacing(8);
+        const QStringList langs = {
+            "Nederlands (België)", "Nederlands (Nederland)",
+            "English (United States)", "Français (Belgique)", "Deutsch (Deutschland)"
+        };
+        const int curIdx = qMax(0, langs.indexOf(Accessibility::currentSystemLanguage()));
+        sl->addWidget(makeComboRow("globe", "Weergavetaal (i18n)", "Kies de taal voor Arento OS en nieuwe apps",
+            langs, curIdx, m_dark, sub, [](const QString &choice) {
+                Accessibility::setSystemLanguage(choice);
+            }));
+        sl->addWidget(makeInfoCard("Actieve systeem-locale (LANG)", qEnvironmentVariable("LANG", "nl_BE.UTF-8"), sub));
         sl->addStretch();
         pushSubpage("Taal en regio", sub);
     }));
@@ -2036,15 +2046,36 @@ QWidget *SettingsApp::createAccessibilityPage()
     vl->addWidget(makeNavRow("font", "Tekstgrootte", "Tekstgrootte aanpassen in Arento OS en apps (100% - 150%)", page,
         [this] { pushSubpage("Tekstgrootte", createTextSizeSubpage()); }));
     vl->addWidget(makeToggleRow("hdr", "Visuele effecten", "Schuifbalken, transparantie, animaties", true, m_dark, page));
-    vl->addWidget(makeToggleRow("scale", "Vergrootglas", "Woorden en afbeeldingen op het scherm vergroten", false, m_dark, page));
-    vl->addWidget(makeToggleRow("palette", "Kleurfilters", "Kleuren eenvoudiger onderscheiden", false, m_dark, page));
+    vl->addWidget(makeToggleRow("scale", "Vergrootglas (Win + '+' / '-')", "Woorden en afbeeldingen op het scherm vergroten", false, m_dark, page, [this](bool on) {
+        static MagnifierOverlay *s_mag = nullptr;
+        if (!s_mag) s_mag = new MagnifierOverlay(window());
+        if (on && !s_mag->isVisible()) s_mag->toggleOpen();
+        else if (!on && s_mag->isVisible()) s_mag->toggleOpen();
+    }));
+    vl->addWidget(makeComboRow("palette", "Kleurfilters (Kleurenblindheid)", "Pas schermkleuren aan via xrandr-gamma",
+        {"Uit", "Deuteranopie", "Protanopie", "Tritanopie", "Grijswaarden"}, 0, m_dark, page, [](const QString &mode) {
+            Accessibility::applyColorFilter(mode);
+        }));
     vl->addWidget(makeNavRow("contrast", "Contrastthema's", "Kleurthema's voor slechtzienden, lichtgevoeligheid", page,
         [this] { pushSubpage("Contrastthema's", createContrastThemesSubpage()); }));
-    vl->addWidget(makeToggleRow("mic", "Verteller", "Schermlezer voor gesproken feedback", false, m_dark, page));
+    vl->addWidget(makeToggleRow("mic", "Verteller (Orca / AT-SPI2)", "Schermlezer voor gesproken feedback", false, m_dark, page, [](bool on) {
+        Accessibility::setScreenReader(on);
+    }));
 
     vl->addWidget(makeSectionLabel("Gehoor & Interactie", page));
+    vl->addWidget(makeToggleRow("keyboard", "Schermtoetsenbord (Win + Ctrl + O)", "Virtueel toetsenbord voor touchscreens en 2-in-1 laptops", false, m_dark, page, [this](bool on) {
+        static OnScreenKeyboard *s_osk = nullptr;
+        if (!s_osk) s_osk = new OnScreenKeyboard(window());
+        if (on && !s_osk->isVisible()) s_osk->toggleOpen(QGuiApplication::primaryScreen()->geometry().size());
+        else if (!on && s_osk->isVisible()) s_osk->hide();
+    }));
     vl->addWidget(makeToggleRow("sound", "Mono-audio", "Linker- en rechterkanaal samenvoegen", false, m_dark, page));
-    vl->addWidget(makeToggleRow("captions", "Liveondertitels", "Spraak in realtime ondertitelen", false, m_dark, page));
+    vl->addWidget(makeToggleRow("captions", "Liveondertitels (Win + Ctrl + L)", "Spraak in realtime ondertitelen", false, m_dark, page, [this](bool on) {
+        static LiveCaptionsBar *s_cap = nullptr;
+        if (!s_cap) s_cap = new LiveCaptionsBar(window());
+        if (on && !s_cap->isVisible()) s_cap->toggleOpen(QGuiApplication::primaryScreen()->geometry().size());
+        else if (!on && s_cap->isVisible()) s_cap->hide();
+    }));
     vl->addWidget(makeToggleRow("keyboard", "Plaktoetsen", "Toetscombinaties één voor één indrukken", false, m_dark, page));
     vl->addStretch();
     return page;
@@ -2083,7 +2114,9 @@ QWidget *SettingsApp::createContrastThemesSubpage()
     vl->addLayout(grid);
 
     vl->addWidget(makeComboRow("contrast", "Contrastthema's", "Kies een kleurthema met hoog contrast",
-        {"Geen", "Water", "Woestijn", "Schemering", "Nachthemel"}, 0, m_dark, page));
+        {"Geen", "Water", "Woestijn", "Schemering", "Nachthemel"}, 0, m_dark, page, [](const QString &choice) {
+            Accessibility::applyHighContrast(choice);
+        }));
     vl->addStretch();
     return page;
 }

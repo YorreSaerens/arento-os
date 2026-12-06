@@ -1,0 +1,95 @@
+#pragma once
+#include <QWidget>
+#include <QDialog>
+#include <QString>
+
+class QLabel;
+class QTimer;
+class QLineEdit;
+class QTabWidget;
+
+// Floating Windows 11-style live screen magnifier (Win + Plus / Minus)
+class MagnifierOverlay : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit MagnifierOverlay(QWidget *parent = nullptr);
+    void setZoom(double factor);
+    double zoom() const { return m_zoom; }
+    void toggleOpen();
+    void zoomIn();
+    void zoomOut();
+
+protected:
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+
+private:
+    void captureFrame();
+
+    double m_zoom = 2.0;
+    QLabel *m_zoomLbl = nullptr;
+    QLabel *m_canvas = nullptr;
+    QTimer *m_timer = nullptr;
+    QPoint m_dragOffset;
+};
+
+// Floating Windows 11-style Touch / On-Screen Keyboard
+class OnScreenKeyboard : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit OnScreenKeyboard(QWidget *parent = nullptr);
+    void toggleOpen(const QSize &desktopSize);
+
+protected:
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+
+private:
+    void sendKey(const QString &text, bool isSpecial = false);
+    bool m_shift = false;
+    QPoint m_dragOffset;
+};
+
+// Floating Windows 11 Live Captions bar
+class LiveCaptionsBar : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit LiveCaptionsBar(QWidget *parent = nullptr);
+    void toggleOpen(const QSize &desktopSize);
+
+private:
+    QLabel *m_text = nullptr;
+    QTimer *m_pulse = nullptr;
+};
+
+// Windows 11 Emoji, Kaomoji & Symbols Picker (Win + .)
+class EmojiPickerDialog : public QDialog
+{
+    Q_OBJECT
+public:
+    explicit EmojiPickerDialog(bool dark, QWidget *parent = nullptr);
+    QString selectedText() const { return m_selected; }
+
+private:
+    void populateGrid(QWidget *container, const QString &filter, int mode);
+
+    bool m_dark = false;
+    QString m_selected;
+    QLineEdit *m_search = nullptr;
+    QWidget *m_emojiHost = nullptr;
+    QWidget *m_kaomojiHost = nullptr;
+    QWidget *m_symbolHost = nullptr;
+};
+
+namespace Accessibility {
+
+void applyColorFilter(const QString &mode);
+void setScreenReader(bool enabled);
+void applyHighContrast(const QString &themeName);
+void setSystemLanguage(const QString &langLabel);
+QString currentSystemLanguage();
+
+} // namespace Accessibility
