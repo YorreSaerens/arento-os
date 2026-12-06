@@ -114,6 +114,12 @@ mkdir -p config/includes.chroot/etc/xdg/arento \
 install -m 644 "${REPO_DIR}/session/picom.conf" config/includes.chroot/etc/xdg/arento/picom.conf
 install -m 644 "${REPO_DIR}/session/themerc" config/includes.chroot/usr/share/themes/Arento-Dark/openbox-3/themerc
 install -m 644 "${REPO_DIR}/session/themerc-light" config/includes.chroot/usr/share/themes/Arento-Light/openbox-3/themerc
+mkdir -p config/includes.chroot/usr/share/polkit-1/actions \
+         config/includes.chroot/usr/lib/systemd/user \
+         config/includes.chroot/etc/lightdm
+install -m 644 "${REPO_DIR}/packaging/org.arento.policy" config/includes.chroot/usr/share/polkit-1/actions/org.arento.policy
+install -m 644 "${REPO_DIR}/session/arento-shell.service" config/includes.chroot/usr/lib/systemd/user/arento-shell.service
+install -m 644 "${REPO_DIR}/session/lightdm-gtk-greeter.conf" config/includes.chroot/etc/lightdm/lightdm-gtk-greeter.conf
 
 # Include Plymouth splash, GRUB2 theme, and Calamares Arento branding
 mkdir -p config/includes.chroot/usr/local/share/arento/boot/plymouth \

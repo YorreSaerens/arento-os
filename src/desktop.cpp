@@ -18,6 +18,9 @@
 #include "hardware.h"
 #include "security.h"
 #include "accessibility.h"
+#include "globalhotkeys.h"
+#include "snihost.h"
+#include "settingsdaemon.h"
 #include <QPropertyAnimation>
 #include <QSaveFile>
 #include <QRegularExpression>
@@ -301,6 +304,66 @@ Desktop::Desktop(QWidget *parent)
         if (m_calendarPopup)
             m_calendarPopup->addNotification(app, summary, body);
         showToast(summary, body.isEmpty() ? app : body);
+    });
+
+    // Phase 1 Architecture: SNI System Tray Host, Central Settings D-Bus Daemon & Real X11 Global Hotkeys
+    m_sniHost = new SniHost(this);
+    m_sniHost->registerService();
+    connect(m_sniHost, &SniHost::itemsChanged, this, [this] {
+        m_taskbar->setExternalTrayItems(m_sniHost->items());
+    });
+    connect(m_taskbar, &Taskbar::sniItemActivated, m_sniHost, &SniHost::activateItem);
+    connect(m_taskbar, &Taskbar::sniItemContextMenu, m_sniHost, &SniHost::contextMenuItem);
+
+    m_settingsDaemon = new SettingsDaemon(this);
+    m_settingsDaemon->registerService();
+    connect(m_settingsDaemon, &SettingsDaemon::ThemeChanged, this, &Desktop::applyGlobalTheme);
+    connect(m_settingsDaemon, &SettingsDaemon::TaskbarAlignmentChanged, m_taskbar, &Taskbar::setCentered);
+
+    m_globalHotkeys = new GlobalHotkeyManager(this);
+    m_globalHotkeys->registerDefaults();
+    connect(m_globalHotkeys, &GlobalHotkeyManager::hotkeyTriggered, this, [this](int act) {
+        switch (act) {
+        case GlobalHotkeyManager::ActExplorer:     openExplorerAt(); break;
+        case GlobalHotkeyManager::ActSettings:     openSettings(); break;
+        case GlobalHotkeyManager::ActLock:         lockScreen(); break;
+        case GlobalHotkeyManager::ActRun:          openRunDialog(); break;
+        case GlobalHotkeyManager::ActClipboard:    showClipboardHistory(); break;
+        case GlobalHotkeyManager::ActEmoji:        showEmojiPicker(); break;
+        case GlobalHotkeyManager::ActGameBar:      if (m_gameBar) m_gameBar->toggleVisible(size()); break;
+        case GlobalHotkeyManager::ActSnip:         takeScreenshot(); break;
+        case GlobalHotkeyManager::ActColorPicker:  openColorPicker(); break;
+        case GlobalHotkeyManager::ActAlwaysOnTop:  toggleAlwaysOnTop(); break;
+        case GlobalHotkeyManager::ActMagnifierIn:  if (m_magnifier) m_magnifier->zoomIn(); break;
+        case GlobalHotkeyManager::ActMagnifierOut: if (m_magnifier) m_magnifier->zoomOut(); break;
+        case GlobalHotkeyManager::ActOsk:          if (m_osk) m_osk->toggleOpen(size()); break;
+        case GlobalHotkeyManager::ActCaptions:     if (m_captions) m_captions->toggleOpen(size()); break;
+        case GlobalHotkeyManager::ActVolUp:
+            m_osdVol = qMin(100, m_osdVol + 5);
+            QProcess::startDetached("pactl", {"set-sink-volume", "@DEFAULT_SINK@", "+5%"});
+            if (m_osd) m_osd->showLevel("\U0001F50A", "Volume", m_osdVol, size());
+            break;
+        case GlobalHotkeyManager::ActVolDown:
+            m_osdVol = qMax(0, m_osdVol - 5);
+            QProcess::startDetached("pactl", {"set-sink-volume", "@DEFAULT_SINK@", "-5%"});
+            if (m_osd) m_osd->showLevel("\U0001F509", "Volume", m_osdVol, size());
+            break;
+        case GlobalHotkeyManager::ActVolMute:
+            QProcess::startDetached("pactl", {"set-sink-mute", "@DEFAULT_SINK@", "toggle"});
+            if (m_osd) m_osd->showState("\U0001F507", "Geluid gedempt / hervat", size());
+            break;
+        case GlobalHotkeyManager::ActBrightUp:
+            m_osdBright = qMin(100, m_osdBright + 10);
+            QProcess::startDetached("brightnessctl", {"set", "+10%"});
+            if (m_osd) m_osd->showLevel("\u2600", "Helderheid", m_osdBright, size());
+            break;
+        case GlobalHotkeyManager::ActBrightDown:
+            m_osdBright = qMax(10, m_osdBright - 10);
+            QProcess::startDetached("brightnessctl", {"set", "10%-"});
+            if (m_osd) m_osd->showLevel("\u2600", "Helderheid", m_osdBright, size());
+            break;
+        default: break;
+        }
     });
 
     // React dynamically to multi-monitor hotplug & resolution changes

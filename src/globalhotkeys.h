@@ -1,0 +1,57 @@
+#pragma once
+#include <QObject>
+#include <QList>
+
+class QSocketNotifier;
+
+// Real X11 root-window global hotkey manager using XGrabKey + QSocketNotifier on X11 fd.
+// Works even when Firefox, Terminal, Steam, or a fullscreen game has focus!
+class GlobalHotkeyManager : public QObject
+{
+    Q_OBJECT
+public:
+    explicit GlobalHotkeyManager(QObject *parent = nullptr);
+    ~GlobalHotkeyManager() override;
+
+    void registerDefaults();
+    bool registerHotkey(int actionId, unsigned int keysym, unsigned int modifiers);
+    void unregisterAll();
+    int registeredCount() const { return m_grabs.size(); }
+
+    enum ActionId {
+        ActExplorer = 1,
+        ActSettings,
+        ActLock,
+        ActRun,
+        ActClipboard,
+        ActEmoji,
+        ActGameBar,
+        ActSnip,
+        ActColorPicker,
+        ActAlwaysOnTop,
+        ActMagnifierIn,
+        ActMagnifierOut,
+        ActOsk,
+        ActCaptions,
+        ActVolUp,
+        ActVolDown,
+        ActVolMute,
+        ActBrightUp,
+        ActBrightDown
+    };
+
+signals:
+    void hotkeyTriggered(int actionId);
+
+private:
+    void processX11Events();
+
+    struct GrabEntry {
+        unsigned int keycode = 0;
+        unsigned int mods = 0;
+        int actionId = 0;
+    };
+    QList<GrabEntry> m_grabs;
+    void *m_display = nullptr; // Display*
+    QSocketNotifier *m_notifier = nullptr;
+};

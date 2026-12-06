@@ -21,6 +21,9 @@ mkdir -p "${PKG_ROOT}/DEBIAN" \
          "${PKG_ROOT}/usr/local/share/arento/boot/grub" \
          "${PKG_ROOT}/usr/share/xsessions" \
          "${PKG_ROOT}/etc/xdg/arento" \
+         "${PKG_ROOT}/usr/share/polkit-1/actions" \
+         "${PKG_ROOT}/usr/lib/systemd/user" \
+         "${PKG_ROOT}/etc/lightdm" \
          "${PKG_ROOT}/usr/share/themes/Arento-Dark/openbox-3" \
          "${PKG_ROOT}/usr/share/themes/Arento-Light/openbox-3"
 
@@ -36,6 +39,9 @@ install -m 755 "${REPO_DIR}/iso/install-boot-theme.sh" "${PKG_ROOT}/usr/local/sh
 install -m 644 "${REPO_DIR}/iso/plymouth/arento.plymouth" "${PKG_ROOT}/usr/local/share/arento/boot/plymouth/arento.plymouth"
 install -m 644 "${REPO_DIR}/iso/plymouth/arento.script" "${PKG_ROOT}/usr/local/share/arento/boot/plymouth/arento.script"
 install -m 644 "${REPO_DIR}/iso/grub/theme.txt" "${PKG_ROOT}/usr/local/share/arento/boot/grub/theme.txt"
+install -m 644 "${REPO_DIR}/packaging/org.arento.policy" "${PKG_ROOT}/usr/share/polkit-1/actions/org.arento.policy"
+install -m 644 "${REPO_DIR}/session/arento-shell.service" "${PKG_ROOT}/usr/lib/systemd/user/arento-shell.service"
+install -m 644 "${REPO_DIR}/session/lightdm-gtk-greeter.conf" "${PKG_ROOT}/etc/lightdm/lightdm-gtk-greeter.conf"
 
 cat <<EOF > "${PKG_ROOT}/DEBIAN/control"
 Package: arento-os

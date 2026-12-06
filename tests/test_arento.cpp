@@ -14,6 +14,11 @@
 #include "recovery.h"
 #include "hardware.h"
 #include "gaming.h"
+#include "settingsdaemon.h"
+#include "snihost.h"
+#include "globalhotkeys.h"
+#include "asyncproc.h"
+#include <QEventLoop>
 
 #define ARENTO_ASSERT(cond, msg) \
     do { \
@@ -95,6 +100,33 @@ int main(int argc, char *argv[])
 
         GameBarOverlay gb;
         ARENTO_ASSERT(!gb.isVisible(), "GameBarOverlay starts hidden cleanly");
+
+        // 5. Phase 1 Architecture & Foundation unit tests
+        SettingsDaemon sd;
+        sd.SetDarkTheme(true);
+        ARENTO_ASSERT(sd.darkTheme() == true, "SettingsDaemon updates DarkTheme state");
+        sd.SetAccentColor("#059669");
+        ARENTO_ASSERT(sd.accentColor() == "#059669", "SettingsDaemon updates AccentColor state");
+
+        SniHost sni;
+        sni.RegisterStatusNotifierItem("org.test.Discord");
+        ARENTO_ASSERT(sni.items().size() == 1, "SniHost registers external StatusNotifierItem");
+        ARENTO_ASSERT(sni.registeredItems().contains("org.test.Discord/StatusNotifierItem"),
+                      "SniHost exposes registered item path");
+
+        GlobalHotkeyManager ghk;
+        ARENTO_ASSERT(ghk.registeredCount() == 0, "GlobalHotkeyManager initializes cleanly in offscreen mode");
+
+        QEventLoop loop;
+        int asyncCode = -1;
+        QString asyncOut;
+        AsyncProc::run("echo", {"arento-async-ok"}, &app, [&](int code, const QString &out, const QString &) {
+            asyncCode = code;
+            asyncOut = out;
+            loop.quit();
+        });
+        loop.exec();
+        ARENTO_ASSERT(asyncCode == 0 && asyncOut == "arento-async-ok", "AsyncProc runs subprocess asynchronously");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

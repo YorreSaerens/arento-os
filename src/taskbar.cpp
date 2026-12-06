@@ -2,6 +2,7 @@
 #include "icons.h"
 #include "acrylic.h"
 #include "security.h"
+#include "asyncproc.h"
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QPushButton>
@@ -368,18 +369,37 @@ Taskbar::Taskbar(QWidget *parent)
     m_camDot->setStyleSheet("background: #22c55e; border-radius: 5px;");
     m_camDot->hide();
 
+    m_sniBox = new QWidget(m_trayBox);
+    auto *sniLayout = new QHBoxLayout(m_sniBox);
+    sniLayout->setContentsMargins(0, 0, 0, 0);
+    sniLayout->setSpacing(2);
+
+    trayLayout->addWidget(m_sniBox);
     trayLayout->addWidget(m_micDot);
     trayLayout->addWidget(m_camDot);
     trayLayout->addWidget(m_chevronBtn);
 
     auto *privTimer = new QTimer(this);
     connect(privTimer, &QTimer::timeout, this, [this] {
-        const bool mic = Security::isMicrophoneInUse();
-        const bool cam = Security::isCameraInUse();
-        if (m_micDot->isVisible() != mic || m_camDot->isVisible() != cam) {
-            m_micDot->setVisible(mic);
-            m_camDot->setVisible(cam);
-            layoutItems();
+        // Non-blocking async mic & camera probe (never blocks the UI thread!)
+        AsyncProc::run("pactl", {"list", "short", "source-outputs"}, this, [this](int code, const QString &out, const QString &) {
+            const bool mic = (code == 0 && !out.isEmpty());
+            if (m_micDot->isVisible() != mic) {
+                m_micDot->setVisible(mic);
+                layoutItems();
+            }
+        });
+        const auto devs = QDir("/dev").entryList({"video*"}, QDir::System);
+        if (!devs.isEmpty()) {
+            QStringList args;
+            for (const QString &d : devs) args << ("/dev/" + d);
+            AsyncProc::run("fuser", args, this, [this](int code, const QString &, const QString &) {
+                const bool cam = (code == 0);
+                if (m_camDot->isVisible() != cam) {
+                    m_camDot->setVisible(cam);
+                    layoutItems();
+                }
+            });
         }
     });
     privTimer->start(4000);
@@ -654,6 +674,41 @@ void Taskbar::setNotificationCount(int count)
     } else {
         m_notifBadge->hide();
         m_clockPill->setFixedSize(110, 38);
+    }
+    layoutItems();
+}
+
+void Taskbar::setExternalTrayItems(const QList<SniTrayItem> &items)
+{
+    if (!m_sniBox) return;
+    auto *hl = qobject_cast<QHBoxLayout *>(m_sniBox->layout());
+    if (!hl) return;
+    while (QLayoutItem *it = hl->takeAt(0)) {
+        delete it->widget();
+        delete it;
+    }
+    for (const SniTrayItem &item : items) {
+        auto *btn = new QPushButton(m_sniBox);
+        btn->setObjectName("iconBtn");
+        btn->setFixedSize(28, 32);
+        btn->setFocusPolicy(Qt::NoFocus);
+        btn->setToolTip(item.title);
+        QIcon ic = !item.iconName.isEmpty() ? QIcon::fromTheme(item.iconName) : QIcon();
+        if (ic.isNull()) ic = WinIcons::fluentGlyph("app", 16);
+        btn->setIcon(ic);
+        btn->setIconSize(QSize(16, 16));
+        btn->setContextMenuPolicy(Qt::CustomContextMenu);
+        const QString svc = item.service;
+        const QString path = item.objectPath;
+        connect(btn, &QPushButton::clicked, this, [this, btn, svc, path] {
+            const QPoint gp = btn->mapToGlobal(btn->rect().center());
+            emit sniItemActivated(svc, path, gp.x(), gp.y());
+        });
+        connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, svc, path](const QPoint &p) {
+            const QPoint gp = btn->mapToGlobal(p);
+            emit sniItemContextMenu(svc, path, gp.x(), gp.y());
+        });
+        hl->addWidget(btn);
     }
     layoutItems();
 }

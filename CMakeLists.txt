@@ -57,6 +57,13 @@ add_library(arento_core STATIC
     src/accessibility.h
     src/powertoys.cpp
     src/powertoys.h
+    src/asyncproc.h
+    src/globalhotkeys.cpp
+    src/globalhotkeys.h
+    src/snihost.cpp
+    src/snihost.h
+    src/settingsdaemon.cpp
+    src/settingsdaemon.h
 )
 target_include_directories(arento_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(arento_core PUBLIC Qt6::Widgets Qt6::DBus X11::X11)
