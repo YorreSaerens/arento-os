@@ -17,6 +17,7 @@
 #include <QTimer>
 #include <QFileDialog>
 #include <QColorDialog>
+#include <QInputDialog>
 #include <QPainter>
 #include <QMouseEvent>
 #include <QDir>
@@ -64,7 +65,14 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     auto *btnZoom100 = makeBtn("100%", "Ware grootte");
     auto *btnZoomIn = makeBtn("+", "Inzoomen");
     auto *btnRot = makeBtn("\u21BB Draaien", "90° rechtsom draaien");
-    auto *btnWp = makeBtn("Als achtergrond instellen", "Instellen als bureaubladachtergrond");
+    auto *btnFlip = makeBtn("\u21C4 Spiegelen", "Horizontaal spiegelen");
+    auto *btnCrop169 = makeBtn("Snijden 16:9", "Midden bijsnijden naar 16:9");
+    auto *btnCrop11 = makeBtn("1:1", "Midden bijsnijden naar vierkant 1:1");
+    auto *filterCombo = new QComboBox(bar);
+    filterCombo->addItems({"Origineel", "Zwart-wit", "Sepia", "Helderder", "Hoog contrast"});
+    filterCombo->setFixedWidth(115);
+    auto *btnSaveAs = makeBtn("Opslaan als...", "Bewerkte afbeelding opslaan");
+    auto *btnWp = makeBtn("Als achtergrond", "Instellen als bureaubladachtergrond");
     btnWp->setObjectName("primaryBtn");
 
     connect(btnOpen, &QPushButton::clicked, this, [this] {
@@ -79,6 +87,29 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     connect(btnZoom100, &QPushButton::clicked, this, [this] { m_zoom = 1.0; renderImage(); });
     connect(btnZoomIn, &QPushButton::clicked, this, [this] { m_zoom = qMin(5.0, m_zoom * 1.25); renderImage(); });
     connect(btnRot, &QPushButton::clicked, this, [this] { m_rotation = (m_rotation + 90) % 360; renderImage(); });
+    connect(btnFlip, &QPushButton::clicked, this, [this] { m_flipH = !m_flipH; renderImage(); });
+    connect(btnCrop169, &QPushButton::clicked, this, [this] {
+        if (m_origPixmap.isNull()) return;
+        m_origPixmap = QPixmap::fromImage(cropAspect(m_origPixmap.toImage(), 16.0 / 9.0));
+        renderImage();
+    });
+    connect(btnCrop11, &QPushButton::clicked, this, [this] {
+        if (m_origPixmap.isNull()) return;
+        m_origPixmap = QPixmap::fromImage(cropAspect(m_origPixmap.toImage(), 1.0));
+        renderImage();
+    });
+    connect(filterCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        m_filterIdx = idx;
+        renderImage();
+    });
+    connect(btnSaveAs, &QPushButton::clicked, this, [this] {
+        if (m_origPixmap.isNull()) return;
+        const QString out = QFileDialog::getSaveFileName(this, "Bewerkte foto opslaan",
+            QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/bewerkt.png",
+            "PNG (*.png);;JPEG (*.jpg)");
+        if (!out.isEmpty() && buildProcessedPixmap().save(out))
+            m_infoLabel->setText("Opgeslagen: " + out);
+    });
     connect(btnWp, &QPushButton::clicked, this, [this] {
         if (!m_currentPath.isEmpty()) {
             QSettings cfg("Arento", "ArentoOS");
@@ -88,14 +119,17 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     });
 
     bl->addWidget(btnOpen);
-    bl->addSpacing(6);
     bl->addWidget(btnPrev);
     bl->addWidget(btnNext);
-    bl->addSpacing(8);
     bl->addWidget(btnZoomOut);
     bl->addWidget(btnZoom100);
     bl->addWidget(btnZoomIn);
     bl->addWidget(btnRot);
+    bl->addWidget(btnFlip);
+    bl->addWidget(btnCrop169);
+    bl->addWidget(btnCrop11);
+    bl->addWidget(filterCombo);
+    bl->addWidget(btnSaveAs);
     bl->addStretch();
     bl->addWidget(btnWp);
 
@@ -148,6 +182,8 @@ void PhotoViewer::openImage(const QString &path)
     m_currentPath = path;
     m_origPixmap = pm;
     m_rotation = 0;
+    m_filterIdx = 0;
+    m_flipH = false;
     m_zoom = 1.0;
 
     // Fit large images nicely into viewport
@@ -164,13 +200,64 @@ void PhotoViewer::openImage(const QString &path)
     renderImage();
 }
 
+QImage PhotoViewer::applyFilter(const QImage &src, int filterIdx)
+{
+    if (src.isNull() || filterIdx <= 0) return src;
+    QImage img = src.convertToFormat(QImage::Format_ARGB32);
+    for (int y = 0; y < img.height(); ++y) {
+        QRgb *row = reinterpret_cast<QRgb *>(img.scanLine(y));
+        for (int x = 0; x < img.width(); ++x) {
+            const int r = qRed(row[x]), g = qGreen(row[x]), b = qBlue(row[x]), a = qAlpha(row[x]);
+            if (filterIdx == 1) { // Zwart-wit
+                const int gr = qGray(r, g, b);
+                row[x] = qRgba(gr, gr, gr, a);
+            } else if (filterIdx == 2) { // Sepia
+                const int nr = qMin(255, int(0.393 * r + 0.769 * g + 0.189 * b));
+                const int ng = qMin(255, int(0.349 * r + 0.686 * g + 0.168 * b));
+                const int nb = qMin(255, int(0.272 * r + 0.534 * g + 0.131 * b));
+                row[x] = qRgba(nr, ng, nb, a);
+            } else if (filterIdx == 3) { // Helderder
+                row[x] = qRgba(qMin(255, r + 28), qMin(255, g + 28), qMin(255, b + 28), a);
+            } else if (filterIdx == 4) { // Hoog contrast
+                auto c = [](int v) { return qBound(0, int((v - 128) * 1.35 + 128), 255); };
+                row[x] = qRgba(c(r), c(g), c(b), a);
+            }
+        }
+    }
+    return img;
+}
+
+QImage PhotoViewer::cropAspect(const QImage &src, double aspectRatio)
+{
+    if (src.isNull() || aspectRatio <= 0.0) return src;
+    int w = src.width();
+    int h = src.height();
+    if (double(w) / double(h) > aspectRatio)
+        w = qMax(1, int(h * aspectRatio));
+    else
+        h = qMax(1, int(w / aspectRatio));
+    const int x = (src.width() - w) / 2;
+    const int y = (src.height() - h) / 2;
+    return src.copy(x, y, w, h);
+}
+
+QPixmap PhotoViewer::buildProcessedPixmap() const
+{
+    if (m_origPixmap.isNull()) return QPixmap();
+    QImage img = applyFilter(m_origPixmap.toImage(), m_filterIdx);
+    if (m_flipH)
+        img = img.mirrored(true, false);
+    QPixmap pm = QPixmap::fromImage(img);
+    if (m_rotation != 0)
+        pm = pm.transformed(QTransform().rotate(m_rotation), Qt::SmoothTransformation);
+    return pm;
+}
+
 void PhotoViewer::renderImage()
 {
     if (m_origPixmap.isNull())
         return;
-    QPixmap pm = m_origPixmap;
-    if (m_rotation != 0)
-        pm = pm.transformed(QTransform().rotate(m_rotation), Qt::SmoothTransformation);
+    const QPixmap pm = buildProcessedPixmap();
     const QSize targetSize(qMax(16, int(pm.width() * m_zoom)), qMax(16, int(pm.height() * m_zoom)));
     const QPixmap scaled = pm.scaled(targetSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     m_imgLabel->setPixmap(scaled);
@@ -196,23 +283,36 @@ void PhotoViewer::stepImage(int delta)
 class PaintCanvas : public QWidget
 {
 public:
-    enum Tool { Brush, Eraser, Line, Rect, Ellipse };
+    enum Tool { Brush, Eraser, Line, Rect, Ellipse, Text };
 
     explicit PaintCanvas(QWidget *parent = nullptr) : QWidget(parent)
     {
         setMinimumSize(780, 480);
-        m_img = QImage(960, 560, QImage::Format_RGB32);
-        m_img.fill(Qt::white);
+        m_bgLayer = QImage(960, 560, QImage::Format_ARGB32_Premultiplied);
+        m_bgLayer.fill(Qt::white);
+        m_fgLayer = QImage(960, 560, QImage::Format_ARGB32_Premultiplied);
+        m_fgLayer.fill(Qt::transparent);
     }
 
     void setTool(Tool t) { m_tool = t; }
     void setColor(const QColor &c) { m_color = c; }
     void setBrushSize(int s) { m_brushSize = s; }
+    void setActiveLayer(int idx) { m_activeLayer = qBound(0, idx, 1); }
+    void setForegroundVisible(bool vis) { m_fgVisible = vis; update(); }
     QColor color() const { return m_color; }
+
+    void mergeLayers()
+    {
+        pushUndo();
+        QPainter p(&m_bgLayer);
+        p.drawImage(0, 0, m_fgLayer);
+        m_fgLayer.fill(Qt::transparent);
+        update();
+    }
 
     void pushUndo()
     {
-        m_undo << m_img;
+        m_undo.append({m_bgLayer, m_fgLayer});
         if (m_undo.size() > 20)
             m_undo.removeFirst();
     }
@@ -220,7 +320,9 @@ public:
     void undo()
     {
         if (!m_undo.isEmpty()) {
-            m_img = m_undo.takeLast();
+            const auto prev = m_undo.takeLast();
+            m_bgLayer = prev.first;
+            m_fgLayer = prev.second;
             update();
         }
     }
@@ -228,7 +330,10 @@ public:
     void clearCanvas(const QColor &fill = Qt::white)
     {
         pushUndo();
-        m_img.fill(fill);
+        if (m_activeLayer == 1)
+            m_fgLayer.fill(Qt::transparent);
+        else
+            m_bgLayer.fill(fill);
         update();
     }
 
@@ -237,22 +342,33 @@ public:
         QImage loaded(path);
         if (loaded.isNull()) return false;
         pushUndo();
-        m_img = loaded.convertToFormat(QImage::Format_RGB32);
-        setMinimumSize(m_img.size());
+        m_bgLayer = loaded.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        m_fgLayer = QImage(m_bgLayer.size(), QImage::Format_ARGB32_Premultiplied);
+        m_fgLayer.fill(Qt::transparent);
+        setMinimumSize(m_bgLayer.size());
         update();
         return true;
     }
 
     bool saveImage(const QString &path) const
     {
-        return m_img.save(path);
+        QImage flat = m_bgLayer.copy();
+        if (m_fgVisible) {
+            QPainter p(&flat);
+            p.drawImage(0, 0, m_fgLayer);
+        }
+        return flat.save(path);
     }
 
 protected:
+    QImage &activeImage() { return m_activeLayer == 1 ? m_fgLayer : m_bgLayer; }
+
     void paintEvent(QPaintEvent *) override
     {
         QPainter p(this);
-        p.drawImage(0, 0, m_img);
+        p.drawImage(0, 0, m_bgLayer);
+        if (m_fgVisible)
+            p.drawImage(0, 0, m_fgLayer);
         if (m_drawing && (m_tool == Line || m_tool == Rect || m_tool == Ellipse)) {
             p.setRenderHint(QPainter::Antialiasing);
             p.setPen(QPen(m_color, m_brushSize, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
@@ -263,14 +379,31 @@ protected:
     void mousePressEvent(QMouseEvent *e) override
     {
         if (e->button() != Qt::LeftButton) return;
+        if (m_tool == Text) {
+            bool ok = false;
+            const QString txt = QInputDialog::getText(this, "Tekst toevoegen", "Typ tekst voor op het canvas:", QLineEdit::Normal, "", &ok);
+            if (ok && !txt.isEmpty()) {
+                pushUndo();
+                QPainter p(&activeImage());
+                p.setRenderHint(QPainter::TextAntialiasing);
+                p.setPen(m_color);
+                QFont f("Sans Serif", qMax(12, m_brushSize * 3));
+                p.setFont(f);
+                p.drawText(e->pos(), txt);
+                update();
+            }
+            return;
+        }
         pushUndo();
         m_drawing = true;
         m_startPt = e->pos();
         m_lastPt = e->pos();
         m_curPt = e->pos();
         if (m_tool == Brush || m_tool == Eraser) {
-            QPainter p(&m_img);
+            QPainter p(&activeImage());
             p.setRenderHint(QPainter::Antialiasing);
+            if (m_tool == Eraser && m_activeLayer == 1)
+                p.setCompositionMode(QPainter::CompositionMode_Clear);
             p.setPen(QPen(m_tool == Eraser ? Qt::white : m_color, m_brushSize, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             p.drawPoint(m_lastPt);
             update();
@@ -282,8 +415,10 @@ protected:
         if (!m_drawing) return;
         m_curPt = e->pos();
         if (m_tool == Brush || m_tool == Eraser) {
-            QPainter p(&m_img);
+            QPainter p(&activeImage());
             p.setRenderHint(QPainter::Antialiasing);
+            if (m_tool == Eraser && m_activeLayer == 1)
+                p.setCompositionMode(QPainter::CompositionMode_Clear);
             p.setPen(QPen(m_tool == Eraser ? Qt::white : m_color, m_brushSize, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             p.drawLine(m_lastPt, m_curPt);
             m_lastPt = m_curPt;
@@ -296,7 +431,7 @@ protected:
         if (!m_drawing || e->button() != Qt::LeftButton) return;
         m_curPt = e->pos();
         if (m_tool == Line || m_tool == Rect || m_tool == Ellipse) {
-            QPainter p(&m_img);
+            QPainter p(&activeImage());
             p.setRenderHint(QPainter::Antialiasing);
             p.setPen(QPen(m_color, m_brushSize, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             drawShape(p, m_startPt, m_curPt);
@@ -313,11 +448,14 @@ private:
         else if (m_tool == Ellipse) p.drawEllipse(QRect(a, b).normalized());
     }
 
-    QImage m_img;
-    QList<QImage> m_undo;
+    QImage m_bgLayer;
+    QImage m_fgLayer;
+    QList<QPair<QImage, QImage>> m_undo;
     Tool m_tool = Brush;
     QColor m_color = QColor("#1a1a1a");
     int m_brushSize = 4;
+    int m_activeLayer = 0;
+    bool m_fgVisible = true;
     bool m_drawing = false;
     QPoint m_startPt;
     QPoint m_lastPt;
@@ -358,7 +496,13 @@ PaintApp::PaintApp(QWidget *parent)
     auto *btnLine = makeBtn("Lijn");
     auto *btnRect = makeBtn("Rechthoek");
     auto *btnCircle = makeBtn("Cirkel");
+    auto *btnText = makeBtn("Tekst");
     auto *btnFill = makeBtn("Vullen");
+    auto *layerCombo = new QComboBox(ribbon);
+    layerCombo->addItems({"Laag 1 (Achtergrond)", "Laag 2 (Voorgrond)"});
+    auto *fgVisChk = new QCheckBox("Laag 2", ribbon);
+    fgVisChk->setChecked(true);
+    auto *btnMerge = makeBtn("Samenvoegen");
 
     connect(btnOpen, &QPushButton::clicked, this, [this] {
         const QString p = QFileDialog::getOpenFileName(this, "Afbeelding openen", QDir::homePath(), "Afbeeldingen (*.png *.jpg *.bmp)");
@@ -377,7 +521,17 @@ PaintApp::PaintApp(QWidget *parent)
     connect(btnLine, &QPushButton::clicked, this, [this] { m_canvas->setTool(PaintCanvas::Line); m_status->setText("Gereedschap: Lijn"); });
     connect(btnRect, &QPushButton::clicked, this, [this] { m_canvas->setTool(PaintCanvas::Rect); m_status->setText("Gereedschap: Rechthoek"); });
     connect(btnCircle, &QPushButton::clicked, this, [this] { m_canvas->setTool(PaintCanvas::Ellipse); m_status->setText("Gereedschap: Cirkel"); });
+    connect(btnText, &QPushButton::clicked, this, [this] { m_canvas->setTool(PaintCanvas::Text); m_status->setText("Gereedschap: Tekst (klik op canvas)"); });
     connect(btnFill, &QPushButton::clicked, this, [this] { m_canvas->clearCanvas(m_canvas->color()); });
+    connect(layerCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        m_canvas->setActiveLayer(idx);
+        m_status->setText(idx == 1 ? "Actieve laag: Voorgrond (transparant)" : "Actieve laag: Achtergrond");
+    });
+    connect(fgVisChk, &QCheckBox::toggled, m_canvas, &PaintCanvas::setForegroundVisible);
+    connect(btnMerge, &QPushButton::clicked, this, [this] {
+        m_canvas->mergeLayers();
+        m_status->setText("Lagen samengevoegd naar Achtergrond.");
+    });
 
     auto *sizeSlider = new QSlider(Qt::Horizontal, ribbon);
     sizeSlider->setRange(1, 32);
@@ -395,7 +549,12 @@ PaintApp::PaintApp(QWidget *parent)
     rl->addWidget(btnLine);
     rl->addWidget(btnRect);
     rl->addWidget(btnCircle);
+    rl->addWidget(btnText);
     rl->addWidget(btnFill);
+    rl->addSpacing(6);
+    rl->addWidget(layerCombo);
+    rl->addWidget(fgVisChk);
+    rl->addWidget(btnMerge);
     rl->addSpacing(6);
     rl->addWidget(new QLabel("Dikte:", ribbon));
     rl->addWidget(sizeSlider);

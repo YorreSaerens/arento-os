@@ -18,6 +18,7 @@
 #include "recovery.h"
 #include "sysapps.h"
 #include "aiassistant.h"
+#include "builtinapps.h"
 #include "theme.h"
 
 static int runCliSubcommand(int argc, char *argv[])
@@ -138,6 +139,30 @@ int main(int argc, char *argv[])
             auto *ai = new ArentoAiApp;
             ai->setDarkTheme(darkInit);
             w = ai;
+        } else if (standaloneApp == "mediaplayer") {
+            auto *mp = new MediaPlayerApp;
+            mp->setDarkTheme(darkInit);
+            w = mp;
+        } else if (standaloneApp == "services") {
+            auto *sv = new ServicesApp;
+            sv->setDarkTheme(darkInit);
+            w = sv;
+        } else if (standaloneApp == "rdp") {
+            auto *rd = new RdpClientApp;
+            rd->setDarkTheme(darkInit);
+            w = rd;
+        } else if (standaloneApp == "phonelink") {
+            auto *pl = new PhoneLinkApp;
+            pl->setDarkTheme(darkInit);
+            w = pl;
+        } else if (standaloneApp == "feedback") {
+            auto *fb = new FeedbackHubApp;
+            fb->setDarkTheme(darkInit);
+            w = fb;
+        } else if (standaloneApp == "tips") {
+            auto *tp = new TipsApp;
+            tp->setDarkTheme(darkInit);
+            w = tp;
         }
         if (w) {
             w->setAttribute(Qt::WA_DeleteOnClose);

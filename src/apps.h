@@ -21,12 +21,16 @@ public:
     void openImage(const QString &path);
     void setDarkTheme(bool dark);
 
+    static QImage applyFilter(const QImage &src, int filterIdx);
+    static QImage cropAspect(const QImage &src, double aspectRatio);
+
 signals:
     void wallpaperSelected(const QString &path);
 
 private:
     void renderImage();
     void stepImage(int delta);
+    QPixmap buildProcessedPixmap() const;
 
     QScrollArea *m_scroll = nullptr;
     QLabel *m_imgLabel = nullptr;
@@ -36,6 +40,8 @@ private:
     QPixmap m_origPixmap;
     double m_zoom = 1.0;
     int m_rotation = 0;
+    int m_filterIdx = 0;
+    bool m_flipH = false;
 };
 
 class PaintApp : public QWidget

@@ -70,6 +70,8 @@ add_library(arento_core STATIC
     src/sysapps.h
     src/aiassistant.cpp
     src/aiassistant.h
+    src/builtinapps.cpp
+    src/builtinapps.h
     src/theme.h
     src/pluginapi.h
 )

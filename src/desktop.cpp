@@ -16,6 +16,7 @@
 #include "winapps.h"
 #include "sysapps.h"
 #include "aiassistant.h"
+#include "builtinapps.h"
 #include "theme.h"
 #include "gaming.h"
 #include "hardware.h"
@@ -630,6 +631,18 @@ void Desktop::applyGlobalTheme(bool dark)
             devm->setDarkTheme(dark);
         else if (auto *ai = qobject_cast<ArentoAiApp *>(win->contentWidget()))
             ai->setDarkTheme(dark);
+        else if (auto *mp = qobject_cast<MediaPlayerApp *>(win->contentWidget()))
+            mp->setDarkTheme(dark);
+        else if (auto *sv = qobject_cast<ServicesApp *>(win->contentWidget()))
+            sv->setDarkTheme(dark);
+        else if (auto *rd = qobject_cast<RdpClientApp *>(win->contentWidget()))
+            rd->setDarkTheme(dark);
+        else if (auto *pl = qobject_cast<PhoneLinkApp *>(win->contentWidget()))
+            pl->setDarkTheme(dark);
+        else if (auto *fb = qobject_cast<FeedbackHubApp *>(win->contentWidget()))
+            fb->setDarkTheme(dark);
+        else if (auto *tp = qobject_cast<TipsApp *>(win->contentWidget()))
+            tp->setDarkTheme(dark);
     }
     ArentoTheme::applyAppTheme(qApp, dark);
 }
@@ -734,6 +747,12 @@ void Desktop::openRunDialog()
     else if (cmd == "eventvwr" || cmd == "logboeken") openEventViewer();
     else if (cmd == "devmgmt" || cmd == "devmgmt.msc" || cmd == "apparaatbeheer") openDeviceManager();
     else if (cmd == "ai" || cmd == "copilot") openAiAssistant();
+    else if (cmd == "wmplayer" || cmd == "mediaplayer" || cmd == "media") openMediaPlayer();
+    else if (cmd == "services" || cmd == "services.msc") openServicesManager();
+    else if (cmd == "mstsc" || cmd == "rdp") openRdpClient();
+    else if (cmd == "phonelink" || cmd == "telefoon") openPhoneLink();
+    else if (cmd == "feedback") openFeedbackHub();
+    else if (cmd == "tips") openTipsApp();
     else if (cmd == "notepad" || cmd == "kladblok") openNotepad();
     else if (cmd == "calc" || cmd == "rekenmachine") openCalculator();
     else if (cmd == "settings" || cmd == "instellingen") openSettings();
@@ -927,6 +946,49 @@ void Desktop::openAiAssistant()
     openWindow("ai", "Arento AI", ai, QSize(560, 520));
 }
 
+void Desktop::openMediaPlayer(const QString &path)
+{
+    auto *mp = new MediaPlayerApp(path);
+    mp->setDarkTheme(m_dark);
+    openWindow("mediaplayer", "Mediaspeler", mp, QSize(860, 540));
+}
+
+void Desktop::openServicesManager()
+{
+    auto *sv = new ServicesApp;
+    sv->setDarkTheme(m_dark);
+    openWindow("services", "Services", sv, QSize(880, 560));
+}
+
+void Desktop::openRdpClient()
+{
+    auto *rd = new RdpClientApp;
+    rd->setDarkTheme(m_dark);
+    openWindow("rdp", "Verbinding met extern bureaublad", rd, QSize(720, 460));
+}
+
+void Desktop::openPhoneLink()
+{
+    auto *pl = new PhoneLinkApp;
+    pl->setDarkTheme(m_dark);
+    openWindow("phonelink", "Telefoonkoppeling", pl, QSize(680, 440));
+}
+
+void Desktop::openFeedbackHub()
+{
+    auto *fb = new FeedbackHubApp;
+    fb->setDarkTheme(m_dark);
+    openWindow("feedback", "Feedback-hub", fb, QSize(660, 500));
+}
+
+void Desktop::openTipsApp()
+{
+    auto *tp = new TipsApp;
+    tp->setDarkTheme(m_dark);
+    connect(tp, &TipsApp::actionRequested, this, &Desktop::runSystemAction);
+    openWindow("tips", "Aan de slag — Tips", tp, QSize(780, 520));
+}
+
 void Desktop::runSystemAction(const QString &act)
 {
     if (act == "dark_on")            applyGlobalTheme(true);
@@ -942,6 +1004,12 @@ void Desktop::runSystemAction(const QString &act)
     else if (act == "eventviewer")   openEventViewer();
     else if (act == "devicemanager") openDeviceManager();
     else if (act == "ai")            openAiAssistant();
+    else if (act == "mediaplayer")   openMediaPlayer();
+    else if (act == "services")      openServicesManager();
+    else if (act == "rdp")           openRdpClient();
+    else if (act == "phonelink")     openPhoneLink();
+    else if (act == "feedback")      openFeedbackHub();
+    else if (act == "tips")          openTipsApp();
     else if (act == "oobe")          openOobeWizard();
 }
 
@@ -1004,6 +1072,18 @@ void Desktop::launchPinnedApp(const QString &appId)
         openDeviceManager();
     else if (appId == "ai")
         openAiAssistant();
+    else if (appId == "mediaplayer")
+        openMediaPlayer();
+    else if (appId == "services")
+        openServicesManager();
+    else if (appId == "rdp")
+        openRdpClient();
+    else if (appId == "phonelink")
+        openPhoneLink();
+    else if (appId == "feedback")
+        openFeedbackHub();
+    else if (appId == "tips")
+        openTipsApp();
     else if (appId == "oobe")
         openOobeWizard();
     else if (appId == "lock")

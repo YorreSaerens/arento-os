@@ -28,6 +28,7 @@
 #include "theme.h"
 #include "pluginapi.h"
 #include "aiassistant.h"
+#include "builtinapps.h"
 #include <QEventLoop>
 
 #define ARENTO_ASSERT(cond, msg) \
@@ -235,6 +236,37 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(Security::hasPinConfigured() && Security::verifyPin("123456") && !Security::verifyPin("000000"),
                       "Security::setPin/verifyPin uses per-user salted SHA-256 verification");
         Security::clearPin();
+
+        // 12. Phase 8 Built-in Apps Suite unit tests
+        const auto svcs = ServicesApp::parseSystemctlUnits(
+            "  gdm.service loaded active running GNOME Display Manager\n"
+            "\xE2\x97\x8F cups.service loaded failed failed CUPS Scheduler\n");
+        ARENTO_ASSERT(svcs.size() == 2 && svcs[0].name == "gdm.service" && svcs[0].activeState == "active" &&
+                      svcs[1].name == "cups.service" && svcs[1].activeState == "failed",
+                      "ServicesApp::parseSystemctlUnits parses systemd service units accurately");
+
+        RdpClientApp::RdpProfile prof;
+        prof.host = "10.0.0.5"; prof.port = 3389; prof.user = "yorre"; prof.resolution = "1920x1080";
+        const auto rdpArgs = RdpClientApp::buildFreerdpArgs(prof);
+        ARENTO_ASSERT(rdpArgs.contains("/v:10.0.0.5:3389") && rdpArgs.contains("/u:yorre") && rdpArgs.contains("/size:1920x1080"),
+                      "RdpClientApp::buildFreerdpArgs builds valid xfreerdp command arguments");
+
+        const auto phones = PhoneLinkApp::parseKdeConnectDevices("abc123: Pixel 9 Pro\ndef456: Galaxy Tab\n");
+        ARENTO_ASSERT(phones.size() == 2 && phones[0].id == "abc123" && phones[0].name == "Pixel 9 Pro",
+                      "PhoneLinkApp::parseKdeConnectDevices parses KDE Connect devices");
+
+        const QString issueUrl = FeedbackHubApp::buildIssueUrl("Bug", "Test titel", "Test body");
+        ARENTO_ASSERT(issueUrl.startsWith("https://github.com/YorreSaerens/arento-os/issues/new?") && issueUrl.contains("Test"),
+                      "FeedbackHubApp::buildIssueUrl constructs valid GitHub Issues URL");
+
+        QImage testImg(200, 100, QImage::Format_ARGB32);
+        testImg.fill(QColor(200, 100, 50));
+        const QImage cropped = PhotoViewer::cropAspect(testImg, 1.0);
+        const QImage gray = PhotoViewer::applyFilter(testImg, 1);
+        const QRgb gp = gray.pixel(0, 0);
+        ARENTO_ASSERT(cropped.width() == 100 && cropped.height() == 100 &&
+                      qRed(gp) == qGreen(gp) && qGreen(gp) == qBlue(gp),
+                      "PhotoViewer::cropAspect and applyFilter process images accurately");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

@@ -90,6 +90,12 @@ private:
     void openEventViewer();
     void openDeviceManager();
     void openAiAssistant();
+    void openMediaPlayer(const QString &path = QString());
+    void openServicesManager();
+    void openRdpClient();
+    void openPhoneLink();
+    void openFeedbackHub();
+    void openTipsApp();
     void runSystemAction(const QString &act);
     void openTerminal(const QString &dir = QString());
     void openSnippingTool(const QPixmap &initialSnip = QPixmap());

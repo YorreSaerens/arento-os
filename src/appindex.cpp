@@ -213,6 +213,12 @@ QList<SystemActionEntry> matchSystemActions(const QString &query, int maxResults
         {"eventviewer",   "Logboeken openen",            "Systeemgebeurtenissen & fouten (systemd journal)", "logboeken event viewer journalctl logs fouten"},
         {"devicemanager", "Apparaatbeheer openen",       "PCI, USB, schijven & invoerapparaten bekijken",    "apparaatbeheer device manager hardware pci usb"},
         {"ai",            "Arento AI openen",            "Lokale privacy-first AI-assistent (Ollama)",       "ai assistent copilot llm ollama hulp"},
+        {"mediaplayer",   "Mediaspeler openen",          "Video & muziek afspelen met afspeellijst & .srt",  "media video muziek speler mpv film geluid"},
+        {"services",      "Services openen (services.msc)", "systemd-diensten starten, stoppen & autostart","services diensten systemd msconfig daemon"},
+        {"rdp",           "Externe bureaubladverbinding","Verbind met Windows/Linux-pc's via RDP (mstsc)",  "rdp mstsc extern bureaublad remote desktop"},
+        {"phonelink",     "Telefoonkoppeling openen",    "Koppel je Android/iPhone via KDE Connect",         "telefoon phone link sms kde connect mobiel"},
+        {"feedback",      "Feedback-hub openen",         "Meld een bug of idee direct op GitHub Issues",     "feedback bug melding issue probleem"},
+        {"tips",          "Tips & Aan de slag openen",   "Interactieve rondleiding & sneltoetsen",           "tips aan de slag hulp rondleiding shortcuts"},
         {"oobe",          "Eerste configuratie (OOBE)",  "Start de 6-stappen instelwizard opnieuw",          "oobe welkom wizard configuratie"}
     };
 
