@@ -46,6 +46,11 @@
 #include <QDateTime>
 #include <QProcess>
 #include <QImageReader>
+#include <QCryptographicHash>
+#include <QTabWidget>
+#include <QCheckBox>
+#include <QPushButton>
+#include "asyncproc.h"
 #include <QCache>
 #include <QMutex>
 #include <QMutexLocker>
@@ -85,12 +90,30 @@ public:
                 if (auto *cached = m_cache.object(key))
                     return *cached;
             }
-            QImageReader reader(info.absoluteFilePath());
-            reader.setAutoTransform(true);
-            reader.setScaledSize(QSize(56, 56));
-            const QImage img = reader.read();
+            // Freedesktop.org Thumbnail Cache (~/.cache/thumbnails/normal/<md5>.png)
+            const QString thumbDir = QDir::homePath() + "/.cache/thumbnails/normal";
+            const QByteArray uri = QUrl::fromLocalFile(info.canonicalFilePath().isEmpty()
+                                                       ? info.absoluteFilePath()
+                                                       : info.canonicalFilePath()).toEncoded();
+            const QString md5 = QString::fromLatin1(QCryptographicHash::hash(uri, QCryptographicHash::Md5).toHex());
+            const QString thumbPath = thumbDir + "/" + md5 + ".png";
+            QImage img;
+            const QFileInfo tfi(thumbPath);
+            if (tfi.exists() && tfi.lastModified() >= info.lastModified()) {
+                img.load(thumbPath);
+            }
+            if (img.isNull()) {
+                QImageReader reader(info.absoluteFilePath());
+                reader.setAutoTransform(true);
+                reader.setScaledSize(QSize(128, 128));
+                img = reader.read();
+                if (!img.isNull()) {
+                    QDir().mkpath(thumbDir);
+                    img.save(thumbPath, "PNG");
+                }
+            }
             if (!img.isNull()) {
-                QIcon ic(QPixmap::fromImage(img));
+                QIcon ic(QPixmap::fromImage(img.scaled(56, 56, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
                 QMutexLocker lock(&m_mutex);
                 m_cache.insert(key, new QIcon(ic));
                 return ic;
@@ -1396,6 +1419,16 @@ void Explorer::showContextMenu(const QPoint &pos)
             menu.addAction("Koppelen (ISO als virtuele schijf)", this, [this, path] { mountIsoFile(path); });
         }
         menu.addAction("Comprimeren naar ZIP", this, &Explorer::compressSelected);
+        menu.addAction("Comprimeren naar .tar.gz", this, [this, path] {
+            const QFileInfo fi(path);
+            const QString out = fi.completeBaseName() + ".tar.gz";
+            m_status->setText("Archief maken: " + out + "...");
+            AsyncProc::run("tar", {"-czf", QDir(fi.absolutePath()).filePath(out), "-C", fi.absolutePath(), fi.fileName()},
+                           this, [this, out](int code, const QString &, const QString &) {
+                refreshView();
+                m_status->setText(code == 0 ? ("Gecomprimeerd naar " + out) : "Comprimeren naar .tar.gz mislukt");
+            });
+        });
         if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
             || lower.endsWith(".webp") || lower.endsWith(".bmp")) {
             menu.addAction("Afbeelding schalen (PowerToys)...", this, [this, path] {
@@ -1543,32 +1576,122 @@ void Explorer::showProperties()
 
     QDialog dlg(this);
     dlg.setWindowTitle(QString("Eigenschappen van %1").arg(fi.fileName().isEmpty() ? path : fi.fileName()));
-    dlg.setFixedWidth(380);
+    dlg.setFixedSize(440, 410);
     auto *vl = new QVBoxLayout(&dlg);
+    vl->setContentsMargins(14, 12, 14, 12);
+
+    auto *tabs = new QTabWidget(&dlg);
+
+    // Tab 1: Algemeen
+    auto *tGen = new QWidget(tabs);
+    auto *gl = new QVBoxLayout(tGen);
     auto *hdr = new QHBoxLayout();
-    auto *ic = new QLabel(&dlg);
+    auto *ic = new QLabel(tGen);
     ic->setPixmap(sharedIconProvider()->icon(fi).pixmap(44, 44));
-    auto *nm = new QLabel(QString("<b>%1</b>").arg(fi.fileName().isEmpty() ? path : fi.fileName()), &dlg);
+    auto *nm = new QLabel(QString("<b style='font-size:14px;'>%1</b>").arg(fi.fileName().isEmpty() ? path : fi.fileName()), tGen);
+    nm->setWordWrap(true);
     hdr->addWidget(ic);
     hdr->addWidget(nm, 1);
-    vl->addLayout(hdr);
+    gl->addLayout(hdr);
 
     auto *form = new QFormLayout();
-    form->addRow("Type:", new QLabel(fi.isDir() ? "Bestandsmap" : (fi.suffix().isEmpty() ? "Bestand" : fi.suffix().toUpper() + "-bestand"), &dlg));
-    form->addRow("Locatie:", new QLabel(fi.absolutePath(), &dlg));
+    form->addRow("Type:", new QLabel(fi.isDir() ? "Bestandsmap" : (fi.suffix().isEmpty() ? "Bestand" : fi.suffix().toUpper() + "-bestand"), tGen));
+    auto *locLbl = new QLabel(fi.absolutePath(), tGen);
+    locLbl->setWordWrap(true);
+    form->addRow("Locatie:", locLbl);
     if (fi.isDir()) {
         const int cnt = QDir(path).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size();
-        form->addRow("Inhoud:", new QLabel(QString("%1 item(s)").arg(cnt), &dlg));
+        form->addRow("Inhoud:", new QLabel(QString("%1 item(s)").arg(cnt), tGen));
     } else {
-        form->addRow("Grootte:", new QLabel(QString("%1 (%2 bytes)").arg(formatSize(fi.size())).arg(fi.size()), &dlg));
+        form->addRow("Grootte:", new QLabel(QString("%1 (%2 bytes)").arg(formatSize(fi.size())).arg(fi.size()), tGen));
     }
-    form->addRow("Gewijzigd:", new QLabel(fi.lastModified().toString("dd-MM-yyyy HH:mm:ss"), &dlg));
-    const QString perms = QString("%1%2%3")
-        .arg(fi.isReadable() ? "r" : "-")
-        .arg(fi.isWritable() ? "w" : "-")
-        .arg(fi.isExecutable() ? "x" : "-");
-    form->addRow("Rechten:", new QLabel(perms, &dlg));
-    vl->addLayout(form);
+    form->addRow("Eigenaar / Groep:", new QLabel(QString("%1 : %2").arg(fi.owner(), fi.group()), tGen));
+    form->addRow("Gewijzigd:", new QLabel(fi.lastModified().toString("dd-MM-yyyy HH:mm:ss"), tGen));
+    gl->addLayout(form);
+    gl->addStretch();
+    tabs->addTab(tGen, "Algemeen");
+
+    // Tab 2: Beveiliging (Interactieve bestandsrechten)
+    auto *tSec = new QWidget(tabs);
+    auto *sl = new QVBoxLayout(tSec);
+    sl->addWidget(new QLabel("<b>Bestandsmachtigingen (POSIX)</b>", tSec));
+    const auto p = fi.permissions();
+    auto *oR = new QCheckBox("Eigenaar: Lezen", tSec);      oR->setChecked(p.testFlag(QFileDevice::ReadOwner));
+    auto *oW = new QCheckBox("Eigenaar: Schrijven", tSec);  oW->setChecked(p.testFlag(QFileDevice::WriteOwner));
+    auto *oX = new QCheckBox("Eigenaar: Uitvoeren (programma/script)", tSec); oX->setChecked(p.testFlag(QFileDevice::ExeOwner));
+    auto *gR = new QCheckBox("Groep: Lezen", tSec);         gR->setChecked(p.testFlag(QFileDevice::ReadGroup));
+    auto *aR = new QCheckBox("Overigen: Lezen", tSec);      aR->setChecked(p.testFlag(QFileDevice::ReadOther));
+    for (auto *cb : {oR, oW, oX, gR, aR}) sl->addWidget(cb);
+    auto *permStatus = new QLabel("", tSec);
+    permStatus->setStyleSheet("color:#16a34a; font-size:11px;");
+    auto *applyPermBtn = new QPushButton("Machtigingen toepassen", tSec);
+    applyPermBtn->setStyleSheet("background:#0067c0; color:white; border:none; border-radius:6px; padding:6px 14px; font-weight:bold;");
+    connect(applyPermBtn, &QPushButton::clicked, &dlg, [=] {
+        QFileDevice::Permissions np = fi.permissions();
+        auto setFlag = [&](QFileDevice::Permission flag, bool on) {
+            if (on) np |= flag; else np &= ~flag;
+        };
+        setFlag(QFileDevice::ReadOwner, oR->isChecked());
+        setFlag(QFileDevice::WriteOwner, oW->isChecked());
+        setFlag(QFileDevice::ExeOwner, oX->isChecked());
+        setFlag(QFileDevice::ReadGroup, gR->isChecked());
+        setFlag(QFileDevice::ReadOther, aR->isChecked());
+        const bool ok = QFile::setPermissions(path, np);
+        permStatus->setText(ok ? "✓ Machtigingen bijgewerkt." : "Kon machtigingen niet wijzigen (rechten vereist).");
+    });
+    sl->addWidget(applyPermBtn, 0, Qt::AlignLeft);
+    sl->addWidget(permStatus);
+    sl->addStretch();
+    tabs->addTab(tSec, "Beveiliging");
+
+    // Tab 3: Details & SHA-256
+    auto *tDet = new QWidget(tabs);
+    auto *dl = new QVBoxLayout(tDet);
+    auto *dForm = new QFormLayout();
+    dForm->addRow("Volledig pad:", new QLabel(fi.canonicalFilePath().isEmpty() ? path : fi.canonicalFilePath(), tDet));
+    dForm->addRow("Symlink:", new QLabel(fi.isSymLink() ? ("Ja → " + fi.symLinkTarget()) : "Nee", tDet));
+    if (!fi.isDir()) {
+        QImageReader ir(path);
+        if (ir.canRead() && ir.size().isValid())
+            dForm->addRow("Afbeelding:", new QLabel(QString("%1 × %2 px (%3)").arg(ir.size().width()).arg(ir.size().height()).arg(QString::fromLatin1(ir.format()).toUpper()), tDet));
+    }
+    dl->addLayout(dForm);
+    auto *hashLbl = new QLabel("SHA-256: (klik hieronder om te berekenen)", tDet);
+    hashLbl->setWordWrap(true);
+    hashLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    hashLbl->setStyleSheet("font-family:monospace; font-size:11px; color:#52525b;");
+    auto *hashBtn = new QPushButton("SHA-256 controlegetal berekenen", tDet);
+    hashBtn->setEnabled(!fi.isDir());
+    connect(hashBtn, &QPushButton::clicked, &dlg, [path, hashLbl] {
+        QFile f(path);
+        if (f.open(QIODevice::ReadOnly)) {
+            QCryptographicHash h(QCryptographicHash::Sha256);
+            h.addData(&f);
+            hashLbl->setText("SHA-256: " + QString::fromLatin1(h.result().toHex()));
+        }
+    });
+    dl->addWidget(hashBtn, 0, Qt::AlignLeft);
+    dl->addWidget(hashLbl);
+    dl->addStretch();
+    tabs->addTab(tDet, "Details");
+
+    // Tab 4: Vorige versies (Timeshift / Btrfs snapshots)
+    auto *tVer = new QWidget(tabs);
+    auto *vvl = new QVBoxLayout(tVer);
+    vvl->addWidget(new QLabel("<b>Vorige versies (Timeshift / Btrfs-snapshots)</b>", tVer));
+    const QDir snapDir("/timeshift/snapshots");
+    if (snapDir.exists()) {
+        const auto snaps = snapDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
+        vvl->addWidget(new QLabel(snaps.isEmpty()
+            ? "Geen snapshots gevonden in /timeshift/snapshots."
+            : QString("%1 herstelpunt(en) beschikbaar:\n• %2").arg(snaps.size()).arg(snaps.mid(0, 6).join("\n• ")), tVer));
+    } else {
+        vvl->addWidget(new QLabel("Geen lokale Timeshift-snapshots gevonden.\nMaak een herstelpunt aan via Instellingen › Systeem › Systeemherstel.", tVer));
+    }
+    vvl->addStretch();
+    tabs->addTab(tVer, "Vorige versies");
+
+    vl->addWidget(tabs, 1);
 
     auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok, &dlg);
     connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
