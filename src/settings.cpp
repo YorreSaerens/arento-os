@@ -98,6 +98,78 @@ protected:
 private:
     bool m_dark = false;
 };
+class WinExpanderCard : public QWidget
+{
+public:
+    explicit WinExpanderCard(const QString &iconKey, const QString &title, const QString &sub,
+                             bool dark, bool initiallyOpen, QWidget *parent = nullptr)
+        : QWidget(parent)
+    {
+        setObjectName("card");
+        auto *root = new QVBoxLayout(this);
+        root->setContentsMargins(0, 0, 0, 0);
+        root->setSpacing(0);
+
+        auto *hdrBtn = new QPushButton(this);
+        hdrBtn->setFocusPolicy(Qt::NoFocus);
+        hdrBtn->setCursor(Qt::PointingHandCursor);
+        hdrBtn->setMinimumHeight(58);
+        hdrBtn->setStyleSheet("QPushButton { background: transparent; border: none; text-align: left; }");
+        auto *hl = new QHBoxLayout(hdrBtn);
+        hl->setContentsMargins(16, 10, 16, 10);
+        hl->setSpacing(14);
+        if (!iconKey.isEmpty()) {
+            auto *ic = new QLabel(hdrBtn);
+            ic->setFixedSize(22, 22);
+            ic->setAlignment(Qt::AlignCenter);
+            ic->setPixmap(WinIcons::fluentGlyph(iconKey, 18, dark ? QColor("#f3f3f3") : QColor("#1a1a1a")).pixmap(18, 18));
+            ic->setAttribute(Qt::WA_TransparentForMouseEvents);
+            hl->addWidget(ic);
+        }
+        auto *vl = new QVBoxLayout();
+        vl->setSpacing(1);
+        auto *t = new QLabel(title, hdrBtn);
+        t->setObjectName("cardTitle");
+        t->setAttribute(Qt::WA_TransparentForMouseEvents);
+        vl->addWidget(t);
+        if (!sub.isEmpty()) {
+            auto *s = new QLabel(sub, hdrBtn);
+            s->setObjectName("cardMuted");
+            s->setAttribute(Qt::WA_TransparentForMouseEvents);
+            vl->addWidget(s);
+        }
+        hl->addLayout(vl, 1);
+
+        auto *chev = new QLabel(initiallyOpen ? "\u2303" : "\u2304", hdrBtn);
+        chev->setStyleSheet("font-size: 16px; color: #71717a; background: transparent;");
+        chev->setAttribute(Qt::WA_TransparentForMouseEvents);
+        hl->addWidget(chev);
+
+        m_body = new QWidget(this);
+        m_body->setStyleSheet(dark ? "border-top: 1px solid rgba(255,255,255,14);"
+                                   : "border-top: 1px solid rgba(0,0,0,12);");
+        m_bodyLayout = new QVBoxLayout(m_body);
+        m_bodyLayout->setContentsMargins(16, 10, 16, 12);
+        m_bodyLayout->setSpacing(8);
+        m_body->setVisible(initiallyOpen);
+
+        connect(hdrBtn, &QPushButton::clicked, this, [this, chev] {
+            const bool next = !m_body->isVisible();
+            m_body->setVisible(next);
+            chev->setText(next ? "\u2303" : "\u2304");
+        });
+
+        root->addWidget(hdrBtn);
+        root->addWidget(m_body);
+    }
+
+    void addChild(QWidget *w) { m_bodyLayout->addWidget(w); }
+
+private:
+    QWidget *m_body = nullptr;
+    QVBoxLayout *m_bodyLayout = nullptr;
+};
+
 QString readTotalRam()
 {
     QFile f("/proc/meminfo");
@@ -874,6 +946,11 @@ QWidget *SettingsApp::createDisplaySubpage()
             QProcess::startDetached("xrandr", {"-o", arg});
         }));
 
+    auto *multiDisp = new WinExpanderCard("display", "Meerdere beeldschermen", "Kies presentatiemodus, detecteer andere schermen", m_dark, false, page);
+    multiDisp->addChild(makeToggleRow("", "Vensterlocaties onthouden op basis van de verbinding met een monitor", "", true, m_dark, multiDisp));
+    multiDisp->addChild(makeToggleRow("", "Vensters minimaliseren als de verbinding met een beeldscherm wordt verbroken", "", true, m_dark, multiDisp));
+    vl->addWidget(multiDisp);
+
     vl->addWidget(makeSectionLabel("Verwante instellingen", page));
     vl->addWidget(makeNavRow("gear", "Geavanceerd beeldscherm", "Beeldscherminformatie, vernieuwingsfrequentie", page,
         [this] { pushSubpage("Geavanceerd beeldscherm", createAdvancedDisplaySubpage()); }));
@@ -1296,16 +1373,23 @@ QWidget *SettingsApp::createTaskbarSubpage()
     vl->addWidget(makeToggleRow("multitask", "Taakweergave", "Knop voor virtuele bureaubladen weergeven", true, m_dark, page));
     vl->addWidget(makeToggleRow("hdr", "Widgets", "Weer- en widgetsknop op de taakbalk weergeven", true, m_dark, page));
 
-    vl->addWidget(makeSectionLabel("Gedrag van taakbalk", page));
+    auto *trayExp = new WinExpanderCard("apps", "Andere systeemvakpictogrammen", "Kies welke systeemvakpictogrammen op de taakbalk worden weergegeven", m_dark, false, page);
+    trayExp->addChild(makeToggleRow("", "Netwerk & Wi-Fi", "", true, m_dark, trayExp));
+    trayExp->addChild(makeToggleRow("", "Volume & Geluid", "", true, m_dark, trayExp));
+    trayExp->addChild(makeToggleRow("", "Arento Update-status", "", true, m_dark, trayExp));
+    vl->addWidget(trayExp);
+
     const bool isCentered = QSettings("Arento", "ArentoOS").value("taskbar/centered", true).toBool();
-    vl->addWidget(makeComboRow("taskbar", "Uitlijning van taakbalkpictogrammen", "Kies Gecentreerd (Windows 11) of Links",
-        {"Centreren", "Links"}, isCentered ? 0 : 1, m_dark, page, [this](const QString &val) {
+    auto *behExp = new WinExpanderCard("taskbar", "Gedrag van taakbalk", "Taakbalkuitlijning en badges, automatisch verbergen en meerdere beeldschermen", m_dark, true, page);
+    behExp->addChild(makeComboRow("", "Uitlijning van taakbalkpictogrammen", "Kies Centreren (Windows 11) of Links",
+        {"Centreren", "Links"}, isCentered ? 0 : 1, m_dark, behExp, [this](const QString &val) {
             const bool centered = (val == "Centreren");
             QSettings("Arento", "ArentoOS").setValue("taskbar/centered", centered);
             emit taskbarAlignmentChanged(centered);
         }));
-    vl->addWidget(makeToggleRow("", "Badges weergeven in taakbalk-apps", "", true, m_dark, page));
-    vl->addWidget(makeToggleRow("", "Selecteer de uiterste hoek van de taakbalk om het bureaublad weer te geven", "", true, m_dark, page));
+    behExp->addChild(makeToggleRow("", "Badges weergeven in taakbalk-apps", "", true, m_dark, behExp));
+    behExp->addChild(makeToggleRow("", "Selecteer de uiterste hoek van de taakbalk om het bureaublad weer te geven", "", true, m_dark, behExp));
+    vl->addWidget(behExp);
     vl->addStretch();
     return page;
 }
