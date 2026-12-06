@@ -53,3 +53,8 @@ private:
     QPushButton *m_pauseBtn = nullptr;
     QPushButton *m_cancelBtn = nullptr;
 };
+
+namespace FileOps {
+// Detached background copy that survives Explorer closing and notifies via D-Bus when finished
+bool copyDetached(const QStringList &sources, const QString &destDir);
+}

@@ -1,5 +1,6 @@
 #include "displaybackend.h"
 #include <QGuiApplication>
+#include <QWidget>
 #include <QProcess>
 #include <QStandardPaths>
 
@@ -71,6 +72,20 @@ bool applyOutputConfig(const OutputConfig &cfg)
     if (QStandardPaths::findExecutable(tool).isEmpty())
         return false;
     return QProcess::startDetached(tool, args);
+}
+
+void configureWaylandLayerSurface(QWidget *w, LayerRole role)
+{
+    if (!w) return;
+    Qt::WindowFlags flags = Qt::FramelessWindowHint;
+    if (role == LayerRole::Background) {
+        flags |= Qt::WindowStaysOnBottomHint;
+    } else if (role == LayerRole::Panel) {
+        flags |= Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus;
+    } else {
+        flags |= Qt::WindowStaysOnTopHint | Qt::Tool;
+    }
+    w->setWindowFlags(flags);
 }
 
 } // namespace DisplayBackend

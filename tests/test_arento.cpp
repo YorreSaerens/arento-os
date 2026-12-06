@@ -34,6 +34,7 @@
 #include "soundeffects.h"
 #include "proapps.h"
 #include "taskmanager.h"
+#include "fileops.h"
 #include <QEventLoop>
 
 #define ARENTO_ASSERT(cond, msg) \
@@ -373,6 +374,13 @@ int main(int argc, char *argv[])
                       "DbusNotificationServer::isDndScheduleActive enforces quiet hours 23:00-07:00");
         QSettings("Arento", "ArentoOS").setValue("notifications/dndSchedule", false);
         (void)SysBackends::isMeteredConnection();
+
+        // 19. Parity M9 unit tests (Wayland Layer Surface & Detached FileOps)
+        QWidget layerTest;
+        DisplayBackend::configureWaylandLayerSurface(&layerTest, DisplayBackend::LayerRole::Panel);
+        ARENTO_ASSERT((layerTest.windowFlags() & Qt::FramelessWindowHint) && (layerTest.windowFlags() & Qt::WindowStaysOnTopHint),
+                      "DisplayBackend::configureWaylandLayerSurface sets panel layer flags");
+        ARENTO_ASSERT(!FileOps::copyDetached({}, ""), "FileOps::copyDetached safely rejects empty arguments");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

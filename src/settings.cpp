@@ -2139,6 +2139,24 @@ QWidget *SettingsApp::createSignInOptionsSubpage()
     pl->addWidget(setPinBtn);
     pl->addWidget(clrPinBtn);
     vl->addWidget(pinCard);
+
+    // Fingerprint Enrollment (fprintd)
+    auto *fpCard = new QWidget(page);
+    fpCard->setObjectName("card");
+    auto *fpl = new QHBoxLayout(fpCard);
+    fpl->setContentsMargins(16, 12, 16, 12);
+    const bool hasFprint = !QStandardPaths::findExecutable("fprintd-enroll").isEmpty();
+    auto *fpLbl = new QLabel(QString("<b>Vingerafdrukherkenning (fprintd)</b><br><span style='color:#71717a;font-size:11px;'>%1</span>")
+        .arg(hasFprint ? "fprintd-sensorondersteuning gereed — registreer je vingerafdruk voor aanmelden & sudo"
+                       : "Installeer 'fprintd libpam-fprintd' voor biometrische vingerafdruk-login"), fpCard);
+    auto *fpBtn = new QPushButton("Vingerafdruk registreren", fpCard);
+    fpBtn->setObjectName("actionBtn");
+    connect(fpBtn, &QPushButton::clicked, this, [] {
+        QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c", "fprintd-enroll; read -p 'Klaar. Druk op Enter...'"});
+    });
+    fpl->addWidget(fpLbl, 1);
+    fpl->addWidget(fpBtn);
+    vl->addWidget(fpCard);
     vl->addStretch();
     return page;
 }

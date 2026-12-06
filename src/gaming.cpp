@@ -438,6 +438,10 @@ GameBarOverlay::GameBarOverlay(QWidget *parent)
     });
     m_recBtn = new QPushButton("\u23FA  Gameplay opnemen (MP4)", capCard);
     connect(m_recBtn, &QPushButton::clicked, this, &GameBarOverlay::toggleRecording);
+    m_replayBtn = new QPushButton("\u21BA  Replay Buffer (30s): UIT", capCard);
+    connect(m_replayBtn, &QPushButton::clicked, this, &GameBarOverlay::toggleReplayBuffer);
+    auto *saveReplayBtn = new QPushButton("Laatste 30s opslaan", capCard);
+    connect(saveReplayBtn, &QPushButton::clicked, this, &GameBarOverlay::saveReplayClip);
 
     auto *volLbl = new QLabel("Master volume: 80%", capCard);
     auto *volSl = new QSlider(Qt::Horizontal, capCard);
@@ -449,6 +453,8 @@ GameBarOverlay::GameBarOverlay(QWidget *parent)
     });
     cl2->addWidget(shotBtn);
     cl2->addWidget(m_recBtn);
+    cl2->addWidget(m_replayBtn);
+    cl2->addWidget(saveReplayBtn);
     cl2->addSpacing(6);
     cl2->addWidget(volLbl);
     cl2->addWidget(volSl);
@@ -569,6 +575,42 @@ void GameBarOverlay::toggleRecording()
     m_recProc->start("ffmpeg", {"-y", "-f", "x11grab", "-framerate", "60", "-i", ":0.0", "-pix_fmt", "yuv420p", m_recPath});
     m_recBtn->setText("\u23F9  Opname stoppen");
     emit toastRequested("Arento Game Bar", "60fps gameplay-opname gestart!");
+}
+
+void GameBarOverlay::toggleReplayBuffer()
+{
+    if (m_replayProc && m_replayProc->state() == QProcess::Running) {
+        m_replayProc->terminate();
+        m_replayProc->waitForFinished(1000);
+        m_replayProc->deleteLater();
+        m_replayProc = nullptr;
+        m_replayBtn->setText("\u21BA  Replay Buffer (30s): UIT");
+        emit toastRequested("Arento Game Bar", "30s Replay Buffer gestopt.");
+        return;
+    }
+    const QString ringDir = "/tmp/arento-replay";
+    QDir().mkpath(ringDir);
+    m_replayProc = new QProcess(this);
+    m_replayProc->start("ffmpeg", {
+        "-y", "-f", "x11grab", "-framerate", "30", "-i", ":0.0",
+        "-c:v", "libx264", "-preset", "ultrafast",
+        "-f", "segment", "-segment_time", "5", "-segment_wrap", "6",
+        ringDir + "/seg_%02d.mp4"
+    });
+    m_replayBtn->setText("\u21BA  Replay Buffer (30s): AAN");
+    emit toastRequested("Arento Game Bar", "30-seconden Replay Buffer actief.");
+}
+
+void GameBarOverlay::saveReplayClip()
+{
+    const QString outDir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+    QDir().mkpath(outDir);
+    const QString out = QDir(outDir).filePath("ArentoReplay_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".mp4");
+    const QString cmd = QString(
+        "ls -tr /tmp/arento-replay/seg_*.mp4 2>/dev/null | sed \"s/^/file '/;s/$/'/\" > /tmp/arento-replay/list.txt && "
+        "ffmpeg -y -f concat -safe 0 -i /tmp/arento-replay/list.txt -c copy \"%1\"").arg(out);
+    QProcess::startDetached("sh", {"-c", cmd});
+    emit toastRequested("Arento Game Bar", "Laatste 30s opgeslagen naar " + QFileInfo(out).fileName());
 }
 
 void GameBarOverlay::paintEvent(QPaintEvent *)

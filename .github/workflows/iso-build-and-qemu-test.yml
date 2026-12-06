@@ -32,10 +32,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 socat python3 live-build
 
-      - name: Build Arento OS Live ISO
+      - name: Build Arento OS Live ISO (inside native Debian 12 Bookworm container)
         run: |
           chmod +x iso/build-iso.sh iso/qemu-boot-test.sh
-          sudo ./iso/build-iso.sh
+          docker run --privileged --rm -v "${PWD}:/work" -w /work debian:bookworm \
+            bash -c "apt-get update && apt-get install -y live-build && ./iso/build-iso.sh"
           VER="${{ github.event.inputs.version || github.ref_name }}"
           VER="${VER#v}"
           ISO_SRC="$(ls iso-work/*.iso | head -n1)"

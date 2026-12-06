@@ -1,4 +1,5 @@
 #include "fileops.h"
+#include <QProcess>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -369,3 +370,23 @@ FileOpResult FileOpProgressDialog::runOperation()
     close();
     return res;
 }
+
+namespace FileOps {
+
+bool copyDetached(const QStringList &sources, const QString &destDir)
+{
+    if (sources.isEmpty() || destDir.isEmpty()) return false;
+    QStringList quoted;
+    for (const QString &s : sources) {
+        QString q = s;
+        q.replace('\'', "'\\''");
+        quoted << ("'" + q + "'");
+    }
+    QString dst = destDir;
+    dst.replace('\'', "'\\''");
+    const QString script = QString("cp -a %1 '%2' && notify-send 'Arento Verkenner' 'Achtergrondkopie voltooid.'")
+        .arg(quoted.join(' '), dst);
+    return QProcess::startDetached("sh", {"-c", script});
+}
+
+} // namespace FileOps

@@ -2,10 +2,13 @@
 #include <QString>
 #include <QStringList>
 
+class QWidget;
+
 // Runtime Display Backend abstraction supporting both Wayland (wlroots/labwc via wlr-randr) and X11 (xrandr)
 namespace DisplayBackend {
 
 enum class Protocol { X11, Wayland, Offscreen };
+enum class LayerRole { Background, Panel, Overlay };
 
 struct OutputConfig {
     QString outputName;          // e.g. "HDMI-A-1" or "eDP-1"
@@ -22,5 +25,6 @@ QString sessionSummary();
 // Pure argument builder for wlr-randr (Wayland) or xrandr (X11)
 QStringList buildOutputArgs(bool wayland, const OutputConfig &cfg);
 bool applyOutputConfig(const OutputConfig &cfg);
+void configureWaylandLayerSurface(QWidget *w, LayerRole role);
 
 } // namespace DisplayBackend

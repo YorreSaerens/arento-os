@@ -70,6 +70,8 @@ protected:
 private:
     void refreshLiveStats();
     void toggleRecording();
+    void toggleReplayBuffer();
+    void saveReplayClip();
 
     QLabel *m_cpuLbl = nullptr;
     QLabel *m_ramLbl = nullptr;
@@ -77,8 +79,10 @@ private:
     QPushButton *m_gmBtn = nullptr;
     QPushButton *m_mhBtn = nullptr;
     QPushButton *m_recBtn = nullptr;
+    QPushButton *m_replayBtn = nullptr;
     QTimer *m_timer = nullptr;
     QProcess *m_recProc = nullptr;
+    QProcess *m_replayProc = nullptr;
     QString m_recPath;
     qint64 m_prevIdle = 0;
     qint64 m_prevTotal = 0;
