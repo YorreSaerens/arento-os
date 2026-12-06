@@ -1,0 +1,414 @@
+#include "gaming.h"
+#include "acrylic.h"
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QGridLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QSlider>
+#include <QCheckBox>
+#include <QDialog>
+#include <QFileDialog>
+#include <QTimer>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QSettings>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QDateTime>
+#include <QStandardPaths>
+#include <QRegularExpression>
+#include <QPainter>
+#include <QKeyEvent>
+
+namespace Gaming {
+
+void launchWindowsBinary(const QString &filePath, QWidget *parent)
+{
+    const QFileInfo fi(filePath);
+    if (!fi.exists())
+        return;
+
+    QString slug = fi.completeBaseName().toLower();
+    slug.replace(QRegularExpression("[^a-z0-9_-]"), "_");
+    if (slug.isEmpty()) slug = "winapp";
+
+    const QString prefixDir = QDir::homePath() + "/.local/share/arento/wine-prefixes/" + slug;
+    QDir().mkpath(prefixDir);
+
+    QSettings cfg("Arento", "ArentoOS");
+    const bool useGm = cfg.value("gaming/gamemode", true).toBool()
+                    && !QStandardPaths::findExecutable("gamemoderun").isEmpty();
+    const bool useMh = cfg.value("gaming/mangohud", false).toBool()
+                    && !QStandardPaths::findExecutable("mangohud").isEmpty();
+    const bool useDxvk = cfg.value("gaming/dxvk", true).toBool();
+
+    // Optional quick confirmation dialog when invoked from UI with parent
+    if (parent) {
+        QDialog dlg(parent);
+        dlg.setWindowTitle("Windows-app starten (Arento Compat)");
+        dlg.setFixedWidth(430);
+        auto *vl = new QVBoxLayout(&dlg);
+        vl->setContentsMargins(18, 16, 18, 16);
+        vl->setSpacing(10);
+        vl->addWidget(new QLabel(QString("<b style='font-size:15px;'>%1</b>").arg(fi.fileName()), &dlg));
+        auto *sub = new QLabel(QString("Geïsoleerde Wine-prefix: <code>~/.local/share/arento/wine-prefixes/%1</code>").arg(slug), &dlg);
+        sub->setWordWrap(true);
+        sub->setStyleSheet("font-size: 11px; color: #71717a;");
+        vl->addWidget(sub);
+
+        auto *chkDxvk = new QCheckBox("DXVK / VKD3D (DirectX \u2192 Vulkan) & Esync/Fsync inschakelen", &dlg);
+        chkDxvk->setChecked(useDxvk);
+        auto *chkShortcut = new QCheckBox("Snelkoppeling toevoegen aan Startmenu", &dlg);
+        chkShortcut->setChecked(true);
+        vl->addWidget(chkDxvk);
+        vl->addWidget(chkShortcut);
+
+        auto *row = new QHBoxLayout();
+        row->addStretch();
+        auto *cancelBtn = new QPushButton("Annuleren", &dlg);
+        auto *runBtn = new QPushButton("Starten met Wine", &dlg);
+        runBtn->setStyleSheet("QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 7px 16px; font-weight: bold; }");
+        QObject::connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+        QObject::connect(runBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+        row->addWidget(cancelBtn);
+        row->addWidget(runBtn);
+        vl->addLayout(row);
+
+        if (dlg.exec() != QDialog::Accepted)
+            return;
+
+        cfg.setValue("gaming/dxvk", chkDxvk->isChecked());
+        if (chkShortcut->isChecked()) {
+            const QString deskDir = QDir::homePath() + "/.local/share/applications";
+            QDir().mkpath(deskDir);
+            QFile df(QDir(deskDir).filePath("arento-wine-" + slug + ".desktop"));
+            if (df.open(QIODevice::WriteOnly | QIODevice::Text)) {
+                df.write(QString(
+                    "[Desktop Entry]\n"
+                    "Type=Application\n"
+                    "Name=%1 (Windows)\n"
+                    "Exec=env WINEPREFIX=\"%2\" WINEESYNC=1 WINEFSYNC=1 wine \"%3\"\n"
+                    "Terminal=false\n"
+                    "Categories=Game;Utility;\n")
+                    .arg(fi.completeBaseName(), prefixDir, filePath).toUtf8());
+            }
+        }
+    }
+
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("WINEPREFIX", prefixDir);
+    env.insert("WINEARCH", "win64");
+    env.insert("WINEESYNC", "1");
+    env.insert("WINEFSYNC", "1");
+    if (cfg.value("gaming/dxvk", true).toBool()) {
+        env.insert("DXVK_ASYNC", "1");
+        env.insert("VKD3D_CONFIG", "dxr");
+    }
+
+    const bool isMsi = fi.suffix().compare("msi", Qt::CaseInsensitive) == 0;
+    QString program = "wine";
+    QStringList args = isMsi ? QStringList{"msiexec", "/i", filePath} : QStringList{filePath};
+
+    if (useMh) {
+        args.prepend(program);
+        program = "mangohud";
+    }
+    if (useGm) {
+        args.prepend(program);
+        program = "gamemoderun";
+    }
+
+    QProcess proc;
+    proc.setProgram(program);
+    proc.setArguments(args);
+    proc.setWorkingDirectory(fi.absolutePath());
+    proc.setProcessEnvironment(env);
+    proc.startDetached();
+}
+
+QStringList detectControllers()
+{
+    QStringList list;
+    const auto jsDevs = QDir("/dev/input").entryList({"js*"}, QDir::System);
+    for (const QString &js : jsDevs) {
+        QString name = js;
+        QFile nf(QString("/sys/class/input/%1/device/name").arg(js));
+        if (nf.open(QIODevice::ReadOnly)) {
+            const QString n = QString::fromUtf8(nf.readAll()).trimmed();
+            if (!n.isEmpty()) name = n;
+        }
+        list << name;
+    }
+    return list;
+}
+
+StackStatus probeGamingStack()
+{
+    StackStatus st;
+    st.hasWine = !QStandardPaths::findExecutable("wine").isEmpty();
+    st.hasVulkan = !QStandardPaths::findExecutable("vulkaninfo").isEmpty()
+                || QFile::exists("/usr/lib/x86_64-linux-gnu/libvulkan.so.1");
+    st.hasGameMode = !QStandardPaths::findExecutable("gamemoderun").isEmpty();
+    st.hasMangoHud = !QStandardPaths::findExecutable("mangohud").isEmpty();
+    st.hasWinetricks = !QStandardPaths::findExecutable("winetricks").isEmpty();
+
+    QProcess p;
+    p.start("lspci", {});
+    if (p.waitForFinished(1000)) {
+        for (const QString &ln : QString::fromUtf8(p.readAllStandardOutput()).split('\n')) {
+            if (ln.contains("VGA", Qt::CaseInsensitive) || ln.contains("3D controller", Qt::CaseInsensitive)) {
+                st.gpuName = ln.section(':', 2).trimmed();
+                break;
+            }
+        }
+    }
+    if (st.gpuName.isEmpty())
+        st.gpuName = "Standaard Linux GPU / Mesa";
+    return st;
+}
+
+} // namespace Gaming
+
+// ============================================================================
+// GameBarOverlay (Windows 11 Xbox Game Bar-style HUD — Win + G)
+// ============================================================================
+GameBarOverlay::GameBarOverlay(QWidget *parent)
+    : QWidget(parent)
+    , m_timer(new QTimer(this))
+{
+    setFixedSize(760, 290);
+    setFocusPolicy(Qt::StrongFocus);
+    hide();
+
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(20, 16, 20, 16);
+    vl->setSpacing(12);
+
+    // Top bar
+    auto *hdr = new QHBoxLayout();
+    auto *title = new QLabel("<b style='font-size:16px; color:white;'>Arento Game Bar</b>  <span style='font-size:11px; color:#60cdff;'>Win + G</span>", this);
+    title->setStyleSheet("background: transparent;");
+    auto *closeBtn = new QPushButton("\u2715", this);
+    closeBtn->setFixedSize(28, 28);
+    closeBtn->setFocusPolicy(Qt::NoFocus);
+    closeBtn->setStyleSheet("QPushButton { background: rgba(255,255,255,18); color: white; border: none; border-radius: 6px; }"
+                            "QPushButton:hover { background: #c42b1c; }");
+    connect(closeBtn, &QPushButton::clicked, this, &QWidget::hide);
+    hdr->addWidget(title);
+    hdr->addStretch();
+    hdr->addWidget(closeBtn);
+    vl->addLayout(hdr);
+
+    // 3 Glass HUD Cards: Prestaties | Opnemen & Audio | Snel starten
+    auto *cards = new QHBoxLayout();
+    cards->setSpacing(12);
+
+    auto makeCard = [&](const QString &heading) {
+        auto *c = new QWidget(this);
+        c->setStyleSheet("QWidget { background: rgba(255,255,255,14); border: 1px solid rgba(255,255,255,26); border-radius: 10px; }"
+                         "QLabel { color: #f4f4f5; background: transparent; border: none; }"
+                         "QPushButton { background: rgba(255,255,255,18); color: white; border: 1px solid rgba(255,255,255,28); border-radius: 6px; padding: 6px 10px; font-size: 11px; }"
+                         "QPushButton:hover { background: #0067c0; border-color: #60cdff; }"
+                         "QPushButton:checked { background: #16a34a; border-color: #22c55e; font-weight: bold; }");
+        auto *cl = new QVBoxLayout(c);
+        cl->setContentsMargins(14, 12, 14, 12);
+        cl->setSpacing(8);
+        auto *hl = new QLabel("<b>" + heading + "</b>", c);
+        hl->setStyleSheet("font-size: 13px; color: #60cdff;");
+        cl->addWidget(hl);
+        return c;
+    };
+
+    // Card 1: Live Performance + GameMode + MangoHud
+    auto *perfCard = makeCard("Prestaties & Game Mode");
+    auto *pl = qobject_cast<QVBoxLayout *>(perfCard->layout());
+    m_cpuLbl = new QLabel("CPU: meten...", perfCard);
+    m_ramLbl = new QLabel("RAM: meten...", perfCard);
+    m_ctrlLbl = new QLabel("Controllers: scannen...", perfCard);
+    m_ctrlLbl->setStyleSheet("font-size: 11px; color: #a1a1aa;");
+
+    QSettings cfg("Arento", "ArentoOS");
+    m_gmBtn = new QPushButton("Game Mode: AAN", perfCard);
+    m_gmBtn->setCheckable(true);
+    m_gmBtn->setChecked(cfg.value("gaming/gamemode", true).toBool());
+    m_gmBtn->setText(m_gmBtn->isChecked() ? "Game Mode: AAN" : "Game Mode: UIT");
+    connect(m_gmBtn, &QPushButton::toggled, this, [this](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("gaming/gamemode", on);
+        QSettings("Arento", "ArentoOS").setValue("notifications/dnd", on);
+        m_gmBtn->setText(on ? "Game Mode: AAN" : "Game Mode: UIT");
+        if (on) QProcess::startDetached("pkill", {"-x", "picom"});
+        else QProcess::startDetached("picom", {"--config", "/etc/xdg/arento/picom.conf", "--backend", "xrender", "-b"});
+        emit toastRequested("Game Mode", on ? "Game Mode actief (Niet storen + lage latentie)." : "Game Mode uitgeschakeld.");
+    });
+
+    m_mhBtn = new QPushButton("FPS Overlay (MangoHud)", perfCard);
+    m_mhBtn->setCheckable(true);
+    m_mhBtn->setChecked(cfg.value("gaming/mangohud", false).toBool());
+    connect(m_mhBtn, &QPushButton::toggled, this, [](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("gaming/mangohud", on);
+    });
+
+    pl->addWidget(m_cpuLbl);
+    pl->addWidget(m_ramLbl);
+    pl->addWidget(m_ctrlLbl);
+    pl->addWidget(m_gmBtn);
+    pl->addWidget(m_mhBtn);
+    pl->addStretch();
+
+    // Card 2: Capture & Audio
+    auto *capCard = makeCard("Opnemen & Audio");
+    auto *cl2 = qobject_cast<QVBoxLayout *>(capCard->layout());
+    auto *shotBtn = new QPushButton("\U0001F4F7  Screenshot maken", capCard);
+    connect(shotBtn, &QPushButton::clicked, this, [this] {
+        hide();
+        emit screenshotRequested();
+    });
+    m_recBtn = new QPushButton("\u23FA  Gameplay opnemen (MP4)", capCard);
+    connect(m_recBtn, &QPushButton::clicked, this, &GameBarOverlay::toggleRecording);
+
+    auto *volLbl = new QLabel("Master volume: 80%", capCard);
+    auto *volSl = new QSlider(Qt::Horizontal, capCard);
+    volSl->setRange(0, 100);
+    volSl->setValue(80);
+    connect(volSl, &QSlider::valueChanged, this, [volLbl](int v) {
+        volLbl->setText(QString("Master volume: %1%").arg(v));
+        QProcess::startDetached("pactl", {"set-sink-volume", "@DEFAULT_SINK@", QString("%1%").arg(v)});
+    });
+    cl2->addWidget(shotBtn);
+    cl2->addWidget(m_recBtn);
+    cl2->addSpacing(6);
+    cl2->addWidget(volLbl);
+    cl2->addWidget(volSl);
+    cl2->addStretch();
+
+    // Card 3: Quick Game Launchers & .exe Runner
+    auto *launchCard = makeCard("Games & Windows .exe");
+    auto *ll = qobject_cast<QVBoxLayout *>(launchCard->layout());
+    auto *exeBtn = new QPushButton("Windows .exe / .msi starten...", launchCard);
+    connect(exeBtn, &QPushButton::clicked, this, [this] {
+        hide();
+        const QString p = QFileDialog::getOpenFileName(this, "Windows-app of game kiezen",
+            QDir::homePath(), "Windows-bestanden (*.exe *.msi)");
+        if (!p.isEmpty()) Gaming::launchWindowsBinary(p, parentWidget());
+    });
+    auto *bottlesBtn = new QPushButton("Bottles (Windows prefixes)", launchCard);
+    connect(bottlesBtn, &QPushButton::clicked, this, [this] {
+        hide();
+        QProcess::startDetached("flatpak", {"run", "com.usebottles.bottles"});
+    });
+    auto *steamBtn = new QPushButton("Steam / Heroic (Store)", launchCard);
+    connect(steamBtn, &QPushButton::clicked, this, [this] {
+        hide();
+        emit openStoreGamingRequested();
+    });
+    ll->addWidget(exeBtn);
+    ll->addWidget(bottlesBtn);
+    ll->addWidget(steamBtn);
+    ll->addStretch();
+
+    cards->addWidget(perfCard, 1);
+    cards->addWidget(capCard, 1);
+    cards->addWidget(launchCard, 1);
+    vl->addLayout(cards, 1);
+
+    connect(m_timer, &QTimer::timeout, this, &GameBarOverlay::refreshLiveStats);
+}
+
+GameBarOverlay::~GameBarOverlay()
+{
+    if (m_recProc) { m_recProc->terminate(); m_recProc->waitForFinished(500); }
+}
+
+void GameBarOverlay::setDarkTheme(bool dark)
+{
+    m_dark = dark;
+    update();
+}
+
+void GameBarOverlay::toggleVisible(const QSize &desktopSize)
+{
+    if (isVisible()) {
+        m_timer->stop();
+        hide();
+        return;
+    }
+    move((desktopSize.width() - width()) / 2, 56);
+    refreshLiveStats();
+    m_timer->start(1500);
+    show();
+    raise();
+    setFocus();
+}
+
+void GameBarOverlay::refreshLiveStats()
+{
+    QFile sf("/proc/stat");
+    if (sf.open(QIODevice::ReadOnly)) {
+        const QStringList p = QString::fromUtf8(sf.readLine()).trimmed().split(QRegularExpression("\\s+"));
+        if (p.size() >= 5) {
+            const qint64 idle = p[4].toLongLong();
+            qint64 total = 0;
+            for (int i = 1; i < p.size(); ++i) total += p[i].toLongLong();
+            if (m_prevTotal > 0 && total > m_prevTotal) {
+                const int pct = qBound(0, qRound(100.0 * (1.0 - double(idle - m_prevIdle) / double(total - m_prevTotal))), 100);
+                m_cpuLbl->setText(QString("CPU-gebruik: <b>%1%</b>").arg(pct));
+            }
+            m_prevIdle = idle;
+            m_prevTotal = total;
+        }
+    }
+    QFile mf("/proc/meminfo");
+    if (mf.open(QIODevice::ReadOnly)) {
+        qint64 tot = 0, avail = 0;
+        for (const QString &ln : QString::fromUtf8(mf.readAll()).split('\n', Qt::SkipEmptyParts)) {
+            if (ln.startsWith("MemTotal:")) tot = ln.split(QRegularExpression("\\s+")).value(1).toLongLong();
+            else if (ln.startsWith("MemAvailable:")) avail = ln.split(QRegularExpression("\\s+")).value(1).toLongLong();
+        }
+        if (tot > 0) {
+            const double used = (tot - avail) / (1024.0 * 1024.0);
+            const double tgb = tot / (1024.0 * 1024.0);
+            m_ramLbl->setText(QString("Geheugen: <b>%1 / %2 GB</b>").arg(used, 0, 'f', 1).arg(tgb, 0, 'f', 1));
+        }
+    }
+    const QStringList ctrls = Gaming::detectControllers();
+    m_ctrlLbl->setText(ctrls.isEmpty() ? "Controller: geen aangesloten" : ("Controller: " + ctrls.join(", ")));
+}
+
+void GameBarOverlay::toggleRecording()
+{
+    if (m_recProc) {
+        m_recProc->terminate();
+        m_recProc->waitForFinished(2000);
+        m_recProc->deleteLater();
+        m_recProc = nullptr;
+        m_recBtn->setText("\u23FA  Gameplay opnemen (MP4)");
+        emit toastRequested("Arento Game Bar", "Gameplay-opname opgeslagen in Video's.");
+        return;
+    }
+    if (QStandardPaths::findExecutable("ffmpeg").isEmpty()) {
+        emit toastRequested("Arento Game Bar", "Installeer ffmpeg voor gameplay-opnames.");
+        return;
+    }
+    const QString vdir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+    QDir().mkpath(vdir);
+    m_recPath = QDir(vdir).filePath("Gameplay_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".mp4");
+    m_recProc = new QProcess(this);
+    m_recProc->start("ffmpeg", {"-y", "-f", "x11grab", "-framerate", "60", "-i", ":0.0", "-pix_fmt", "yuv420p", m_recPath});
+    m_recBtn->setText("\u23F9  Opname stoppen");
+    emit toastRequested("Arento Game Bar", "60fps gameplay-opname gestart!");
+}
+
+void GameBarOverlay::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    // Game Bar is always sleek dark frosted Acrylic HUD like Windows 11 Xbox Game Bar
+    Acrylic::paintSurface(p, this, rect(), 14, true, false);
+}
+
+void GameBarOverlay::keyPressEvent(QKeyEvent *e)
+{
+    if (e->key() == Qt::Key_Escape) hide();
+    else QWidget::keyPressEvent(e);
+}

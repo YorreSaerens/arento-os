@@ -1,5 +1,6 @@
 #include "store.h"
 #include "icons.h"
+#include "gaming.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -1055,12 +1056,8 @@ void StoreAppV2::installLocalPackage()
     } else if (lower.endsWith(".deb")) {
         emit toastRequested("Debian-pakket", QString("%1 installeren via APT...").arg(fi.fileName()));
         QProcess::startDetached("x-terminal-emulator", {"-e", QString("sudo apt-get install -y \"%1\"; read -p 'Klaar. Druk op Enter...'").arg(path)});
-    } else if (lower.endsWith(".msi")) {
-        emit toastRequested("Windows-installer", QString("%1 openen via Wine...").arg(fi.fileName()));
-        QProcess::startDetached("wine", {"msiexec", "/i", path});
-    } else if (lower.endsWith(".exe")) {
-        emit toastRequested("Windows-app", QString("%1 starten via Wine...").arg(fi.fileName()));
-        QProcess::startDetached("wine", {path});
+    } else if (lower.endsWith(".msi") || lower.endsWith(".exe")) {
+        Gaming::launchWindowsBinary(path, this);
     }
 }
 

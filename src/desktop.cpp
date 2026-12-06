@@ -14,6 +14,7 @@
 #include "snapoverlays.h"
 #include "dbusnotify.h"
 #include "winapps.h"
+#include "gaming.h"
 #include <QPropertyAnimation>
 #include <QSaveFile>
 #include <QRegularExpression>
@@ -249,6 +250,10 @@ Desktop::Desktop(QWidget *parent)
     m_snapBar = new SnapBarOverlay(this);
     m_snapAssist = new SnapAssistOverlay(this);
     m_desktopHud = new DesktopSwitchHud(this);
+    m_gameBar = new GameBarOverlay(this);
+    connect(m_gameBar, &GameBarOverlay::screenshotRequested, this, &Desktop::takeScreenshot);
+    connect(m_gameBar, &GameBarOverlay::toastRequested, this, &Desktop::showToast);
+    connect(m_gameBar, &GameBarOverlay::openStoreGamingRequested, this, &Desktop::openArentoStore);
     m_snapBar->setDarkTheme(m_dark);
     m_snapAssist->setDarkTheme(m_dark);
     m_desktopHud->setDarkTheme(m_dark);
@@ -877,6 +882,8 @@ void Desktop::raiseOverlays()
         m_snapAssist->raise();
     if (m_desktopHud && m_desktopHud->isVisible())
         m_desktopHud->raise();
+    if (m_gameBar && m_gameBar->isVisible())
+        m_gameBar->raise();
     if (m_lockScreen && m_lockScreen->isVisible()) {
         m_lockScreen->setGeometry(rect());
         m_lockScreen->raise();
@@ -1655,6 +1662,7 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         else if (e->key() == Qt::Key_V) showClipboardHistory();
         else if (e->key() == Qt::Key_W) toggleWidgets();
         else if (e->key() == Qt::Key_N) toggleCalendar();
+        else if (e->key() == Qt::Key_G && m_gameBar) m_gameBar->toggleVisible(size());
         else if (e->key() == Qt::Key_Period) showEmojiPicker();
         else if (e->key() == Qt::Key_Tab) showTaskView();
         else if (e->key() == Qt::Key_Left) {

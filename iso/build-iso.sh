@@ -53,10 +53,16 @@ x11-xserver-utils
 flatpak
 kdeconnect
 wine
+gamemode
+mangohud
+winetricks
+mesa-vulkan-drivers
+vulkan-tools
 curl
 unzip
 zip
 libqt6widgets6
+libqt6dbus6
 libqt6svg6
 adwaita-icon-theme
 EOF
