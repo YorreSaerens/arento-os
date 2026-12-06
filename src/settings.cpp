@@ -954,6 +954,23 @@ QWidget *SettingsApp::createDisplaySubpage()
     vl->addWidget(makeSectionLabel("Verwante instellingen", page));
     vl->addWidget(makeNavRow("gear", "Geavanceerd beeldscherm", "Beeldscherminformatie, vernieuwingsfrequentie", page,
         [this] { pushSubpage("Geavanceerd beeldscherm", createAdvancedDisplaySubpage()); }));
+    vl->addWidget(makeNavRow("palette", "Kleurbeheer", "Kleurprofielen en kleurbeheer voor apps", page, [this] {
+        auto *sub = new QWidget;
+        auto *sl = new QVBoxLayout(sub);
+        sl->setContentsMargins(0, 4, 0, 0);
+        sl->addWidget(makeToggleRow("palette", "Kleuren voor apps automatisch beheren", "Standaard sRGB-kleurbeheer voor X11/Qt", true, m_dark, sub));
+        sl->addStretch();
+        pushSubpage("Kleurbeheer", sub);
+    }));
+    vl->addWidget(makeNavRow("game", "Graphics", "Standaard GPU-instellingen en optimalisaties voor games", page, [this] {
+        auto *sub = new QWidget;
+        auto *sl = new QVBoxLayout(sub);
+        sl->setContentsMargins(0, 4, 0, 0);
+        sl->addWidget(makeToggleRow("hdr", "Auto HDR", "Automatisch kleur- en helderheidsbereik verbeteren", false, m_dark, sub));
+        sl->addWidget(makeToggleRow("game", "Optimalisaties voor games met vensters", "Lagere latentie en betere prestaties in venstermodus", true, m_dark, sub));
+        sl->addStretch();
+        pushSubpage("Graphics", sub);
+    }));
     vl->addStretch();
     return page;
 }
@@ -1409,6 +1426,24 @@ QWidget *SettingsApp::createAppsPage()
     vl->addWidget(makeNavRow("gear", "Geavanceerde app-instellingen", "Kies waar u apps wilt downloaden, app-uitvoeringsaliassen", page, nullptr));
     vl->addWidget(makeNavRow("check", "Standaard-apps", "Standaardinstellingen op basis van bestandstype en koppelingstype", page,
         [this] { pushSubpage("Standaard-apps", createDefaultAppsSubpage()); }));
+    vl->addWidget(makeNavRow("multitask", "Acties", "Beheren welke apps acties kunnen aanbevelen", page, [this] {
+        auto *sub = new QWidget;
+        auto *sl = new QVBoxLayout(sub);
+        sl->setContentsMargins(0, 4, 0, 0);
+        sl->addWidget(makeToggleRow("image", "Foto's", "Achtergrond instellen en afbeeldingen bekijken", true, m_dark, sub));
+        sl->addWidget(makeToggleRow("palette", "Paint", "Afbeeldingen bewerken met Paint", true, m_dark, sub));
+        sl->addStretch();
+        pushSubpage("Acties", sub);
+    }));
+    vl->addWidget(makeNavRow("globe", "Apps voor websites", "Koppelingen openen in apps in plaats van de browser", page, [this] {
+        auto *sub = new QWidget;
+        auto *sl = new QVBoxLayout(sub);
+        sl->setContentsMargins(0, 4, 0, 0);
+        sl->addWidget(makeToggleRow("globe", "Firefox Browser", "Webkoppelingen openen", true, m_dark, sub));
+        sl->addWidget(makeToggleRow("apps", "Arento Store", "Pakketkoppelingen openen", true, m_dark, sub));
+        sl->addStretch();
+        pushSubpage("Apps voor websites", sub);
+    }));
     vl->addWidget(makeNavRow("video", "Video afspelen", "Video-aanpassingen, HDR-streaming", page, nullptr));
     vl->addWidget(makeNavRow("power", "Opstarten", "Apps die automatisch worden gestart wanneer u zich aanmeldt", page, nullptr));
     vl->addStretch();
@@ -1653,7 +1688,33 @@ QWidget *SettingsApp::createContrastThemesSubpage()
     auto *page = new QWidget;
     auto *vl = new QVBoxLayout(page);
     vl->setContentsMargins(0, 4, 0, 0);
-    vl->setSpacing(10);
+    vl->setSpacing(12);
+
+    // 4 visual Aa contrast theme preview cards (matches video 02:39!)
+    auto *grid = new QHBoxLayout();
+    grid->setSpacing(10);
+    struct CTheme { const char *name; const char *bg; const char *fg; const char *acc; };
+    const CTheme cthemes[] = {
+        {"Water",      "#202020", "#ffffff", "#8ee3f0"},
+        {"Woestijn",   "#fffaf0", "#3d3d3d", "#903909"},
+        {"Schemering", "#2d3236", "#ffffff", "#a1bfde"},
+        {"Nachthemel", "#000000", "#ffffff", "#d6b4fc"},
+    };
+    for (const auto &ct : cthemes) {
+        auto *card = new QWidget(page);
+        card->setFixedHeight(88);
+        card->setStyleSheet(QString("background: %1; border: 2px solid %2; border-radius: 8px;").arg(ct.bg, ct.acc));
+        auto *cl = new QVBoxLayout(card);
+        auto *aa = new QLabel("Aa", card);
+        aa->setStyleSheet(QString("color: %1; font-size: 24px; font-weight: bold; border: none;").arg(ct.fg));
+        auto *nm = new QLabel(ct.name, card);
+        nm->setStyleSheet(QString("color: %1; font-size: 11px; border: none;").arg(ct.acc));
+        cl->addWidget(aa);
+        cl->addWidget(nm);
+        grid->addWidget(card);
+    }
+    vl->addLayout(grid);
+
     vl->addWidget(makeComboRow("contrast", "Contrastthema's", "Kies een kleurthema met hoog contrast",
         {"Geen", "Water", "Woestijn", "Schemering", "Nachthemel"}, 0, m_dark, page));
     vl->addStretch();
