@@ -91,6 +91,10 @@ Desktop::Desktop(QWidget *parent)
     m_dark = cfg.value("theme/dark", false).toBool();
     m_taskbar->setDarkTheme(m_dark);
     m_taskbar->setCentered(cfg.value("taskbar/centered", true).toBool());
+    m_taskbar->setItemsVisible(
+        cfg.value("taskbar/showSearch", true).toBool(),
+        cfg.value("taskbar/showTaskView", true).toBool(),
+        cfg.value("taskbar/showWidgets", true).toBool());
     const QString savedKb = cfg.value("input/keyboard").toString();
     if (!savedKb.isEmpty())
         QProcess::startDetached("setxkbmap", {savedKb});
@@ -340,6 +344,8 @@ void Desktop::openSettings()
     connect(s, &SettingsApp::wallpaperChanged, this, &Desktop::setWallpaper);
     connect(s, &SettingsApp::themeChanged, this, &Desktop::applyGlobalTheme);
     connect(s, &SettingsApp::taskbarAlignmentChanged, m_taskbar, &Taskbar::setCentered);
+    connect(s, &SettingsApp::taskbarItemsChanged, m_taskbar, &Taskbar::setItemsVisible);
+    connect(s, &SettingsApp::lockRequested, this, &Desktop::lockScreen);
     openWindow("settings", "Instellingen", s, QSize(1040, 660));
     if (auto *win = m_windows.value(m_nextWindowId - 1, nullptr))
         win->setTitleBarContent(s->takeHeaderBar());
@@ -511,6 +517,9 @@ void Desktop::takeScreenshot()
 void Desktop::showToast(const QString &title, const QString &message)
 {
     if (!m_toast) return;
+    QSettings cfg("Arento", "ArentoOS");
+    if (!cfg.value("notifications/enabled", true).toBool() || cfg.value("notifications/dnd", false).toBool())
+        return;
     m_toastTitle->setText(title);
     m_toastBody->setText(message);
     m_toast->adjustSize();

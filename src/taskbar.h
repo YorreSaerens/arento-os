@@ -24,6 +24,7 @@ public:
     void setLanguageLabel(const QString &label);
     void setDarkTheme(bool dark);
     void setCentered(bool centered);
+    void setItemsVisible(bool showSearch, bool showTaskView, bool showWidgets);
 
 signals:
     void widgetsClicked();

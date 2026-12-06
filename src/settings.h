@@ -22,6 +22,8 @@ signals:
     void wallpaperChanged(const QString &imagePath);
     void themeChanged(bool darkMode);
     void taskbarAlignmentChanged(bool centered);
+    void taskbarItemsChanged(bool showSearch, bool showTaskView, bool showWidgets);
+    void lockRequested();
 
 private:
     struct NavEntry {
@@ -30,6 +32,7 @@ private:
     };
 
     void openSection(int sectionIdx);
+    void showSearchResults(const QString &query);
     void pushSubpage(const QString &title, QWidget *content);
     void popToDepth(int depth);
     void goBack();
@@ -67,11 +70,24 @@ private:
     QWidget *createDateTimeSubpage();
     QWidget *createTypingSubpage();
     QWidget *createContrastThemesSubpage();
+    QWidget *createMouseSubpage();
+    QWidget *createPrintersSubpage();
+    QWidget *createUsbSubpage();
+    QWidget *createCamerasSubpage();
+    QWidget *createEthernetSubpage();
+    QWidget *createProxySubpage();
+    QWidget *createFontsSubpage();
+    QWidget *createStartupAppsSubpage();
+    QWidget *createTextSizeSubpage();
+    QWidget *createUserInfoSubpage();
+    QWidget *createOtherUsersSubpage();
+    QWidget *createLockScreenSubpage();
 
     QWidget *m_headerBar = nullptr;
     QLineEdit *m_search;
     QPushButton *m_backBtn;
     QListWidget *m_nav;
+    QObject *m_navDelegate = nullptr;
     QStackedWidget *m_pageStack;
     QList<NavEntry> m_navStack;
     int m_currentSection = 0;
