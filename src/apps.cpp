@@ -869,3 +869,319 @@ void StoreApp::rebuildCards()
     }
     grid->setRowStretch((idx + 1) / 2, 1);
 }
+
+// ============================================================================
+// 5. LockScreen (Windows 11 Vergrendel- & Aanmeldscherm, Win+L)
+// ============================================================================
+LockScreen::LockScreen(QWidget *parent)
+    : QWidget(parent)
+{
+    setFocusPolicy(Qt::StrongFocus);
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+
+    // Stage 0: Huge Windows 11 Clock + Date
+    m_clockLayer = new QWidget(this);
+    auto *cl = new QVBoxLayout(m_clockLayer);
+    cl->setContentsMargins(40, 90, 40, 40);
+    cl->setSpacing(6);
+
+    m_bigTime = new QLabel(m_clockLayer);
+    m_bigTime->setAlignment(Qt::AlignCenter);
+    m_bigTime->setStyleSheet("color: white; font-size: 76px; font-weight: bold; background: transparent;");
+
+    m_bigDate = new QLabel(m_clockLayer);
+    m_bigDate->setAlignment(Qt::AlignCenter);
+    m_bigDate->setStyleSheet("color: rgba(255,255,255,230); font-size: 22px; background: transparent;");
+
+    auto *hint = new QLabel("Klik of druk op een toets om aan te melden", m_clockLayer);
+    hint->setAlignment(Qt::AlignCenter);
+    hint->setStyleSheet("color: rgba(255,255,255,180); font-size: 13px; background: transparent;");
+
+    cl->addWidget(m_bigTime);
+    cl->addWidget(m_bigDate);
+    cl->addStretch();
+    cl->addWidget(hint);
+
+    // Stage 1: Windows 11 Sign-In Screen
+    m_loginLayer = new QWidget(this);
+    auto *ll = new QVBoxLayout(m_loginLayer);
+    ll->setContentsMargins(40, 40, 40, 28);
+    ll->setSpacing(12);
+    ll->addStretch();
+
+    auto *avatar = new QLabel("A", m_loginLayer);
+    avatar->setFixedSize(112, 112);
+    avatar->setAlignment(Qt::AlignCenter);
+    avatar->setStyleSheet("background: rgba(255,255,255,40); color: white; border: 2px solid rgba(255,255,255,90); border-radius: 56px; font-size: 46px; font-weight: bold;");
+
+    auto *userLbl = new QLabel(qEnvironmentVariable("USER", "Arento"), m_loginLayer);
+    userLbl->setAlignment(Qt::AlignCenter);
+    userLbl->setStyleSheet("color: white; font-size: 24px; font-weight: bold; background: transparent;");
+
+    auto *pwRow = new QHBoxLayout();
+    pwRow->addStretch();
+    m_passEdit = new QLineEdit(m_loginLayer);
+    m_passEdit->setEchoMode(QLineEdit::Password);
+    m_passEdit->setPlaceholderText("Pincode of wachtwoord (Enter om te openen)");
+    m_passEdit->setFixedSize(260, 38);
+    m_passEdit->setStyleSheet(
+        "QLineEdit { background: rgba(24,24,28,210); color: white; border: 1px solid rgba(255,255,255,90); "
+        "border-bottom: 2px solid #60cdff; border-radius: 6px; padding: 6px 12px; font-size: 13px; }");
+    auto *goBtn = new QPushButton("\u2192", m_loginLayer);
+    goBtn->setFixedSize(38, 38);
+    goBtn->setStyleSheet(
+        "QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; font-size: 16px; font-weight: bold; }"
+        "QPushButton:hover { background: #1975c5; }");
+    pwRow->addWidget(m_passEdit);
+    pwRow->addSpacing(6);
+    pwRow->addWidget(goBtn);
+    pwRow->addStretch();
+
+    m_errLbl = new QLabel("", m_loginLayer);
+    m_errLbl->setAlignment(Qt::AlignCenter);
+    m_errLbl->setStyleSheet("color: #fca5a5; font-size: 12px; background: transparent;");
+
+    auto *bottomRow = new QHBoxLayout();
+    bottomRow->addStretch();
+    auto *backBtn = new QPushButton("Terug", m_loginLayer);
+    auto *rebootBtn = new QPushButton("Opnieuw opstarten", m_loginLayer);
+    auto *offBtn = new QPushButton("Afsluiten", m_loginLayer);
+    for (auto *b : {backBtn, rebootBtn, offBtn}) {
+        b->setFocusPolicy(Qt::NoFocus);
+        b->setStyleSheet("QPushButton { background: rgba(255,255,255,26); color: white; border: 1px solid rgba(255,255,255,50); border-radius: 6px; padding: 6px 12px; font-size: 12px; }"
+                         "QPushButton:hover { background: rgba(255,255,255,44); }");
+        bottomRow->addWidget(b);
+    }
+
+    ll->addWidget(avatar, 0, Qt::AlignHCenter);
+    ll->addWidget(userLbl);
+    ll->addSpacing(4);
+    ll->addLayout(pwRow);
+    ll->addWidget(m_errLbl);
+    ll->addStretch();
+    ll->addLayout(bottomRow);
+
+    root->addWidget(m_clockLayer);
+    root->addWidget(m_loginLayer);
+    m_loginLayer->hide();
+
+    connect(m_passEdit, &QLineEdit::returnPressed, this, &LockScreen::tryUnlock);
+    connect(goBtn, &QPushButton::clicked, this, &LockScreen::tryUnlock);
+    connect(backBtn, &QPushButton::clicked, this, &LockScreen::resetToClock);
+    connect(rebootBtn, &QPushButton::clicked, this, [] { QProcess::startDetached("systemctl", {"reboot"}); });
+    connect(offBtn, &QPushButton::clicked, this, [] { QProcess::startDetached("systemctl", {"poweroff"}); });
+
+    auto *t = new QTimer(this);
+    auto updClock = [this] {
+        const QDateTime now = QDateTime::currentDateTime();
+        m_bigTime->setText(now.toString("HH:mm"));
+        m_bigDate->setText(now.toString("dddd d MMMM"));
+    };
+    connect(t, &QTimer::timeout, this, updClock);
+    t->start(1000);
+    updClock();
+}
+
+void LockScreen::setWallpaper(const QPixmap &wp, const QString &bgHex)
+{
+    m_wallpaper = wp;
+    m_bgHex = bgHex;
+    update();
+}
+
+void LockScreen::resetToClock()
+{
+    m_inLogin = false;
+    m_errLbl->clear();
+    m_passEdit->clear();
+    m_loginLayer->hide();
+    m_clockLayer->show();
+    update();
+    setFocus();
+}
+
+void LockScreen::showSignIn()
+{
+    m_inLogin = true;
+    m_clockLayer->hide();
+    m_loginLayer->show();
+    update();
+    m_passEdit->setFocus();
+}
+
+void LockScreen::tryUnlock()
+{
+    const QString savedPin = QSettings("Arento", "ArentoOS").value("security/pin").toString();
+    if (!savedPin.isEmpty() && m_passEdit->text() != savedPin) {
+        m_errLbl->setText("Onjuiste pincode. Probeer het opnieuw.");
+        m_passEdit->clear();
+        return;
+    }
+    hide();
+    emit unlocked();
+}
+
+void LockScreen::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    if (!m_wallpaper.isNull()) {
+        const QPixmap scaled = m_wallpaper.scaled(size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+        p.drawPixmap((width() - scaled.width()) / 2, (height() - scaled.height()) / 2, scaled);
+    } else {
+        const QColor base(m_bgHex);
+        QRadialGradient bg(width() * 0.5, height() * 0.45, qMax(width(), height()) * 0.85);
+        bg.setColorAt(0.0, base.lighter(130));
+        bg.setColorAt(1.0, base.darker(260));
+        p.fillRect(rect(), bg);
+    }
+    p.fillRect(rect(), m_inLogin ? QColor(12, 16, 26, 155) : QColor(12, 16, 26, 75));
+}
+
+void LockScreen::mousePressEvent(QMouseEvent *e)
+{
+    if (!m_inLogin) {
+        showSignIn();
+        e->accept();
+        return;
+    }
+    QWidget::mousePressEvent(e);
+}
+
+void LockScreen::keyPressEvent(QKeyEvent *e)
+{
+    if (!m_inLogin) {
+        showSignIn();
+        e->accept();
+        return;
+    }
+    if (e->key() == Qt::Key_Escape) {
+        resetToClock();
+        return;
+    }
+    QWidget::keyPressEvent(e);
+}
+
+// ============================================================================
+// 6. OobeWizard (Windows 11 Eerste-keer-instelwizard / OOBE)
+// ============================================================================
+OobeWizard::OobeWizard(QWidget *parent)
+    : QWidget(parent)
+{
+    setWindowTitle("Welkom bij Arento OS");
+    resize(700, 480);
+    setStyleSheet(
+        "OobeWizard { background: #f3f6fb; color: #1a1a1a; }"
+        "QWidget#oobeCard { background: #ffffff; border: 1px solid #dcdfe6; border-radius: 12px; }"
+        "QPushButton#primaryBtn { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 9px 22px; font-size: 13px; font-weight: bold; }"
+        "QPushButton#primaryBtn:hover { background: #1975c5; }"
+        "QPushButton#optBtn { background: #f8f9fb; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 8px; padding: 12px 16px; font-size: 13px; text-align: left; }"
+        "QPushButton#optBtn:hover { background: #e5f1fb; border-color: #0067c0; }");
+
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(24, 20, 24, 20);
+    outer->setSpacing(14);
+
+    auto *card = new QWidget(this);
+    card->setObjectName("oobeCard");
+    auto *cl = new QVBoxLayout(card);
+    cl->setContentsMargins(28, 24, 28, 24);
+    cl->setSpacing(14);
+
+    auto *stepLbl = new QLabel("Stap 1 van 4", card);
+    stepLbl->setStyleSheet("color: #0067c0; font-size: 12px; font-weight: bold;");
+    cl->addWidget(stepLbl);
+
+    auto *stack = new QStackedWidget(card);
+
+    // Step 0: Language & Keyboard
+    auto *p0 = new QWidget(stack);
+    auto *l0 = new QVBoxLayout(p0);
+    l0->addWidget(new QLabel("<b style='font-size:22px;'>Welkom bij Arento OS</b><br><span style='color:#52525b;'>Kies je toetsenbordindeling om te starten.</span>", p0));
+    l0->addSpacing(10);
+    for (const auto &kb : QList<QPair<QString, QString>>{{"België (AZERTY — punt)", "be"}, {"Nederland (QWERTY)", "nl"}, {"VS Internationaal", "us"}}) {
+        auto *b = new QPushButton(kb.first, p0);
+        b->setObjectName("optBtn");
+        const QString code = kb.second;
+        connect(b, &QPushButton::clicked, this, [code] {
+            QSettings("Arento", "ArentoOS").setValue("input/keyboard", code);
+            QProcess::startDetached("setxkbmap", {code});
+        });
+        l0->addWidget(b);
+    }
+    l0->addStretch();
+    stack->addWidget(p0);
+
+    // Step 1: Personalization
+    auto *p1 = new QWidget(stack);
+    auto *l1 = new QVBoxLayout(p1);
+    l1->addWidget(new QLabel("<b style='font-size:22px;'>Personaliseer je bureaublad</b><br><span style='color:#52525b;'>Kies je favoriete kleurmodus en taakbalk-uitlijning.</span>", p1));
+    l1->addSpacing(10);
+    auto *bLight = new QPushButton("Licht thema (standaard Windows 11-stijl)", p1); bLight->setObjectName("optBtn");
+    auto *bDark = new QPushButton("Donker thema (rustig voor de ogen)", p1); bDark->setObjectName("optBtn");
+    auto *bCenter = new QPushButton("Taakbalk gecentreerd", p1); bCenter->setObjectName("optBtn");
+    auto *bLeft = new QPushButton("Taakbalk links uitgelijnd", p1); bLeft->setObjectName("optBtn");
+    connect(bLight, &QPushButton::clicked, this, [this] { QSettings("Arento", "ArentoOS").setValue("theme/dark", false); emit themeSelected(false); });
+    connect(bDark, &QPushButton::clicked, this, [this] { QSettings("Arento", "ArentoOS").setValue("theme/dark", true); emit themeSelected(true); });
+    connect(bCenter, &QPushButton::clicked, this, [this] { QSettings("Arento", "ArentoOS").setValue("taskbar/centered", true); emit alignmentSelected(true); });
+    connect(bLeft, &QPushButton::clicked, this, [this] { QSettings("Arento", "ArentoOS").setValue("taskbar/centered", false); emit alignmentSelected(false); });
+    l1->addWidget(bLight);
+    l1->addWidget(bDark);
+    l1->addWidget(bCenter);
+    l1->addWidget(bLeft);
+    l1->addStretch();
+    stack->addWidget(p1);
+
+    // Step 2: Privacy & Ecosystem
+    auto *p2 = new QWidget(stack);
+    auto *l2 = new QVBoxLayout(p2);
+    l2->addWidget(new QLabel("<b style='font-size:22px;'>100% Gratis &amp; Privé</b><br><span style='color:#52525b;'>Geen advertenties, geen telemetrie, geen verplicht cloud-account.</span>", p2));
+    l2->addSpacing(12);
+    l2->addWidget(new QLabel("• <b>Windows-apps</b>: dubbelklik op .exe / .msi bestanden via Wine 8.0<br>"
+                             "• <b>Arento Store</b>: installeer VLC, GIMP, Discord, Steam en meer met 1 klik<br>"
+                             "• <b>Sneltoetsen</b>: Win+E (Verkenner), Win+I (Instellingen), Win+L (Vergrendelen), Win+Shift+S (Knipprogramma)", p2));
+    l2->addStretch();
+    stack->addWidget(p2);
+
+    // Step 3: Done
+    auto *p3 = new QWidget(stack);
+    auto *l3 = new QVBoxLayout(p3);
+    l3->addWidget(new QLabel("<b style='font-size:24px;'>Alles is klaar!</b><br><span style='color:#52525b;'>Je Arento OS-bureaublad staat helemaal voor je klaar.</span>", p3));
+    l3->addStretch();
+    stack->addWidget(p3);
+
+    cl->addWidget(stack, 1);
+
+    auto *navRow = new QHBoxLayout();
+    auto *prevBtn = new QPushButton("Vorige", card);
+    prevBtn->setObjectName("optBtn");
+    prevBtn->setEnabled(false);
+    auto *nextBtn = new QPushButton("Volgende", card);
+    nextBtn->setObjectName("primaryBtn");
+    navRow->addWidget(prevBtn);
+    navRow->addStretch();
+    navRow->addWidget(nextBtn);
+    cl->addLayout(navRow);
+
+    auto updateStep = [=]() {
+        stack->setCurrentIndex(m_step);
+        stepLbl->setText(QString("Stap %1 van 4").arg(m_step + 1));
+        prevBtn->setEnabled(m_step > 0);
+        nextBtn->setText(m_step == 3 ? "Aan de slag" : "Volgende");
+    };
+    connect(prevBtn, &QPushButton::clicked, this, [this, updateStep] {
+        if (m_step > 0) { --m_step; updateStep(); }
+    });
+    connect(nextBtn, &QPushButton::clicked, this, [this, updateStep] {
+        if (m_step < 3) {
+            ++m_step;
+            updateStep();
+        } else {
+            QSettings("Arento", "ArentoOS").setValue("oobe/completed", true);
+            emit finishedWizard();
+        }
+    });
+
+    outer->addWidget(card, 1);
+}

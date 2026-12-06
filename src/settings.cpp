@@ -349,7 +349,7 @@ QWidget *SettingsApp::createHomePage()
     auto *pcCol = new QVBoxLayout();
     pcCol->setSpacing(2);
     auto *pcNameLbl = new QLabel(QString("<b style='font-size:15px;'>%1</b>").arg(QSysInfo::machineHostName()), page);
-    auto *pcSubLbl = new QLabel("<span style='color:#71717a;'>Arento OS v0.7-alpha • Gratis geactiveerd</span>", page);
+    auto *pcSubLbl = new QLabel("<span style='color:#71717a;'>Arento OS v0.8-alpha • Gratis geactiveerd</span>", page);
     auto *renameBtn = new QPushButton("Naam wijzigen", page);
     renameBtn->setFocusPolicy(Qt::NoFocus);
     renameBtn->setCursor(Qt::PointingHandCursor);
@@ -479,7 +479,7 @@ QWidget *SettingsApp::createSystemPage()
     layout->addWidget(diskCard);
 
     layout->addWidget(makeInfoCard("Apparaatnaam", QSysInfo::machineHostName(), page));
-    layout->addWidget(makeInfoCard("Besturingssysteem", "Arento OS v0.7-alpha (Debian Linux)", page));
+    layout->addWidget(makeInfoCard("Besturingssysteem", "Arento OS v0.8-alpha (Debian Linux)", page));
     layout->addWidget(makeInfoCard("Kernel", QString("%1 %2").arg(QSysInfo::kernelType(), QSysInfo::kernelVersion()), page));
     layout->addWidget(makeInfoCard("Architectuur & CPU-kernen", QString("%1 (%2 kernen)").arg(QSysInfo::currentCpuArchitecture()).arg(QThread::idealThreadCount()), page));
     layout->addWidget(makeInfoCard("Geheugen (RAM)", readTotalRam(), page));
@@ -834,7 +834,7 @@ QWidget *SettingsApp::createUpdatePage()
 
     layout->addWidget(statusLbl);
     layout->addLayout(btnRow);
-    layout->addWidget(makeInfoCard("Huidige versie", "Arento OS v0.7-alpha (GNU GPLv3)", page));
+    layout->addWidget(makeInfoCard("Huidige versie", "Arento OS v0.8-alpha (GNU GPLv3)", page));
     layout->addStretch();
     return page;
 }

@@ -113,3 +113,49 @@ private:
     QString m_category = "Alles";
     bool m_dark = false;
 };
+
+class LockScreen : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit LockScreen(QWidget *parent = nullptr);
+    void setWallpaper(const QPixmap &wp, const QString &bgHex);
+    void resetToClock();
+
+signals:
+    void unlocked();
+
+protected:
+    void paintEvent(QPaintEvent *e) override;
+    void mousePressEvent(QMouseEvent *e) override;
+    void keyPressEvent(QKeyEvent *e) override;
+
+private:
+    void showSignIn();
+    void tryUnlock();
+
+    QPixmap m_wallpaper;
+    QString m_bgHex = "#0b5cad";
+    QWidget *m_clockLayer = nullptr;
+    QWidget *m_loginLayer = nullptr;
+    QLabel *m_bigTime = nullptr;
+    QLabel *m_bigDate = nullptr;
+    QLineEdit *m_passEdit = nullptr;
+    QLabel *m_errLbl = nullptr;
+    bool m_inLogin = false;
+};
+
+class OobeWizard : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit OobeWizard(QWidget *parent = nullptr);
+
+signals:
+    void themeSelected(bool dark);
+    void alignmentSelected(bool centered);
+    void finishedWizard();
+
+private:
+    int m_step = 0;
+};

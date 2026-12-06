@@ -178,6 +178,12 @@ Desktop::Desktop(QWidget *parent)
     connect(m_startMenu, &StartMenu::shutdownRequested, qApp, &QApplication::quit);
     connect(m_startMenu, &StartMenu::openAppRequested, this, &Desktop::launchPinnedApp);
     connect(m_startMenu, &StartMenu::openPathRequested, this, &Desktop::openExplorerAt);
+
+    m_lockScreen = new LockScreen(this);
+    m_lockScreen->hide();
+    connect(m_lockScreen, &LockScreen::unlocked, this, [this] {
+        showToast("Welkom terug", "Arento OS is ontgrendeld.");
+    });
 }
 
 void Desktop::rebuildDesktopIcons()
@@ -380,6 +386,30 @@ void Desktop::openClock()
     openWindow("clock", "Klok", ca, QSize(780, 500));
 }
 
+void Desktop::openOobeWizard()
+{
+    auto *wiz = new OobeWizard;
+    connect(wiz, &OobeWizard::themeSelected, this, &Desktop::applyGlobalTheme);
+    connect(wiz, &OobeWizard::alignmentSelected, m_taskbar, &Taskbar::setCentered);
+    openWindow("oobe", "Welkom bij Arento OS", wiz, QSize(700, 480));
+    const int winId = m_nextWindowId - 1;
+    connect(wiz, &OobeWizard::finishedWizard, this, [this, winId] {
+        closeWindow(winId);
+        showToast("Arento OS", "Eerste configuratie voltooid!");
+    });
+}
+
+void Desktop::lockScreen()
+{
+    if (!m_lockScreen) return;
+    hidePopups();
+    m_lockScreen->setWallpaper(m_wallpaper, m_bgColor);
+    m_lockScreen->setGeometry(rect());
+    m_lockScreen->resetToClock();
+    m_lockScreen->show();
+    m_lockScreen->raise();
+}
+
 void Desktop::openRunDialog()
 {
     bool ok = false;
@@ -396,6 +426,8 @@ void Desktop::openRunDialog()
     else if (cmd == "photos" || cmd == "fotos") openPhotoViewer();
     else if (cmd == "clock" || cmd == "klok") openClock();
     else if (cmd == "store") openArentoStore();
+    else if (cmd == "oobe") openOobeWizard();
+    else if (cmd == "lock") lockScreen();
     else if (QDir(cmd).exists()) openExplorerAt(cmd);
     else QProcess::startDetached("/bin/sh", {"-c", cmd});
 }
@@ -610,6 +642,10 @@ void Desktop::launchPinnedApp(const QString &appId)
         openPaint();
     else if (appId == "clock")
         openClock();
+    else if (appId == "oobe")
+        openOobeWizard();
+    else if (appId == "lock")
+        lockScreen();
     else if (appId == "snip")
         takeScreenshot();
     else if (appId == "browser")
@@ -712,6 +748,10 @@ void Desktop::raiseOverlays()
         m_altTabOverlay->raise();
     if (m_previewPopup && m_previewPopup->isVisible())
         m_previewPopup->raise();
+    if (m_lockScreen && m_lockScreen->isVisible()) {
+        m_lockScreen->setGeometry(rect());
+        m_lockScreen->raise();
+    }
 }
 
 void Desktop::hidePopups()
@@ -1194,6 +1234,8 @@ void Desktop::contextMenuEvent(QContextMenuEvent *e)
     });
     menu.addAction("Taakbeheer", this, &Desktop::openTaskManager);
     menu.addAction("Arento Store", this, &Desktop::openArentoStore);
+    menu.addAction("Vergrendelen (Win + L)", this, &Desktop::lockScreen);
+    menu.addAction("Eerste configuratie (OOBE)", this, &Desktop::openOobeWizard);
     menu.addSeparator();
     menu.addAction("Persoonlijke instellingen", this, &Desktop::openSettings);
     menu.exec(e->globalPos());
@@ -1211,6 +1253,7 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         if (e->key() == Qt::Key_E) openExplorerAt();
         else if (e->key() == Qt::Key_I) openSettings();
         else if (e->key() == Qt::Key_D) toggleShowDesktop();
+        else if (e->key() == Qt::Key_L) lockScreen();
         else if (e->key() == Qt::Key_R) openRunDialog();
         else if (e->key() == Qt::Key_V) showClipboardHistory();
         else if (e->key() == Qt::Key_Period) showEmojiPicker();

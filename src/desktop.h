@@ -17,6 +17,7 @@ class KeyboardPopup;
 class TrayOverflowPopup;
 class WidgetsPopup;
 class X11WindowTracker;
+class LockScreen;
 class QToolButton;
 class QLabel;
 class QTimer;
@@ -64,6 +65,8 @@ private:
     void openPhotoViewer(const QString &path = QString());
     void openPaint();
     void openClock();
+    void openOobeWizard();
+    void lockScreen();
     void openRunDialog();
     void showClipboardHistory();
     void showEmojiPicker();
@@ -101,6 +104,7 @@ private:
     int m_altTabIdx = 0;
     QWidget *m_previewPopup = nullptr;
     QTimer *m_previewHideTimer = nullptr;
+    LockScreen *m_lockScreen = nullptr;
     int m_nextWindowId = 1;
     int m_activeWindowId = -1;
     bool m_dark = false;

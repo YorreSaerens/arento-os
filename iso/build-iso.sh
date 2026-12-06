@@ -38,6 +38,11 @@ cat <<'EOF' > config/package-lists/arento.list.chroot
 xorg
 lightdm
 openbox
+picom
+plymouth
+plymouth-themes
+calamares
+calamares-settings-debian
 xfce4-terminal
 firefox-esr
 dbus-x11
@@ -45,7 +50,11 @@ network-manager
 bluez
 pulseaudio-utils
 x11-xserver-utils
+flatpak
 wine
+curl
+unzip
+zip
 libqt6widgets6
 libqt6svg6
 adwaita-icon-theme
