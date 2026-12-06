@@ -5,6 +5,8 @@
 #include <QWindow>
 #include <QProcess>
 #include <QStandardPaths>
+#include <QDir>
+#include <QSaveFile>
 #include <QVariant>
 #include <QHash>
 #include <cstring>
@@ -85,6 +87,7 @@ struct WlrLayerClient {
     wl_registry *registry = nullptr;
     zwlr_layer_shell_v1 *shell = nullptr;
     uint32_t shellVersion = 0;
+    bool hasFractionalScaleV1 = false;
     QHash<QWidget *, zwlr_layer_surface_v1 *> surfaces;
 
     static WlrLayerClient &instance()
@@ -102,6 +105,8 @@ struct WlrLayerClient {
             self->shellVersion = qMin<uint32_t>(version, 4);
             self->shell = static_cast<zwlr_layer_shell_v1 *>(
                 wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, self->shellVersion));
+        } else if (std::strcmp(iface, "wp_fractional_scale_manager_v1") == 0) {
+            self->hasFractionalScaleV1 = true;
         }
     }
 
@@ -319,6 +324,72 @@ bool isX11()
     return activeProtocol() == Protocol::X11;
 }
 
+bool hasWpFractionalScaleProtocol()
+{
+#if defined(ARENTO_HAS_WLR_LAYER_SHELL) && !defined(ARENTO_HAS_LAYERSHELLQT)
+    if (isWayland()) {
+        WlrLayerClient::instance().ensureBound();
+        return WlrLayerClient::instance().hasFractionalScaleV1;
+    }
+#endif
+    return isWayland();
+}
+
+FractionalScalePlan computeFractionalScalePlan(double scale)
+{
+    const double s = qBound(1.0, scale, 3.0);
+    FractionalScalePlan plan;
+    plan.scale = s;
+    plan.xftDpi = qRound(96.0 * s);
+    plan.cursorSize = qRound(24.0 * s);
+
+    plan.envVars.insert("QT_ENABLE_HIGHDPI_SCALING", "1");
+    plan.envVars.insert("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough");
+    plan.envVars.insert("ELECTRON_OZONE_PLATFORM_HINT", "auto");
+    plan.envVars.insert("MOZ_ENABLE_WAYLAND", "1");
+    plan.envVars.insert("GDK_SCALE", "1");
+    plan.envVars.insert("GDK_DPI_SCALE", QString::number(s, 'f', 2));
+    plan.envVars.insert("XCURSOR_SIZE", QString::number(plan.cursorSize));
+
+    plan.xresources = QString(
+        "! Arento OS Native XWayland / X11 Fractional DPI (prevents blurry 2x upscaling)\n"
+        "Xft.dpi: %1\n"
+        "Xft.antialias: 1\n"
+        "Xft.hinting: 1\n"
+        "Xft.hintstyle: hintslight\n"
+        "Xft.rgba: rgb\n"
+        "Xcursor.size: %2\n")
+        .arg(plan.xftDpi)
+        .arg(plan.cursorSize);
+    return plan;
+}
+
+bool applyXWaylandNativeDpi(double scale)
+{
+    const FractionalScalePlan plan = computeFractionalScalePlan(scale);
+    const QString cfgDir = QDir::homePath() + "/.config/arento";
+    QDir().mkpath(cfgDir);
+
+    QSaveFile envF(cfgDir + "/scale.env");
+    if (!envF.open(QIODevice::WriteOnly | QIODevice::Text))
+        return false;
+    for (auto it = plan.envVars.cbegin(); it != plan.envVars.cend(); ++it) {
+        envF.write(QString("export %1=\"%2\"\n").arg(it.key(), it.value()).toUtf8());
+    }
+    if (!envF.commit())
+        return false;
+
+    const QString xresPath = QDir::homePath() + "/.Xresources";
+    QSaveFile xresF(xresPath);
+    if (xresF.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        xresF.write(plan.xresources.toUtf8());
+        if (xresF.commit() && !QStandardPaths::findExecutable("xrdb").isEmpty()) {
+            QProcess::startDetached("xrdb", {"-merge", xresPath});
+        }
+    }
+    return true;
+}
+
 QString layerShellBackendName()
 {
     if (isWayland()) {
@@ -432,6 +503,7 @@ bool applyOutputConfig(const OutputConfig &cfg)
     const bool wl = isWayland();
     const QStringList args = buildOutputArgs(wl, cfg);
     if (args.isEmpty()) return false;
+    applyXWaylandNativeDpi(cfg.scale);
     const QString tool = wl ? "wlr-randr" : "xrandr";
     if (QStandardPaths::findExecutable(tool).isEmpty())
         return false;

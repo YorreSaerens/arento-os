@@ -354,17 +354,76 @@ Desktop::Desktop(QWidget *parent)
     m_snapAssist->setDarkTheme(m_dark);
     m_desktopHud->setDarkTheme(m_dark);
 
+    m_extSnapFlyout = new ExternalSnapFlyout(this);
+    m_extSnapFlyout->setDarkTheme(m_dark);
+    connect(m_extSnapFlyout, &ExternalSnapFlyout::zoneSelected, this, [this](unsigned long xid, WinWindow::SnapZone zone) {
+        onExternalWindowSnapped(xid, static_cast<int>(zone));
+    });
+
+    m_snapDivider = new SnapDividerHandle(this);
+    m_snapDivider->setDarkTheme(m_dark);
+    connect(m_snapDivider, &SnapDividerHandle::splitRatioChanged, this, &Desktop::applySnapSplitRatio);
+
+    m_extHoverTimer = new QTimer(this);
+    m_extHoverTimer->setInterval(180);
+    connect(m_extHoverTimer, &QTimer::timeout, this, &Desktop::pollExternalMaximizeHover);
+    m_extHoverTimer->start();
+
     connect(m_snapAssist, &SnapAssistOverlay::candidateChosen, this, [this](int winId, WinWindow::SnapZone zone) {
         auto *w = m_windows.value(winId, nullptr);
         if (!w) return;
         w->snapTo(zone, false);
         w->show();
         w->raise();
+        const QRect workArea(0, 0, width(), height() - m_taskbar->height());
         if (m_activeWindowId != -1 && m_activeWindowId != winId && m_windows.contains(m_activeWindowId)) {
             m_snapGroups.insert(m_activeWindowId, winId);
             m_snapGroups.insert(winId, m_activeWindowId);
+            const bool chosenIsRight = (zone == WinWindow::SnapRight || zone == WinWindow::SnapRightOneThird);
+            const bool chosenIsLeft  = (zone == WinWindow::SnapLeft  || zone == WinWindow::SnapLeftTwoThirds);
+            if (chosenIsRight || chosenIsLeft) {
+                m_snapPair = {};
+                m_snapPair.leftWinId  = chosenIsLeft ? winId : m_activeWindowId;
+                m_snapPair.rightWinId = chosenIsRight ? winId : m_activeWindowId;
+                m_snapPair.ratio = (zone == WinWindow::SnapRightOneThird) ? 0.6667
+                                 : (zone == WinWindow::SnapLeftTwoThirds) ? 0.6667 : 0.5;
+                m_snapDivider->attachToSplit(workArea, m_snapPair.ratio);
+            }
+        } else if (m_lastSnappedExtXid != 0) {
+            const bool chosenIsRight = (zone == WinWindow::SnapRight || zone == WinWindow::SnapRightOneThird);
+            const bool chosenIsLeft  = (zone == WinWindow::SnapLeft  || zone == WinWindow::SnapLeftTwoThirds);
+            if (chosenIsRight || chosenIsLeft) {
+                m_snapPair = {};
+                if (chosenIsLeft) { m_snapPair.leftWinId = winId; m_snapPair.rightExtXid = m_lastSnappedExtXid; }
+                else { m_snapPair.leftExtXid = m_lastSnappedExtXid; m_snapPair.rightWinId = winId; }
+                m_snapPair.ratio = (zone == WinWindow::SnapRightOneThird || zone == WinWindow::SnapLeftTwoThirds) ? 0.6667 : 0.5;
+                m_snapDivider->attachToSplit(workArea, m_snapPair.ratio);
+            }
         }
         activateWindow(winId);
+    });
+    connect(m_snapAssist, &SnapAssistOverlay::externalCandidateChosen, this, [this](unsigned long xid, WinWindow::SnapZone zone) {
+        if (!m_x11 || xid == 0) return;
+        const QRect workArea(0, 0, width(), height() - m_taskbar->height());
+        const double initRatio = (zone == WinWindow::SnapRightOneThird || zone == WinWindow::SnapLeftTwoThirds) ? 0.6667 : 0.5;
+        const auto split = SnapDividerHandle::computeSplitRects(workArea, initRatio);
+        const bool chosenIsRight = (zone == WinWindow::SnapRight || zone == WinWindow::SnapRightOneThird);
+        const bool chosenIsLeft  = (zone == WinWindow::SnapLeft  || zone == WinWindow::SnapLeftTwoThirds);
+        if (chosenIsLeft || chosenIsRight) {
+            m_x11->snapWindow(xid, chosenIsLeft ? split.first : split.second);
+            m_snapPair = {};
+            if (m_lastSnappedExtXid != 0 && m_lastSnappedExtXid != xid) {
+                m_extSnapGroups.insert(xid, m_lastSnappedExtXid);
+                m_extSnapGroups.insert(m_lastSnappedExtXid, xid);
+                m_snapPair.leftExtXid  = chosenIsLeft ? xid : m_lastSnappedExtXid;
+                m_snapPair.rightExtXid = chosenIsRight ? xid : m_lastSnappedExtXid;
+            } else if (m_activeWindowId != -1 && m_windows.contains(m_activeWindowId)) {
+                if (chosenIsLeft) { m_snapPair.leftExtXid = xid; m_snapPair.rightWinId = m_activeWindowId; }
+                else { m_snapPair.leftWinId = m_activeWindowId; m_snapPair.rightExtXid = xid; }
+            }
+            m_snapPair.ratio = initRatio;
+            m_snapDivider->attachToSplit(workArea, m_snapPair.ratio);
+        }
     });
 
     m_dbusNotify = new DbusNotificationServer(this);
@@ -610,6 +669,8 @@ void Desktop::applyGlobalTheme(bool dark)
     if (m_calendarPopup) m_calendarPopup->setDarkTheme(dark);
     if (m_snapBar) m_snapBar->setDarkTheme(dark);
     if (m_snapAssist) m_snapAssist->setDarkTheme(dark);
+    if (m_extSnapFlyout) m_extSnapFlyout->setDarkTheme(dark);
+    if (m_snapDivider) m_snapDivider->setDarkTheme(dark);
     if (m_desktopHud) m_desktopHud->setDarkTheme(dark);
     if (m_osd) m_osd->setDarkTheme(dark);
     syncExternalThemes(dark);
@@ -1440,6 +1501,8 @@ void Desktop::raiseOverlays()
         m_snapBar->raise();
     if (m_snapAssist && m_snapAssist->isVisible())
         m_snapAssist->raise();
+    if (m_snapDivider && m_snapDivider->isVisible())
+        m_snapDivider->raise();
     if (m_desktopHud && m_desktopHud->isVisible())
         m_desktopHud->raise();
     if (m_gameBar && m_gameBar->isVisible())
@@ -1554,6 +1617,10 @@ void Desktop::closeWindow(int id)
         if (m_snapGroups.contains(id)) {
             const int partner = m_snapGroups.take(id);
             m_snapGroups.remove(partner);
+        }
+        if (m_snapPair.leftWinId == id || m_snapPair.rightWinId == id) {
+            m_snapPair = {};
+            if (m_snapDivider) m_snapDivider->detach();
         }
         m_aeroShakenIds.removeAll(id);
         m_taskbar->removeWindow(id);
@@ -2150,13 +2217,129 @@ void Desktop::onWindowSnapped(int id, int zoneInt)
         if (it.key() == id) continue;
         if (m_windowDesktop.value(it.key(), 0) != m_currentDesktop) continue;
         auto *w = it.value();
-        candidates.append({it.key(), w->title(), w->grab()});
+        candidates.append({it.key(), w->title(), w->grab(), 0});
+    }
+    if (m_x11) {
+        for (const auto &ew : m_x11->windows()) {
+            if (ew.minimized) continue;
+            candidates.append({-1, ew.title, m_x11->captureWindowThumbnail(ew.xid, QSize(190, 106)), ew.xid});
+        }
     }
     if (candidates.isEmpty())
         return;
 
     m_snapAssist->present(snappedWin->snapRectFor(opposite), opposite, candidates);
     raiseOverlays();
+}
+
+void Desktop::onExternalWindowSnapped(unsigned long xid, int zoneInt)
+{
+    if (!m_x11 || xid == 0)
+        return;
+    const auto zone = static_cast<WinWindow::SnapZone>(zoneInt);
+    const QRect workArea(0, 0, width(), height() - m_taskbar->height());
+    auto zoneRect = [&](WinWindow::SnapZone z) -> QRect {
+        const int w = workArea.width(), h = workArea.height();
+        switch (z) {
+        case WinWindow::SnapLeft:          return QRect(0, 0, w / 2, h);
+        case WinWindow::SnapRight:         return QRect(w / 2, 0, w - w / 2, h);
+        case WinWindow::SnapLeftTwoThirds: return QRect(0, 0, (w * 2) / 3, h);
+        case WinWindow::SnapRightOneThird: return QRect((w * 2) / 3, 0, w - (w * 2) / 3, h);
+        case WinWindow::SnapLeftThird:     return QRect(0, 0, w / 3, h);
+        case WinWindow::SnapCenterThird:   return QRect(w / 3, 0, w / 3, h);
+        case WinWindow::SnapRightThird:    return QRect((w * 2) / 3, 0, w - (w * 2) / 3, h);
+        case WinWindow::SnapTopLeft:       return QRect(0, 0, w / 2, h / 2);
+        case WinWindow::SnapTopRight:      return QRect(w / 2, 0, w - w / 2, h / 2);
+        case WinWindow::SnapBottomLeft:    return QRect(0, h / 2, w / 2, h - h / 2);
+        case WinWindow::SnapBottomRight:   return QRect(w / 2, h / 2, w - w / 2, h - h / 2);
+        default:                           return workArea;
+        }
+    };
+
+    m_x11->snapWindow(xid, zoneRect(zone));
+    m_lastSnappedExtXid = xid;
+
+    WinWindow::SnapZone opposite = WinWindow::SnapNone;
+    switch (zone) {
+    case WinWindow::SnapLeft:          opposite = WinWindow::SnapRight; break;
+    case WinWindow::SnapRight:         opposite = WinWindow::SnapLeft; break;
+    case WinWindow::SnapLeftTwoThirds: opposite = WinWindow::SnapRightOneThird; break;
+    case WinWindow::SnapRightOneThird: opposite = WinWindow::SnapLeftTwoThirds; break;
+    case WinWindow::SnapTopLeft:       opposite = WinWindow::SnapTopRight; break;
+    case WinWindow::SnapTopRight:      opposite = WinWindow::SnapTopLeft; break;
+    case WinWindow::SnapBottomLeft:    opposite = WinWindow::SnapBottomRight; break;
+    case WinWindow::SnapBottomRight:   opposite = WinWindow::SnapBottomLeft; break;
+    default: break;
+    }
+    if (opposite == WinWindow::SnapNone || !m_snapAssist)
+        return;
+
+    QList<SnapAssistCandidate> candidates;
+    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+        if (m_windowDesktop.value(it.key(), 0) != m_currentDesktop) continue;
+        candidates.append({it.key(), it.value()->title(), it.value()->grab(), 0});
+    }
+    for (const auto &ew : m_x11->windows()) {
+        if (ew.xid == xid || ew.minimized) continue;
+        candidates.append({-1, ew.title, m_x11->captureWindowThumbnail(ew.xid, QSize(190, 106)), ew.xid});
+    }
+    if (!candidates.isEmpty()) {
+        m_snapAssist->present(zoneRect(opposite), opposite, candidates);
+        raiseOverlays();
+    }
+}
+
+void Desktop::pollExternalMaximizeHover()
+{
+    if (!m_x11 || !m_extSnapFlyout || m_extSnapFlyout->isVisible())
+        return;
+    const unsigned long activeXid = m_x11->activeWindowXid();
+    if (activeXid == 0) {
+        m_extHoverTicks = 0;
+        m_extHoverCandidateXid = 0;
+        return;
+    }
+    const QPoint cursor = QCursor::pos();
+    for (const auto &ew : m_x11->windows()) {
+        if (ew.xid != activeXid || ew.minimized)
+            continue;
+        const QRect maxHit = ExternalSnapFlyout::maximizeButtonHitRect(ew.geometry);
+        if (maxHit.isValid() && maxHit.contains(cursor)) {
+            if (m_extHoverCandidateXid == activeXid) {
+                ++m_extHoverTicks;
+                if (m_extHoverTicks >= 2) { // ~360ms hover debounce
+                    m_extHoverTicks = 0;
+                    m_extSnapFlyout->showForWindow(activeXid, ew.geometry);
+                }
+            } else {
+                m_extHoverCandidateXid = activeXid;
+                m_extHoverTicks = 1;
+            }
+            return;
+        }
+    }
+    m_extHoverTicks = 0;
+    m_extHoverCandidateXid = 0;
+}
+
+void Desktop::applySnapSplitRatio(double ratio)
+{
+    m_snapPair.ratio = ratio;
+    const QRect workArea(0, 0, width(), height() - m_taskbar->height());
+    const auto rects = SnapDividerHandle::computeSplitRects(workArea, ratio);
+
+    if (m_snapPair.leftWinId != -1) {
+        if (auto *lw = m_windows.value(m_snapPair.leftWinId, nullptr))
+            lw->setGeometry(rects.first);
+    }
+    if (m_snapPair.rightWinId != -1) {
+        if (auto *rw = m_windows.value(m_snapPair.rightWinId, nullptr))
+            rw->setGeometry(rects.second);
+    }
+    if (m_x11 && m_snapPair.leftExtXid != 0)
+        m_x11->snapWindow(m_snapPair.leftExtXid, rects.first);
+    if (m_x11 && m_snapPair.rightExtXid != 0)
+        m_x11->snapWindow(m_snapPair.rightExtXid, rects.second);
 }
 
 void Desktop::onAeroShake(int id)

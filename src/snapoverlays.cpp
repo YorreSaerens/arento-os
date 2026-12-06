@@ -301,9 +301,13 @@ void SnapAssistOverlay::present(const QRect &zoneRect, WinWindow::SnapZone targe
         cl->addWidget(thumb, 1);
 
         const int winId = c.winId;
-        connect(card, &QPushButton::clicked, this, [this, winId] {
+        const unsigned long extXid = c.externalXid;
+        connect(card, &QPushButton::clicked, this, [this, winId, extXid] {
             hide();
-            emit candidateChosen(winId, m_targetZone);
+            if (extXid != 0)
+                emit externalCandidateChosen(extXid, m_targetZone);
+            else
+                emit candidateChosen(winId, m_targetZone);
         });
         grid->addWidget(card, i / cols, i % cols);
     }
@@ -397,5 +401,238 @@ void DesktopSwitchHud::paintEvent(QPaintEvent *)
                                   : (m_dark ? QColor(255, 255, 255, 70) : QColor(0, 0, 0, 55)));
         p.drawEllipse(x, 36, dotW, dotW);
         x += dotW + gap;
+    }
+}
+
+// ============================================================================
+// 5. ExternalSnapFlyout (Maximize-Button Hover Snap Layouts for Firefox/Steam/VS Code/Electron)
+// ============================================================================
+ExternalSnapFlyout::ExternalSnapFlyout(QWidget *parent)
+    : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
+{
+    setAttribute(Qt::WA_TranslucentBackground, true);
+    setMouseTracking(true);
+    setFixedSize(264, 152);
+    rebuildTiles();
+    hide();
+}
+
+void ExternalSnapFlyout::setDarkTheme(bool dark)
+{
+    m_dark = dark;
+    update();
+}
+
+QRect ExternalSnapFlyout::maximizeButtonHitRect(const QRect &windowGeom)
+{
+    if (!windowGeom.isValid() || windowGeom.width() < 200 || windowGeom.height() < 120)
+        return QRect();
+    // Standard top-right Maximize button region (just left of the 46px Close button)
+    return QRect(windowGeom.right() - 96, windowGeom.top(), 50, 40);
+}
+
+void ExternalSnapFlyout::rebuildTiles()
+{
+    m_tiles.clear();
+    constexpr int padX = 14, padY = 14;
+    constexpr int tplW = 112, tplH = 56;
+    constexpr int gapX = 12, gapY = 12, g = 4;
+
+    // Row 0, Col 0: 50 / 50
+    {
+        const int x = padX, y = padY, w = (tplW - g) / 2;
+        m_tiles << Tile{QRect(x, y, w, tplH), WinWindow::SnapLeft}
+                << Tile{QRect(x + w + g, y, tplW - w - g, tplH), WinWindow::SnapRight};
+    }
+    // Row 0, Col 1: 66 / 33
+    {
+        const int x = padX + tplW + gapX, y = padY, w1 = (tplW - g) * 2 / 3;
+        m_tiles << Tile{QRect(x, y, w1, tplH), WinWindow::SnapLeftTwoThirds}
+                << Tile{QRect(x + w1 + g, y, tplW - w1 - g, tplH), WinWindow::SnapRightOneThird};
+    }
+    // Row 1, Col 0: 33 / 33 / 33
+    {
+        const int x = padX, y = padY + tplH + gapY, w = (tplW - 2 * g) / 3;
+        m_tiles << Tile{QRect(x, y, w, tplH), WinWindow::SnapLeftThird}
+                << Tile{QRect(x + w + g, y, w, tplH), WinWindow::SnapCenterThird}
+                << Tile{QRect(x + 2 * (w + g), y, tplW - 2 * (w + g), tplH), WinWindow::SnapRightThird};
+    }
+    // Row 1, Col 1: 4 Quadrants
+    {
+        const int x = padX + tplW + gapX, y = padY + tplH + gapY;
+        const int w = (tplW - g) / 2, h = (tplH - g) / 2;
+        m_tiles << Tile{QRect(x, y, w, h), WinWindow::SnapTopLeft}
+                << Tile{QRect(x + w + g, y, tplW - w - g, h), WinWindow::SnapTopRight}
+                << Tile{QRect(x, y + h + g, w, tplH - h - g), WinWindow::SnapBottomLeft}
+                << Tile{QRect(x + w + g, y + h + g, tplW - w - g, tplH - h - g), WinWindow::SnapBottomRight};
+    }
+}
+
+void ExternalSnapFlyout::showForWindow(unsigned long targetXid, const QRect &windowGeom)
+{
+    m_targetXid = targetXid;
+    m_hovered = WinWindow::SnapNone;
+    const QRect hit = maximizeButtonHitRect(windowGeom);
+    const int fx = qMax(8, hit.right() - width() + 24);
+    const int fy = hit.bottom() + 4;
+    move(fx, fy);
+    Acrylic::enableCompositorBlur(this, 10);
+    show();
+    raise();
+    update();
+}
+
+void ExternalSnapFlyout::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    Acrylic::paintSurface(p, this, rect(), 10, m_dark, false);
+    p.setRenderHint(QPainter::Antialiasing);
+
+    const QColor fill = m_dark ? QColor(255, 255, 255, 26) : QColor(0, 0, 0, 20);
+    const QColor border = m_dark ? QColor(255, 255, 255, 52) : QColor(0, 0, 0, 46);
+    for (const auto &t : m_tiles) {
+        const bool active = (m_hovered != WinWindow::SnapNone && t.zone == m_hovered);
+        p.setBrush(active ? QColor("#0067c0") : fill);
+        p.setPen(QPen(active ? QColor("#60cdff") : border, 1));
+        p.drawRoundedRect(t.rect, 4, 4);
+    }
+}
+
+void ExternalSnapFlyout::mouseMoveEvent(QMouseEvent *e)
+{
+    WinWindow::SnapZone found = WinWindow::SnapNone;
+    for (const auto &t : m_tiles) {
+        if (t.rect.contains(e->pos())) { found = t.zone; break; }
+    }
+    if (found != m_hovered) {
+        m_hovered = found;
+        update();
+    }
+}
+
+void ExternalSnapFlyout::mousePressEvent(QMouseEvent *e)
+{
+    if (e->button() == Qt::LeftButton && m_hovered != WinWindow::SnapNone && m_targetXid != 0) {
+        const unsigned long xid = m_targetXid;
+        const WinWindow::SnapZone z = m_hovered;
+        hide();
+        emit zoneSelected(xid, z);
+    }
+}
+
+void ExternalSnapFlyout::leaveEvent(QEvent *)
+{
+    m_hovered = WinWindow::SnapNone;
+    hide();
+}
+
+// ============================================================================
+// 6. SnapDividerHandle (Draggable Shared Vertical Edge for Snap Groups)
+// ============================================================================
+SnapDividerHandle::SnapDividerHandle(QWidget *parent)
+    : QWidget(parent)
+{
+    setCursor(Qt::SizeHorCursor);
+    setMouseTracking(true);
+    setAttribute(Qt::WA_Hover, true);
+    hide();
+}
+
+void SnapDividerHandle::setDarkTheme(bool dark)
+{
+    m_dark = dark;
+    update();
+}
+
+QPair<QRect, QRect> SnapDividerHandle::computeSplitRects(const QRect &workArea, double ratio)
+{
+    const double r = qBound(0.25, ratio, 0.75);
+    const int leftW = qRound(workArea.width() * r);
+    const QRect leftRect(workArea.x(), workArea.y(), leftW, workArea.height());
+    const QRect rightRect(workArea.x() + leftW, workArea.y(), workArea.width() - leftW, workArea.height());
+    return {leftRect, rightRect};
+}
+
+void SnapDividerHandle::attachToSplit(const QRect &workArea, double initialRatio)
+{
+    m_workArea = workArea;
+    m_ratio = qBound(0.25, initialRatio, 0.75);
+    repositionHandle();
+    show();
+    raise();
+}
+
+void SnapDividerHandle::detach()
+{
+    m_dragging = false;
+    m_hovered = false;
+    hide();
+}
+
+void SnapDividerHandle::repositionHandle()
+{
+    if (!m_workArea.isValid()) return;
+    const int splitX = m_workArea.x() + qRound(m_workArea.width() * m_ratio);
+    setGeometry(splitX - 4, m_workArea.y(), 8, m_workArea.height());
+}
+
+void SnapDividerHandle::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    if (m_hovered || m_dragging) {
+        p.fillRect(rect(), m_dark ? QColor(20, 20, 24, 210) : QColor(235, 238, 244, 210));
+        p.setPen(Qt::NoPen);
+        p.setBrush(m_dragging ? QColor("#0067c0") : (m_dark ? QColor("#a1a1aa") : QColor("#52525b")));
+        p.drawRoundedRect(QRectF(2, height() / 2.0 - 24.0, 4, 48.0), 2, 2);
+    } else {
+        p.fillRect(QRect(3, 0, 2, height()), m_dark ? QColor(255, 255, 255, 36) : QColor(0, 0, 0, 32));
+    }
+}
+
+void SnapDividerHandle::enterEvent(QEnterEvent *)
+{
+    m_hovered = true;
+    update();
+}
+
+void SnapDividerHandle::leaveEvent(QEvent *)
+{
+    if (!m_dragging) {
+        m_hovered = false;
+        update();
+    }
+}
+
+void SnapDividerHandle::mousePressEvent(QMouseEvent *e)
+{
+    if (e->button() == Qt::LeftButton) {
+        m_dragging = true;
+        update();
+        e->accept();
+    }
+}
+
+void SnapDividerHandle::mouseMoveEvent(QMouseEvent *e)
+{
+    if (m_dragging && m_workArea.width() > 0) {
+        const QPoint parentPos = mapToParent(e->pos());
+        const double nextRatio = qBound(0.25, double(parentPos.x() - m_workArea.x()) / double(m_workArea.width()), 0.75);
+        if (qAbs(nextRatio - m_ratio) > 0.002) {
+            m_ratio = nextRatio;
+            repositionHandle();
+            emit splitRatioChanged(m_ratio);
+        }
+        e->accept();
+    }
+}
+
+void SnapDividerHandle::mouseReleaseEvent(QMouseEvent *e)
+{
+    if (e->button() == Qt::LeftButton) {
+        m_dragging = false;
+        m_hovered = rect().contains(e->pos());
+        update();
+        e->accept();
     }
 }
