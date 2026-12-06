@@ -4,6 +4,8 @@
     <decoration>client</decoration>
     <gap>0</gap>
     <adaptiveSync>yes</adaptiveSync>
+    <!-- Zero-copy Direct Scanout for fullscreen games (0ms extra compositor latency) -->
+    <directScanout>yes</directScanout>
     <!-- Crisp native XWayland scaling (avoids blurry 2x upscaling under fractional scale) -->
     <xwayland>
       <scaling>native</scaling>

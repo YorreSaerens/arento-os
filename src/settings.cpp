@@ -1183,20 +1183,79 @@ QWidget *SettingsApp::createDisplaySubpage()
     vl->addWidget(makeSectionLabel("Verwante instellingen", page));
     vl->addWidget(makeNavRow("gear", "Geavanceerd beeldscherm", "Beeldscherminformatie, vernieuwingsfrequentie", page,
         [this] { pushSubpage("Geavanceerd beeldscherm", createAdvancedDisplaySubpage()); }));
-    vl->addWidget(makeNavRow("palette", "Kleurbeheer", "Kleurprofielen en kleurbeheer voor apps", page, [this] {
+    vl->addWidget(makeNavRow("palette", "Kleurbeheer", "10-bit HDR (wp-color-management-v1) & per-monitor ICC-kleurprofielen", page, [this] {
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
-        sl->addWidget(makeToggleRow("palette", "Kleuren voor apps automatisch beheren", "Standaard sRGB-kleurbeheer voor X11/Qt", true, m_dark, sub));
+        sl->setSpacing(8);
+        const QString primOut = QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->name() : QStringLiteral("default");
+        QSettings cfg("Arento", "ArentoOS");
+        const QString key = "display/color/" + primOut;
+        sl->addWidget(makeToggleRow("hdr", "10-bit HDR-compositing (wp-color-management-v1)",
+            "Schakelt 10-bit HDR WSI & kleurbeheer in op ondersteunde Wayland-monitoren",
+            cfg.value(key + "/hdr10Bit", false).toBool(), m_dark, sub, [primOut, key](bool on) {
+                QSettings c("Arento", "ArentoOS");
+                DisplayBackend::ColorProfileConfig cp;
+                cp.outputName = primOut;
+                cp.hdr10Bit = on;
+                cp.autoHdrForSdr = c.value(key + "/autoHdrForSdr", false).toBool();
+                cp.iccProfilePath = c.value(key + "/iccProfilePath").toString();
+                DisplayBackend::applyColorProfile(cp);
+            }));
+        sl->addWidget(makeToggleRow("hdr", "Auto HDR voor SDR-content",
+            "Verbetert SDR-games en -video's automatisch met DXVK_HDR / tone-mapping",
+            cfg.value(key + "/autoHdrForSdr", false).toBool(), m_dark, sub, [primOut, key](bool on) {
+                QSettings c("Arento", "ArentoOS");
+                DisplayBackend::ColorProfileConfig cp;
+                cp.outputName = primOut;
+                cp.hdr10Bit = c.value(key + "/hdr10Bit", false).toBool();
+                cp.autoHdrForSdr = on;
+                cp.iccProfilePath = c.value(key + "/iccProfilePath").toString();
+                DisplayBackend::applyColorProfile(cp);
+            }));
+        auto *iccCard = new QWidget(sub);
+        iccCard->setObjectName("card");
+        auto *il = new QHBoxLayout(iccCard);
+        il->setContentsMargins(16, 12, 16, 12);
+        const QString curIcc = cfg.value(key + "/iccProfilePath").toString();
+        auto *iccLbl = new QLabel(QString("<b>Per-monitor ICC-kleurprofiel (%1)</b><br><span style='color:#71717a;font-size:11px;'>%2</span>")
+                                      .arg(primOut, curIcc.isEmpty() ? "Standaard sRGB" : curIcc), iccCard);
+        auto *iccBtn = new QPushButton("ICC kiezen...", iccCard);
+        iccBtn->setObjectName("btnSecondary");
+        connect(iccBtn, &QPushButton::clicked, this, [this, primOut, key, iccLbl] {
+            const QString p = QFileDialog::getOpenFileName(this, "ICC-kleurprofiel kiezen",
+                "/usr/share/color/icc", "ICC-profielen (*.icc *.icm)");
+            if (p.isEmpty()) return;
+            QSettings c("Arento", "ArentoOS");
+            DisplayBackend::ColorProfileConfig cp;
+            cp.outputName = primOut;
+            cp.hdr10Bit = c.value(key + "/hdr10Bit", false).toBool();
+            cp.autoHdrForSdr = c.value(key + "/autoHdrForSdr", false).toBool();
+            cp.iccProfilePath = p;
+            DisplayBackend::applyColorProfile(cp);
+            iccLbl->setText(QString("<b>Per-monitor ICC-kleurprofiel (%1)</b><br><span style='color:#71717a;font-size:11px;'>%2</span>")
+                                .arg(primOut, p));
+        });
+        il->addWidget(iccLbl, 1);
+        il->addWidget(iccBtn);
+        sl->addWidget(iccCard);
         sl->addStretch();
         pushSubpage("Kleurbeheer", sub);
     }));
-    vl->addWidget(makeNavRow("game", "Graphics", "Standaard GPU-instellingen en optimalisaties voor games", page, [this] {
+    vl->addWidget(makeNavRow("game", "Graphics", "Direct Scanout (0ms fullscreen), Auto HDR & GPU-optimalisaties", page, [this] {
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
-        sl->addWidget(makeToggleRow("hdr", "Auto HDR", "Automatisch kleur- en helderheidsbereik verbeteren", false, m_dark, sub));
-        sl->addWidget(makeToggleRow("game", "Optimalisaties voor games met vensters", "Lagere latentie en betere prestaties in venstermodus", true, m_dark, sub));
+        sl->setSpacing(8);
+        sl->addWidget(makeToggleRow("game", "Direct Scanout (zero-copy fullscreen)",
+            "Omzeilt de compositor voor fullscreen games zodat 0 ms extra latentie wordt toegevoegd",
+            DisplayBackend::directScanoutStatus().enabled, m_dark, sub, [](bool on) {
+                DisplayBackend::setDirectScanoutEnabled(on);
+            }));
+        sl->addWidget(makeToggleRow("hdr", "Auto HDR", "Automatisch kleur- en helderheidsbereik verbeteren voor SDR-content",
+            QSettings("Arento", "ArentoOS").value("display/autoHdrGlobal", false).toBool(), m_dark, sub, [](bool on) {
+                QSettings("Arento", "ArentoOS").setValue("display/autoHdrGlobal", on);
+            }));
         sl->addStretch();
         pushSubpage("Graphics", sub);
     }));

@@ -28,6 +28,12 @@
 #include "settingsdaemon.h"
 #include "displaybackend.h"
 #include "fluentchrome.h"
+#include "gestures.h"
+#include "screencast.h"
+#include <QMimeData>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QPropertyAnimation>
 #include <QSaveFile>
 #include <QRegularExpression>
@@ -122,6 +128,7 @@ Desktop::Desktop(QWidget *parent)
     , m_toastTimer(new QTimer(this))
 {
     setAttribute(Qt::WA_StyledBackground, true);
+    setAttribute(Qt::WA_AcceptTouchEvents, true);
     m_startMenu->hide();
 
     QSettings cfg("Arento", "ArentoOS");
@@ -368,6 +375,55 @@ Desktop::Desktop(QWidget *parent)
     m_extHoverTimer->setInterval(180);
     connect(m_extHoverTimer, &QTimer::timeout, this, &Desktop::pollExternalMaximizeHover);
     m_extHoverTimer->start();
+
+    // Touchpad & Touchscreen Gesture Engine (4-finger 1:1 desktop swipe, 3-finger & edge swipes)
+    m_gestures = new GestureEngine(this);
+    connect(m_gestures, &GestureEngine::desktopSwipeOffsetChanged, this, [this](qreal offsetPx) {
+        if (qAbs(offsetPx) < 0.5) {
+            for (auto it = m_swipeOriginPos.cbegin(); it != m_swipeOriginPos.cend(); ++it) {
+                if (auto *w = m_windows.value(it.key(), nullptr))
+                    w->move(it.value());
+            }
+            m_swipeOriginPos.clear();
+            return;
+        }
+        for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+            if (!it.value()->isVisible() || m_stickyAllDesktops.contains(it.key())) continue;
+            if (!m_swipeOriginPos.contains(it.key()))
+                m_swipeOriginPos.insert(it.key(), it.value()->pos());
+            const QPoint base = m_swipeOriginPos.value(it.key());
+            it.value()->move(base.x() + qRound(offsetPx), base.y());
+        }
+    });
+    connect(m_gestures, &GestureEngine::desktopSwipeCommitted, this, [this](int dir) {
+        if (dir != 0)
+            switchVirtualDesktop(m_currentDesktop + dir);
+    });
+    connect(m_gestures, &GestureEngine::threeFingerActionTriggered, this, [this](GestureEngine::ThreeFingerAction act) {
+        switch (act) {
+        case GestureEngine::ThreeFingerAction::TaskView:    showTaskView(); break;
+        case GestureEngine::ThreeFingerAction::ShowDesktop: toggleShowDesktop(); break;
+        case GestureEngine::ThreeFingerAction::AltTabNext:
+        case GestureEngine::ThreeFingerAction::AltTabPrev:  showAltTabOverlay(); break;
+        default: break;
+        }
+    });
+    connect(m_gestures, &GestureEngine::edgeSwipeTriggered, this, [this](GestureEngine::EdgeSwipeAction edge) {
+        if (edge == GestureEngine::EdgeSwipeAction::OpenNotificationCenter) toggleCalendar();
+        else if (edge == GestureEngine::EdgeSwipeAction::OpenWidgets) toggleWidgets();
+        else if (edge == GestureEngine::EdgeSwipeAction::RevealTaskbar) {
+            if (m_taskbar->autoHide()) m_taskbar->setFixedHeight(m_taskbar->compactMode() ? 40 : 48);
+            m_taskbar->show();
+            m_taskbar->raise();
+        }
+    });
+
+    // Compositor ScreenCast portal & red-border privacy overlay
+    m_shareOverlay = new ScreenShareBorderOverlay(this);
+    ScreenCastPortal::ensurePortalWlrConfigured();
+    connect(m_shareOverlay, &ScreenShareBorderOverlay::stopRequested, this, [this] {
+        showToast("Schermdeling", "Schermdeling is gestopt.");
+    });
 
     connect(m_snapAssist, &SnapAssistOverlay::candidateChosen, this, [this](int winId, WinWindow::SnapZone zone) {
         auto *w = m_windows.value(winId, nullptr);
@@ -882,6 +938,7 @@ void Desktop::openRunDialog()
     else if (cmd == "osk" || cmd == "toetsenbord") { if (m_osk) m_osk->toggleOpen(size()); }
     else if (cmd == "captions" || cmd == "ondertiteling") { if (m_captions) m_captions->toggleOpen(size()); }
     else if (cmd == "emoji") showEmojiPicker();
+    else if (cmd == "screencast" || cmd == "scherm delen") openScreenCastPicker();
     else if (cmd == "colorpicker" || cmd == "kleurkiezer") openColorPicker();
     else if (cmd == "clipboard" || cmd == "klembord") showClipboardHistory();
     else if (cmd == "lock") lockScreen();
@@ -1325,8 +1382,10 @@ void Desktop::syncMonitorTaskbars()
         }
     }
 
-    if (!m_showTaskbarAllMonitors)
+    if (!m_showTaskbarAllMonitors) {
+        restoreMonitorLayoutForCurrentTopology();
         return;
+    }
 
     const auto mmMode = m_taskbarOnlyThisScreen
                             ? Taskbar::MultiMonitorMode::OnlyThisScreen
@@ -1379,6 +1438,47 @@ void Desktop::syncMonitorTaskbars()
             DisplayBackend::updateExclusiveZone(tb, tb->autoHide() ? 0 : tb->height());
         }
     }
+    restoreMonitorLayoutForCurrentTopology();
+}
+
+void Desktop::saveCurrentMonitorLayout()
+{
+    QList<QRect> geoms;
+    for (QScreen *s : QGuiApplication::screens()) {
+        if (s) geoms << s->geometry();
+    }
+    const QString sig = DisplayBackend::monitorTopologySignature(geoms);
+    if (sig.isEmpty()) return;
+    QMap<QString, QRect> rects;
+    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+        rects.insert(QString("%1_%2").arg(m_windowAppIds.value(it.key())).arg(it.key()), it.value()->geometry());
+    }
+    DisplayBackend::saveWindowLayoutForTopology(sig, rects);
+}
+
+void Desktop::restoreMonitorLayoutForCurrentTopology()
+{
+    QList<QRect> geoms;
+    for (QScreen *s : QGuiApplication::screens()) {
+        if (s) geoms << s->geometry();
+    }
+    const QString sig = DisplayBackend::monitorTopologySignature(geoms);
+    if (sig.isEmpty()) return;
+    if (!m_lastTopologySig.isEmpty() && m_lastTopologySig != sig) {
+        // Save previous topology before switching, then restore saved rects for the new topology
+        QMap<QString, QRect> prevRects;
+        for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it)
+            prevRects.insert(QString("%1_%2").arg(m_windowAppIds.value(it.key())).arg(it.key()), it.value()->geometry());
+        DisplayBackend::saveWindowLayoutForTopology(m_lastTopologySig, prevRects);
+
+        const auto saved = DisplayBackend::loadWindowLayoutForTopology(sig);
+        for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+            const QString key = QString("%1_%2").arg(m_windowAppIds.value(it.key())).arg(it.key());
+            if (saved.contains(key))
+                it.value()->setGeometry(saved.value(key));
+        }
+    }
+    m_lastTopologySig = sig;
 }
 
 void Desktop::applyMultiMonitorSettings(bool showOnAll, bool onlyThisScreen)
@@ -1570,6 +1670,19 @@ void Desktop::openWindow(const QString &appId, const QString &title, QWidget *co
     connect(win, &WinWindow::dragMoved, this, &Desktop::onWindowDragMoved);
     connect(win, &WinWindow::dragFinished, this, &Desktop::onWindowDragFinished);
     connect(win, &WinWindow::aeroShakeTriggered, this, &Desktop::onAeroShake);
+    connect(win, &WinWindow::pipToggled, this, [this](int wid, bool enabled) {
+        if (enabled) {
+            m_pinnedOnTop.insert(wid);
+            m_stickyAllDesktops.insert(wid);
+            if (auto *w = m_windows.value(wid, nullptr)) w->setOnAllDesktops(true);
+            showToast("Picture-in-Picture", "Venster vastgezet in compacte PiP-modus.");
+        } else {
+            m_pinnedOnTop.remove(wid);
+        }
+        raiseOverlays();
+    });
+    connect(win, &WinWindow::allDesktopsToggled, this, &Desktop::toggleWindowOnAllDesktops);
+    connect(win, &WinWindow::tabMergeRequested, this, &Desktop::mergeWindowAsTab);
 
     win->animateOpen();
     activateWindow(id);
@@ -1614,6 +1727,7 @@ void Desktop::closeWindow(int id)
     if (auto *win = m_windows.take(id)) {
         m_windowAppIds.remove(id);
         m_windowDesktop.remove(id);
+        m_stickyAllDesktops.remove(id);
         if (m_snapGroups.contains(id)) {
             const int partner = m_snapGroups.take(id);
             m_snapGroups.remove(partner);
@@ -1737,6 +1851,182 @@ void Desktop::showTaskView()
     raiseOverlays();
 }
 
+void Desktop::setWallpaperForDesktop(int desktopIndex, const QString &imagePath)
+{
+    if (imagePath.isEmpty() || !QFile::exists(imagePath))
+        return;
+    m_desktopWallpapers.insert(desktopIndex, imagePath);
+    QSettings("Arento", "ArentoOS").setValue(QString("desktops/wallpaper_%1").arg(desktopIndex), imagePath);
+    if (desktopIndex == m_currentDesktop)
+        setWallpaper(imagePath);
+}
+
+void Desktop::moveWindowToDesktop(int winId, int targetDesktop)
+{
+    if (!m_windows.contains(winId))
+        return;
+    const int dst = qBound(0, targetDesktop, m_desktopCount - 1);
+    m_windowDesktop.insert(winId, dst);
+    if (auto *w = m_windows.value(winId, nullptr)) {
+        const bool visibleNow = (dst == m_currentDesktop || m_stickyAllDesktops.contains(winId));
+        w->setVisible(visibleNow);
+    }
+    if (m_vdeskBar && m_vdeskBar->isVisible()) {
+        rebuildVirtualDesktopBar();
+        m_vdeskBar->show();
+        m_vdeskBar->raise();
+    }
+}
+
+void Desktop::toggleWindowOnAllDesktops(int winId)
+{
+    if (!m_windows.contains(winId))
+        return;
+    const bool nowSticky = !m_stickyAllDesktops.contains(winId);
+    if (nowSticky) m_stickyAllDesktops.insert(winId);
+    else m_stickyAllDesktops.remove(winId);
+    if (auto *w = m_windows.value(winId, nullptr)) {
+        w->setOnAllDesktops(nowSticky);
+        if (nowSticky) w->show();
+    }
+    showToast("Virtuele bureaubladen", nowSticky
+        ? "Venster wordt nu op alle bureaubladen weergegeven."
+        : "Venster wordt alleen op dit bureaublad weergegeven.");
+}
+
+void Desktop::mergeWindowAsTab(int winId)
+{
+    auto *host = m_windows.value(winId, nullptr);
+    if (!host) return;
+    QStringList choices;
+    QList<int> ids;
+    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+        if (it.key() == winId) continue;
+        choices << it.value()->title();
+        ids << it.key();
+    }
+    if (choices.isEmpty()) {
+        showToast("Venstertabbladen", "Open nog een tweede venster om samen te voegen als tabblad.");
+        return;
+    }
+    bool ok = false;
+    const QString picked = QInputDialog::getItem(this, "Samenvoegen als tabblad",
+        "Kies welk venster als tabblad moet worden toegevoegd:", choices, 0, false, &ok);
+    if (!ok) return;
+    const int idx = choices.indexOf(picked);
+    if (idx < 0 || idx >= ids.size()) return;
+    const int otherId = ids[idx];
+    if (auto *other = m_windows.take(otherId)) {
+        m_windowAppIds.remove(otherId);
+        m_windowDesktop.remove(otherId);
+        m_stickyAllDesktops.remove(otherId);
+        m_taskbar->removeWindow(otherId);
+        for (auto *tb : m_secondaryTaskbars) tb->removeWindow(otherId);
+        host->addTabbedContent(other->title(), other->contentWidget());
+        other->hide();
+        other->deleteLater();
+        showToast("Venstertabbladen", QString("'%1' toegevoegd als tabblad.").arg(picked));
+    }
+}
+
+void Desktop::openScreenCastPicker()
+{
+    QList<ScreenCastSource> sources;
+    int sIdx = 1;
+    for (QScreen *scr : QGuiApplication::screens()) {
+        if (!scr) continue;
+        ScreenCastSource sc;
+        sc.kind = ScreenCastSource::Kind::Screen;
+        sc.id = scr->name();
+        sc.title = QString("Beeldscherm %1 (%2)").arg(sIdx++).arg(scr->name());
+        sc.geometry = scr->geometry();
+        sc.thumbnail = scr->grabWindow(0);
+        sources << sc;
+    }
+    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+        ScreenCastSource wc;
+        wc.kind = ScreenCastSource::Kind::InternalWindow;
+        wc.id = QString("win-%1").arg(it.key());
+        wc.title = it.value()->title();
+        wc.geometry = it.value()->geometry();
+        wc.thumbnail = it.value()->grab();
+        wc.internalWinId = it.key();
+        sources << wc;
+    }
+    if (m_x11) {
+        for (const auto &ew : m_x11->windows()) {
+            if (ew.minimized) continue;
+            ScreenCastSource ec;
+            ec.kind = ScreenCastSource::Kind::ExternalWindow;
+            ec.id = QString("x11-%1").arg(ew.xid);
+            ec.title = ew.title;
+            ec.geometry = ew.geometry;
+            ec.thumbnail = m_x11->captureWindowThumbnail(ew.xid, QSize(170, 88));
+            ec.externalXid = ew.xid;
+            sources << ec;
+        }
+    }
+    ScreenCastPickerDialog dlg(sources, m_dark, this);
+    if (dlg.exec() == QDialog::Accepted && dlg.hasSelection() && m_shareOverlay) {
+        m_shareOverlay->startSharing(dlg.selectedSource());
+        raiseOverlays();
+    }
+}
+
+namespace {
+class DragWinChip : public QPushButton
+{
+public:
+    DragWinChip(int winId, const QString &title, QWidget *parent)
+        : QPushButton(title, parent), m_winId(winId)
+    {
+        setCursor(Qt::OpenHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+    }
+protected:
+    void mousePressEvent(QMouseEvent *e) override {
+        if (e->button() == Qt::LeftButton) m_pressPos = e->pos();
+        QPushButton::mousePressEvent(e);
+    }
+    void mouseMoveEvent(QMouseEvent *e) override {
+        if ((e->buttons() & Qt::LeftButton) && (e->pos() - m_pressPos).manhattanLength() >= 8) {
+            auto *drag = new QDrag(this);
+            auto *mime = new QMimeData;
+            mime->setData("application/x-arento-winid", QByteArray::number(m_winId));
+            drag->setMimeData(mime);
+            drag->exec(Qt::MoveAction);
+            return;
+        }
+        QPushButton::mouseMoveEvent(e);
+    }
+private:
+    int m_winId = -1;
+    QPoint m_pressPos;
+};
+
+class DropDesktopCard : public QPushButton
+{
+public:
+    DropDesktopCard(const QString &text, QWidget *parent) : QPushButton(text, parent)
+    {
+        setAcceptDrops(true);
+    }
+    std::function<void(int)> onWinDropped;
+protected:
+    void dragEnterEvent(QDragEnterEvent *e) override {
+        if (e->mimeData() && e->mimeData()->hasFormat("application/x-arento-winid"))
+            e->acceptProposedAction();
+    }
+    void dropEvent(QDropEvent *e) override {
+        if (e->mimeData() && e->mimeData()->hasFormat("application/x-arento-winid") && onWinDropped) {
+            const int wid = e->mimeData()->data("application/x-arento-winid").toInt();
+            onWinDropped(wid);
+            e->acceptProposedAction();
+        }
+    }
+};
+} // namespace
+
 void Desktop::rebuildVirtualDesktopBar()
 {
     if (m_vdeskBar) {
@@ -1745,44 +2035,93 @@ void Desktop::rebuildVirtualDesktopBar()
     }
     m_vdeskBar = new QWidget(this);
     m_vdeskBar->setObjectName("vdeskBar");
-    m_vdeskBar->setFixedHeight(88);
+    const bool hasWins = !m_windows.isEmpty();
+    const int barH = hasWins ? 132 : 88;
+    m_vdeskBar->setFixedHeight(barH);
     m_vdeskBar->setStyleSheet(m_dark
         ? "QWidget#vdeskBar { background: rgba(28, 28, 32, 242); border-top: 1px solid #3f3f46; }"
           "QPushButton#deskCard { background: #2d2d34; color: #f3f3f3; border: 2px solid #44444d; border-radius: 8px; padding: 8px 16px; font-size: 12px; }"
           "QPushButton#deskCard[active='true'] { border-color: #60cdff; background: #1e3a5f; font-weight: bold; }"
+          "QPushButton#winChip { background: #363640; color: #f3f3f3; border: 1px solid #4a4a56; border-radius: 6px; padding: 4px 10px; font-size: 11px; }"
         : "QWidget#vdeskBar { background: rgba(240, 240, 244, 246); border-top: 1px solid #d4d4d8; }"
           "QPushButton#deskCard { background: #ffffff; color: #1a1a1a; border: 2px solid #d4d4d8; border-radius: 8px; padding: 8px 16px; font-size: 12px; }"
-          "QPushButton#deskCard[active='true'] { border-color: #0067c0; background: #e5f1fb; font-weight: bold; }");
+          "QPushButton#deskCard[active='true'] { border-color: #0067c0; background: #e5f1fb; font-weight: bold; }"
+          "QPushButton#winChip { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 4px 10px; font-size: 11px; }");
 
-    auto *hl = new QHBoxLayout(m_vdeskBar);
-    hl->setContentsMargins(24, 14, 24, 14);
+    auto *outer = new QVBoxLayout(m_vdeskBar);
+    outer->setContentsMargins(20, 8, 20, 10);
+    outer->setSpacing(8);
+
+    // Draggable open windows strip (drag onto any desktop card to move, right-click for sticky)
+    if (hasWins) {
+        auto *winRow = new QHBoxLayout;
+        winRow->setSpacing(8);
+        winRow->addStretch();
+        for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+            const int wid = it.key();
+            const bool sticky = m_stickyAllDesktops.contains(wid);
+            auto *chip = new DragWinChip(wid, (sticky ? "[Alle] " : "") + it.value()->title(), m_vdeskBar);
+            chip->setObjectName("winChip");
+            chip->setToolTip("Sleep naar een bureaublad om te verplaatsen • Rechtermuisklik voor opties");
+            chip->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(chip, &QWidget::customContextMenuRequested, this, [this, wid, chip](const QPoint &p) {
+                QMenu m(chip);
+                auto *st = m.addAction("Dit venster op alle bureaubladen tonen");
+                st->setCheckable(true);
+                st->setChecked(m_stickyAllDesktops.contains(wid));
+                connect(st, &QAction::triggered, this, [this, wid] { toggleWindowOnAllDesktops(wid); });
+                for (int d = 0; d < m_desktopCount; ++d) {
+                    m.addAction(QString("Verplaatsen naar Bureaublad %1").arg(d + 1), this, [this, wid, d] {
+                        moveWindowToDesktop(wid, d);
+                    });
+                }
+                m.exec(chip->mapToGlobal(p));
+            });
+            winRow->addWidget(chip);
+        }
+        winRow->addStretch();
+        outer->addLayout(winRow);
+    }
+
+    auto *hl = new QHBoxLayout;
     hl->setSpacing(12);
     hl->addStretch();
 
     for (int i = 0; i < m_desktopCount; ++i) {
         int winCount = 0;
         for (auto it = m_windowDesktop.cbegin(); it != m_windowDesktop.cend(); ++it) {
-            if (it.value() == i) ++winCount;
+            if (it.value() == i || m_stickyAllDesktops.contains(it.key())) ++winCount;
         }
         const QString deskName = QSettings("Arento", "ArentoOS")
             .value(QString("desktops/name_%1").arg(i), QString("Bureaublad %1").arg(i + 1)).toString();
-        auto *b = new QPushButton(QString("%1\n%2 venster(s)").arg(deskName).arg(winCount), m_vdeskBar);
+        auto *b = new DropDesktopCard(QString("%1\n%2 venster(s)").arg(deskName).arg(winCount), m_vdeskBar);
         b->setObjectName("deskCard");
         b->setProperty("active", i == m_currentDesktop);
         b->setFixedSize(160, 60);
         b->setFocusPolicy(Qt::NoFocus);
         b->setContextMenuPolicy(Qt::CustomContextMenu);
-        b->setToolTip("Klik om te wisselen • Rechtermuisklik om naam te wijzigen");
+        b->setToolTip("Klik om te wisselen • Sleep venster hierheen • Rechtermuisklik voor naam & achtergrond");
+        b->onWinDropped = [this, i](int wid) { moveWindowToDesktop(wid, i); };
         connect(b, &QPushButton::clicked, this, [this, i] { switchVirtualDesktop(i); });
-        connect(b, &QWidget::customContextMenuRequested, this, [this, i, deskName] {
-            bool ok = false;
-            const QString renamed = QInputDialog::getText(this, "Bureaublad hernoemen",
-                "Nieuwe naam voor dit bureaublad:", QLineEdit::Normal, deskName, &ok);
-            if (ok && !renamed.trimmed().isEmpty()) {
-                QSettings("Arento", "ArentoOS").setValue(QString("desktops/name_%1").arg(i), renamed.trimmed());
-                rebuildVirtualDesktopBar();
-                if (m_vdeskBar) { m_vdeskBar->show(); m_vdeskBar->raise(); }
-            }
+        connect(b, &QWidget::customContextMenuRequested, this, [this, i, deskName, b](const QPoint &p) {
+            QMenu m(b);
+            m.addAction("Bureaublad hernoemen...", this, [this, i, deskName] {
+                bool ok = false;
+                const QString renamed = QInputDialog::getText(this, "Bureaublad hernoemen",
+                    "Nieuwe naam voor dit bureaublad:", QLineEdit::Normal, deskName, &ok);
+                if (ok && !renamed.trimmed().isEmpty()) {
+                    QSettings("Arento", "ArentoOS").setValue(QString("desktops/name_%1").arg(i), renamed.trimmed());
+                    rebuildVirtualDesktopBar();
+                    if (m_vdeskBar) { m_vdeskBar->show(); m_vdeskBar->raise(); }
+                }
+            });
+            m.addAction("Eigen achtergrond kiezen voor dit bureaublad...", this, [this, i] {
+                const QString wp = QFileDialog::getOpenFileName(this, "Achtergrond voor bureaublad kiezen",
+                    QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+                    "Afbeeldingen (*.png *.jpg *.jpeg *.webp)");
+                if (!wp.isEmpty()) setWallpaperForDesktop(i, wp);
+            });
+            m.exec(b->mapToGlobal(p));
         });
         hl->addWidget(b);
     }
@@ -1797,8 +2136,9 @@ void Desktop::rebuildVirtualDesktopBar()
     });
     hl->addWidget(addBtn);
     hl->addStretch();
+    outer->addLayout(hl);
 
-    m_vdeskBar->setGeometry(0, height() - m_taskbar->height() - 88, width(), 88);
+    m_vdeskBar->setGeometry(0, height() - m_taskbar->height() - barH, width(), barH);
 }
 
 void Desktop::switchVirtualDesktop(int desktopIndex)
@@ -1806,19 +2146,32 @@ void Desktop::switchVirtualDesktop(int desktopIndex)
     const int nextIdx = qBound(0, desktopIndex, m_desktopCount - 1);
     const int dir = (nextIdx >= m_currentDesktop) ? 1 : -1;
     m_currentDesktop = nextIdx;
+
+    // Load per-desktop custom wallpaper if configured
+    QString wp = m_desktopWallpapers.value(m_currentDesktop);
+    if (wp.isEmpty())
+        wp = QSettings("Arento", "ArentoOS").value(QString("desktops/wallpaper_%1").arg(m_currentDesktop)).toString();
+    if (!wp.isEmpty() && QFile::exists(wp))
+        setWallpaper(wp);
+
     for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
-        const bool onThis = (m_windowDesktop.value(it.key(), 0) == m_currentDesktop);
+        const bool onThis = (m_windowDesktop.value(it.key(), 0) == m_currentDesktop) ||
+                            m_stickyAllDesktops.contains(it.key());
         auto *w = it.value();
         if (onThis) {
-            const QPoint target = w->pos();
-            w->move(target.x() + dir * 70, target.y());
-            w->show();
-            auto *anim = new QPropertyAnimation(w, "pos", w);
-            anim->setDuration(175);
-            anim->setEasingCurve(QEasingCurve::OutCubic);
-            anim->setStartValue(QPoint(target.x() + dir * 70, target.y()));
-            anim->setEndValue(target);
-            anim->start(QAbstractAnimation::DeleteWhenStopped);
+            if (!m_stickyAllDesktops.contains(it.key())) {
+                const QPoint target = w->pos();
+                w->move(target.x() + dir * 70, target.y());
+                w->show();
+                auto *anim = new QPropertyAnimation(w, "pos", w);
+                anim->setDuration(175);
+                anim->setEasingCurve(QEasingCurve::OutCubic);
+                anim->setStartValue(QPoint(target.x() + dir * 70, target.y()));
+                anim->setEndValue(target);
+                anim->start(QAbstractAnimation::DeleteWhenStopped);
+            } else {
+                w->show();
+            }
         } else {
             w->hide();
         }
@@ -2441,6 +2794,11 @@ void Desktop::contextMenuEvent(QContextMenuEvent *e)
 
 bool Desktop::eventFilter(QObject *watched, QEvent *event)
 {
+    if (m_gestures && (event->type() == QEvent::TouchBegin || event->type() == QEvent::TouchUpdate ||
+                       event->type() == QEvent::TouchEnd || event->type() == QEvent::NativeGesture)) {
+        if (m_gestures->processEvent(event, size()))
+            return true;
+    }
     if (event->type() == QEvent::KeyPress && watched != this) {
         auto *ke = static_cast<QKeyEvent *>(event);
         const auto mods = ke->modifiers();

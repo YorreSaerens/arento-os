@@ -59,16 +59,32 @@ struct FractionalScalePlan {
     QString xresources;
 };
 
+struct ColorProfileConfig {
+    QString outputName;
+    bool hdr10Bit = false;        // 10-bit HDR via wp-color-management-v1
+    bool autoHdrForSdr = false;   // Auto HDR tone-mapping for SDR games & content
+    QString iccProfilePath;       // Per-monitor .icc / .icm profile path
+};
+
+struct DirectScanoutConfig {
+    bool enabled = true;
+    bool zeroCopyFullscreen = true;
+    QString summary;
+};
+
 Protocol activeProtocol();
 bool isWayland();
 bool isX11();
 bool hasWpFractionalScaleProtocol();
+bool hasWpColorManagementProtocol();
 QString sessionSummary();
 QString layerShellBackendName();
 
-// Pure protocol/strut/DPI math helpers (unit-testable headless)
+// Pure protocol/strut/DPI/Color/Topology math helpers (unit-testable headless)
 QStringList buildOutputArgs(bool wayland, const OutputConfig &cfg);
 FractionalScalePlan computeFractionalScalePlan(double scale);
+QStringList buildColorProfileArgs(const ColorProfileConfig &cfg);
+QString monitorTopologySignature(const QList<QRect> &screenGeoms);
 QVector<unsigned long> buildX11StrutPartial(const QRect &screenGeom, const QRect &virtualGeom,
                                             Anchors anchors, int exclusiveZone);
 quint32 toWlrAnchorMask(Anchors anchors);
@@ -77,6 +93,11 @@ quint32 toWlrLayer(LayerRole role);
 // Live runtime application
 bool applyOutputConfig(const OutputConfig &cfg);
 bool applyXWaylandNativeDpi(double scale);
+bool applyColorProfile(const ColorProfileConfig &cfg);
+DirectScanoutConfig directScanoutStatus();
+void setDirectScanoutEnabled(bool enabled);
+void saveWindowLayoutForTopology(const QString &topologySig, const QMap<QString, QRect> &windowRects);
+QMap<QString, QRect> loadWindowLayoutForTopology(const QString &topologySig);
 bool configureLayerSurface(QWidget *w, const LayerSurfaceConfig &cfg);
 bool updateExclusiveZone(QWidget *w, int exclusiveZone);
 void configureWaylandLayerSurface(QWidget *w, LayerRole role);
