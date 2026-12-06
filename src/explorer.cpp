@@ -1136,10 +1136,13 @@ void Explorer::openItem(const QModelIndex &index)
         return;
     }
     const QString ext = QFileInfo(path).suffix().toLower();
+    static const QStringList imgExts = {"png", "jpg", "jpeg", "webp", "bmp", "gif"};
     if (ext == "exe")
         QProcess::startDetached("wine", {path});
     else if (ext == "msi")
         QProcess::startDetached("wine", {"msiexec", "/i", path});
+    else if (imgExts.contains(ext))
+        emit openImageRequested(path);
     else
         QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 }

@@ -66,7 +66,10 @@ StartMenu::StartMenu(QWidget *parent)
         {"Kladblok",     "notepad",    WinIcons::notepad(34)},
         {"Taakbeheer",   "taskmgr",    WinIcons::settings(34)},
         {"Arento Store", "store",      WinIcons::taskView(34, QColor("#0067c0"))},
-        {"Knipprogramma","snip",       WinIcons::weather(34)},
+        {"Foto's",       "photos",     WinIcons::weather(34)},
+        {"Paint",        "paint",      WinIcons::notepad(34)},
+        {"Klok",         "clock",      WinIcons::bell(34, QColor("#0067c0"))},
+        {"Knipprogramma","snip",       WinIcons::search(34, QColor("#0067c0"))},
         {"Deze pc",      "thispc",     WinIcons::thisPc(34)},
         {"Prullenbak",   "trash",      WinIcons::trash(34)},
     };

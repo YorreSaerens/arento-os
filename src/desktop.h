@@ -61,6 +61,9 @@ private:
     void openCalculator();
     void openTaskManager();
     void openArentoStore();
+    void openPhotoViewer(const QString &path = QString());
+    void openPaint();
+    void openClock();
     void openRunDialog();
     void showClipboardHistory();
     void showEmojiPicker();

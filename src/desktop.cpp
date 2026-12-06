@@ -8,6 +8,7 @@
 #include "icons.h"
 #include "x11tracker.h"
 #include "taskmanager.h"
+#include "apps.h"
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QContextMenuEvent>
@@ -306,6 +307,14 @@ void Desktop::applyGlobalTheme(bool dark)
             tm->setDarkTheme(dark);
         else if (auto *sa = qobject_cast<SettingsApp *>(win->contentWidget()))
             sa->setDarkTheme(dark);
+        else if (auto *pv = qobject_cast<PhotoViewer *>(win->contentWidget()))
+            pv->setDarkTheme(dark);
+        else if (auto *pa = qobject_cast<PaintApp *>(win->contentWidget()))
+            pa->setDarkTheme(dark);
+        else if (auto *ca = qobject_cast<ClockApp *>(win->contentWidget()))
+            ca->setDarkTheme(dark);
+        else if (auto *st = qobject_cast<StoreApp *>(win->contentWidget()))
+            st->setDarkTheme(dark);
     }
 }
 
@@ -313,6 +322,7 @@ void Desktop::openExplorerAt(const QString &path)
 {
     auto *ex = new Explorer(path);
     ex->setDarkTheme(m_dark);
+    connect(ex, &Explorer::openImageRequested, this, &Desktop::openPhotoViewer);
     openWindow("explorer", "Verkenner", ex, QSize(1040, 640));
 }
 
@@ -336,54 +346,38 @@ void Desktop::openTaskManager()
 
 void Desktop::openArentoStore()
 {
-    auto *w = new QWidget;
-    w->setStyleSheet(
-        "QWidget { background: #f3f3f3; color: #1a1a1a; }"
-        "QWidget#storeCard { background: #ffffff; border: 1px solid #e2e2e6; border-radius: 10px; }"
-        "QPushButton#instBtn { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: bold; }"
-        "QPushButton#instBtn:hover { background: #1975c5; }");
-    auto *vl = new QVBoxLayout(w);
-    vl->setContentsMargins(24, 18, 24, 18);
-    vl->setSpacing(12);
-    auto *hdr = new QLabel("<b style='font-size:20px;'>Arento Store</b><br><span style='color:#666;font-size:12px;'>Installeer gratis open-source &amp; populaire apps met 1 klik (via APT)</span>", w);
-    vl->addWidget(hdr);
+    auto *st = new StoreApp;
+    st->setDarkTheme(m_dark);
+    connect(st, &StoreApp::installStarted, this, [this](const QString &name) {
+        showToast("Arento Store", QString("%1 installeren via Terminal...").arg(name));
+    });
+    openWindow("store", "Arento Store", st, QSize(860, 580));
+}
 
-    auto *grid = new QGridLayout;
-    grid->setSpacing(12);
-    struct StoreApp { const char *name; const char *desc; const char *pkg; };
-    const StoreApp apps[] = {
-        {"VLC Mediaspeler", "Video's en muziek afspelen in elk formaat", "vlc"},
-        {"GIMP",            "Krachtige afbeeldingsbewerker (Photoshop-alternatief)", "gimp"},
-        {"LibreOffice",     "Tekstverwerker, spreadsheets en presentaties", "libreoffice"},
-        {"Audacity",        "Audio opnemen en bewerken", "audacity"},
-        {"OBS Studio",      "Scherm opnemen en livestreamen", "obs-studio"},
-        {"Blender",         "3D-modelleren en animatie", "blender"},
-    };
-    int idx = 0;
-    for (const auto &a : apps) {
-        auto *card = new QWidget(w);
-        card->setObjectName("storeCard");
-        auto *cl = new QVBoxLayout(card);
-        cl->setContentsMargins(14, 12, 14, 12);
-        cl->addWidget(new QLabel(QString("<b>%1</b>").arg(a.name), card));
-        auto *d = new QLabel(a.desc, card);
-        d->setWordWrap(true);
-        d->setStyleSheet("color: #52525b; font-size: 11px;");
-        cl->addWidget(d, 1);
-        auto *btn = new QPushButton("Installeren", card);
-        btn->setObjectName("instBtn");
-        const QString pkg = a.pkg;
-        const QString name = a.name;
-        connect(btn, &QPushButton::clicked, this, [this, pkg, name] {
-            showToast("Arento Store", QString("%1 installeren via Terminal...").arg(name));
-            QProcess::startDetached("x-terminal-emulator", {"-e", QString("sudo apt update && sudo apt install -y %1; read -p 'Klaar. Druk op Enter...'").arg(pkg)});
-        });
-        cl->addWidget(btn, 0, Qt::AlignRight);
-        grid->addWidget(card, idx / 2, idx % 2);
-        ++idx;
-    }
-    vl->addLayout(grid, 1);
-    openWindow("store", "Arento Store", w, QSize(760, 520));
+void Desktop::openPhotoViewer(const QString &path)
+{
+    auto *pv = new PhotoViewer(path);
+    pv->setDarkTheme(m_dark);
+    connect(pv, &PhotoViewer::wallpaperSelected, this, [this](const QString &wp) {
+        setWallpaper(wp);
+        showToast("Foto's", "Bureaubladachtergrond bijgewerkt.");
+    });
+    openWindow("photos", "Foto's", pv, QSize(920, 620));
+}
+
+void Desktop::openPaint()
+{
+    auto *pa = new PaintApp;
+    pa->setDarkTheme(m_dark);
+    openWindow("paint", "Paint", pa, QSize(980, 640));
+}
+
+void Desktop::openClock()
+{
+    auto *ca = new ClockApp;
+    ca->setDarkTheme(m_dark);
+    connect(ca, &ClockApp::notificationRequested, this, &Desktop::showToast);
+    openWindow("clock", "Klok", ca, QSize(780, 500));
 }
 
 void Desktop::openRunDialog()
@@ -398,6 +392,10 @@ void Desktop::openRunDialog()
     else if (cmd == "notepad" || cmd == "kladblok") openNotepad();
     else if (cmd == "calc" || cmd == "rekenmachine") openCalculator();
     else if (cmd == "settings" || cmd == "instellingen") openSettings();
+    else if (cmd == "paint" || cmd == "mspaint") openPaint();
+    else if (cmd == "photos" || cmd == "fotos") openPhotoViewer();
+    else if (cmd == "clock" || cmd == "klok") openClock();
+    else if (cmd == "store") openArentoStore();
     else if (QDir(cmd).exists()) openExplorerAt(cmd);
     else QProcess::startDetached("/bin/sh", {"-c", cmd});
 }
@@ -606,6 +604,12 @@ void Desktop::launchPinnedApp(const QString &appId)
         openTaskManager();
     else if (appId == "store")
         openArentoStore();
+    else if (appId == "photos")
+        openPhotoViewer();
+    else if (appId == "paint")
+        openPaint();
+    else if (appId == "clock")
+        openClock();
     else if (appId == "snip")
         takeScreenshot();
     else if (appId == "browser")

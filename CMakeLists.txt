@@ -30,6 +30,8 @@ add_executable(arento
     src/x11tracker.h
     src/taskmanager.cpp
     src/taskmanager.h
+    src/apps.cpp
+    src/apps.h
 )
 target_link_libraries(arento PRIVATE Qt6::Widgets X11::X11)
 target_compile_options(arento PRIVATE -Wall -Wextra)
