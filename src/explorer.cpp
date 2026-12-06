@@ -1,6 +1,14 @@
 #include "explorer.h"
 #include "icons.h"
+#include "fileops.h"
 #include <QFileSystemModel>
+#include <QPlainTextEdit>
+#include <QSettings>
+#include <QCheckBox>
+#include <QMouseEvent>
+#include <QDirIterator>
+#include <QRegularExpression>
+#include <unistd.h>
 #include <QFileIconProvider>
 #include <QListView>
 #include <QTreeView>
@@ -41,6 +49,13 @@
 
 namespace {
 const QString kThisPcUri = QStringLiteral("thispc://");
+const QString kGalleryUri = QStringLiteral("gallery://");
+const QString kNetworkUri = QStringLiteral("network://");
+
+bool isVirtualUri(const QString &p)
+{
+    return p == kThisPcUri || p == kGalleryUri || p == kNetworkUri;
+}
 
 class WinFileIconProvider : public QFileIconProvider
 {
@@ -93,20 +108,6 @@ WinFileIconProvider *sharedIconProvider()
     return &provider;
 }
 
-bool copyRecursive(const QString &src, const QString &dst)
-{
-    const QFileInfo fi(src);
-    if (fi.isDir()) {
-        QDir().mkpath(dst);
-        const auto entries = QDir(src).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
-        bool ok = true;
-        for (const auto &e : entries)
-            ok = copyRecursive(e.absoluteFilePath(), QDir(dst).filePath(e.fileName())) && ok;
-        return ok;
-    }
-    return QFile::copy(src, dst);
-}
-
 QString formatSize(qint64 bytes)
 {
     if (bytes < 1024)
@@ -136,6 +137,8 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     , m_view(new QListView(this))
     , m_treeView(new QTreeView(this))
     , m_thisPcPage(new QScrollArea(this))
+    , m_galleryPage(new QScrollArea(this))
+    , m_networkPage(new QScrollArea(this))
     , m_pathEdit(new QLineEdit(this))
     , m_searchEdit(new QLineEdit(this))
     , m_back(new QPushButton("\u2190", this))
@@ -198,8 +201,24 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_pathStack->addWidget(m_pathEdit);
     m_pathStack->setCurrentIndex(0);
 
-    m_searchEdit->setFixedWidth(220);
+    m_searchEdit->setFixedWidth(210);
     m_searchEdit->setPlaceholderText("Zoeken in map...");
+    m_contentSearchBtn = new QPushButton("Inhoud", navBar);
+    m_contentSearchBtn->setCheckable(true);
+    m_contentSearchBtn->setFixedHeight(30);
+    m_contentSearchBtn->setToolTip("Zoek ook in de tekstinhoud van bestanden (Enter)");
+    m_contentSearchBtn->setFocusPolicy(Qt::NoFocus);
+    m_contentSearchBtn->setStyleSheet(
+        "QPushButton { font-size: 11px; padding: 3px 8px; border: 1px solid rgba(128,128,128,60); border-radius: 6px; }"
+        "QPushButton:checked { background: #0067c0; color: white; border-color: #0067c0; font-weight: bold; }");
+    connect(m_contentSearchBtn, &QPushButton::toggled, this, [this](bool on) {
+        m_contentSearchMode = on;
+        m_searchEdit->setPlaceholderText(on ? "Zoek in bestandsinhoud (Enter)..." : "Zoeken in map...");
+    });
+    connect(m_searchEdit, &QLineEdit::returnPressed, this, [this] {
+        if (m_contentSearchMode && !m_searchQuery.isEmpty())
+            runContentSearch();
+    });
     nl->addWidget(m_back);
     nl->addWidget(m_forward);
     nl->addWidget(m_up);
@@ -208,6 +227,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     nl->addWidget(m_pathStack, 1);
     nl->addSpacing(6);
     nl->addWidget(m_searchEdit);
+    nl->addWidget(m_contentSearchBtn);
 
     // 3. Full Windows 11 Command Bar
     auto *cmdBar = new QWidget(this);
@@ -318,6 +338,9 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         m.addAction("Normale pictogrammen", this, [this] { setViewMode(1); });
         m.addAction("Lijst", this, [this] { setViewMode(2); });
         m.addAction("Details", this, [this] { setViewMode(3); });
+        m.addAction("Compacte weergave", this, [this] { setViewMode(4); });
+        m.addSeparator();
+        m.addAction("Voorbeeld- en detailvenster (Alt+P)", this, &Explorer::toggleDetailsPane);
         m.exec(btnView->mapToGlobal(QPoint(0, btnView->height())));
     });
     connect(btnDetails, &QPushButton::clicked, this, &Explorer::toggleDetailsPane);
@@ -368,25 +391,50 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_treeView->setColumnWidth(1, 100);
     m_treeView->setColumnWidth(2, 130);
 
-    // Deze pc page
-    m_thisPcPage->setWidgetResizable(true);
-    m_thisPcPage->setFrameShape(QFrame::NoFrame);
+    // Deze pc, Galerij & Netwerk pages
+    for (auto *sa : {m_thisPcPage, m_galleryPage, m_networkPage}) {
+        sa->setWidgetResizable(true);
+        sa->setFrameShape(QFrame::NoFrame);
+    }
 
     m_viewStack = new QStackedWidget(this);
-    m_viewStack->addWidget(m_view);       // index 0: Icon / List
-    m_viewStack->addWidget(m_treeView);   // index 1: Details
-    m_viewStack->addWidget(m_thisPcPage); // index 2: Deze pc
+    m_viewStack->addWidget(m_view);        // index 0: Icon / List / Compact
+    m_viewStack->addWidget(m_treeView);    // index 1: Details
+    m_viewStack->addWidget(m_thisPcPage);  // index 2: Deze pc
+    m_viewStack->addWidget(m_galleryPage); // index 3: Galerij (timeline)
+    m_viewStack->addWidget(m_networkPage); // index 4: Netwerk & Cloud
 
-    // 5. Left Navigation Sidebar
+    m_view->viewport()->installEventFilter(this);
+    m_treeView->viewport()->installEventFilter(this);
+
+    // 5. Left Navigation Sidebar (with right-click Unpin / Safe Eject)
     m_places->setMinimumWidth(185);
     m_places->setMaximumWidth(260);
+    m_places->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_places, &QListWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        auto *it = m_places->itemAt(pos);
+        if (!it) return;
+        const QString p = it->data(Qt::UserRole).toString();
+        QMenu m(this);
+        if (!isVirtualUri(p))
+            m.addAction("Openen in nieuw tabblad", this, [this, p] { addTab(p); });
+        const QStringList pinned = QSettings("Arento", "ArentoOS").value("explorer/pinnedFolders").toStringList();
+        if (pinned.contains(p))
+            m.addAction("Losmaken van Snelle toegang", this, [this, p] { togglePinFolder(p); });
+        if (p.startsWith("/media/") || p.startsWith("/mnt/") || p.startsWith("/run/media/")) {
+            m.addSeparator();
+            m.addAction("Veilig verwijderen (uitwerpen)", this, [this, p] { ejectExternalDrive(p); });
+        }
+        if (!m.isEmpty())
+            m.exec(m_places->viewport()->mapToGlobal(pos));
+    });
     rebuildPlaces();
 
-    // 6. Right Details Pane
+    // 6. Right Live Preview & Details Pane (Alt+P)
     m_detailsPane->setObjectName("detailsPane");
-    m_detailsPane->setFixedWidth(235);
+    m_detailsPane->setFixedWidth(274);
     auto *dl = new QVBoxLayout(m_detailsPane);
-    dl->setContentsMargins(16, 20, 16, 16);
+    dl->setContentsMargins(16, 16, 16, 16);
     dl->setSpacing(10);
     m_detIcon->setAlignment(Qt::AlignCenter);
     m_detTitle->setWordWrap(true);
@@ -394,9 +442,33 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_detTitle->setObjectName("detTitle");
     m_detMeta->setWordWrap(true);
     m_detMeta->setObjectName("detMeta");
+    m_detTextPreview = new QPlainTextEdit(m_detailsPane);
+    m_detTextPreview->setReadOnly(true);
+    m_detTextPreview->setMaximumHeight(220);
+    m_detTextPreview->setStyleSheet("QPlainTextEdit { font-family: monospace; font-size: 11px; border: 1px solid rgba(128,128,128,50); border-radius: 6px; padding: 6px; }");
+    m_detTextPreview->hide();
+
+    auto *detBtnRow = new QHBoxLayout();
+    detBtnRow->setSpacing(6);
+    m_detOpenBtn = new QPushButton("Openen", m_detailsPane);
+    m_detOpenBtn->setObjectName("actionBtn");
+    m_detOpenBtn->setFocusPolicy(Qt::NoFocus);
+    m_detPropsBtn = new QPushButton("Eigenschappen", m_detailsPane);
+    m_detPropsBtn->setObjectName("homePill");
+    m_detPropsBtn->setFocusPolicy(Qt::NoFocus);
+    connect(m_detOpenBtn, &QPushButton::clicked, this, [this] {
+        const auto sel = selectedFileIndexes();
+        if (!sel.isEmpty()) openItem(sel.first());
+    });
+    connect(m_detPropsBtn, &QPushButton::clicked, this, &Explorer::showProperties);
+    detBtnRow->addWidget(m_detOpenBtn);
+    detBtnRow->addWidget(m_detPropsBtn);
+
     dl->addWidget(m_detIcon);
     dl->addWidget(m_detTitle);
+    dl->addWidget(m_detTextPreview);
     dl->addWidget(m_detMeta);
+    dl->addLayout(detBtnRow);
     dl->addStretch();
     m_detailsPane->hide();
 
@@ -507,9 +579,15 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     });
     connect(m_places, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
         const QString p = it->data(Qt::UserRole).toString();
-        if (p != kThisPcUri)
+        if (!isVirtualUri(p))
             QDir().mkpath(p);
         navigate(p);
+    });
+    connect(m_model, &QFileSystemModel::fileRenamed, this, [this](const QString &dir, const QString &oldName, const QString &newName) {
+        UndoEntry u;
+        u.kind = UndoEntry::Rename;
+        u.pairs.append({QDir(dir).filePath(oldName), QDir(dir).filePath(newName)});
+        m_undoStack.append(u);
     });
     connect(m_view, &QListView::doubleClicked, this, &Explorer::openItem);
     connect(m_view, &QListView::customContextMenuRequested, this, &Explorer::showContextMenu);
@@ -620,12 +698,40 @@ void Explorer::setDarkTheme(bool dark)
     }
     if (m_currentPath == kThisPcUri)
         rebuildThisPcPage();
+    else if (m_currentPath == kGalleryUri)
+        rebuildGalleryPage();
+    else if (m_currentPath == kNetworkUri)
+        rebuildNetworkPage();
+}
+
+bool Explorer::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::MouseButtonRelease) {
+        auto *me = static_cast<QMouseEvent *>(event);
+        if (me->button() == Qt::MiddleButton) {
+            QAbstractItemView *view = nullptr;
+            if (watched == m_view->viewport()) view = m_view;
+            else if (watched == m_treeView->viewport()) view = m_treeView;
+            if (view) {
+                const QModelIndex idx = view->indexAt(me->pos());
+                if (idx.isValid() && m_model->isDir(idx)) {
+                    addTab(m_model->filePath(idx));
+                    return true;
+                }
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void Explorer::keyPressEvent(QKeyEvent *event)
 {
     if (event->modifiers() == Qt::AltModifier && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
         showProperties();
+        return;
+    }
+    if (event->modifiers() == Qt::AltModifier && event->key() == Qt::Key_P) {
+        toggleDetailsPane();
         return;
     }
     if (event->key() == Qt::Key_Delete) {
@@ -637,6 +743,9 @@ void Explorer::keyPressEvent(QKeyEvent *event)
         return;
     }
     if (event->modifiers() == Qt::ControlModifier) {
+        if (event->key() == Qt::Key_T) { addTab(currentDirPath()); return; }
+        if (event->key() == Qt::Key_W) { closeTab(m_tabs->currentIndex()); return; }
+        if (event->key() == Qt::Key_Z) { undoLastAction(); return; }
         if (event->key() == Qt::Key_C) { copySelected(false); return; }
         if (event->key() == Qt::Key_X) { copySelected(true); return; }
         if (event->key() == Qt::Key_V) { pasteClipboard(); return; }
@@ -652,7 +761,7 @@ void Explorer::keyPressEvent(QKeyEvent *event)
 
 QAbstractItemView *Explorer::activeView() const
 {
-    if (m_viewStack->currentIndex() == 2)
+    if (m_viewStack->currentIndex() >= 2)
         return nullptr;
     return (m_viewStack->currentIndex() == 1) ? static_cast<QAbstractItemView *>(m_treeView)
                                               : static_cast<QAbstractItemView *>(m_view);
@@ -673,7 +782,7 @@ QModelIndexList Explorer::selectedFileIndexes() const
 
 QString Explorer::currentDirPath() const
 {
-    return (m_currentPath == kThisPcUri) ? QDir::homePath() : m_currentPath;
+    return isVirtualUri(m_currentPath) ? QDir::homePath() : m_currentPath;
 }
 
 void Explorer::rebuildPlaces()
@@ -684,12 +793,27 @@ void Explorer::rebuildPlaces()
         it->setData(Qt::UserRole, path);
     };
     addPlace("Thuis", WinIcons::folder(18), QDir::homePath());
-    addPlace("Galerie", WinIcons::folder(18), QStandardPaths::writableLocation(QStandardPaths::PicturesLocation));
+    addPlace("Galerij", WinIcons::fluentGlyph("palette", 18, m_dark ? QColor("#60cdff") : QColor("#0067c0")), kGalleryUri);
     addPlace("Bureaublad", WinIcons::folder(18), QStandardPaths::writableLocation(QStandardPaths::DesktopLocation));
     addPlace("Documenten", WinIcons::folder(18), QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
     addPlace("Downloads", WinIcons::folder(18), QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));
     addPlace("Muziek", WinIcons::folder(18), QStandardPaths::writableLocation(QStandardPaths::MusicLocation));
     addPlace("Video's", WinIcons::folder(18), QStandardPaths::writableLocation(QStandardPaths::MoviesLocation));
+
+    // User-pinned Quick Access favorites
+    const QStringList pinned = QSettings("Arento", "ArentoOS").value("explorer/pinnedFolders").toStringList();
+    for (const QString &pf : pinned) {
+        if (QDir(pf).exists())
+            addPlace("\u2605 " + QFileInfo(pf).fileName(), WinIcons::folder(16), pf);
+    }
+
+    // Cloud sync folders if present
+    for (const QString &cname : QStringList{"Nextcloud", "OneDrive", "Google Drive", "Dropbox"}) {
+        const QString cp = QDir::home().filePath(cname);
+        if (QDir(cp).exists())
+            addPlace(cname, WinIcons::network(16, QColor("#0067c0")), cp);
+    }
+
     addPlace("Deze pc", WinIcons::thisPc(18), kThisPcUri);
     addPlace("Lokale schijf (/)", WinIcons::thisPc(18), QDir::rootPath());
 
@@ -704,6 +828,7 @@ void Explorer::rebuildPlaces()
         }
     }
 
+    addPlace("Netwerk", WinIcons::network(18, m_dark ? QColor("#60cdff") : QColor("#0067c0")), kNetworkUri);
     addPlace("Prullenbak", WinIcons::trash(18), trashFilesDir());
 }
 
@@ -730,6 +855,10 @@ void Explorer::rebuildBreadcrumbs(const QString &path)
 
     if (path == kThisPcUri) {
         addSeg("Deze pc", kThisPcUri);
+    } else if (path == kGalleryUri) {
+        addSeg("Galerij", kGalleryUri);
+    } else if (path == kNetworkUri) {
+        addSeg("Netwerk", kNetworkUri);
     } else {
         addSeg("Deze pc", kThisPcUri);
         const QString homeCanon = QFileInfo(QDir::homePath()).canonicalFilePath();
@@ -957,8 +1086,8 @@ void Explorer::navigate(const QString &path, bool addToHistory)
     auto &st = m_tabStates[ti];
 
     QString p;
-    if (path == kThisPcUri) {
-        p = kThisPcUri;
+    if (isVirtualUri(path)) {
+        p = path;
     } else {
         const QFileInfo fi(path);
         if (!fi.exists() || !fi.isDir()) {
@@ -992,6 +1121,12 @@ void Explorer::navigate(const QString &path, bool addToHistory)
     if (p == kThisPcUri) {
         rebuildThisPcPage();
         m_viewStack->setCurrentIndex(2);
+    } else if (p == kGalleryUri) {
+        rebuildGalleryPage();
+        m_viewStack->setCurrentIndex(3);
+    } else if (p == kNetworkUri) {
+        rebuildNetworkPage();
+        m_viewStack->setCurrentIndex(4);
     } else {
         const QModelIndex rootIdx = m_model->index(p);
         m_view->setRootIndex(rootIdx);
@@ -1001,6 +1136,8 @@ void Explorer::navigate(const QString &path, bool addToHistory)
 
     QString name;
     if (p == kThisPcUri) name = "Deze pc";
+    else if (p == kGalleryUri) name = "Galerij";
+    else if (p == kNetworkUri) name = "Netwerk";
     else if (isHome) name = "Thuis";
     else if (isTrash) name = "Prullenbak";
     else name = QFileInfo(p).fileName().isEmpty() ? "Lokale schijf (/)" : QFileInfo(p).fileName();
@@ -1061,24 +1198,33 @@ void Explorer::setViewMode(int mode)
 {
     m_viewMode = mode;
     if (mode == 3) {
-        if (m_currentPath != kThisPcUri)
+        if (!isVirtualUri(m_currentPath))
             m_viewStack->setCurrentIndex(1);
         return;
     }
-    if (m_currentPath != kThisPcUri)
+    if (!isVirtualUri(m_currentPath))
         m_viewStack->setCurrentIndex(0);
     if (mode == 0) {
         m_view->setViewMode(QListView::IconMode);
         m_view->setGridSize(QSize(150, 120));
         m_view->setIconSize(QSize(64, 64));
+        m_view->setSpacing(4);
     } else if (mode == 1) {
         m_view->setViewMode(QListView::IconMode);
         m_view->setGridSize(QSize(128, 100));
         m_view->setIconSize(QSize(48, 48));
+        m_view->setSpacing(2);
+    } else if (mode == 4) {
+        // Windows 11 Compact View
+        m_view->setViewMode(QListView::ListMode);
+        m_view->setGridSize(QSize(0, 24));
+        m_view->setIconSize(QSize(16, 16));
+        m_view->setSpacing(0);
     } else {
         m_view->setViewMode(QListView::ListMode);
         m_view->setGridSize(QSize());
         m_view->setIconSize(QSize(20, 20));
+        m_view->setSpacing(2);
     }
 }
 
@@ -1092,25 +1238,84 @@ void Explorer::updateDetailsPane()
 {
     if (!m_detailsPane->isVisible())
         return;
+    m_detTextPreview->hide();
     const auto sel = selectedFileIndexes();
     if (sel.isEmpty()) {
         m_detIcon->setPixmap(WinIcons::folder(64).pixmap(64, 64));
-        m_detTitle->setText(m_currentPath == kThisPcUri ? "Deze pc" : QFileInfo(m_currentPath).fileName());
+        m_detTitle->setText(m_currentPath == kThisPcUri ? "Deze pc"
+                          : (m_currentPath == kGalleryUri ? "Galerij"
+                          : (m_currentPath == kNetworkUri ? "Netwerk" : QFileInfo(m_currentPath).fileName())));
         m_detMeta->setText(QString("Pad: %1").arg(m_currentPath));
+        m_detOpenBtn->setEnabled(false);
         return;
     }
+
+    m_detOpenBtn->setEnabled(true);
     const QFileInfo fi(m_model->filePath(sel.first()));
-    m_detIcon->setPixmap(sharedIconProvider()->icon(fi).pixmap(64, 64));
+    const QString ext = fi.suffix().toLower();
     m_detTitle->setText(fi.fileName());
-    const QString sz = fi.isDir() ? "Map" : formatSize(fi.size());
-    m_detMeta->setText(QString("Type: %1\nGewijzigd: %2\nPad: %3")
-        .arg(sz, fi.lastModified().toString("dd-MM-yyyy HH:mm"), fi.absolutePath()));
+
+    QString extraMeta;
+    static const QStringList imgExts = {"png", "jpg", "jpeg", "webp", "bmp", "gif"};
+    static const QStringList txtExts = {"txt", "md", "json", "xml", "yml", "yaml", "ini", "conf", "sh", "py", "cpp", "h", "c", "js", "ts", "css", "html", "log", "csv"};
+
+    if (!fi.isDir() && imgExts.contains(ext)) {
+        QImageReader r(fi.absoluteFilePath());
+        r.setAutoTransform(true);
+        const QSize origSz = r.size();
+        const QImage img = r.read();
+        if (!img.isNull()) {
+            m_detIcon->setPixmap(QPixmap::fromImage(img).scaled(236, 176, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            if (origSz.isValid())
+                extraMeta = QString("\nAfmetingen: %1 \u00D7 %2 px").arg(origSz.width()).arg(origSz.height());
+        } else {
+            m_detIcon->setPixmap(sharedIconProvider()->icon(fi).pixmap(64, 64));
+        }
+    } else if (!fi.isDir() && txtExts.contains(ext) && fi.size() < 2 * 1024 * 1024) {
+        m_detIcon->setPixmap(sharedIconProvider()->icon(fi).pixmap(48, 48));
+        QFile f(fi.absoluteFilePath());
+        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QByteArray raw = f.read(4096);
+            m_detTextPreview->setPlainText(QString::fromUtf8(raw));
+            m_detTextPreview->show();
+            extraMeta = QString("\nRegels (voorbeeld): %1").arg(raw.count('\n') + 1);
+        }
+    } else if (!fi.isDir() && ext == "pdf" && !QStandardPaths::findExecutable("pdftoppm").isEmpty()) {
+        const QString tmpBase = QDir::tempPath() + "/arento_pdf_prev";
+        QProcess proc;
+        proc.start("pdftoppm", {"-png", "-f", "1", "-l", "1", "-singlefile", "-scale-to", "236", fi.absoluteFilePath(), tmpBase});
+        if (proc.waitForFinished(2500) && QFile::exists(tmpBase + ".png")) {
+            QPixmap pm(tmpBase + ".png");
+            m_detIcon->setPixmap(pm.scaled(236, 176, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            QFile::remove(tmpBase + ".png");
+        } else {
+            m_detIcon->setPixmap(sharedIconProvider()->icon(fi).pixmap(64, 64));
+        }
+    } else {
+        m_detIcon->setPixmap(sharedIconProvider()->icon(fi).pixmap(64, 64));
+        if (fi.isDir()) {
+            const int cnt = QDir(fi.absoluteFilePath()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size();
+            extraMeta = QString("\nInhoud: %1 item(s)").arg(cnt);
+        }
+    }
+
+    const QString sz = fi.isDir() ? "Bestandsmap" : formatSize(fi.size());
+    m_detMeta->setText(QString("Type: %1%2\nGewijzigd: %3\nPad: %4")
+        .arg(sz, extraMeta, fi.lastModified().toString("dd-MM-yyyy HH:mm"), fi.absolutePath()));
 }
 
 void Explorer::updateStatus()
 {
     if (m_currentPath == kThisPcUri) {
         m_status->setText("Deze pc — Apparaten en stations");
+        return;
+    }
+    if (m_currentPath == kGalleryUri) {
+        m_status->setText("Galerij — Chronologisch foto-overzicht");
+        return;
+    }
+    if (m_currentPath == kNetworkUri) {
+        m_status->setText("Netwerk — SMB / SFTP-shares & Cloudopslag");
         return;
     }
     const int total = m_model->rowCount(m_view->rootIndex());
@@ -1163,16 +1368,31 @@ void Explorer::showContextMenu(const QPoint &pos)
     const QModelIndex idx = v->indexAt(pos);
     if (idx.isValid()) {
         const QString path = m_model->filePath(idx);
+        const QFileInfo fi(path);
         const QString lower = path.toLower();
         menu.addAction("Openen", this, [this, idx] { openItem(idx); });
+        if (fi.isDir()) {
+            menu.addAction("Openen in nieuw tabblad", this, [this, path] { addTab(path); });
+            const QStringList pinned = QSettings("Arento", "ArentoOS").value("explorer/pinnedFolders").toStringList();
+            menu.addAction(pinned.contains(path) ? "Losmaken van Snelle toegang" : "Aan Snelle toegang vastmaken",
+                           this, [this, path] { togglePinFolder(path); });
+        } else {
+            menu.addAction("Openen met...", this, [this, path] { showOpenWithDialog(path); });
+        }
+        menu.addSeparator();
         menu.addAction("Knippen", this, [this] { copySelected(true); });
         menu.addAction("Kopiëren", this, [this] { copySelected(false); });
         menu.addAction("Pad kopiëren", this, &Explorer::shareSelected);
         menu.addAction("Naam wijzigen", this, &Explorer::renameSelected);
         menu.addAction("Verwijderen", this, &Explorer::deleteSelected);
-        if (lower.endsWith(".zip") || lower.endsWith(".tar.gz") || lower.endsWith(".tar.xz") || lower.endsWith(".tgz")) {
+        if (lower.endsWith(".zip") || lower.endsWith(".tar") || lower.endsWith(".tar.gz")
+            || lower.endsWith(".tar.xz") || lower.endsWith(".tgz") || lower.endsWith(".7z")
+            || lower.endsWith(".rar")) {
             menu.addSeparator();
             menu.addAction("Alles uitpakken...", this, [this, path] { extractArchive(path); });
+        } else if (lower.endsWith(".iso")) {
+            menu.addSeparator();
+            menu.addAction("Koppelen (ISO als virtuele schijf)", this, [this, path] { mountIsoFile(path); });
         }
         menu.addAction("Comprimeren naar ZIP", this, &Explorer::compressSelected);
         menu.addSeparator();
@@ -1181,6 +1401,8 @@ void Explorer::showContextMenu(const QPoint &pos)
     }
     if (!m_clipPaths.isEmpty())
         menu.addAction("Plakken", this, &Explorer::pasteClipboard);
+    if (!m_undoStack.isEmpty())
+        menu.addAction("Ongedaan maken (Ctrl+Z)", this, &Explorer::undoLastAction);
     menu.addAction("Nieuwe map", this, &Explorer::newFolder);
     menu.addAction("Nieuw tekstdocument", this, &Explorer::newTextFile);
     menu.exec(v->viewport()->mapToGlobal(pos));
@@ -1229,18 +1451,22 @@ void Explorer::shareSelected()
 
 void Explorer::pasteClipboard()
 {
-    if (m_currentPath == kThisPcUri) return;
+    if (isVirtualUri(m_currentPath) || m_clipPaths.isEmpty()) return;
     const QString dstDir = currentDirPath();
-    for (const QString &src : m_clipPaths) {
-        QString baseName = QFileInfo(src).fileName();
-        QString dst = QDir(dstDir).filePath(baseName);
-        if (QFileInfo::exists(dst) && !m_clipCut)
-            dst = QDir(dstDir).filePath("Kopie van " + baseName);
-        if (m_clipCut) QFile::rename(src, dst);
-        else copyRecursive(src, dst);
+    FileOpProgressDialog dlg(m_clipPaths, dstDir, m_clipCut, m_dark, this);
+    const FileOpResult res = dlg.runOperation();
+    if (m_clipCut && !res.movedPairs.isEmpty()) {
+        UndoEntry u;
+        u.kind = UndoEntry::Move;
+        u.pairs = res.movedPairs;
+        m_undoStack.append(u);
+        m_clipPaths.clear();
     }
-    if (m_clipCut) m_clipPaths.clear();
     refreshView();
+    if (res.cancelled)
+        m_status->setText("Bestandsbewerking geannuleerd");
+    else
+        m_status->setText(QString("%1 item(s) %2").arg(res.processedCount).arg(m_clipCut ? "verplaatst" : "gekopieerd"));
 }
 
 void Explorer::renameSelected()
@@ -1262,11 +1488,19 @@ void Explorer::deleteSelected()
         return;
 
     QStringList failedTrash;
+    UndoEntry trashUndo;
+    trashUndo.kind = UndoEntry::Trash;
     for (const QModelIndex &i : sel) {
         const QString path = m_model->filePath(i);
-        if (!QFile::moveToTrash(path))
+        QString trashedPath;
+        if (QFile::moveToTrash(path, &trashedPath)) {
+            trashUndo.pairs.append({path, trashedPath});
+        } else {
             failedTrash << path;
+        }
     }
+    if (!trashUndo.pairs.isEmpty())
+        m_undoStack.append(trashUndo);
     if (!failedTrash.isEmpty()) {
         if (QMessageBox::warning(this, "Definitief verwijderen",
                 QString("%1 item(s) konden niet naar de Prullenbak worden verplaatst.\nWil je ze definitief verwijderen?")
@@ -1336,7 +1570,14 @@ void Explorer::extractArchive(const QString &path)
     QProcess proc;
     if (lower.endsWith(".zip"))
         proc.start("unzip", {"-n", path, "-d", outDir});
-    else
+    else if (lower.endsWith(".7z"))
+        proc.start("7z", {"x", "-y", "-o" + outDir, path});
+    else if (lower.endsWith(".rar")) {
+        if (!QStandardPaths::findExecutable("unrar").isEmpty())
+            proc.start("unrar", {"x", "-o-", path, outDir + "/"});
+        else
+            proc.start("7z", {"x", "-y", "-o" + outDir, path});
+    } else
         proc.start("tar", {"-xf", path, "-C", outDir});
 
     const bool finished = proc.waitForFinished(30000);
@@ -1345,7 +1586,7 @@ void Explorer::extractArchive(const QString &path)
     if (ok)
         m_status->setText("Uitgepakt naar " + outDir);
     else
-        m_status->setText("Uitpakken mislukt (controleer of unzip/tar geïnstalleerd is)");
+        m_status->setText("Uitpakken mislukt (controleer of unzip/tar/7z geïnstalleerd is)");
 }
 
 void Explorer::compressSelected()
@@ -1413,4 +1654,394 @@ void Explorer::restoreFromTrash()
     }
     refreshView();
     m_status->setText(QString("%1 item(s) teruggezet").arg(restored));
+}
+
+void Explorer::rebuildGalleryPage()
+{
+    auto *container = new QWidget(m_galleryPage);
+    const QString bg = m_dark ? "#191919" : "#ffffff";
+    const QString cardBg = m_dark ? "#252528" : "#f8f9fb";
+    const QString border = m_dark ? "#383840" : "#e5e7eb";
+    const QString muted = m_dark ? "#a1a1aa" : "#52525b";
+    container->setStyleSheet(QString("QWidget#galCont { background: %1; }").arg(bg));
+    container->setObjectName("galCont");
+
+    auto *vl = new QVBoxLayout(container);
+    vl->setContentsMargins(24, 18, 24, 24);
+    vl->setSpacing(14);
+
+    auto *hdr = new QLabel("<b style='font-size:18px;'>Galerij</b>  <span style='font-size:12px; color:" + muted + ";'>Foto's en schermafbeeldingen op tijdlijn</span>", container);
+    vl->addWidget(hdr);
+
+    // Collect images from Pictures, Desktop, Downloads (max 60 newest)
+    QList<QFileInfo> photos;
+    static const QStringList imgFilters = {"*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif"};
+    const QStringList dirs = {
+        QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+        QStandardPaths::writableLocation(QStandardPaths::DesktopLocation),
+        QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),
+        QDir::homePath()
+    };
+    QSet<QString> seen;
+    for (const QString &d : dirs) {
+        if (d.isEmpty() || !QDir(d).exists()) continue;
+        for (const QFileInfo &fi : QDir(d).entryInfoList(imgFilters, QDir::Files, QDir::Time)) {
+            if (!seen.contains(fi.absoluteFilePath())) {
+                seen.insert(fi.absoluteFilePath());
+                photos << fi;
+            }
+        }
+    }
+    std::sort(photos.begin(), photos.end(), [](const QFileInfo &a, const QFileInfo &b) {
+        return a.lastModified() > b.lastModified();
+    });
+    if (photos.size() > 60) photos.resize(60);
+
+    if (photos.isEmpty()) {
+        auto *empty = new QLabel("Nog geen foto's gevonden in Afbeeldingen, Bureaublad of Downloads.", container);
+        empty->setStyleSheet(QString("color: %1; font-size: 13px; padding: 24px 0;").arg(muted));
+        vl->addWidget(empty);
+    } else {
+        // Group chronologically by date heading
+        QMap<QString, QList<QFileInfo>> groups;
+        QStringList order;
+        const QDate today = QDate::currentDate();
+        for (const QFileInfo &fi : photos) {
+            const QDate d = fi.lastModified().date();
+            QString key;
+            if (d == today) key = "Vandaag";
+            else if (d.daysTo(today) <= 7) key = "Deze week";
+            else key = d.toString("MMMM yyyy");
+            if (!groups.contains(key)) order << key;
+            groups[key] << fi;
+        }
+        for (const QString &key : order) {
+            auto *gLbl = new QLabel(QString("<b>%1</b>").arg(key), container);
+            gLbl->setStyleSheet("font-size: 13px; margin-top: 6px;");
+            vl->addWidget(gLbl);
+
+            auto *grid = new QGridLayout();
+            grid->setSpacing(10);
+            const auto &list = groups[key];
+            for (int i = 0; i < list.size(); ++i) {
+                const QFileInfo &fi = list[i];
+                auto *btn = new QPushButton(container);
+                btn->setFixedSize(164, 138);
+                btn->setFocusPolicy(Qt::NoFocus);
+                btn->setCursor(Qt::PointingHandCursor);
+                btn->setToolTip(fi.absoluteFilePath());
+                btn->setStyleSheet(QString(
+                    "QPushButton { background: %1; border: 1px solid %2; border-radius: 8px; }"
+                    "QPushButton:hover { border: 2px solid #0067c0; }").arg(cardBg, border));
+                auto *bl = new QVBoxLayout(btn);
+                bl->setContentsMargins(6, 6, 6, 6);
+                bl->setSpacing(4);
+                auto *pic = new QLabel(btn);
+                pic->setAlignment(Qt::AlignCenter);
+                pic->setAttribute(Qt::WA_TransparentForMouseEvents);
+                QImageReader r(fi.absoluteFilePath());
+                r.setAutoTransform(true);
+                r.setScaledSize(QSize(148, 96));
+                const QImage img = r.read();
+                if (!img.isNull())
+                    pic->setPixmap(QPixmap::fromImage(img));
+                auto *nm = new QLabel(fi.fileName(), btn);
+                nm->setStyleSheet(QString("font-size: 10px; color: %1; background: transparent;").arg(muted));
+                nm->setAlignment(Qt::AlignCenter);
+                nm->setAttribute(Qt::WA_TransparentForMouseEvents);
+                bl->addWidget(pic, 1);
+                bl->addWidget(nm);
+                const QString path = fi.absoluteFilePath();
+                connect(btn, &QPushButton::clicked, this, [this, path] { emit openImageRequested(path); });
+                grid->addWidget(btn, i / 4, i % 4);
+            }
+            vl->addLayout(grid);
+        }
+    }
+    vl->addStretch();
+    m_galleryPage->setWidget(container);
+}
+
+void Explorer::rebuildNetworkPage()
+{
+    auto *container = new QWidget(m_networkPage);
+    const QString bg = m_dark ? "#191919" : "#ffffff";
+    const QString cardBg = m_dark ? "#252528" : "#f8f9fb";
+    const QString border = m_dark ? "#383840" : "#e5e7eb";
+    const QString muted = m_dark ? "#a1a1aa" : "#52525b";
+    container->setStyleSheet(QString("QWidget#netCont { background: %1; }").arg(bg));
+    container->setObjectName("netCont");
+
+    auto *vl = new QVBoxLayout(container);
+    vl->setContentsMargins(24, 18, 24, 24);
+    vl->setSpacing(14);
+
+    auto *hdr = new QLabel("<b style='font-size:18px;'>Netwerk &amp; Cloud</b>", container);
+    vl->addWidget(hdr);
+
+    // Quick-connect card for SMB / SFTP / WebDAV via gio mount
+    auto *connCard = new QWidget(container);
+    connCard->setObjectName("netConnCard");
+    connCard->setStyleSheet(QString("QWidget#netConnCard { background: %1; border: 1px solid %2; border-radius: 10px; }").arg(cardBg, border));
+    auto *ccl = new QVBoxLayout(connCard);
+    ccl->setContentsMargins(16, 14, 16, 14);
+    ccl->setSpacing(8);
+    auto *ct = new QLabel("<b>Netwerkstation of NAS koppelen (SMB / SFTP / WebDAV)</b>", connCard);
+    ct->setStyleSheet("border: none; background: transparent;");
+    auto *row = new QHBoxLayout();
+    auto *uriEdit = new QLineEdit(connCard);
+    uriEdit->setPlaceholderText("smb://192.168.1.10/gedeeld  of  sftp://gebruiker@server/pad");
+    auto *connBtn = new QPushButton("Verbinden", connCard);
+    connBtn->setObjectName("actionBtn");
+    connBtn->setFocusPolicy(Qt::NoFocus);
+    connect(connBtn, &QPushButton::clicked, this, [this, uriEdit] {
+        const QString uri = uriEdit->text().trimmed();
+        if (uri.isEmpty()) return;
+        QProcess::startDetached("gio", {"mount", uri});
+        m_status->setText("Verbinding maken met " + uri + "...");
+    });
+    row->addWidget(uriEdit, 1);
+    row->addWidget(connBtn);
+    ccl->addWidget(ct);
+    ccl->addLayout(row);
+    vl->addWidget(connCard);
+
+    // Mounted GVFS network shares
+    auto *gvfsHdr = new QLabel("<b>Gekoppelde netwerklocaties</b>", container);
+    gvfsHdr->setStyleSheet("font-size: 13px;");
+    vl->addWidget(gvfsHdr);
+
+    const QString gvfsDir = QString("/run/user/%1/gvfs").arg(static_cast<int>(getuid()));
+    const auto gvfsEntries = QDir(gvfsDir).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    if (gvfsEntries.isEmpty()) {
+        auto *none = new QLabel("Geen actieve netwerkshares gekoppeld. Gebruik de balk hierboven om een SMB- of SFTP-server toe te voegen.", container);
+        none->setStyleSheet(QString("color: %1; font-size: 12px;").arg(muted));
+        none->setWordWrap(true);
+        vl->addWidget(none);
+    } else {
+        for (const QFileInfo &fi : gvfsEntries) {
+            auto *btn = new QPushButton(WinIcons::network(22, QColor("#0067c0")), "  " + fi.fileName(), container);
+            btn->setFixedHeight(44);
+            btn->setStyleSheet(QString("QPushButton { background: %1; border: 1px solid %2; border-radius: 8px; text-align: left; padding: 6px 14px; }").arg(cardBg, border));
+            const QString p = fi.absoluteFilePath();
+            connect(btn, &QPushButton::clicked, this, [this, p] { navigate(p); });
+            vl->addWidget(btn);
+        }
+    }
+
+    // Cloud storage detection (Nextcloud, OneDrive, Google Drive, rclone)
+    auto *cloudHdr = new QLabel("<b>Cloudopslag</b>", container);
+    cloudHdr->setStyleSheet("font-size: 13px; margin-top: 6px;");
+    vl->addWidget(cloudHdr);
+    bool anyCloud = false;
+    for (const QString &cname : QStringList{"Nextcloud", "OneDrive", "Google Drive", "Dropbox"}) {
+        const QString cp = QDir::home().filePath(cname);
+        if (QDir(cp).exists()) {
+            anyCloud = true;
+            auto *btn = new QPushButton(WinIcons::folder(22), "  " + cname + " (" + cp + ")", container);
+            btn->setFixedHeight(44);
+            btn->setStyleSheet(QString("QPushButton { background: %1; border: 1px solid %2; border-radius: 8px; text-align: left; padding: 6px 14px; }").arg(cardBg, border));
+            connect(btn, &QPushButton::clicked, this, [this, cp] { navigate(cp); });
+            vl->addWidget(btn);
+        }
+    }
+    if (!anyCloud) {
+        auto *cInfo = new QLabel("Geen lokale cloudmappen gevonden (~/Nextcloud, ~/OneDrive, ~/Google Drive). Je kunt ook rclone gebruiken om cloudopslag te koppelen.", container);
+        cInfo->setStyleSheet(QString("color: %1; font-size: 12px;").arg(muted));
+        cInfo->setWordWrap(true);
+        vl->addWidget(cInfo);
+    }
+
+    vl->addStretch();
+    m_networkPage->setWidget(container);
+}
+
+void Explorer::mountIsoFile(const QString &path)
+{
+    QProcess p;
+    p.start("udisksctl", {"loop-setup", "-f", path});
+    if (!p.waitForFinished(8000) || p.exitCode() != 0) {
+        m_status->setText("ISO koppelen mislukt (controleer of udisks2 actief is)");
+        return;
+    }
+    const QString out = QString::fromUtf8(p.readAllStandardOutput());
+    const QRegularExpression re("(/dev/loop\\d+)");
+    const auto m = re.match(out);
+    if (m.hasMatch()) {
+        const QString loopDev = m.captured(1);
+        QProcess mp;
+        mp.start("udisksctl", {"mount", "-b", loopDev});
+        if (mp.waitForFinished(8000) && mp.exitCode() == 0) {
+            const QString mout = QString::fromUtf8(mp.readAllStandardOutput());
+            const int atIdx = mout.indexOf(" at ");
+            if (atIdx != -1) {
+                const QString mnt = mout.mid(atIdx + 4).trimmed().remove(QRegularExpression("\\.$"));
+                rebuildPlaces();
+                addTab(mnt);
+                m_status->setText("ISO gekoppeld op " + mnt);
+                return;
+            }
+        }
+    }
+    m_status->setText("ISO loop-apparaat aangemaakt");
+}
+
+void Explorer::showOpenWithDialog(const QString &path)
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle("Openen met...");
+    dlg.setFixedWidth(380);
+    auto *vl = new QVBoxLayout(&dlg);
+    vl->setContentsMargins(16, 14, 16, 14);
+    vl->setSpacing(10);
+
+    auto *hdr = new QLabel(QString("<b>Kies een app om %1 te openen</b>").arg(QFileInfo(path).fileName()), &dlg);
+    vl->addWidget(hdr);
+
+    auto *list = new QListWidget(&dlg);
+    struct AppOpt { QString name; QString cmd; QString desktopId; };
+    const QList<AppOpt> apps = {
+        {"Zen Browser", "flatpak run app.zen_browser.zen", "app.zen_browser.zen.desktop"},
+        {"ONLYOFFICE Desktop", "flatpak run org.onlyoffice.desktopeditors", "org.onlyoffice.desktopeditors.desktop"},
+        {"VSCodium", "flatpak run com.vscodium.codium", "com.vscodium.codium.desktop"},
+        {"VLC Mediaspeler", "flatpak run org.videolan.VLC", "org.videolan.VLC.desktop"},
+        {"GIMP", "flatpak run org.gimp.GIMP", "org.gimp.GIMP.desktop"},
+        {"Arento Foto's (ingebouwd)", "__photos__", ""},
+        {"Standaard systeem-app (xdg-open)", "xdg-open", ""},
+        {"Terminal", "x-terminal-emulator", ""}
+    };
+    for (const auto &a : apps) {
+        auto *it = new QListWidgetItem(a.name, list);
+        it->setData(Qt::UserRole, a.cmd);
+        it->setData(Qt::UserRole + 1, a.desktopId);
+    }
+    list->setCurrentRow(0);
+    vl->addWidget(list);
+
+    auto *alwaysChk = new QCheckBox("Altijd deze app gebruiken voor dit bestandstype", &dlg);
+    vl->addWidget(alwaysChk);
+
+    auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    vl->addWidget(bb);
+
+    if (dlg.exec() != QDialog::Accepted || !list->currentItem())
+        return;
+
+    const QString cmd = list->currentItem()->data(Qt::UserRole).toString();
+    const QString deskId = list->currentItem()->data(Qt::UserRole + 1).toString();
+    if (alwaysChk->isChecked() && !deskId.isEmpty()) {
+        QProcess mimeP;
+        mimeP.start("xdg-mime", {"query", "filetype", path});
+        if (mimeP.waitForFinished(1000)) {
+            const QString mime = QString::fromUtf8(mimeP.readAllStandardOutput()).trimmed();
+            if (!mime.isEmpty())
+                QProcess::startDetached("xdg-mime", {"default", deskId, mime});
+        }
+    }
+
+    if (cmd == "__photos__") {
+        emit openImageRequested(path);
+    } else if (cmd.startsWith("flatpak run ")) {
+        QStringList args = cmd.split(' ');
+        args.removeFirst();
+        args << path;
+        QProcess::startDetached("flatpak", args);
+    } else {
+        QProcess::startDetached(cmd, {path});
+    }
+}
+
+void Explorer::togglePinFolder(const QString &path)
+{
+    QSettings cfg("Arento", "ArentoOS");
+    QStringList pinned = cfg.value("explorer/pinnedFolders").toStringList();
+    if (pinned.contains(path)) {
+        pinned.removeAll(path);
+        m_status->setText("Losgemaakt van Snelle toegang");
+    } else {
+        pinned << path;
+        m_status->setText("Vastgemaakt aan Snelle toegang");
+    }
+    cfg.setValue("explorer/pinnedFolders", pinned);
+    rebuildPlaces();
+}
+
+void Explorer::ejectExternalDrive(const QString &mountPoint)
+{
+    QProcess fp;
+    fp.start("findmnt", {"-n", "-o", "SOURCE", mountPoint});
+    QString dev;
+    if (fp.waitForFinished(1500))
+        dev = QString::fromUtf8(fp.readAllStandardOutput()).trimmed();
+    if (dev.isEmpty()) {
+        m_status->setText("Kon schijfapparaat niet bepalen voor " + mountPoint);
+        return;
+    }
+    if (m_currentPath.startsWith(mountPoint))
+        navigate(kThisPcUri);
+
+    QProcess um;
+    um.start("udisksctl", {"unmount", "-b", dev});
+    if (um.waitForFinished(5000) && um.exitCode() == 0) {
+        QProcess::startDetached("udisksctl", {"power-off", "-b", dev});
+        rebuildPlaces();
+        m_status->setText("Apparaat veilig verwijderd: " + mountPoint);
+    } else {
+        m_status->setText("Kon schijf niet uitwerpen (mogelijk nog in gebruik)");
+    }
+}
+
+void Explorer::undoLastAction()
+{
+    if (m_undoStack.isEmpty()) {
+        m_status->setText("Niets om ongedaan te maken");
+        return;
+    }
+    const UndoEntry u = m_undoStack.takeLast();
+    int undone = 0;
+    for (const auto &pr : u.pairs) {
+        const QString &origPath = pr.first;
+        const QString &newPath = pr.second;
+        if (!newPath.isEmpty() && QFileInfo::exists(newPath)) {
+            QDir().mkpath(QFileInfo(origPath).absolutePath());
+            if (QFile::rename(newPath, origPath)) {
+                if (u.kind == UndoEntry::Trash)
+                    QFile::remove(QDir(trashInfoDir()).filePath(QFileInfo(newPath).fileName() + ".trashinfo"));
+                ++undone;
+            }
+        }
+    }
+    refreshView();
+    m_status->setText(QString("Ongedaan gemaakt (%1 item(s))").arg(undone));
+}
+
+void Explorer::runContentSearch()
+{
+    if (isVirtualUri(m_currentPath) || m_searchQuery.isEmpty())
+        return;
+    const QString needle = m_searchQuery;
+    QStringList matchedNames;
+    QDirIterator it(m_currentPath, QDir::Files);
+    int scanned = 0;
+    while (it.hasNext() && scanned < 250) {
+        it.next();
+        const QFileInfo fi = it.fileInfo();
+        if (fi.size() > 2 * 1024 * 1024) continue;
+        ++scanned;
+        QFile f(fi.absoluteFilePath());
+        if (f.open(QIODevice::ReadOnly)) {
+            const QByteArray data = f.read(128 * 1024);
+            if (QString::fromUtf8(data).contains(needle, Qt::CaseInsensitive))
+                matchedNames << fi.fileName();
+        }
+    }
+    if (matchedNames.isEmpty()) {
+        m_model->setNameFilters({"__no_match__"});
+        m_status->setText(QString("Geen bestandsinhoud gevonden voor '%1'").arg(needle));
+    } else {
+        m_model->setNameFilters(matchedNames);
+        m_status->setText(QString("Inhoudszoekopdracht: %1 bestand(en) bevatten '%2'").arg(matchedNames.size()).arg(needle));
+    }
 }
