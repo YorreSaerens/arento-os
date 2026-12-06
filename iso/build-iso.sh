@@ -48,7 +48,15 @@ firefox-esr
 dbus-x11
 network-manager
 bluez
+pipewire
+pipewire-audio
+wireplumber
 pulseaudio-utils
+cups
+cups-browsed
+sane-utils
+brightnessctl
+firmware-linux-free
 x11-xserver-utils
 flatpak
 kdeconnect

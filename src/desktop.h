@@ -24,6 +24,7 @@ class SnapAssistOverlay;
 class DesktopSwitchHud;
 class DbusNotificationServer;
 class GameBarOverlay;
+class OsdPopup;
 class QToolButton;
 class QLabel;
 class QTimer;
@@ -76,6 +77,7 @@ private:
     void openSoundRecorder();
     void openDiskManager();
     void openCamera();
+    void openDriverManager();
     void openTerminal(const QString &dir = QString());
     void openSnippingTool(const QPixmap &initialSnip = QPixmap());
     void openOobeWizard();
@@ -130,6 +132,9 @@ private:
     DesktopSwitchHud *m_desktopHud = nullptr;
     DbusNotificationServer *m_dbusNotify = nullptr;
     GameBarOverlay *m_gameBar = nullptr;
+    OsdPopup *m_osd = nullptr;
+    int m_osdVol = 75;
+    int m_osdBright = 80;
     QMap<int, int> m_snapGroups; // winId -> partnerWinId
     QList<int> m_aeroShakenIds;
     int m_nextWindowId = 1;

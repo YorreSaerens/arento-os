@@ -15,6 +15,7 @@
 #include "dbusnotify.h"
 #include "winapps.h"
 #include "gaming.h"
+#include "hardware.h"
 #include <QPropertyAnimation>
 #include <QSaveFile>
 #include <QRegularExpression>
@@ -251,6 +252,8 @@ Desktop::Desktop(QWidget *parent)
     m_snapAssist = new SnapAssistOverlay(this);
     m_desktopHud = new DesktopSwitchHud(this);
     m_gameBar = new GameBarOverlay(this);
+    m_osd = new OsdPopup(this);
+    m_osd->setDarkTheme(m_dark);
     connect(m_gameBar, &GameBarOverlay::screenshotRequested, this, &Desktop::takeScreenshot);
     connect(m_gameBar, &GameBarOverlay::toastRequested, this, &Desktop::showToast);
     connect(m_gameBar, &GameBarOverlay::openStoreGamingRequested, this, &Desktop::openArentoStore);
@@ -410,6 +413,7 @@ void Desktop::applyGlobalTheme(bool dark)
     if (m_snapBar) m_snapBar->setDarkTheme(dark);
     if (m_snapAssist) m_snapAssist->setDarkTheme(dark);
     if (m_desktopHud) m_desktopHud->setDarkTheme(dark);
+    if (m_osd) m_osd->setDarkTheme(dark);
     syncExternalThemes(dark);
     if (m_toast) {
         m_toast->setStyleSheet(dark
@@ -452,6 +456,8 @@ void Desktop::applyGlobalTheme(bool dark)
             cam->setDarkTheme(dark);
         else if (auto *trm = qobject_cast<ArentoTerminalApp *>(win->contentWidget()))
             trm->setDarkTheme(dark);
+        else if (auto *drv = qobject_cast<DriverManagerApp *>(win->contentWidget()))
+            drv->setDarkTheme(dark);
     }
 }
 
@@ -715,6 +721,13 @@ void Desktop::openCamera()
     openWindow("camera", "Camera", cam, QSize(640, 480));
 }
 
+void Desktop::openDriverManager()
+{
+    auto *drv = new DriverManagerApp;
+    drv->setDarkTheme(m_dark);
+    openWindow("drivers", "Stuurprogrammabeheer", drv, QSize(800, 560));
+}
+
 void Desktop::openTerminal(const QString &dir)
 {
     auto *trm = new ArentoTerminalApp(dir);
@@ -764,6 +777,8 @@ void Desktop::launchPinnedApp(const QString &appId)
         openDiskManager();
     else if (appId == "camera")
         openCamera();
+    else if (appId == "drivers")
+        openDriverManager();
     else if (appId == "oobe")
         openOobeWizard();
     else if (appId == "lock")
@@ -884,6 +899,8 @@ void Desktop::raiseOverlays()
         m_desktopHud->raise();
     if (m_gameBar && m_gameBar->isVisible())
         m_gameBar->raise();
+    if (m_osd && m_osd->isVisible())
+        m_osd->raise();
     if (m_lockScreen && m_lockScreen->isVisible()) {
         m_lockScreen->setGeometry(rect());
         m_lockScreen->raise();
@@ -1687,6 +1704,27 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         closeWindow(m_activeWindowId);
     } else if (e->key() == Qt::Key_Meta || e->key() == Qt::Key_Super_L) {
         toggleStartMenu();
+    } else if (e->key() == Qt::Key_VolumeUp && m_osd) {
+        m_osdVol = qMin(100, m_osdVol + 5);
+        QProcess::startDetached("pactl", {"set-sink-volume", "@DEFAULT_SINK@", QString("%1%").arg(m_osdVol)});
+        m_osd->showLevel("\U0001F50A", "Volume", m_osdVol, size());
+    } else if (e->key() == Qt::Key_VolumeDown && m_osd) {
+        m_osdVol = qMax(0, m_osdVol - 5);
+        QProcess::startDetached("pactl", {"set-sink-volume", "@DEFAULT_SINK@", QString("%1%").arg(m_osdVol)});
+        m_osd->showLevel("\U0001F509", "Volume", m_osdVol, size());
+    } else if (e->key() == Qt::Key_VolumeMute && m_osd) {
+        QProcess::startDetached("pactl", {"set-sink-mute", "@DEFAULT_SINK@", "toggle"});
+        m_osd->showState("\U0001F507", "Geluid gedempt / hersteld", size());
+    } else if (e->key() == Qt::Key_MonBrightnessUp && m_osd) {
+        m_osdBright = qMin(100, m_osdBright + 10);
+        QProcess::startDetached("brightnessctl", {"set", "+10%"});
+        m_osd->showLevel("\u2600", "Helderheid", m_osdBright, size());
+    } else if (e->key() == Qt::Key_MonBrightnessDown && m_osd) {
+        m_osdBright = qMax(10, m_osdBright - 10);
+        QProcess::startDetached("brightnessctl", {"set", "10%-"});
+        m_osd->showLevel("\u2600", "Helderheid", m_osdBright, size());
+    } else if (e->key() == Qt::Key_CapsLock && m_osd) {
+        m_osd->showState("\u21EA", "Caps Lock geschakeld", size());
     } else if (e->key() == Qt::Key_Escape) {
         hidePopups();
     }
