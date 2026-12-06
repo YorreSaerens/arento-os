@@ -22,6 +22,7 @@
 #include "proapps.h"
 #include "theme.h"
 #include "displaybackend.h"
+#include "fluentchrome.h"
 
 static int runCliSubcommand(int argc, char *argv[])
 {
@@ -92,6 +93,7 @@ int main(int argc, char *argv[])
 
     const bool darkInit = QSettings("Arento", "ArentoOS").value("theme/dark", false).toBool();
     ArentoTheme::applyAppTheme(&app, darkInit);
+    FluentChrome::install(&app);
 
     // Multi-process standalone app mode: `arento --app=explorer|settings|store|security|drivers|recovery|eventviewer|devicemanager|ai`
     QString standaloneApp;

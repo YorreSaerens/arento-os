@@ -1,6 +1,7 @@
 #!/bin/sh
 export QT_QPA_PLATFORM=xcb
 export XDG_CURRENT_DESKTOP=Arento
+export GTK_CSD=1
 
 # Apply user-selected display language (from Settings -> Tijd en taal)
 [ -f "$HOME/.config/arento/locale.env" ] && . "$HOME/.config/arento/locale.env"
@@ -12,12 +13,12 @@ sleep 0.5
 if command -v picom >/dev/null 2>&1; then
     PICOM_CFG=""
     [ -f /etc/xdg/arento/picom.conf ] && PICOM_CFG="--config /etc/xdg/arento/picom.conf"
-    # Use GLX + dual_kawase blur when hardware OpenGL is available; fall back to xrender safely
+    # Use GLX + dual_kawase blur when hardware OpenGL is available; disable picom blur on xrender to prevent artifacts
     if command -v glxinfo >/dev/null 2>&1 && glxinfo -B 2>/dev/null | grep -qi "direct rendering: yes" && ! glxinfo -B 2>/dev/null | grep -qi "llvmpipe"; then
-        picom $PICOM_CFG --backend glx --blur-method dual_kawase --blur-strength 6 -b 2>/dev/null \
-            || picom $PICOM_CFG --backend xrender -b 2>/dev/null || true
+        picom $PICOM_CFG --backend glx -b 2>/dev/null \
+            || picom $PICOM_CFG --backend xrender --blur-method none -b 2>/dev/null || true
     else
-        picom $PICOM_CFG --backend xrender -b 2>/dev/null || true
+        picom $PICOM_CFG --backend xrender --blur-method none -b 2>/dev/null || true
     fi
 fi
 
