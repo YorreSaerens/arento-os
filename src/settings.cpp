@@ -29,9 +29,35 @@
 #include <QRegularExpression>
 #include <QPainter>
 #include <QAbstractButton>
+#include <QStyledItemDelegate>
+#include <QAction>
 #include <algorithm>
 
 namespace {
+class WinNavDelegate : public QStyledItemDelegate
+{
+public:
+    explicit WinNavDelegate(QObject *parent = nullptr) : QStyledItemDelegate(parent) {}
+    void setDark(bool dark) { m_dark = dark; }
+
+    void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx) const override
+    {
+        QStyledItemDelegate::paint(p, opt, idx);
+        if (opt.state & QStyle::State_Selected) {
+            p->save();
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setPen(Qt::NoPen);
+            p->setBrush(m_dark ? QColor("#60cdff") : QColor("#0067c0"));
+            const qreal pillH = 16.0;
+            const qreal y = opt.rect.top() + (opt.rect.height() - pillH) / 2.0;
+            p->drawRoundedRect(QRectF(opt.rect.left() + 2.0, y, 3.0, pillH), 1.5, 1.5);
+            p->restore();
+        }
+    }
+
+private:
+    bool m_dark = false;
+};
 class WinToggleSwitch : public QAbstractButton
 {
 public:
@@ -271,6 +297,7 @@ SettingsApp::SettingsApp(QWidget *parent)
     m_search->setObjectName("searchBox");
     m_search->setFixedWidth(420);
     m_search->setPlaceholderText("Instelling zoeken");
+    m_search->addAction(WinIcons::search(14, QColor("#5f5f5f")), QLineEdit::LeadingPosition);
     tbl->addWidget(m_backBtn);
     tbl->addStretch();
     tbl->addWidget(m_search);
@@ -285,10 +312,11 @@ SettingsApp::SettingsApp(QWidget *parent)
     ll->setSpacing(10);
 
     auto *userRow = new QHBoxLayout;
-    auto *av = new QLabel("A", leftCol);
-    av->setFixedSize(40, 40);
+    auto *av = new QLabel(leftCol);
+    av->setFixedSize(44, 44);
     av->setAlignment(Qt::AlignCenter);
-    av->setStyleSheet("background: #0067c0; color: #ffffff; border-radius: 20px; font-weight: bold; font-size: 16px; border: none;");
+    av->setPixmap(WinIcons::userPerson(22, QColor("#52525b")).pixmap(22, 22));
+    av->setStyleSheet("background: #e6e6e9; border-radius: 22px; border: 1px solid #d8d8de;");
     auto *ut = new QLabel(QString("<b>%1</b><br><span style='color:#71717a;font-size:11px;'>Lokaal account</span>")
                               .arg(qEnvironmentVariable("USER", "Arento")), leftCol);
     ut->setStyleSheet("border: none; background: transparent;");
@@ -317,6 +345,7 @@ SettingsApp::SettingsApp(QWidget *parent)
 
     m_nav->setObjectName("settingsNav");
     m_nav->setIconSize(QSize(18, 18));
+    m_nav->setItemDelegate(new WinNavDelegate(m_nav));
     ll->addWidget(m_nav, 1);
 
     auto *outer = new QVBoxLayout(this);
@@ -393,7 +422,7 @@ void SettingsApp::setDarkTheme(bool dark)
             "QComboBox { background: #2d2d32; color: #f3f3f3; border: 1px solid #404048; border-radius: 6px; padding: 5px 10px; font-size: 12px; }"
             "QListWidget#settingsNav { background: transparent; border: none; outline: none; }"
             "QListWidget#settingsNav::item { padding: 8px 10px; border-radius: 6px; margin-bottom: 2px; font-size: 13px; color: #f3f3f3; }"
-            "QListWidget#settingsNav::item:selected { background: #333338; color: #ffffff; border-left: 3px solid #60cdff; font-weight: bold; }"
+            "QListWidget#settingsNav::item:selected { background: #333338; color: #ffffff; font-weight: 500; }"
             "QListWidget#settingsNav::item:hover:!selected { background: rgba(255,255,255,10); }"
             "QProgressBar { background: #383840; border: none; border-radius: 4px; height: 8px; }"
             "QProgressBar::chunk { background: #60cdff; border-radius: 4px; }"
@@ -436,7 +465,7 @@ void SettingsApp::setDarkTheme(bool dark)
             "QComboBox { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 5px 10px; font-size: 12px; }"
             "QListWidget#settingsNav { background: transparent; border: none; outline: none; }"
             "QListWidget#settingsNav::item { padding: 8px 10px; border-radius: 6px; margin-bottom: 2px; font-size: 13px; color: #1a1a1a; }"
-            "QListWidget#settingsNav::item:selected { background: #e6e6eb; color: #1a1a1a; border-left: 3px solid #0067c0; font-weight: bold; }"
+            "QListWidget#settingsNav::item:selected { background: #eaecef; color: #1a1a1a; font-weight: 500; }"
             "QListWidget#settingsNav::item:hover:!selected { background: rgba(0,0,0,7); }"
             "QProgressBar { background: #e5e5ea; border: none; border-radius: 4px; height: 8px; }"
             "QProgressBar::chunk { background: #0067c0; border-radius: 4px; }"
