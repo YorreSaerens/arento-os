@@ -1,4 +1,5 @@
 #include "explorer.h"
+#include "sysbackends.h"
 #include "icons.h"
 #include "fileops.h"
 #include "gaming.h"
@@ -1400,6 +1401,13 @@ void Explorer::showContextMenu(const QPoint &pos)
             const QStringList pinned = QSettings("Arento", "ArentoOS").value("explorer/pinnedFolders").toStringList();
             menu.addAction(pinned.contains(path) ? "Losmaken van Snelle toegang" : "Aan Snelle toegang vastmaken",
                            this, [this, path] { togglePinFolder(path); });
+            menu.addAction("Toegang verlenen tot (Netwerk delen via Samba)", this, [this, path, name = fi.fileName()] {
+                QString err;
+                if (SysBackends::shareFolderSamba(path, name, &err))
+                    m_status->setText("Map gedeeld op lokaal netwerk (Samba): " + name);
+                else
+                    QMessageBox::warning(this, "Netwerk delen (Samba)", "Delen mislukt: " + err);
+            });
         } else {
             menu.addAction("Openen met...", this, [this, path] { showOpenWithDialog(path); });
         }

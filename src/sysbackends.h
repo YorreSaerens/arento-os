@@ -1,0 +1,80 @@
+#pragma once
+#include <QString>
+#include <QStringList>
+#include <QList>
+#include <QObject>
+#include <functional>
+
+namespace SysBackends {
+
+// ============================================================================
+// 1. BlueZ D-Bus (org.bluez + org.bluez.Battery1 + PIN Confirmation)
+// ============================================================================
+struct BluetoothDevice {
+    QString objectPath;
+    QString address;
+    QString name;
+    QString icon;
+    bool paired = false;
+    bool connected = false;
+    int batteryPct = -1; // -1 if Battery1 interface absent
+};
+
+QList<BluetoothDevice> listBluezDevices();
+bool bluezPairWithPinConfirm(const BluetoothDevice &dev, QWidget *parent = nullptr);
+bool bluezConnect(const QString &objectPath, bool connect);
+bool bluezSetPowered(bool on);
+
+// ============================================================================
+// 2. PipeWire / PulseAudio Per-App Audio Mixer & Microphone Test
+// ============================================================================
+struct AppAudioStream {
+    int index = -1;
+    QString appName;
+    int volumePct = 100;
+    bool muted = false;
+};
+
+QList<AppAudioStream> parseSinkInputs(const QString &pactlOutput);
+void listAppAudioStreamsAsync(QObject *ctx, std::function<void(const QList<AppAudioStream> &)> cb);
+void setAppStreamVolume(int index, int volumePct);
+void setAppStreamMuted(int index, bool muted);
+void runMicrophoneTestAsync(QObject *ctx, std::function<void(const QString &status)> onStatus);
+
+// ============================================================================
+// 3. AccountsService D-Bus (org.freedesktop.Accounts)
+// ============================================================================
+struct SystemUser {
+    QString objectPath;
+    QString userName;
+    QString realName;
+    QString iconFile;
+    bool isAdmin = false;
+};
+
+QList<SystemUser> listAccountsServiceUsers();
+bool setUserProfileIcon(const QString &userObjPath, const QString &iconPath);
+bool createSystemUser(const QString &userName, const QString &realName, bool isAdmin, QWidget *parent = nullptr);
+
+// ============================================================================
+// 4. NetworkManager D-Bus + Captive Portal + Inline Wi-Fi + Samba Sharing
+// ============================================================================
+struct WifiEntry {
+    bool inUse = false;
+    QString ssid;
+    int signal = 0;
+    QString security;
+};
+
+enum class ConnectivityState { Unknown, None, Portal, Limited, Full };
+ConnectivityState queryNmConnectivity();
+QList<WifiEntry> parseNmcliWifi(const QString &output);
+void scanWifiAsync(QObject *ctx, std::function<void(const QList<WifiEntry> &)> cb);
+bool shareFolderSamba(const QString &folderPath, const QString &shareName, QString *errOut = nullptr);
+
+// ============================================================================
+// 5. Laptop Backlight via systemd-logind D-Bus (with xrandr fallback)
+// ============================================================================
+bool setBacklightBrightness(int percent); // 10..100
+
+} // namespace SysBackends

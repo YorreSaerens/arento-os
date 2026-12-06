@@ -29,6 +29,7 @@
 #include "pluginapi.h"
 #include "aiassistant.h"
 #include "builtinapps.h"
+#include "sysbackends.h"
 #include <QEventLoop>
 
 #define ARENTO_ASSERT(cond, msg) \
@@ -267,6 +268,28 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(cropped.width() == 100 && cropped.height() == 100 &&
                       qRed(gp) == qGreen(gp) && qGreen(gp) == qBlue(gp),
                       "PhotoViewer::cropAspect and applyFilter process images accurately");
+
+        // 13. Phase 6/7/12/16 System Backends unit tests (PipeWire, NM Wi-Fi, BlueZ/Accounts D-Bus)
+        const QString samplePactl =
+            "Sink Input #42\n"
+            "\tMute: no\n"
+            "\tVolume: front-left: 49152 /  75% / -7.50 dB\n"
+            "\tProperties:\n"
+            "\t\tapplication.name = \"Firefox\"\n"
+            "Sink Input #43\n"
+            "\tMute: yes\n"
+            "\tVolume: front-left: 65536 / 100% / 0.00 dB\n"
+            "\tProperties:\n"
+            "\t\tapplication.name = \"Spotify\"\n";
+        const auto streams = SysBackends::parseSinkInputs(samplePactl);
+        ARENTO_ASSERT(streams.size() == 2 && streams[0].index == 42 && streams[0].appName == "Firefox" &&
+                      streams[0].volumePct == 75 && !streams[0].muted &&
+                      streams[1].index == 43 && streams[1].appName == "Spotify" && streams[1].muted,
+                      "SysBackends::parseSinkInputs parses PipeWire per-app audio streams");
+
+        const auto wifis = SysBackends::parseNmcliWifi("*:ThuisWiFi:92:WPA2\n :GastNet:45:WPA2\n*:ThuisWiFi:92:WPA2\n");
+        ARENTO_ASSERT(wifis.size() == 2 && wifis[0].inUse && wifis[0].ssid == "ThuisWiFi" && wifis[0].signal == 92,
+                      "SysBackends::parseNmcliWifi parses and deduplicates Wi-Fi scan results");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

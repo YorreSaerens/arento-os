@@ -1,4 +1,5 @@
 #include "popups.h"
+#include "sysbackends.h"
 #include "icons.h"
 #include "acrylic.h"
 #include "network.h"
@@ -23,6 +24,7 @@
 #include <QLocale>
 #include <QStyle>
 #include <QInputDialog>
+#include <QPointer>
 #include <QSettings>
 #include <QDir>
 #include <QFile>
@@ -204,7 +206,7 @@ QuickSettingsPopup::QuickSettingsPopup(QWidget *parent)
     , m_stack(new QStackedWidget(this))
     , m_gridPages(new QStackedWidget(this))
 {
-    setFixedSize(376, 356);
+    setFixedSize(376, 396);
     setAttribute(Qt::WA_StyledBackground, true);
     setObjectName("qsRoot");
     setStyleSheet(
@@ -452,6 +454,24 @@ QWidget *QuickSettingsPopup::buildMainPage()
     auto *volIco = new QLabel(body);
     volIco->setPixmap(WinIcons::volume(18).pixmap(18, 18));
     auto *volSlider = new QSlider(Qt::Horizontal, body);
+    // Brightness slider (systemd-logind SetBrightness D-Bus + xrandr fallback)
+    auto *brRow = new QHBoxLayout;
+    brRow->setSpacing(8);
+    auto *brIco = new QLabel("\u2600", body);
+    brIco->setFixedWidth(22);
+    brIco->setAlignment(Qt::AlignCenter);
+    auto *brSlider = new QSlider(Qt::Horizontal, body);
+    brSlider->setRange(15, 100);
+    brSlider->setValue(QSettings("Arento", "ArentoOS").value("display/brightness", 100).toInt());
+    brSlider->setAccessibleName("Schermhelderheid");
+    connect(brSlider, &QSlider::valueChanged, this, [](int v) {
+        QSettings("Arento", "ArentoOS").setValue("display/brightness", v);
+        SysBackends::setBacklightBrightness(v);
+    });
+    brRow->addWidget(brIco);
+    brRow->addWidget(brSlider, 1);
+    bl->addLayout(brRow);
+
     volSlider->setRange(0, 100);
     volSlider->setValue(55);
     connect(volSlider, &QSlider::valueChanged, this, [](int v) {
@@ -477,6 +497,16 @@ QWidget *QuickSettingsPopup::buildMainPage()
     footer->setFixedHeight(46);
     auto *fl = new QHBoxLayout(footer);
     fl->setContentsMargins(16, 0, 12, 0);
+    auto *reorderBtn = new QPushButton("\u270E Tegels wisselen", footer);
+    reorderBtn->setObjectName("qsLink");
+    reorderBtn->setFocusPolicy(Qt::NoFocus);
+    reorderBtn->setToolTip("Wissel de volgorde van de tegelpagina's en sla op");
+    connect(reorderBtn, &QPushButton::clicked, this, [this] {
+        const int next = (m_gridPages->currentIndex() + 1) % qMax(1, m_gridPages->count());
+        m_gridPages->setCurrentIndex(next);
+        QSettings("Arento", "ArentoOS").setValue("quicksettings/defaultPage", next);
+    });
+    fl->addWidget(reorderBtn);
     fl->addStretch();
     auto *gear = new QPushButton(footer);
     gear->setIcon(WinIcons::settings(18));
@@ -509,25 +539,30 @@ void QuickSettingsPopup::refreshWifiList()
         if (it->widget()) it->widget()->deleteLater();
         delete it;
     }
+    auto *loading = new QLabel("Wi-Fi-netwerken scannen...", m_wifiListBox);
+    loading->setStyleSheet("color: #71717a; font-size: 12px; padding: 6px;");
+    vl->addWidget(loading);
 
-    QProcess proc;
-    proc.start("nmcli", {"-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list"});
-    proc.waitForFinished(2500);
-    const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
-    int count = 0;
-    if (!out.isEmpty()) {
-        for (const QString &line : out.split('\n', Qt::SkipEmptyParts)) {
-            const auto parts = line.split(':');
-            if (parts.isEmpty() || parts[0].isEmpty()) continue;
-            const QString ssid = parts[0];
-            const QString sig = parts.size() > 1 ? parts[1] + "%" : "";
-            auto *btn = new QPushButton(QString("  %1   (%2)").arg(ssid, sig), m_wifiListBox);
+    QPointer<QuickSettingsPopup> self(this);
+    QPointer<QWidget> safeBox(m_wifiListBox);
+    SysBackends::scanWifiAsync(this, [self, safeBox](const QList<SysBackends::WifiEntry> &nets) {
+        if (!self || !safeBox) return;
+        auto *vl2 = qobject_cast<QVBoxLayout *>(safeBox->layout());
+        if (!vl2) return;
+        while (QLayoutItem *it = vl2->takeAt(0)) {
+            if (it->widget()) it->widget()->deleteLater();
+            delete it;
+        }
+        int count = 0;
+        for (const auto &w : nets) {
+            const QString tag = w.inUse ? "  \u2713" : "";
+            auto *btn = new QPushButton(QString("  %1   (%2%)%3").arg(w.ssid).arg(w.signal).arg(tag), safeBox);
             btn->setIcon(WinIcons::network(16));
             btn->setStyleSheet("QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #e2e2e6; border-radius: 6px; padding: 9px 10px; text-align: left; font-size: 12px; }"
                                "QPushButton:hover { background: #eef4fb; }");
-            connect(btn, &QPushButton::clicked, this, [this, ssid] {
+            QObject::connect(btn, &QPushButton::clicked, self, [self, ssid = w.ssid] {
                 bool ok = false;
-                const QString pw = QInputDialog::getText(this, "Wi-Fi verbinden",
+                const QString pw = QInputDialog::getText(self, "Wi-Fi verbinden",
                     QString("Wachtwoord voor %1:").arg(ssid), QLineEdit::Password, QString(), &ok);
                 if (ok) {
                     if (pw.isEmpty())
@@ -536,17 +571,17 @@ void QuickSettingsPopup::refreshWifiList()
                         QProcess::startDetached("nmcli", {"dev", "wifi", "connect", ssid, "password", pw});
                 }
             });
-            vl->addWidget(btn);
+            vl2->addWidget(btn);
             if (++count >= 6) break;
         }
-    }
-    if (count == 0) {
-        auto *lbl = new QLabel("Bekabeld netwerk actief (geen Wi-Fi-adapter gedetecteerd).", m_wifiListBox);
-        lbl->setWordWrap(true);
-        lbl->setStyleSheet("color: #52525b; font-size: 12px; padding: 6px;");
-        vl->addWidget(lbl);
-    }
-    vl->addStretch();
+        if (count == 0) {
+            auto *lbl = new QLabel("Bekabeld netwerk actief (geen Wi-Fi-adapter gedetecteerd).", safeBox);
+            lbl->setWordWrap(true);
+            lbl->setStyleSheet("color: #52525b; font-size: 12px; padding: 6px;");
+            vl2->addWidget(lbl);
+        }
+        vl2->addStretch();
+    });
 }
 
 void QuickSettingsPopup::refreshBluetoothList()
@@ -559,32 +594,24 @@ void QuickSettingsPopup::refreshBluetoothList()
         delete it;
     }
 
-    QProcess proc;
-    proc.start("bluetoothctl", {"devices"});
-    proc.waitForFinished(1500);
-    const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
+    const auto devs = SysBackends::listBluezDevices();
     int count = 0;
-    if (!out.isEmpty()) {
-        for (const QString &line : out.split('\n', Qt::SkipEmptyParts)) {
-            if (!line.startsWith("Device ")) continue;
-            const QString rest = line.mid(7);
-            const int sp = rest.indexOf(' ');
-            if (sp <= 0) continue;
-            const QString mac = rest.left(sp);
-            const QString name = rest.mid(sp + 1);
-            auto *b = new QPushButton(QString("  %1 (%2)").arg(name, mac), m_btListBox);
-            b->setIcon(WinIcons::bluetooth(16));
-            b->setStyleSheet("QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #e2e2e6; border-radius: 6px; padding: 9px 10px; text-align: left; font-size: 12px; }"
-                             "QPushButton:hover { background: #eef4fb; }");
-            connect(b, &QPushButton::clicked, this, [mac] {
-                QProcess::startDetached("bluetoothctl", {"connect", mac});
-            });
-            vl->addWidget(b);
-            if (++count >= 5) break;
-        }
+    for (const auto &d : devs) {
+        const QString bat = d.batteryPct >= 0 ? QString("  •  %1%").arg(d.batteryPct) : "";
+        const QString st = d.connected ? " [Verbonden]" : "";
+        auto *b = new QPushButton(QString("  %1%2%3").arg(d.name, bat, st), m_btListBox);
+        b->setIcon(WinIcons::bluetooth(16));
+        b->setStyleSheet("QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #e2e2e6; border-radius: 6px; padding: 9px 10px; text-align: left; font-size: 12px; }"
+                         "QPushButton:hover { background: #eef4fb; }");
+        connect(b, &QPushButton::clicked, this, [this, d] {
+            if (!d.paired) SysBackends::bluezPairWithPinConfirm(d, this);
+            else SysBackends::bluezConnect(d.objectPath, !d.connected);
+        });
+        vl->addWidget(b);
+        if (++count >= 6) break;
     }
     if (count == 0) {
-        auto *lbl = new QLabel("Geen gekoppelde Bluetooth-apparaten gevonden.", m_btListBox);
+        auto *lbl = new QLabel("Geen gekoppelde Bluetooth-apparaten gevonden (BlueZ D-Bus).", m_btListBox);
         lbl->setWordWrap(true);
         lbl->setStyleSheet("color: #52525b; font-size: 12px; padding: 6px;");
         vl->addWidget(lbl);

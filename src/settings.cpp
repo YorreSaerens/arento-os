@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "sysbackends.h"
 #include "icons.h"
 #include "gaming.h"
 #include "hardware.h"
@@ -20,6 +21,7 @@
 #include <QProgressBar>
 #include <QFileDialog>
 #include <QInputDialog>
+#include <QPointer>
 #include <QSettings>
 #include <QSysInfo>
 #include <QThread>
@@ -1336,8 +1338,70 @@ QWidget *SettingsApp::createSoundSubpage()
     vcl->addWidget(vSl);
     vl->addWidget(volCard);
 
-    vl->addWidget(makeSectionLabel("Invoer", page));
-    vl->addWidget(makeInfoCard("Microfoon", "Standaard systeemmicrofoon actief", page));
+    vl->addWidget(makeSectionLabel("Invoer & Microfoontest", page));
+    auto *micCard = new QWidget(page);
+    micCard->setObjectName("card");
+    auto *mcl = new QHBoxLayout(micCard);
+    mcl->setContentsMargins(16, 12, 16, 12);
+    auto *micStatus = new QLabel("<b>Microfoon testen</b><br><span style='color:#71717a;font-size:11px;'>Neemt 3 seconden op en speelt terug via PipeWire/ALSA</span>", micCard);
+    auto *micTestBtn = new QPushButton("Microfoon testen (3s)", micCard);
+    micTestBtn->setObjectName("actionBtn");
+    QPointer<QLabel> safeMicLbl(micStatus);
+    QPointer<QPushButton> safeMicBtn(micTestBtn);
+    connect(micTestBtn, &QPushButton::clicked, this, [this, safeMicLbl, safeMicBtn] {
+        if (safeMicBtn) safeMicBtn->setEnabled(false);
+        SysBackends::runMicrophoneTestAsync(this, [safeMicLbl, safeMicBtn](const QString &st) {
+            if (safeMicLbl) safeMicLbl->setText(QString("<b>Microfoon testen</b><br><span style='color:#71717a;font-size:11px;'>%1</span>").arg(st.toHtmlEscaped()));
+            if (safeMicBtn && (st.contains("voltooid") || st.contains("mislukt") || st.contains("vereist")))
+                safeMicBtn->setEnabled(true);
+        });
+    });
+    mcl->addWidget(micStatus, 1);
+    mcl->addWidget(micTestBtn);
+    vl->addWidget(micCard);
+
+    vl->addWidget(makeSectionLabel("Per-app volumemixer (PipeWire)", page));
+    auto *mixerCard = new QWidget(page);
+    mixerCard->setObjectName("card");
+    auto *mxl = new QVBoxLayout(mixerCard);
+    mxl->setContentsMargins(16, 12, 16, 12);
+    mxl->setSpacing(6);
+    auto *mxHint = new QLabel("Actieve audiostreams ophalen...", mixerCard);
+    mxHint->setStyleSheet("font-size: 11px; color: #71717a;");
+    mxl->addWidget(mxHint);
+    QPointer<QWidget> safeMxCard(mixerCard);
+    QPointer<QLabel> safeMxHint(mxHint);
+    SysBackends::listAppAudioStreamsAsync(this, [safeMxCard, safeMxHint, mxl](const QList<SysBackends::AppAudioStream> &streams) {
+        if (!safeMxCard) return;
+        if (streams.isEmpty()) {
+            if (safeMxHint) safeMxHint->setText("Momenteel spelen geen apps geluid af. Start muziek of een video om per-app volume te regelen.");
+            return;
+        }
+        if (safeMxHint) safeMxHint->hide();
+        for (const auto &s : streams) {
+            auto *row = new QHBoxLayout();
+            row->addWidget(new QLabel(QString("<b>%1</b>").arg(s.appName.toHtmlEscaped()), safeMxCard), 1);
+            auto *sl = new QSlider(Qt::Horizontal, safeMxCard);
+            sl->setRange(0, 150);
+            sl->setValue(s.volumePct);
+            sl->setFixedWidth(160);
+            auto *muteBtn = new QPushButton(s.muted ? "Gedempt" : "Dempen", safeMxCard);
+            muteBtn->setCheckable(true);
+            muteBtn->setChecked(s.muted);
+            muteBtn->setObjectName("secondaryBtn");
+            QObject::connect(sl, &QSlider::valueChanged, safeMxCard, [idx = s.index](int v) {
+                SysBackends::setAppStreamVolume(idx, v);
+            });
+            QObject::connect(muteBtn, &QPushButton::toggled, safeMxCard, [idx = s.index, muteBtn](bool on) {
+                muteBtn->setText(on ? "Gedempt" : "Dempen");
+                SysBackends::setAppStreamMuted(idx, on);
+            });
+            row->addWidget(sl);
+            row->addWidget(muteBtn);
+            mxl->addLayout(row);
+        }
+    });
+    vl->addWidget(mixerCard);
     vl->addStretch();
     return page;
 }
@@ -1444,8 +1508,36 @@ QWidget *SettingsApp::createBluetoothPage()
     vl->addWidget(makeToggleRow("bluetooth", "Bluetooth", "Detecteerbaar als " + QSysInfo::machineHostName(),
         QSettings("Arento", "ArentoOS").value("bt/enabled", true).toBool(), m_dark, page, [](bool on) {
             QSettings("Arento", "ArentoOS").setValue("bt/enabled", on);
-            QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"});
+            SysBackends::bluezSetPowered(on);
         }));
+
+    // Live BlueZ D-Bus device list with Battery1 % & PIN Pairing
+    const auto btDevs = SysBackends::listBluezDevices();
+    if (!btDevs.isEmpty()) {
+        vl->addWidget(makeSectionLabel("Gekoppelde & gevonden apparaten (BlueZ D-Bus)", page));
+        for (const auto &d : btDevs) {
+            auto *card = new QWidget(page);
+            card->setObjectName("card");
+            auto *cl = new QHBoxLayout(card);
+            cl->setContentsMargins(14, 10, 14, 10);
+            const QString batTxt = d.batteryPct >= 0 ? QString("  •  Batterij: %1%").arg(d.batteryPct) : QString();
+            const QString stTxt = d.connected ? "Verbonden" : (d.paired ? "Gekoppeld" : "Niet gekoppeld");
+            cl->addWidget(new QLabel(QString("<b>%1</b><br><span style='color:#71717a;font-size:11px;'>%2  •  %3%4</span>")
+                .arg(d.name.toHtmlEscaped(), d.address, stTxt, batTxt), card), 1);
+            if (!d.paired) {
+                auto *pairBtn = new QPushButton("Koppelen (PIN)", card);
+                pairBtn->setObjectName("actionBtn");
+                connect(pairBtn, &QPushButton::clicked, this, [this, d] { SysBackends::bluezPairWithPinConfirm(d, this); });
+                cl->addWidget(pairBtn);
+            } else {
+                auto *connBtn = new QPushButton(d.connected ? "Verbreken" : "Verbinden", card);
+                connBtn->setObjectName(d.connected ? "secondaryBtn" : "actionBtn");
+                connect(connBtn, &QPushButton::clicked, this, [d] { SysBackends::bluezConnect(d.objectPath, !d.connected); });
+                cl->addWidget(connBtn);
+            }
+            vl->addWidget(card);
+        }
+    }
 
     vl->addWidget(makeNavRow("printer", "Printers en scanners", "Voorkeuren, problemen oplossen (CUPS actief)", page,
         [this] { pushSubpage("Printers en scanners", createPrintersSubpage()); }));
@@ -1500,7 +1592,23 @@ QWidget *SettingsApp::createNetworkPage()
     vl->addWidget(netHdr);
     vl->addSpacing(6);
 
-    vl->addWidget(makeInfoCard("Verbindingsstatus", "Verbonden met internet (NetworkManager)", page));
+    const auto nmConn = SysBackends::queryNmConnectivity();
+    QString connStr = "Verbonden met internet (NetworkManager D-Bus)";
+    if (nmConn == SysBackends::ConnectivityState::Portal)
+        connStr = "Captive Portal gedetecteerd — aanmelden vereist";
+    else if (nmConn == SysBackends::ConnectivityState::Limited)
+        connStr = "Beperkte verbinding (geen internettoegang)";
+    else if (nmConn == SysBackends::ConnectivityState::None)
+        connStr = "Niet verbonden";
+    vl->addWidget(makeInfoCard("Verbindingsstatus", connStr, page));
+    if (nmConn == SysBackends::ConnectivityState::Portal) {
+        auto *portalBtn = new QPushButton("Captive Portal openen in browser", page);
+        portalBtn->setObjectName("actionBtn");
+        connect(portalBtn, &QPushButton::clicked, this, [] {
+            QProcess::startDetached("xdg-open", {"http://nmcheck.gnome.org/"});
+        });
+        vl->addWidget(portalBtn);
+    }
     vl->addWidget(makeToggleRow("bluetooth", "Wi-Fi", "Verbinding maken met draadloze netwerken", true, m_dark, page, [](bool on) {
         QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"});
     }));
@@ -2644,16 +2752,47 @@ QWidget *SettingsApp::createOtherUsersSubpage()
     auto *page = new QWidget;
     auto *vl = new QVBoxLayout(page);
     vl->setContentsMargins(0, 4, 0, 0);
-    vl->setSpacing(6);
+    vl->setSpacing(8);
 
-    QFile f("/etc/passwd");
-    if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        for (const QString &ln : QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts)) {
-            const auto cols = ln.split(':');
-            if (cols.size() >= 6) {
-                const int uid = cols[2].toInt();
-                if (uid >= 1000 && uid < 65534)
-                    vl->addWidget(makeInfoCard(cols[0], QString("UID %1  •  %2").arg(uid).arg(cols[5]), page));
+    auto *addBtn = new QPushButton("+ Nieuwe gebruiker aanmaken (AccountsService)", page);
+    addBtn->setObjectName("actionBtn");
+    addBtn->setFixedWidth(320);
+    connect(addBtn, &QPushButton::clicked, this, [this] {
+        bool ok = false;
+        const QString uname = QInputDialog::getText(this, "Gebruiker aanmaken", "Gebruikersnaam (kleine letters):", QLineEdit::Normal, "", &ok);
+        if (!ok || uname.trimmed().isEmpty()) return;
+        SysBackends::createSystemUser(uname.trimmed(), uname.trimmed(), false, this);
+    });
+    vl->addWidget(addBtn);
+
+    const auto accUsers = SysBackends::listAccountsServiceUsers();
+    if (!accUsers.isEmpty()) {
+        for (const auto &u : accUsers) {
+            auto *card = new QWidget(page);
+            card->setObjectName("card");
+            auto *cl = new QHBoxLayout(card);
+            cl->setContentsMargins(14, 10, 14, 10);
+            cl->addWidget(new QLabel(QString("<b>%1</b> (%2)<br><span style='color:#71717a;font-size:11px;'>%3</span>")
+                .arg(u.realName.toHtmlEscaped(), u.userName.toHtmlEscaped(), u.isAdmin ? "Beheerder" : "Standaardgebruiker"), card), 1);
+            auto *picBtn = new QPushButton("Profielfoto...", card);
+            picBtn->setObjectName("secondaryBtn");
+            connect(picBtn, &QPushButton::clicked, this, [this, obj = u.objectPath] {
+                const QString f = QFileDialog::getOpenFileName(this, "Profielfoto kiezen", QDir::homePath(), "Afbeeldingen (*.png *.jpg *.jpeg)");
+                if (!f.isEmpty()) SysBackends::setUserProfileIcon(obj, f);
+            });
+            cl->addWidget(picBtn);
+            vl->addWidget(card);
+        }
+    } else {
+        QFile f("/etc/passwd");
+        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            for (const QString &ln : QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts)) {
+                const auto cols = ln.split(':');
+                if (cols.size() >= 6) {
+                    const int uid = cols[2].toInt();
+                    if (uid >= 1000 && uid < 65534)
+                        vl->addWidget(makeInfoCard(cols[0], QString("UID %1  •  %2").arg(uid).arg(cols[5]), page));
+                }
             }
         }
     }

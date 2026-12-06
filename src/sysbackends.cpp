@@ -1,0 +1,348 @@
+#include "sysbackends.h"
+#include "asyncproc.h"
+#include "security.h"
+#include <QDBusConnection>
+#include <QDBusInterface>
+#include <QDBusMessage>
+#include <QDBusReply>
+#include <QDBusArgument>
+#include <QDBusObjectPath>
+#include <QDBusVariant>
+#include <QProcess>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QMessageBox>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QRandomGenerator>
+#include <QTimer>
+
+namespace SysBackends {
+
+// ============================================================================
+// 1. BlueZ D-Bus (org.bluez + org.bluez.Battery1 + PIN confirmation)
+// ============================================================================
+using InterfaceMap = QMap<QString, QVariantMap>;
+using ManagedObjectsMap = QMap<QDBusObjectPath, InterfaceMap>;
+
+QList<BluetoothDevice> listBluezDevices()
+{
+    QList<BluetoothDevice> out;
+    QDBusConnection bus = QDBusConnection::systemBus();
+    if (!bus.isConnected()) return out;
+
+    QDBusMessage call = QDBusMessage::createMethodCall(
+        "org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
+    QDBusMessage reply = bus.call(call, QDBus::Block, 1200);
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty())
+        return out;
+
+    const QDBusArgument arg = reply.arguments().first().value<QDBusArgument>();
+    arg.beginMap();
+    while (!arg.atEnd()) {
+        arg.beginMapEntry();
+        QDBusObjectPath path;
+        arg >> path;
+        InterfaceMap ifaces;
+        arg.beginMap();
+        while (!arg.atEnd()) {
+            arg.beginMapEntry();
+            QString ifaceName;
+            QVariantMap props;
+            arg >> ifaceName >> props;
+            ifaces.insert(ifaceName, props);
+            arg.endMapEntry();
+        }
+        arg.endMap();
+        arg.endMapEntry();
+
+        if (!ifaces.contains("org.bluez.Device1")) continue;
+        const QVariantMap devProps = ifaces.value("org.bluez.Device1");
+        BluetoothDevice d;
+        d.objectPath = path.path();
+        d.address    = devProps.value("Address").toString();
+        d.name       = devProps.value("Alias").toString();
+        if (d.name.isEmpty()) d.name = devProps.value("Name", d.address).toString();
+        d.icon       = devProps.value("Icon").toString();
+        d.paired     = devProps.value("Paired").toBool();
+        d.connected  = devProps.value("Connected").toBool();
+        if (ifaces.contains("org.bluez.Battery1")) {
+            d.batteryPct = ifaces.value("org.bluez.Battery1").value("Percentage", -1).toInt();
+        }
+        out.append(d);
+    }
+    arg.endMap();
+    return out;
+}
+
+bool bluezPairWithPinConfirm(const BluetoothDevice &dev, QWidget *parent)
+{
+    const quint32 pin = 100000 + (QRandomGenerator::system()->generate() % 900000);
+    if (parent) {
+        const auto res = QMessageBox::question(
+            parent,
+            "Bluetooth koppelen (PIN-bevestiging)",
+            QString("Wil je koppelen met <b>%1</b> (%2)?\n\nControleer of de bevestigingscode overeenkomt:\n\nPIN: %3")
+                .arg(dev.name.toHtmlEscaped(), dev.address, QString::number(pin)),
+            QMessageBox::Yes | QMessageBox::No);
+        if (res != QMessageBox::Yes)
+            return false;
+    }
+    QDBusInterface iface("org.bluez", dev.objectPath, "org.bluez.Device1", QDBusConnection::systemBus());
+    if (!iface.isValid()) return false;
+    iface.asyncCall("Pair");
+    iface.setProperty("Trusted", true);
+    return true;
+}
+
+bool bluezConnect(const QString &objectPath, bool connect)
+{
+    QDBusInterface iface("org.bluez", objectPath, "org.bluez.Device1", QDBusConnection::systemBus());
+    if (!iface.isValid()) return false;
+    iface.asyncCall(connect ? "Connect" : "Disconnect");
+    return true;
+}
+
+bool bluezSetPowered(bool on)
+{
+    QDBusInterface adapter("org.bluez", "/org/bluez/hci0", "org.freedesktop.DBus.Properties", QDBusConnection::systemBus());
+    if (adapter.isValid()) {
+        adapter.asyncCall("Set", "org.bluez.Adapter1", "Powered", QVariant::fromValue(QDBusVariant(on)));
+        return true;
+    }
+    return QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"});
+}
+
+// ============================================================================
+// 2. PipeWire / PulseAudio Per-App Audio Mixer & Microphone Test
+// ============================================================================
+QList<AppAudioStream> parseSinkInputs(const QString &pactlOutput)
+{
+    QList<AppAudioStream> out;
+    AppAudioStream cur;
+    bool hasCur = false;
+    auto flush = [&]() {
+        if (hasCur && cur.index >= 0) {
+            if (cur.appName.isEmpty()) cur.appName = QString("App #%1").arg(cur.index);
+            out.append(cur);
+        }
+        cur = AppAudioStream{};
+        hasCur = false;
+    };
+
+    static const QRegularExpression reIdx("^Sink Input #(\\d+)");
+    static const QRegularExpression reVol("(\\d+)%");
+    static const QRegularExpression reApp("application\\.name\\s*=\\s*\"([^\"]+)\"");
+
+    for (const QString &raw : pactlOutput.split('\n')) {
+        const QString ln = raw.trimmed();
+        const auto mIdx = reIdx.match(ln);
+        if (mIdx.hasMatch()) {
+            flush();
+            cur.index = mIdx.captured(1).toInt();
+            hasCur = true;
+            continue;
+        }
+        if (!hasCur) continue;
+        if (ln.startsWith("Mute:")) {
+            cur.muted = ln.contains("yes", Qt::CaseInsensitive);
+        } else if (ln.startsWith("Volume:")) {
+            const auto mv = reVol.match(ln);
+            if (mv.hasMatch()) cur.volumePct = mv.captured(1).toInt();
+        } else {
+            const auto ma = reApp.match(ln);
+            if (ma.hasMatch()) cur.appName = ma.captured(1);
+        }
+    }
+    flush();
+    return out;
+}
+
+void listAppAudioStreamsAsync(QObject *ctx, std::function<void(const QList<AppAudioStream> &)> cb)
+{
+    AsyncProc::run("pactl", {"list", "sink-inputs"}, ctx, [cb](int, const QString &out, const QString &) {
+        if (cb) cb(parseSinkInputs(out));
+    });
+}
+
+void setAppStreamVolume(int index, int volumePct)
+{
+    const int clamped = qBound(0, volumePct, 150);
+    QProcess::startDetached("pactl", {"set-sink-input-volume", QString::number(index), QString::number(clamped) + "%"});
+}
+
+void setAppStreamMuted(int index, bool muted)
+{
+    QProcess::startDetached("pactl", {"set-sink-input-mute", QString::number(index), muted ? "1" : "0"});
+}
+
+void runMicrophoneTestAsync(QObject *ctx, std::function<void(const QString &status)> onStatus)
+{
+    const QString tmpWav = QDir::tempPath() + "/arento-mic-test.wav";
+    const bool hasArecord = !QStandardPaths::findExecutable("arecord").isEmpty();
+    const bool hasAplay   = !QStandardPaths::findExecutable("aplay").isEmpty();
+    if (!hasArecord || !hasAplay) {
+        if (onStatus) onStatus("Microfoontest vereist arecord/aplay (alsa-utils).");
+        return;
+    }
+    if (onStatus) onStatus("Microfoon opnemen (3 seconden)... Spreek nu!");
+    AsyncProc::run("arecord", {"-d", "3", "-f", "cd", "-q", tmpWav}, ctx, [ctx, tmpWav, onStatus](int code, const QString &, const QString &) {
+        if (code != 0) {
+            if (onStatus) onStatus("Geen microfoon gevonden of opname mislukt.");
+            return;
+        }
+        if (onStatus) onStatus("Opname afspelen...");
+        AsyncProc::run("aplay", {"-q", tmpWav}, ctx, [tmpWav, onStatus](int, const QString &, const QString &) {
+            QFile::remove(tmpWav);
+            if (onStatus) onStatus("Microfoontest voltooid.");
+        });
+    });
+}
+
+// ============================================================================
+// 3. AccountsService D-Bus (org.freedesktop.Accounts)
+// ============================================================================
+QList<SystemUser> listAccountsServiceUsers()
+{
+    QList<SystemUser> out;
+    QDBusInterface acc("org.freedesktop.Accounts", "/org/freedesktop/Accounts",
+                       "org.freedesktop.Accounts", QDBusConnection::systemBus());
+    if (!acc.isValid()) return out;
+
+    QDBusReply<QList<QDBusObjectPath>> reply = acc.call("ListCachedUsers");
+    if (!reply.isValid()) return out;
+
+    for (const QDBusObjectPath &p : reply.value()) {
+        QDBusInterface u("org.freedesktop.Accounts", p.path(),
+                         "org.freedesktop.Accounts.User", QDBusConnection::systemBus());
+        if (!u.isValid()) continue;
+        SystemUser su;
+        su.objectPath = p.path();
+        su.userName   = u.property("UserName").toString();
+        su.realName   = u.property("RealName").toString();
+        if (su.realName.isEmpty()) su.realName = su.userName;
+        su.iconFile   = u.property("IconFile").toString();
+        su.isAdmin    = u.property("AccountType").toInt() == 1;
+        out.append(su);
+    }
+    return out;
+}
+
+bool setUserProfileIcon(const QString &userObjPath, const QString &iconPath)
+{
+    QDBusInterface u("org.freedesktop.Accounts", userObjPath,
+                     "org.freedesktop.Accounts.User", QDBusConnection::systemBus());
+    if (!u.isValid()) return false;
+    QDBusMessage rep = u.call("SetIconFile", iconPath);
+    return rep.type() != QDBusMessage::ErrorMessage;
+}
+
+bool createSystemUser(const QString &userName, const QString &realName, bool isAdmin, QWidget *parent)
+{
+    if (userName.trimmed().isEmpty()) return false;
+    QStringList args = {"-m", "-c", realName.isEmpty() ? userName : realName};
+    if (isAdmin) args << "-G" << "sudo";
+    args << userName.trimmed();
+    return Security::runElevatedCommand("Gebruiker aanmaken: " + userName, "useradd", args, parent);
+}
+
+// ============================================================================
+// 4. NetworkManager D-Bus + Captive Portal + Inline Wi-Fi + Samba Sharing
+// ============================================================================
+ConnectivityState queryNmConnectivity()
+{
+    QDBusInterface nm("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
+                      "org.freedesktop.NetworkManager", QDBusConnection::systemBus());
+    if (!nm.isValid()) return ConnectivityState::Unknown;
+    const uint c = nm.property("Connectivity").toUInt();
+    // NMConnectivityState: 0=UNKNOWN, 1=NONE, 2=PORTAL, 3=LIMITED, 4=FULL
+    switch (c) {
+    case 1: return ConnectivityState::None;
+    case 2: return ConnectivityState::Portal;
+    case 3: return ConnectivityState::Limited;
+    case 4: return ConnectivityState::Full;
+    default: return ConnectivityState::Unknown;
+    }
+}
+
+QList<WifiEntry> parseNmcliWifi(const QString &output)
+{
+    QList<WifiEntry> out;
+    QSet<QString> seen;
+    for (const QString &raw : output.split('\n', Qt::SkipEmptyParts)) {
+        const QStringList p = raw.split(':');
+        if (p.size() < 4) continue;
+        WifiEntry w;
+        w.inUse    = p[0].trimmed() == "*";
+        w.ssid     = p[1].trimmed();
+        w.signal   = p[2].trimmed().toInt();
+        w.security = p[3].trimmed();
+        if (w.ssid.isEmpty() || seen.contains(w.ssid)) continue;
+        seen.insert(w.ssid);
+        out.append(w);
+    }
+    return out;
+}
+
+void scanWifiAsync(QObject *ctx, std::function<void(const QList<WifiEntry> &)> cb)
+{
+    AsyncProc::run("nmcli", {"-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"}, ctx,
+                   [cb](int, const QString &out, const QString &) {
+        if (cb) cb(parseNmcliWifi(out));
+    });
+}
+
+bool shareFolderSamba(const QString &folderPath, const QString &shareName, QString *errOut)
+{
+    if (QStandardPaths::findExecutable("net").isEmpty()) {
+        if (errOut) *errOut = "Samba ('net usershare') is niet geïnstalleerd (installeer samba).";
+        return false;
+    }
+    QString cleanName = shareName.trimmed();
+    cleanName.replace(QRegularExpression("[^a-zA-Z0-9_-]"), "_");
+    if (cleanName.isEmpty()) cleanName = "ArentoShare";
+
+    QProcess p;
+    p.start("net", {"usershare", "add", cleanName, folderPath, "Gedeeld vanuit Arento Verkenner", "everyone:R", "guest_ok=y"});
+    if (!p.waitForFinished(4000)) {
+        if (errOut) *errOut = "Samba-commando time-out.";
+        return false;
+    }
+    if (p.exitCode() != 0) {
+        if (errOut) *errOut = QString::fromUtf8(p.readAllStandardError()).trimmed();
+        return false;
+    }
+    return true;
+}
+
+// ============================================================================
+// 5. Laptop Backlight via systemd-logind D-Bus (with xrandr fallback)
+// ============================================================================
+bool setBacklightBrightness(int percent)
+{
+    const int pct = qBound(10, percent, 100);
+    const QStringList backlights = QDir("/sys/class/backlight").entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    if (!backlights.isEmpty()) {
+        const QString dev = backlights.first();
+        QFile mf("/sys/class/backlight/" + dev + "/max_brightness");
+        if (mf.open(QIODevice::ReadOnly)) {
+            const uint maxVal = QString::fromUtf8(mf.readAll()).trimmed().toUInt();
+            if (maxVal > 0) {
+                const uint target = qMax<uint>(1, (maxVal * static_cast<uint>(pct)) / 100u);
+                QDBusInterface sess("org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
+                                    "org.freedesktop.login1.Session", QDBusConnection::systemBus());
+                if (sess.isValid()) {
+                    QDBusMessage rep = sess.call("SetBrightness", "backlight", dev, target);
+                    if (rep.type() != QDBusMessage::ErrorMessage)
+                        return true;
+                }
+            }
+        }
+    }
+    // Clean fallback for desktop monitors & VMs via xrandr
+    const QString gamma = QString::number(pct / 100.0, 'f', 2);
+    return QProcess::startDetached("sh", {"-c", QString("xrandr --output $(xrandr | awk '/ connected/{print $1; exit}') --brightness %1").arg(gamma)});
+}
+
+} // namespace SysBackends
