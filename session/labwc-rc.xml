@@ -4,6 +4,10 @@
     <decoration>client</decoration>
     <gap>0</gap>
     <adaptiveSync>yes</adaptiveSync>
+    <!-- Crisp native XWayland scaling (avoids blurry 2x upscaling under fractional scale) -->
+    <xwayland>
+      <scaling>native</scaling>
+    </xwayland>
   </core>
 
   <libinput>

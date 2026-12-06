@@ -5,14 +5,23 @@ export XDG_SESSION_TYPE="wayland"
 export QT_QPA_PLATFORM="wayland;xcb"
 export QT_WAYLAND_SHELL_INTEGRATION="layer-shell;xdg-shell"
 export QT_WAYLAND_DISABLE_WINDOWDECORATION="1"
+export QT_ENABLE_HIGHDPI_SCALING="1"
+export QT_SCALE_FACTOR_ROUNDING_POLICY="PassThrough"
+export ELECTRON_OZONE_PLATFORM_HINT="auto"
 export GDK_BACKEND="wayland,x11"
 export GTK_CSD="1"
 export MOZ_ENABLE_WAYLAND="1"
 export SDL_VIDEODRIVER="wayland,x11"
 
-# Load user locale from Arento Settings if configured
+# Load user locale & per-monitor fractional DPI (wp-fractional-scale-v1 + crisp XWayland DPI)
 if [ -f "$HOME/.config/arento/locale.env" ]; then
     . "$HOME/.config/arento/locale.env"
+fi
+if [ -f "$HOME/.config/arento/scale.env" ]; then
+    . "$HOME/.config/arento/scale.env"
+fi
+if [ -f "$HOME/.Xresources" ] && command -v xrdb >/dev/null 2>&1; then
+    xrdb -merge "$HOME/.Xresources" 2>/dev/null || true
 fi
 
 LABWC_CFG="/etc/xdg/arento/labwc"

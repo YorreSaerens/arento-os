@@ -1,5 +1,6 @@
 #pragma once
 #include <QFlags>
+#include <QMap>
 #include <QMargins>
 #include <QRect>
 #include <QString>
@@ -50,14 +51,24 @@ struct OutputConfig {
     bool adaptiveSync = false;   // VRR / FreeSync / G-Sync (Wayland wlroots)
 };
 
+struct FractionalScalePlan {
+    double scale = 1.0;
+    int xftDpi = 96;
+    int cursorSize = 24;
+    QMap<QString, QString> envVars;
+    QString xresources;
+};
+
 Protocol activeProtocol();
 bool isWayland();
 bool isX11();
+bool hasWpFractionalScaleProtocol();
 QString sessionSummary();
 QString layerShellBackendName();
 
-// Pure protocol/strut math helpers (unit-testable headless)
+// Pure protocol/strut/DPI math helpers (unit-testable headless)
 QStringList buildOutputArgs(bool wayland, const OutputConfig &cfg);
+FractionalScalePlan computeFractionalScalePlan(double scale);
 QVector<unsigned long> buildX11StrutPartial(const QRect &screenGeom, const QRect &virtualGeom,
                                             Anchors anchors, int exclusiveZone);
 quint32 toWlrAnchorMask(Anchors anchors);
@@ -65,6 +76,7 @@ quint32 toWlrLayer(LayerRole role);
 
 // Live runtime application
 bool applyOutputConfig(const OutputConfig &cfg);
+bool applyXWaylandNativeDpi(double scale);
 bool configureLayerSurface(QWidget *w, const LayerSurfaceConfig &cfg);
 bool updateExclusiveZone(QWidget *w, int exclusiveZone);
 void configureWaylandLayerSurface(QWidget *w, LayerRole role);

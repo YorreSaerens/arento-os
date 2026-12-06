@@ -526,6 +526,53 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(dynWin.effectiveCornerRadius() == 8 && dynWin.shouldShowShadow() &&
                       qobject_cast<QGraphicsDropShadowEffect *>(dynWin.graphicsEffect()) != nullptr,
                       "Restored WinWindow brings back 8px rounded corners and elevation shadow");
+
+        // 22. External Snap Flyout, Multi-App Snap Assist, Snap Group Divider & XWayland Fractional DPI tests
+        const QRect extWinGeom(100, 80, 1200, 800);
+        const QRect maxHit = ExternalSnapFlyout::maximizeButtonHitRect(extWinGeom);
+        ARENTO_ASSERT(maxHit.isValid() && maxHit.top() == 80 && maxHit.width() == 50 &&
+                      maxHit.contains(extWinGeom.right() - 70, 95),
+                      "ExternalSnapFlyout::maximizeButtonHitRect targets top-right maximize button");
+
+        ExternalSnapFlyout extFlyout;
+        extFlyout.showForWindow(0xBEEF, extWinGeom);
+        ARENTO_ASSERT(extFlyout.targetXid() == 0xBEEF && extFlyout.isVisible(),
+                      "ExternalSnapFlyout opens for active external X11 windows (Firefox/Steam/VS Code)");
+        extFlyout.hide();
+
+        SnapAssistOverlay assist;
+        QList<SnapAssistCandidate> assistCands;
+        assistCands.append({1, "Verkenner", QPixmap(120, 80), 0});
+        assistCands.append({-1, "Firefox", QPixmap(120, 80), 0xCAFE});
+        assist.present(QRect(640, 0, 640, 720), WinWindow::SnapRight, assistCands);
+        ARENTO_ASSERT(assist.isVisible(), "SnapAssistOverlay presents both internal and external app thumbnails");
+        assist.hide();
+
+        const auto split60 = SnapDividerHandle::computeSplitRects(QRect(0, 0, 1000, 700), 0.60);
+        const auto split70 = SnapDividerHandle::computeSplitRects(QRect(0, 0, 1000, 700), 0.70);
+        const auto splitClamp = SnapDividerHandle::computeSplitRects(QRect(0, 0, 1000, 700), 0.95);
+        ARENTO_ASSERT(split60.first.width() == 600 && split60.second.x() == 600 && split60.second.width() == 400 &&
+                      split70.first.width() == 700 && split70.second.x() == 700 && split70.second.width() == 300 &&
+                      splitClamp.first.width() == 750 && splitClamp.second.width() == 250,
+                      "SnapDividerHandle::computeSplitRects resizes Snap Group pairs (60/40 -> 70/30) with safe clamps");
+
+        SnapDividerHandle divider;
+        divider.attachToSplit(QRect(0, 0, 1280, 720), 0.60);
+        ARENTO_ASSERT(divider.isVisible() && qAbs(divider.splitRatio() - 0.60) < 0.001,
+                      "SnapDividerHandle attaches to shared vertical edge of Snap Group");
+        divider.detach();
+
+        const auto scalePlan = DisplayBackend::computeFractionalScalePlan(1.5);
+        ARENTO_ASSERT(scalePlan.xftDpi == 144 && scalePlan.cursorSize == 36 &&
+                      scalePlan.envVars.value("QT_SCALE_FACTOR_ROUNDING_POLICY") == "PassThrough" &&
+                      scalePlan.envVars.value("ELECTRON_OZONE_PLATFORM_HINT") == "auto" &&
+                      scalePlan.xresources.contains("Xft.dpi: 144"),
+                      "DisplayBackend::computeFractionalScalePlan produces crisp wp-fractional-scale-v1 & XWayland DPI plan");
+
+        ARENTO_ASSERT(DisplayBackend::applyXWaylandNativeDpi(1.25) &&
+                      QFile::exists(QDir::homePath() + "/.config/arento/scale.env") &&
+                      QFile::exists(QDir::homePath() + "/.Xresources"),
+                      "DisplayBackend::applyXWaylandNativeDpi writes scale.env and .Xresources cleanly");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

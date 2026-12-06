@@ -23,6 +23,8 @@ class LockScreen;
 class SnapPreviewOverlay;
 class SnapBarOverlay;
 class SnapAssistOverlay;
+class ExternalSnapFlyout;
+class SnapDividerHandle;
 class DesktopSwitchHud;
 class DbusNotificationServer;
 class GameBarOverlay;
@@ -125,6 +127,9 @@ private:
     void syncExternalThemes(bool dark);
     void animatePopupShow(QWidget *popup);
     void onWindowSnapped(int id, int zoneInt);
+    void onExternalWindowSnapped(unsigned long xid, int zoneInt);
+    void pollExternalMaximizeHover();
+    void applySnapSplitRatio(double ratio);
     void onWindowDragMoved(int id, const QPoint &desktopPos);
     void onWindowDragFinished(int id, const QPoint &desktopPos, bool *handled);
     void onAeroShake(int id);
@@ -164,6 +169,18 @@ private:
     SnapPreviewOverlay *m_snapPreview = nullptr;
     SnapBarOverlay *m_snapBar = nullptr;
     SnapAssistOverlay *m_snapAssist = nullptr;
+    ExternalSnapFlyout *m_extSnapFlyout = nullptr;
+    SnapDividerHandle *m_snapDivider = nullptr;
+    QTimer *m_extHoverTimer = nullptr;
+    unsigned long m_extHoverCandidateXid = 0;
+    int m_extHoverTicks = 0;
+    struct ActiveSnapPair {
+        int leftWinId = -1;
+        int rightWinId = -1;
+        unsigned long leftExtXid = 0;
+        unsigned long rightExtXid = 0;
+        double ratio = 0.5;
+    } m_snapPair;
     DesktopSwitchHud *m_desktopHud = nullptr;
     DbusNotificationServer *m_dbusNotify = nullptr;
     GameBarOverlay *m_gameBar = nullptr;
