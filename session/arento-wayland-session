@@ -1,0 +1,21 @@
+#!/bin/sh
+# Arento OS Wayland Session Launcher (wlroots / labwc)
+export XDG_CURRENT_DESKTOP="Arento"
+export XDG_SESSION_TYPE="wayland"
+export QT_QPA_PLATFORM="wayland;xcb"
+export QT_WAYLAND_DISABLE_WINDOWDECORATION="1"
+export GDK_BACKEND="wayland,x11"
+export MOZ_ENABLE_WAYLAND="1"
+export SDL_VIDEODRIVER="wayland,x11"
+
+# Load user locale from Arento Settings if configured
+if [ -f "$HOME/.config/arento/locale.env" ]; then
+    . "$HOME/.config/arento/locale.env"
+fi
+
+LABWC_CFG="/etc/xdg/arento/labwc"
+if [ -d "$LABWC_CFG" ]; then
+    exec labwc -C "$LABWC_CFG" -s /usr/local/bin/arento
+else
+    exec labwc -s /usr/local/bin/arento
+fi

@@ -1,0 +1,73 @@
+name: Build & QEMU-Test Arento OS Live ISO
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version label (e.g. 24.2.0)"
+        required: false
+        default: "24.2.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test-iso:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space for Debian live-build ISO
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install QEMU, socat and ISO tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 socat python3 live-build
+
+      - name: Build Arento OS Live ISO
+        run: |
+          chmod +x iso/build-iso.sh iso/qemu-boot-test.sh
+          sudo ./iso/build-iso.sh
+          VER="${{ github.event.inputs.version || github.ref_name }}"
+          VER="${VER#v}"
+          ISO_SRC="$(ls iso-work/*.iso | head -n1)"
+          ISO_OUT="arento-os-${VER}-amd64.iso"
+          mv "${ISO_SRC}" "${ISO_OUT}"
+          sha256sum "${ISO_OUT}" > "${ISO_OUT}.sha256"
+          echo "ISO_OUT=${ISO_OUT}" >> "$GITHUB_ENV"
+          ls -lh "${ISO_OUT}"
+
+      - name: Automated QEMU boot & framebuffer verification
+        run: |
+          ./iso/qemu-boot-test.sh "${ISO_OUT}" qemu-boot.ppm 50
+
+      - name: Upload QEMU boot screenshot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-boot-screenshot
+          path: qemu-boot.ppm
+
+      - name: Upload ISO build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arento-os-live-iso
+          path: |
+            arento-os-*-amd64.iso
+            arento-os-*-amd64.iso.sha256
+
+      - name: Publish downloadable ISO to GitHub Releases
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            arento-os-*-amd64.iso
+            arento-os-*-amd64.iso.sha256

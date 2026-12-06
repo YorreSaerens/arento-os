@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <core>
+    <decoration>server</decoration>
+    <gap>0</gap>
+    <adaptiveSync>yes</adaptiveSync>
+  </core>
+
+  <libinput>
+    <device category="touchpad">
+      <naturalScroll>yes</naturalScroll>
+      <tap>yes</tap>
+      <tapAndDrag>yes</tapAndDrag>
+      <accelSpeed>0.15</accelSpeed>
+    </device>
+  </libinput>
+
+  <keyboard>
+    <default />
+    <!-- Arento OS Snap & Window Management Shortcuts -->
+    <keybind key="W-Left"><action name="SnapToEdge" direction="left" /></keybind>
+    <keybind key="W-Right"><action name="SnapToEdge" direction="right" /></keybind>
+    <keybind key="W-Up"><action name="ToggleMaximize" /></keybind>
+    <keybind key="W-Down"><action name="Iconify" /></keybind>
+    <keybind key="A-Tab"><action name="NextWindow" /></keybind>
+    <keybind key="A-F4"><action name="Close" /></keybind>
+    <keybind key="W-e"><action name="Execute" command="/usr/local/bin/arento --app=explorer" /></keybind>
+    <keybind key="W-i"><action name="Execute" command="/usr/local/bin/arento --app=settings" /></keybind>
+  </keyboard>
+</labwc_config>

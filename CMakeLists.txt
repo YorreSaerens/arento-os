@@ -75,6 +75,8 @@ add_library(arento_core STATIC
     src/builtinapps.h
     src/sysbackends.cpp
     src/sysbackends.h
+    src/displaybackend.cpp
+    src/displaybackend.h
     src/theme.h
     src/pluginapi.h
 )

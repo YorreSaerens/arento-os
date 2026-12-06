@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Arento OS (Wayland)
+Comment=Arento OS Desktop Shell on wlroots/labwc Wayland Compositor (Fractional Scaling, VRR, Touch Gestures)
+Exec=/usr/local/bin/arento-wayland-session
+Type=Application
+DesktopNames=Arento;wlroots

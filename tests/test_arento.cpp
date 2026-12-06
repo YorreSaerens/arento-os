@@ -30,6 +30,7 @@
 #include "aiassistant.h"
 #include "builtinapps.h"
 #include "sysbackends.h"
+#include "displaybackend.h"
 #include <QEventLoop>
 
 #define ARENTO_ASSERT(cond, msg) \
@@ -305,6 +306,19 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(QSettings("Arento", "ArentoOS").value("i18n/locale").toString() == "en",
                       "Accessibility::setSystemLanguage persists QTranslator locale code");
         Accessibility::setSystemLanguage(origLang);
+
+        // 15. Phase 15/23 & Wayland DisplayBackend unit tests
+        DisplayBackend::OutputConfig wlCfg;
+        wlCfg.outputName = "eDP-1"; wlCfg.mode = "2560x1600@120Hz"; wlCfg.scale = 1.25; wlCfg.adaptiveSync = true;
+        const auto wlArgs = DisplayBackend::buildOutputArgs(true, wlCfg);
+        ARENTO_ASSERT(wlArgs.contains("--output") && wlArgs.contains("eDP-1") &&
+                      wlArgs.contains("--scale") && wlArgs.contains("1.25") &&
+                      wlArgs.contains("--adaptive-sync") && wlArgs.contains("enabled"),
+                      "DisplayBackend::buildOutputArgs emits wlr-randr fractional scale & VRR args");
+
+        const auto x11Args = DisplayBackend::buildOutputArgs(false, wlCfg);
+        ARENTO_ASSERT(x11Args.contains("--output") && x11Args.contains("2560x1600") && x11Args.contains("0.800x0.800"),
+                      "DisplayBackend::buildOutputArgs emits xrandr fallback args for X11");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

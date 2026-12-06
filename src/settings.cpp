@@ -1,5 +1,6 @@
 #include "settings.h"
 #include "sysbackends.h"
+#include "displaybackend.h"
 #include "icons.h"
 #include "gaming.h"
 #include "hardware.h"
@@ -1453,6 +1454,7 @@ QWidget *SettingsApp::createAboutSubpage()
     vl->addWidget(makeSectionLabel("Arento OS-specificaties", page));
     vl->addWidget(makeInfoCard("Editie", "Arento OS v0.9-alpha (Debian 12 Linux)", page));
     vl->addWidget(makeInfoCard("Kernel", QString("%1 %2").arg(QSysInfo::kernelType(), QSysInfo::kernelVersion()), page));
+    vl->addWidget(makeInfoCard("Weergavesessie", DisplayBackend::sessionSummary(), page));
     vl->addWidget(makeInfoCard("Auteur & Licentie", "Yorre Saerens — GNU GPLv3", page));
     vl->addStretch();
     return page;
