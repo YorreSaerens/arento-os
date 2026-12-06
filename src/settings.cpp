@@ -1,5 +1,6 @@
 #include "settings.h"
 #include "icons.h"
+#include "gaming.h"
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QGridLayout>
@@ -1962,8 +1963,47 @@ QWidget *SettingsApp::createGamingPage()
     auto *vl = new QVBoxLayout(page);
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(8);
-    vl->addWidget(makeToggleRow("game", "Game-modus", "Optimaliseer uw pc voor gaming door achtergrondactiviteit te beperken", true, m_dark, page));
-    vl->addWidget(makeInfoCard("Windows .exe compatibiliteit", "Wine 8.0 geïnstalleerd & actief in Verkenner", page));
+
+    QSettings cfg("Arento", "ArentoOS");
+    const auto st = Gaming::probeGamingStack();
+    const QStringList ctrls = Gaming::detectControllers();
+
+    vl->addWidget(makeSectionLabel("Game Mode & Overlay", page));
+    vl->addWidget(makeToggleRow("game", "Game-modus", "Optimaliseer uw pc voor gaming (Feral GameMode + Niet storen + compositor-bypass)",
+        cfg.value("gaming/gamemode", true).toBool(), m_dark, page, [](bool on) {
+            QSettings("Arento", "ArentoOS").setValue("gaming/gamemode", on);
+        }));
+    vl->addWidget(makeToggleRow("hdr", "FPS & Prestaties Overlay (MangoHud)", "Toon live FPS, frametimes en CPU/GPU-temp in games",
+        cfg.value("gaming/mangohud", false).toBool(), m_dark, page, [](bool on) {
+            QSettings("Arento", "ArentoOS").setValue("gaming/mangohud", on);
+        }));
+    vl->addWidget(makeToggleRow("game", "DXVK / VKD3D-Proton (DirectX \u2192 Vulkan)", "Automatisch DirectX 9/10/11/12 vertalen voor Windows .exe games",
+        cfg.value("gaming/dxvk", true).toBool(), m_dark, page, [](bool on) {
+            QSettings("Arento", "ArentoOS").setValue("gaming/dxvk", on);
+        }));
+
+    vl->addWidget(makeSectionLabel("Gaming-stack & Hardware", page));
+    vl->addWidget(makeInfoCard("Grafische kaart (GPU)", st.gpuName, page));
+    vl->addWidget(makeInfoCard("Windows .exe / .msi compatibiliteit",
+        QString("Wine: %1  •  Vulkan: %2  •  GameMode: %3  •  MangoHud: %4")
+            .arg(st.hasWine ? "Gereed" : "Niet geïnstalleerd",
+                 st.hasVulkan ? "Gereed" : "Ontbreekt",
+                 st.hasGameMode ? "Gereed" : "Optioneel",
+                 st.hasMangoHud ? "Gereed" : "Optioneel"), page));
+    vl->addWidget(makeInfoCard("Aangesloten controllers (Xbox / DualSense / Switch)",
+        ctrls.isEmpty() ? "Geen gamecontroller gedetecteerd (plug-and-play via USB/Bluetooth gereed)"
+                        : ctrls.join(", "), page));
+    vl->addWidget(makeInfoCard("Arento Game Bar sneltoets", "Druk op Win + G op elk moment voor de Game Bar HUD (prestaties, opnemen & .exe launcher)", page));
+
+    auto *instBtn = new QPushButton("Gaming-pakketten installeren (Vulkan, GameMode, MangoHud, Winetricks)", page);
+    instBtn->setFixedHeight(38);
+    instBtn->setStyleSheet("QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 6px 16px; font-weight: bold; }");
+    connect(instBtn, &QPushButton::clicked, this, [] {
+        QProcess::startDetached("x-terminal-emulator", {"-e",
+            "sudo apt-get update && sudo apt-get install -y gamemode mangohud mesa-vulkan-drivers vulkan-tools winetricks; read -p 'Klaar. Druk op Enter...'"});
+    });
+    vl->addWidget(instBtn, 0, Qt::AlignLeft);
+
     vl->addStretch();
     return page;
 }

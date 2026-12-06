@@ -1,6 +1,7 @@
 #include "explorer.h"
 #include "icons.h"
 #include "fileops.h"
+#include "gaming.h"
 #include <QFileSystemModel>
 #include <QPlainTextEdit>
 #include <QSettings>
@@ -1343,10 +1344,8 @@ void Explorer::openItem(const QModelIndex &index)
     const QString ext = QFileInfo(path).suffix().toLower();
     static const QStringList imgExts = {"png", "jpg", "jpeg", "webp", "bmp", "gif"};
     static const QStringList docExts = {"docx", "doc", "xlsx", "xls", "pptx", "ppt", "odt", "ods", "odp"};
-    if (ext == "exe")
-        QProcess::startDetached("wine", {path});
-    else if (ext == "msi")
-        QProcess::startDetached("wine", {"msiexec", "/i", path});
+    if (ext == "exe" || ext == "msi")
+        Gaming::launchWindowsBinary(path, this);
     else if (imgExts.contains(ext))
         emit openImageRequested(path);
     else if (docExts.contains(ext)) {
