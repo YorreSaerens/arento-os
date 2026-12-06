@@ -72,6 +72,21 @@ WinWindow::~WinWindow()
         m_snapFlyout->deleteLater();
 }
 
+void WinWindow::setTitleBarContent(QWidget *customWidget)
+{
+    if (!customWidget)
+        return;
+    m_titleBar->setFixedHeight(48);
+    for (auto *btn : {m_minBtn, m_maxBtn, m_closeBtn})
+        btn->setFixedSize(46, 48);
+    m_titleLabel->hide();
+    customWidget->setParent(m_titleBar);
+    if (auto *hl = qobject_cast<QHBoxLayout *>(m_titleBar->layout())) {
+        hl->setContentsMargins(10, 0, 0, 0);
+        hl->insertWidget(0, customWidget, 1);
+    }
+}
+
 QString WinWindow::title() const
 {
     return m_titleLabel->text();

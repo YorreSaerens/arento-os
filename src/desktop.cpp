@@ -340,7 +340,9 @@ void Desktop::openSettings()
     connect(s, &SettingsApp::wallpaperChanged, this, &Desktop::setWallpaper);
     connect(s, &SettingsApp::themeChanged, this, &Desktop::applyGlobalTheme);
     connect(s, &SettingsApp::taskbarAlignmentChanged, m_taskbar, &Taskbar::setCentered);
-    openWindow("settings", "Instellingen", s, QSize(1020, 640));
+    openWindow("settings", "Instellingen", s, QSize(1040, 660));
+    if (auto *win = m_windows.value(m_nextWindowId - 1, nullptr))
+        win->setTitleBarContent(s->takeHeaderBar());
 }
 
 void Desktop::openTaskManager()

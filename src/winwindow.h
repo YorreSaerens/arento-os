@@ -29,6 +29,7 @@ public:
     int id() const { return m_id; }
     QString title() const;
     QWidget *contentWidget() const { return m_content; }
+    void setTitleBarContent(QWidget *customWidget);
     void setTitle(const QString &title);
     void setActive(bool active);
     void setDarkTheme(bool dark);
