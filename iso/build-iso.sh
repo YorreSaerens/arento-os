@@ -29,7 +29,6 @@ lb config \
     --architectures amd64 \
     --binary-images iso-hybrid \
     --debian-installer live \
-    --bootloaders "syslinux,grub-efi" \
     --iso-application "Arento OS" \
     --iso-volume "ARENTO_OS" \
     --bootappend-live "boot=live components quiet splash loglevel=3 rd.udev.log_priority=3 vt.global_cursor_default=0 locales=nl_NL.UTF-8 keyboard-layouts=be"
