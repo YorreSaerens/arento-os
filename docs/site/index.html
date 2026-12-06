@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Arento OS — Open-Source Desktop OS (C++17 &amp; Qt6)</title>
+  <style>
+    :root { --bg: #0f1117; --surface: #181b23; --border: #2a2f3d; --text: #f3f4f6; --muted: #9ca3af; --accent: #38bdf8; --accent2: #0067c0; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
+    header { max-width: 1120px; margin: 0 auto; padding: 28px 24px; display: flex; align-items: center; justify-content: space-between; }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 20px; text-decoration: none; color: var(--text); }
+    nav a { color: var(--muted); text-decoration: none; margin-left: 22px; font-size: 14px; }
+    nav a:hover { color: var(--accent); }
+    .hero { max-width: 960px; margin: 48px auto 56px; padding: 0 24px; text-align: center; }
+    .badge { display: inline-block; background: rgba(56,189,248,0.14); color: var(--accent); border: 1px solid rgba(56,189,248,0.3); padding: 4px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; margin-bottom: 18px; }
+    h1 { font-size: clamp(32px, 5vw, 54px); line-height: 1.12; margin-bottom: 18px; letter-spacing: -0.02em; }
+    .lead { color: var(--muted); font-size: 18px; max-width: 680px; margin: 0 auto 30px; }
+    .cta { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+    .btn { padding: 12px 24px; border-radius: 10px; font-weight: 600; text-decoration: none; font-size: 15px; transition: transform .15s; }
+    .btn:hover { transform: translateY(-1px); }
+    .btn-primary { background: var(--accent2); color: #fff; }
+    .btn-sec { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+    .grid { max-width: 1120px; margin: 0 auto 72px; padding: 0 24px; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 22px; }
+    .card h3 { font-size: 16px; margin-bottom: 8px; color: var(--accent); }
+    .card p { font-size: 14px; color: var(--muted); }
+    footer { border-top: 1px solid var(--border); text-align: center; padding: 32px 24px; color: var(--muted); font-size: 13px; }
+    footer a { color: var(--accent); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <a class="brand" href="#">Arento OS</a>
+    <nav>
+      <a href="#features">Functies</a>
+      <a href="https://github.com/YorreSaerens/arento-os/releases">Downloads</a>
+      <a href="https://github.com/YorreSaerens/arento-os">GitHub</a>
+    </nav>
+  </header>
+
+  <section class="hero">
+    <span class="badge">v0.10 • 100% Open Source (GNU GPLv3) • Nul Telemetrie</span>
+    <h1>Vertrouwd, razendsnel en volledig van jou.</h1>
+    <p class="lead">
+      Arento OS is een moderne, zelfgebouwde C++17 &amp; Qt6 desktop-omgeving op Debian Linux — met vloeiende Snap Layouts, Arento Store (Flathub), Wine/Proton gaming, lokale AI zonder cloud en dual X11 + Wayland-ondersteuning.
+    </p>
+    <div class="cta">
+      <a class="btn btn-primary" href="https://github.com/YorreSaerens/arento-os/releases/latest">Download Arento OS (.deb / ISO)</a>
+      <a class="btn btn-sec" href="https://github.com/YorreSaerens/arento-os">Bekijk broncode op GitHub</a>
+    </div>
+  </section>
+
+  <section id="features" class="grid">
+    <div class="card"><h3>Eigen C++17 / Qt6 Shell</h3><p>Geen Electron, geen zware frameworks. Directe X11 &amp; Wayland (labwc) integratie met globale sneltoetsen, Snap Layouts (Win+Z) en Acrylic/Mica-stijl.</p></div>
+    <div class="card"><h3>25+ Ingebouwde Apps</h3><p>Verkenner met tabbladen &amp; archief-browser, Taakbeheer (per kern + GPU), Mediaspeler, Logboeken, Apparaatbeheer, Services, RDP, Weer, Kaarten, Mail &amp; Contacten.</p></div>
+    <div class="card"><h3>Arento Store &amp; Gaming</h3><p>Typfout-tolerante Flathub-winkel, GE-Proton/UMU-detectie, Winetricks-prefixbeheer, verenigde Steam/Heroic/Wine-bibliotheek en Game Bar (Win+G).</p></div>
+    <div class="card"><h3>100% Privacy &amp; Lokale AI</h3><p>Geen account verplicht, nul telemetrie, gesalte PIN, LUKS2 + TPM2 herstelsleutels, ClamAV, offline updates en een 100% lokale Arento AI (Ollama).</p></div>
+  </section>
+
+  <footer>
+    &copy; 2026 Yorre Saerens — Arento OS is vrije open-source software onder <a href="https://github.com/YorreSaerens/arento-os/blob/main/LICENSE">GNU GPLv3</a> • <a href="https://github.com/YorreSaerens/arento-os/blob/main/PRIVACY.md">Privacyverklaring</a>
+  </footer>
+</body>
+</html>
