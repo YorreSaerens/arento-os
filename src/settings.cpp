@@ -32,6 +32,7 @@
 #include <QThread>
 #include <QFile>
 #include <QDir>
+#include <QDirIterator>
 #include <QDateTime>
 #include <QTimeZone>
 #include <QGuiApplication>
@@ -1444,6 +1445,38 @@ QWidget *SettingsApp::createStorageSubpage()
     vl->addWidget(card);
 
     vl->addWidget(makeInfoCard("Bestandssysteem", QString::fromUtf8(st.fileSystemType()), page));
+
+    // Opslaggevoel (Storage Sense) — calculate & clean thumbnail cache + Trash
+    auto *senseCard = new QWidget(page);
+    senseCard->setObjectName("card");
+    auto *scl = new QVBoxLayout(senseCard);
+    scl->setContentsMargins(16, 12, 16, 12);
+    scl->setSpacing(6);
+    scl->addWidget(new QLabel("<b>Opslaggevoel (Storage Sense)</b>", senseCard));
+    auto calcReclaimMb = []() -> double {
+        qint64 bytes = 0;
+        for (const QString &d : QStringList{QDir::homePath() + "/.cache/thumbnails",
+                                            QDir::homePath() + "/.local/share/Trash/files"}) {
+            QDirIterator it(d, QDir::Files, QDirIterator::Subdirectories);
+            while (it.hasNext()) { it.next(); bytes += it.fileInfo().size(); }
+        }
+        return bytes / (1024.0 * 1024.0);
+    };
+    auto *senseLbl = new QLabel(QString("Op te ruimen (miniatuurcache + Prullenbak): %1 MB").arg(calcReclaimMb(), 0, 'f', 1), senseCard);
+    senseLbl->setStyleSheet("font-size: 11px; color: #71717a;");
+    auto *cleanBtn = new QPushButton("Tijdelijke bestanden & Prullenbak nu opschonen", senseCard);
+    cleanBtn->setObjectName("actionBtn");
+    connect(cleanBtn, &QPushButton::clicked, this, [senseLbl, calcReclaimMb] {
+        QDir(QDir::homePath() + "/.cache/thumbnails").removeRecursively();
+        QDir(QDir::homePath() + "/.local/share/Trash/files").removeRecursively();
+        QDir(QDir::homePath() + "/.local/share/Trash/info").removeRecursively();
+        QDir().mkpath(QDir::homePath() + "/.local/share/Trash/files");
+        QDir().mkpath(QDir::homePath() + "/.local/share/Trash/info");
+        senseLbl->setText(QString("Opgeschoond! Resterend: %1 MB").arg(calcReclaimMb(), 0, 'f', 1));
+    });
+    scl->addWidget(senseLbl);
+    scl->addWidget(cleanBtn, 0, Qt::AlignLeft);
+    vl->addWidget(senseCard);
     vl->addStretch();
     return page;
 }
@@ -1462,7 +1495,7 @@ QWidget *SettingsApp::createAboutSubpage()
     vl->addWidget(makeInfoCard("Systeemtype", QString("%1 (%2 kernen)").arg(QSysInfo::currentCpuArchitecture()).arg(QThread::idealThreadCount()), page));
 
     vl->addWidget(makeSectionLabel("Arento OS-specificaties", page));
-    vl->addWidget(makeInfoCard("Editie", "Arento OS v0.9-alpha (Debian 12 Linux)", page));
+    vl->addWidget(makeInfoCard("Editie", "Arento OS v0.10.0 (Debian 12 Linux)", page));
     vl->addWidget(makeInfoCard("Kernel", QString("%1 %2").arg(QSysInfo::kernelType(), QSysInfo::kernelVersion()), page));
     vl->addWidget(makeInfoCard("Weergavesessie", DisplayBackend::sessionSummary(), page));
     vl->addWidget(makeInfoCard("Auteur & Licentie", "Yorre Saerens — GNU GPLv3", page));

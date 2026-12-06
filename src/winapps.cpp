@@ -1239,6 +1239,18 @@ void DiskManagerApp::refreshDisks()
                         ? "background: rgba(0,103,192,32); border: 1px solid #0067c0; border-radius: 6px; padding: 8px 10px; font-size: 11px;"
                         : "background: rgba(22,163,74,24); border: 1px solid #16a34a; border-radius: 6px; padding: 8px 10px; font-size: 11px;");
                     partRow->addWidget(pb, 1);
+
+                    // UDisks2 Safe Eject for removable/non-system partitions
+                    if (!mnt.isEmpty() && mnt != "/" && !mnt.startsWith("/boot")) {
+                        const QString devPath = "/dev/" + c["name"].toString();
+                        auto *ejBtn = new QPushButton("Uitwerpen", card);
+                        ejBtn->setFocusPolicy(Qt::NoFocus);
+                        connect(ejBtn, &QPushButton::clicked, this, [this, devPath] {
+                            QProcess::startDetached("udisksctl", {"unmount", "-b", devPath});
+                            m_status->setText("Veilig ontkoppeld via UDisks2: " + devPath);
+                        });
+                        partRow->addWidget(ejBtn);
+                    }
                 }
             }
             cl->addLayout(partRow);

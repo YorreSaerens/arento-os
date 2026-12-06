@@ -82,6 +82,7 @@ StartMenu::StartMenu(QWidget *parent)
         {"Camera",       "camera",     WinIcons::fluentGlyph("camera", 34, QColor("#0067c0"))},
         {"Deze pc",      "thispc",     WinIcons::thisPc(34)},
         {"Prullenbak",   "trash",      WinIcons::trash(34)},
+        {"Meer apps",    "folder:more",WinIcons::folder(34)},
     };
     auto *grid = new QGridLayout;
     grid->setHorizontalSpacing(6);
@@ -97,7 +98,34 @@ StartMenu::StartMenu(QWidget *parent)
         b->setFixedSize(92, 74);
         b->setFocusPolicy(Qt::NoFocus);
         const QString id = a.id;
-        connect(b, &QToolButton::clicked, this, [this, id] {
+        connect(b, &QToolButton::clicked, this, [this, b, id] {
+            if (id == "folder:more") {
+                QMenu fm(this);
+                struct SubItem { const char *name; const char *appId; };
+                static const SubItem kFolderApps[] = {
+                    {"Arento AI (Lokaal)", "ai"},
+                    {"Mediaspeler", "mediaplayer"},
+                    {"Weer", "weather"},
+                    {"Kaarten", "maps"},
+                    {"Contacten", "contacts"},
+                    {"Telefoonkoppeling", "phonelink"},
+                    {"Extern bureaublad (RDP)", "rdp"},
+                    {"Logboeken", "eventviewer"},
+                    {"Apparaatbeheer", "devicemanager"},
+                    {"Services (systemd)", "services"},
+                    {"Crash-rapportage", "crashes"},
+                    {"Feedback-hub", "feedback"},
+                    {"Tips & Aan de slag", "tips"},
+                };
+                for (const auto &si : kFolderApps) {
+                    fm.addAction(QString::fromUtf8(si.name), this, [this, aid = QString::fromUtf8(si.appId)] {
+                        hide();
+                        emit openAppRequested(aid);
+                    });
+                }
+                fm.exec(b->mapToGlobal(QPoint(0, b->height())));
+                return;
+            }
             hide();
             emit openAppRequested(id);
         });

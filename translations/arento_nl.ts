@@ -30,5 +30,12 @@
     <message><source>Aan de slag — Tips</source><translation>Aan de slag — Tips</translation></message>
     <message><source>Arento Beveiliging</source><translation>Arento Beveiliging</translation></message>
     <message><source>Arento Systeemherstel</source><translation>Arento Systeemherstel</translation></message>
+    <message><source>Weer</source><translation>Weer</translation></message>
+    <message><source>Contacten</source><translation>Contacten</translation></message>
+    <message><source>Kaarten</source><translation>Kaarten</translation></message>
+    <message><source>Crash-rapportage</source><translation>Crash-rapportage</translation></message>
+    <message><source>Schijfbeheer</source><translation>Schijfbeheer</translation></message>
+    <message><source>Opslaggevoel (Storage Sense)</source><translation>Opslaggevoel (Storage Sense)</translation></message>
+    <message><source>Arento AI</source><translation>Arento AI</translation></message>
 </context>
 </TS>

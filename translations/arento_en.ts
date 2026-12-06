@@ -30,5 +30,12 @@
     <message><source>Aan de slag — Tips</source><translation>Get Started — Tips</translation></message>
     <message><source>Arento Beveiliging</source><translation>Arento Security</translation></message>
     <message><source>Arento Systeemherstel</source><translation>Arento System Recovery</translation></message>
+    <message><source>Weer</source><translation>Weather</translation></message>
+    <message><source>Contacten</source><translation>Contacts</translation></message>
+    <message><source>Kaarten</source><translation>Maps</translation></message>
+    <message><source>Crash-rapportage</source><translation>Crash Reporter</translation></message>
+    <message><source>Schijfbeheer</source><translation>Disk Management</translation></message>
+    <message><source>Opslaggevoel (Storage Sense)</source><translation>Storage Sense</translation></message>
+    <message><source>Arento AI</source><translation>Arento AI</translation></message>
 </context>
 </TS>
