@@ -3,659 +3,602 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Arento OS — De Open-Source Desktop van de Toekomst (C++17 &amp; Qt6)</title>
+  <title>Arento OS — Native C++17 &amp; Qt6 Desktop voor Linux</title>
   <link rel="icon" type="image/svg+xml" href="assets/arento-logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #080a10;
-      --bg2: #0e121b;
-      --surface: rgba(24, 29, 42, 0.72);
-      --surface-solid: #151925;
-      --border: rgba(255, 255, 255, 0.1);
-      --text: #f3f5f9;
-      --muted: #9aa4b8;
+      --bg: #09090b;
+      --bg-elev: #111114;
+      --bg-card: #131317;
+      --border: rgba(255, 255, 255, 0.085);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #fafafa;
+      --text-2: #a1a1aa;
+      --text-3: #71717a;
       --accent: #38bdf8;
-      --accent-strong: #0067c0;
-      --accent-glow: rgba(56, 189, 248, 0.28);
-      --glass: rgba(16, 20, 30, 0.72);
-      --shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+      --accent-bg: #0284c7;
+      --nav-bg: rgba(9, 9, 11, 0.76);
+      --beam: radial-gradient(60% 45% at 50% 0%, rgba(56, 189, 248, 0.14) 0%, rgba(9, 9, 11, 0) 100%);
+      --bezel: #18181b;
+      --shadow-hero: 0 40px 100px -20px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.08);
     }
     [data-theme="light"] {
-      --bg: #f3f5fa;
-      --bg2: #e9eef6;
-      --surface: rgba(255, 255, 255, 0.78);
-      --surface-solid: #ffffff;
-      --border: rgba(15, 23, 42, 0.1);
-      --text: #0f172a;
-      --muted: #475569;
+      --bg: #fbfbfd;
+      --bg-elev: #f4f4f7;
+      --bg-card: #ffffff;
+      --border: rgba(9, 9, 11, 0.08);
+      --border-strong: rgba(9, 9, 11, 0.16);
+      --text: #09090b;
+      --text-2: #52525b;
+      --text-3: #71717a;
       --accent: #0067c0;
-      --accent-strong: #00549e;
-      --accent-glow: rgba(0, 103, 192, 0.18);
-      --glass: rgba(255, 255, 255, 0.78);
-      --shadow: 0 20px 50px rgba(15, 23, 42, 0.12);
+      --accent-bg: #0067c0;
+      --nav-bg: rgba(251, 251, 253, 0.8);
+      --beam: radial-gradient(60% 45% at 50% 0%, rgba(0, 103, 192, 0.09) 0%, rgba(251, 251, 253, 0) 100%);
+      --bezel: #18181b;
+      --shadow-hero: 0 32px 80px -20px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(15, 23, 42, 0.08);
     }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html { scroll-behavior: smooth; }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
     body {
-      font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
       background: var(--bg);
       color: var(--text);
       line-height: 1.6;
       overflow-x: hidden;
-      transition: background 0.35s ease, color 0.35s ease;
+      transition: background 0.35s cubic-bezier(0.22, 1, 0.36, 1), color 0.35s ease;
     }
 
-    /* Animated Aurora Background */
-    .aurora {
-      position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden;
-    }
-    .orb {
-      position: absolute; border-radius: 50%; filter: blur(95px); opacity: 0.42;
-      animation: floatOrb 18s ease-in-out infinite alternate;
-    }
-    .orb1 { width: 580px; height: 580px; background: radial-gradient(circle, #0067c0, transparent 70%); top: -180px; left: -120px; }
-    .orb2 { width: 520px; height: 520px; background: radial-gradient(circle, #7c3aed, transparent 70%); top: 120px; right: -140px; animation-delay: -6s; }
-    .orb3 { width: 480px; height: 480px; background: radial-gradient(circle, #0ea5e9, transparent 70%); bottom: -180px; left: 32%; animation-delay: -11s; }
-    @keyframes floatOrb {
-      0% { transform: translate(0, 0) scale(1); }
-      100% { transform: translate(45px, 35px) scale(1.12); }
+    /* Subtle Linear-style Top Light Beam */
+    .top-beam {
+      position: fixed; top: 0; left: 0; right: 0; height: 680px;
+      background: var(--beam); pointer-events: none; z-index: -1;
     }
 
-    /* Glass Navbar */
+    /* Scroll Progress Hairline */
+    .scroll-bar {
+      position: fixed; top: 0; left: 0; height: 2px; width: 0%;
+      background: var(--accent); z-index: 200; transition: width 0.08s linear;
+    }
+
+    /* Minimal Precision Navbar */
     header {
       position: sticky; top: 0; z-index: 100;
-      backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
-      background: var(--glass); border-bottom: 1px solid var(--border);
+      background: var(--nav-bg);
+      backdrop-filter: saturate(180%) blur(20px);
+      -webkit-backdrop-filter: saturate(180%) blur(20px);
+      border-bottom: 1px solid var(--border);
     }
-    .nav-wrap {
-      max-width: 1200px; margin: 0 auto; padding: 14px 24px;
-      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    .nav-inner {
+      max-width: 1140px; margin: 0 auto; height: 60px; padding: 0 24px;
+      display: flex; align-items: center; justify-content: space-between;
     }
-    .brand { display: flex; align-items: center; gap: 11px; text-decoration: none; color: var(--text); font-weight: 800; font-size: 19px; letter-spacing: -0.02em; }
-    .brand img { width: 32px; height: 32px; filter: drop-shadow(0 4px 12px var(--accent-glow)); }
-    .nav-links { display: flex; align-items: center; gap: 22px; }
-    .nav-links a { color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 500; transition: color .2s; }
-    .nav-links a:hover { color: var(--accent); }
-    .nav-actions { display: flex; align-items: center; gap: 10px; }
-    .icon-btn {
-      background: var(--surface); border: 1px solid var(--border); color: var(--text);
-      border-radius: 10px; padding: 8px 12px; cursor: pointer; font-size: 13px; font-weight: 600;
-      transition: all .2s;
+    .brand {
+      display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--text);
+      font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 700; font-size: 16px; letter-spacing: -0.02em;
     }
-    .icon-btn:hover { border-color: var(--accent); transform: translateY(-1px); }
+    .brand img { width: 24px; height: 24px; }
+    nav { display: flex; align-items: center; gap: 28px; }
+    nav a {
+      color: var(--text-2); text-decoration: none; font-size: 13.5px; font-weight: 500;
+      transition: color 0.2s;
+    }
+    nav a:hover { color: var(--text); }
+    .nav-right { display: flex; align-items: center; gap: 10px; }
+    .theme-btn {
+      width: 34px; height: 34px; border-radius: 8px; border: 1px solid var(--border);
+      background: transparent; color: var(--text-2); cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; transition: all 0.2s;
+    }
+    .theme-btn:hover { color: var(--text); border-color: var(--border-strong); background: var(--bg-elev); }
+    .nav-cta {
+      background: var(--text); color: var(--bg); text-decoration: none;
+      font-size: 13px; font-weight: 600; padding: 7px 14px; border-radius: 8px;
+      transition: opacity 0.2s, transform 0.2s;
+    }
+    .nav-cta:hover { opacity: 0.88; transform: translateY(-1px); }
 
-    /* Hero */
-    .hero { max-width: 1180px; margin: 48px auto 32px; padding: 0 24px; text-align: center; }
-    .pill {
+    @media (max-width: 760px) { nav { display: none; } }
+
+    /* Editorial Hero */
+    .hero {
+      max-width: 1140px; margin: 0 auto; padding: 88px 24px 64px; text-align: center;
+    }
+    .eyebrow {
       display: inline-flex; align-items: center; gap: 8px;
-      background: var(--surface); border: 1px solid var(--border);
-      padding: 6px 14px; border-radius: 999px; font-size: 12.5px; font-weight: 600; color: var(--accent);
-      margin-bottom: 20px; box-shadow: 0 8px 24px rgba(0,0,0,0.18);
+      font-family: 'JetBrains Mono', monospace; font-size: 12px; color: var(--text-2);
+      border: 1px solid var(--border); background: var(--bg-elev);
+      padding: 5px 12px; border-radius: 999px; margin-bottom: 26px;
     }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 10px #22c55e; }
+    .eyebrow i { width: 6px; height: 6px; border-radius: 50%; background: #22c55e; display: inline-block; }
     h1 {
-      font-size: clamp(36px, 6vw, 68px); font-weight: 800; line-height: 1.06;
-      letter-spacing: -0.03em; margin-bottom: 20px;
-      background: linear-gradient(135deg, var(--text) 35%, var(--accent) 100%);
-      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+      font-family: 'Plus Jakarta Sans', sans-serif;
+      font-size: clamp(40px, 6.4vw, 76px);
+      font-weight: 800; line-height: 1.03; letter-spacing: -0.04em;
+      max-width: 900px; margin: 0 auto 24px;
     }
-    .hero p.lead { font-size: clamp(16px, 2vw, 19px); color: var(--muted); max-width: 740px; margin: 0 auto 30px; }
-    .cta-row { display: flex; justify-content: center; gap: 14px; flex-wrap: wrap; margin-bottom: 44px; }
+    .hero-sub {
+      font-size: clamp(16px, 2vw, 19px); color: var(--text-2);
+      max-width: 620px; margin: 0 auto 38px; font-weight: 400; letter-spacing: -0.01em;
+    }
+    .hero-actions { display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; margin-bottom: 64px; }
     .btn {
-      display: inline-flex; align-items: center; gap: 9px; padding: 13px 26px; border-radius: 12px;
-      font-weight: 700; font-size: 15px; text-decoration: none; cursor: pointer; border: none; transition: all .2s;
+      display: inline-flex; align-items: center; gap: 8px; height: 46px; padding: 0 22px;
+      border-radius: 10px; font-size: 14.5px; font-weight: 600; text-decoration: none;
+      transition: all 0.22s cubic-bezier(0.22, 1, 0.36, 1); cursor: pointer;
     }
-    .btn-primary {
-      background: linear-gradient(135deg, #0078d4, #005a9e); color: #fff;
-      box-shadow: 0 10px 30px rgba(0, 120, 212, 0.42);
-    }
-    .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 14px 36px rgba(56, 189, 248, 0.48); }
-    .btn-sec { background: var(--surface); color: var(--text); border: 1px solid var(--border); backdrop-filter: blur(12px); }
-    .btn-sec:hover { border-color: var(--accent); transform: translateY(-2px); }
+    .btn-primary { background: var(--accent-bg); color: #fff; border: 1px solid transparent; }
+    .btn-primary:hover { filter: brightness(1.1); transform: translateY(-1px); }
+    .btn-outline { background: transparent; color: var(--text); border: 1px solid var(--border-strong); }
+    .btn-outline:hover { background: var(--bg-elev); transform: translateY(-1px); }
 
-    /* Interactive Mini-Arento OS Desktop Simulator */
-    .sim-shell {
-      max-width: 1020px; margin: 0 auto 72px; border-radius: 18px; overflow: hidden;
-      border: 1px solid var(--border); box-shadow: var(--shadow);
-      background: linear-gradient(135deg, #0a2540 0%, #0d4b8a 42%, #1d75c9 75%, #0a1930 100%);
-      position: relative; height: 520px; text-align: left; user-select: none;
+    /* 3D Scroll-Straightening Hardware Display Frame */
+    .stage-perspective { perspective: 1600px; max-width: 1040px; margin: 0 auto; }
+    .display-frame {
+      background: var(--bezel); padding: 10px; border-radius: 18px;
+      box-shadow: var(--shadow-hero);
+      transform: rotateX(9deg) scale(0.97);
+      transform-origin: center top;
+      transition: transform 0.12s ease-out;
+      will-change: transform;
     }
-    .sim-banner {
-      position: absolute; top: 12px; right: 14px; z-index: 5;
-      background: rgba(0,0,0,0.45); backdrop-filter: blur(10px); color: #e2e8f0;
-      padding: 5px 12px; border-radius: 999px; font-size: 11.5px; border: 1px solid rgba(255,255,255,0.16);
+    .display-screen {
+      border-radius: 10px; overflow: hidden; position: relative; aspect-ratio: 16 / 10; background: #000;
     }
-    .sim-icons { position: absolute; top: 18px; left: 16px; display: flex; flex-direction: column; gap: 12px; z-index: 2; }
-    .sim-desk-icon {
-      width: 74px; padding: 8px 4px; border-radius: 8px; text-align: center; cursor: pointer;
-      color: #fff; font-size: 11px; text-shadow: 0 1px 4px rgba(0,0,0,0.8); transition: background .15s;
+    .display-screen img {
+      width: 100%; height: 100%; object-fit: cover; display: block;
     }
-    .sim-desk-icon:hover { background: rgba(255,255,255,0.16); }
-    .sim-desk-icon span { display: block; font-size: 24px; margin-bottom: 3px; }
+    .display-meta {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 14px 6px 2px; font-size: 12px; color: var(--text-3);
+      font-family: 'JetBrains Mono', monospace;
+    }
 
-    .sim-win {
-      position: absolute; top: 44px; left: 118px; width: 720px; max-width: calc(100% - 140px); height: 390px;
-      border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;
-      background: rgba(24, 27, 36, 0.9); backdrop-filter: blur(22px); color: #f8fafc;
-      border: 1px solid rgba(255,255,255,0.18); box-shadow: 0 24px 60px rgba(0,0,0,0.6);
-      transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1); z-index: 10;
-    }
-    .sim-win.snapped-left { left: 10px; top: 10px; width: calc(50% - 14px); height: 448px; }
-    .sim-win.snapped-right { left: calc(50% + 4px); top: 10px; width: calc(50% - 14px); height: 448px; }
-    .sim-win.hidden { opacity: 0; pointer-events: none; transform: scale(0.95) translateY(16px); }
-    .sim-titlebar {
-      height: 36px; display: flex; align-items: center; justify-content: space-between;
-      padding: 0 12px; background: rgba(255,255,255,0.06); border-bottom: 1px solid rgba(255,255,255,0.08);
-      font-size: 12.5px; font-weight: 600;
-    }
-    .sim-win-btns { display: flex; gap: 6px; }
-    .sim-win-btns button {
-      background: rgba(255,255,255,0.08); border: none; color: #e2e8f0; border-radius: 5px;
-      padding: 3px 8px; cursor: pointer; font-size: 11px;
-    }
-    .sim-win-btns button:hover { background: #0078d4; color: #fff; }
-    .sim-win-btns button.close:hover { background: #dc2626; }
-    .sim-body { flex: 1; overflow: auto; padding: 14px; font-size: 13px; }
-    .sim-body img.preview { width: 100%; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14); }
+    /* Hairline Section Divider */
+    .divider { border: 0; border-top: 1px solid var(--border); max-width: 1140px; margin: 0 auto; }
 
-    /* Interactive AI inside Simulator */
-    .ai-log { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; max-height: 240px; overflow-y: auto; }
-    .ai-msg { padding: 8px 12px; border-radius: 10px; font-size: 12.5px; max-width: 85%; }
-    .ai-bot { background: rgba(56,189,248,0.16); border: 1px solid rgba(56,189,248,0.28); align-self: flex-start; }
-    .ai-usr { background: #0067c0; align-self: flex-end; }
-    .ai-form { display: flex; gap: 8px; }
-    .ai-form input {
-      flex: 1; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18);
-      color: #fff; padding: 8px 12px; border-radius: 8px; font-size: 12.5px; outline: none;
+    /* Interactive Editorial Feature Showcase (Zorin / Apple style) */
+    .section { max-width: 1140px; margin: 0 auto; padding: 96px 24px; }
+    .kicker {
+      font-family: 'JetBrains Mono', monospace; font-size: 12px; text-transform: uppercase;
+      letter-spacing: 0.1em; color: var(--accent); margin-bottom: 12px; display: block;
     }
-    .ai-form button { background: #0078d4; color: #fff; border: none; border-radius: 8px; padding: 8px 14px; cursor: pointer; font-weight: 600; }
+    .section h2 {
+      font-family: 'Plus Jakarta Sans', sans-serif; font-size: clamp(28px, 4vw, 44px);
+      font-weight: 700; letter-spacing: -0.03em; line-height: 1.12; margin-bottom: 14px;
+    }
+    .section-lead { color: var(--text-2); font-size: 16.5px; max-width: 580px; margin-bottom: 48px; }
 
-    /* Mini Start Menu */
-    .sim-start {
-      position: absolute; bottom: 56px; left: 50%; transform: translateX(-50%); width: 420px; max-width: calc(100% - 24px);
-      background: rgba(24, 27, 36, 0.92); backdrop-filter: blur(24px); border: 1px solid rgba(255,255,255,0.18);
-      border-radius: 14px; padding: 16px; color: #fff; z-index: 20; box-shadow: 0 24px 60px rgba(0,0,0,0.65);
-      display: none;
+    .showcase-grid {
+      display: grid; grid-template-columns: 360px 1fr; gap: 36px; align-items: start;
     }
-    .sim-start.open { display: block; animation: popUp 0.18s ease-out; }
-    @keyframes popUp { from { opacity: 0; transform: translate(-50%, 12px); } to { opacity: 1; transform: translate(-50%, 0); } }
-    .sim-start-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
-    .sim-start-app {
-      background: rgba(255,255,255,0.06); border: 1px solid transparent; border-radius: 8px;
-      padding: 10px 6px; text-align: center; cursor: pointer; color: #f1f5f9; font-size: 11px;
+    .feature-tabs { display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+    .ftab {
+      text-align: left; background: transparent; border: none; border-bottom: 1px solid var(--border);
+      padding: 20px 16px; cursor: pointer; color: var(--text-2);
+      transition: all 0.25s cubic-bezier(0.22, 1, 0.36, 1); position: relative;
     }
-    .sim-start-app:hover { background: rgba(56,189,248,0.2); border-color: rgba(56,189,248,0.4); }
-    .sim-start-app b { display: block; font-size: 20px; margin-bottom: 3px; }
+    .ftab::before {
+      content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px;
+      background: var(--accent); transform: scaleY(0); transition: transform 0.25s ease;
+    }
+    .ftab:hover { color: var(--text); }
+    .ftab.active { color: var(--text); background: var(--bg-elev); }
+    .ftab.active::before { transform: scaleY(1); }
+    .ftab-num { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--text-3); margin-bottom: 4px; display: block; }
+    .ftab.active .ftab-num { color: var(--accent); }
+    .ftab h3 { font-family: 'Plus Jakarta Sans', sans-serif; font-size: 16px; font-weight: 700; margin-bottom: 4px; }
+    .ftab p { font-size: 13.5px; color: var(--text-2); line-height: 1.5; }
 
-    /* Mini Taskbar */
-    .sim-taskbar {
-      position: absolute; bottom: 0; left: 0; right: 0; height: 48px;
-      background: rgba(15, 19, 28, 0.86); backdrop-filter: blur(20px);
-      border-top: 1px solid rgba(255,255,255,0.12);
-      display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 14px; z-index: 30;
+    .showcase-stage {
+      position: sticky; top: 88px; background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: 16px; padding: 12px; box-shadow: var(--shadow-hero);
     }
-    .tb-btn {
-      height: 36px; padding: 0 11px; border-radius: 8px; border: none; background: transparent;
-      color: #fff; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600;
-      transition: background .15s;
+    .showcase-img-wrap {
+      position: relative; aspect-ratio: 16 / 10; border-radius: 10px; overflow: hidden; background: #000;
     }
-    .tb-btn:hover, .tb-btn.active { background: rgba(255,255,255,0.14); }
-    .tb-btn img { width: 20px; height: 20px; }
-    .tb-clock { position: absolute; right: 14px; color: #e2e8f0; font-size: 11.5px; text-align: right; line-height: 1.2; }
+    .showcase-img-wrap img {
+      position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+      opacity: 0; transform: scale(1.02);
+      transition: opacity 0.45s cubic-bezier(0.22, 1, 0.36, 1), transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .showcase-img-wrap img.visible { opacity: 1; transform: scale(1); }
+    .showcase-caption {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 12px 6px 4px; font-size: 13px; color: var(--text-2);
+    }
+    .showcase-caption code {
+      font-family: 'JetBrains Mono', monospace; font-size: 11.5px;
+      background: var(--bg-elev); border: 1px solid var(--border); padding: 2px 8px; border-radius: 6px;
+    }
+    @media (max-width: 900px) {
+      .showcase-grid { grid-template-columns: 1fr; }
+      .showcase-stage { position: relative; top: 0; }
+    }
 
-    /* Stats Strip */
-    .stats {
-      max-width: 1120px; margin: 0 auto 72px; padding: 0 24px;
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px;
+    /* Linear-style Architectural 1px Spec Grid */
+    .spec-grid {
+      display: grid; grid-template-columns: repeat(3, 1fr);
+      border-top: 1px solid var(--border); border-left: 1px solid var(--border);
+      border-radius: 14px; overflow: hidden;
     }
-    .stat-card {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
-      padding: 20px; text-align: center; backdrop-filter: blur(14px);
+    .spec-cell {
+      padding: 32px 28px; background: var(--bg);
+      border-right: 1px solid var(--border); border-bottom: 1px solid var(--border);
+      transition: background 0.25s ease;
     }
-    .stat-num { font-size: 32px; font-weight: 800; color: var(--accent); line-height: 1.1; }
-    .stat-lbl { font-size: 13px; color: var(--muted); margin-top: 4px; }
+    .spec-cell:hover { background: var(--bg-elev); }
+    .spec-icon {
+      width: 36px; height: 36px; border-radius: 9px; border: 1px solid var(--border-strong);
+      display: inline-flex; align-items: center; justify-content: center; margin-bottom: 18px;
+      color: var(--accent); background: var(--bg-card);
+    }
+    .spec-cell h3 { font-family: 'Plus Jakarta Sans', sans-serif; font-size: 16.5px; font-weight: 700; margin-bottom: 8px; }
+    .spec-cell p { font-size: 14px; color: var(--text-2); line-height: 1.6; }
+    @media (max-width: 860px) { .spec-grid { grid-template-columns: 1fr; } }
 
-    /* Section Headings */
-    section.block { max-width: 1180px; margin: 0 auto 88px; padding: 0 24px; }
-    .sec-head { text-align: center; margin-bottom: 36px; }
-    .sec-head h2 { font-size: clamp(26px, 4vw, 40px); font-weight: 800; letter-spacing: -0.02em; margin-bottom: 10px; }
-    .sec-head p { color: var(--muted); max-width: 640px; margin: 0 auto; }
+    /* Horizontal Filmstrip Gallery */
+    .filmstrip {
+      display: flex; gap: 18px; overflow-x: auto; padding-bottom: 16px;
+      scroll-snap-type: x mandatory; scrollbar-width: thin;
+    }
+    .film-card {
+      flex: 0 0 380px; scroll-snap-align: start;
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px;
+      overflow: hidden; cursor: zoom-in; transition: border-color 0.25s, transform 0.25s;
+    }
+    .film-card:hover { border-color: var(--border-strong); transform: translateY(-3px); }
+    .film-card img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; display: block; }
+    .film-card figcaption {
+      padding: 12px 14px; font-size: 13px; color: var(--text-2);
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .film-card figcaption b { color: var(--text); font-weight: 600; }
 
-    /* Spotlight Bento Grid */
-    .bento { display: grid; grid-template-columns: repeat(12, 1fr); gap: 18px; }
-    .bento-card {
-      grid-column: span 4; background: var(--surface); border: 1px solid var(--border);
-      border-radius: 16px; padding: 24px; position: relative; overflow: hidden;
-      backdrop-filter: blur(16px); transition: transform .2s, border-color .2s;
+    /* Editorial Install Panel */
+    .install-grid { display: grid; grid-template-columns: 1fr 1.25fr; gap: 40px; align-items: center; }
+    @media (max-width: 860px) { .install-grid { grid-template-columns: 1fr; } }
+    .term {
+      background: #0c0c0f; border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; overflow: hidden;
+      color: #e4e4e7; box-shadow: 0 24px 60px rgba(0,0,0,0.45);
     }
-    .bento-card.wide { grid-column: span 6; }
-    .bento-card:hover { transform: translateY(-3px); border-color: var(--accent); }
-    .bento-card::before {
-      content: ""; position: absolute; inset: 0; opacity: 0; transition: opacity .3s; pointer-events: none;
-      background: radial-gradient(360px circle at var(--mx, 50%) var(--my, 50%), var(--accent-glow), transparent 65%);
+    .term-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.08); background: rgba(255,255,255,0.02);
     }
-    .bento-card:hover::before { opacity: 1; }
-    .bento-ico { font-size: 26px; margin-bottom: 12px; display: inline-block; }
-    .bento-card h3 { font-size: 18px; margin-bottom: 8px; }
-    .bento-card p { font-size: 14px; color: var(--muted); }
-    @media (max-width: 860px) { .bento-card, .bento-card.wide { grid-column: span 12; } }
+    .term-tabs { display: flex; gap: 4px; }
+    .ttab {
+      background: transparent; border: none; color: #71717a; font-family: 'JetBrains Mono', monospace;
+      font-size: 11.5px; padding: 5px 10px; border-radius: 6px; cursor: pointer; transition: all 0.15s;
+    }
+    .ttab.active { background: rgba(255,255,255,0.1); color: #fafafa; }
+    .copy-btn {
+      background: transparent; border: 1px solid rgba(255,255,255,0.14); color: #d4d4d8;
+      font-size: 11.5px; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--accent); color: #fff; }
+    .term pre {
+      padding: 20px; font-family: 'JetBrains Mono', monospace; font-size: 12.5px;
+      line-height: 1.7; overflow-x: auto; color: #e4e4e7;
+    }
 
-    /* Interactive Screenshot Gallery */
-    .filter-pills { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; margin-bottom: 26px; }
-    .fpill {
-      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
-      padding: 8px 16px; border-radius: 999px; cursor: pointer; font-size: 13px; font-weight: 600; transition: all .2s;
+    /* Scroll Reveal Motion */
+    .reveal {
+      opacity: 0; transform: translateY(26px);
+      transition: opacity 0.7s cubic-bezier(0.16, 1, 0.3, 1), transform 0.7s cubic-bezier(0.16, 1, 0.3, 1);
     }
-    .fpill.active, .fpill:hover { background: var(--accent-strong); color: #fff; border-color: transparent; }
-    .gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
-    .shot {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 14px; overflow: hidden;
-      cursor: pointer; transition: transform .22s, border-color .22s;
-    }
-    .shot:hover { transform: translateY(-4px); border-color: var(--accent); }
-    .shot img { width: 100%; aspect-ratio: 16/10; object-fit: cover; display: block; }
-    .shot-cap { padding: 12px 14px; font-size: 13.5px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
-    .shot-cap span { font-size: 11px; color: var(--accent); font-weight: 700; }
+    .reveal.in { opacity: 1; transform: translateY(0); }
 
     /* Lightbox */
     .lightbox {
-      position: fixed; inset: 0; background: rgba(0,0,0,0.88); backdrop-filter: blur(12px);
-      display: none; align-items: center; justify-content: center; z-index: 999; padding: 24px; flex-direction: column; gap: 14px;
+      position: fixed; inset: 0; z-index: 300; background: rgba(0,0,0,0.9);
+      backdrop-filter: blur(16px); display: none; align-items: center; justify-content: center;
+      flex-direction: column; gap: 16px; padding: 24px; cursor: zoom-out;
     }
     .lightbox.open { display: flex; }
-    .lightbox img { max-width: 92vw; max-height: 80vh; border-radius: 12px; border: 1px solid rgba(255,255,255,0.2); }
-    .lightbox p { color: #fff; font-size: 15px; font-weight: 600; }
+    .lightbox img { max-width: 92vw; max-height: 82vh; border-radius: 12px; box-shadow: 0 30px 90px rgba(0,0,0,0.8); }
+    .lightbox span { color: #e4e4e7; font-size: 14px; font-weight: 500; }
 
-    /* Comparison Table */
-    .comp-wrap { overflow-x: auto; border-radius: 16px; border: 1px solid var(--border); background: var(--surface); backdrop-filter: blur(14px); }
-    table { width: 100%; border-collapse: collapse; font-size: 14px; }
-    th, td { padding: 15px 18px; text-align: left; border-bottom: 1px solid var(--border); }
-    th { background: rgba(56, 189, 248, 0.08); font-weight: 700; }
-    .yes { color: #22c55e; font-weight: 700; }
-    .no { color: #f87171; font-weight: 600; }
-
-    /* Code Install Tabs */
-    .code-box {
-      background: var(--surface-solid); border: 1px solid var(--border); border-radius: 16px; overflow: hidden;
-      max-width: 860px; margin: 0 auto; box-shadow: var(--shadow);
-    }
-    .code-tabs { display: flex; border-bottom: 1px solid var(--border); background: rgba(255,255,255,0.03); flex-wrap: wrap; }
-    .ctab {
-      padding: 12px 18px; border: none; background: transparent; color: var(--muted);
-      font-weight: 600; font-size: 13px; cursor: pointer; border-bottom: 2px solid transparent;
-    }
-    .ctab.active { color: var(--accent); border-bottom-color: var(--accent); }
-    .code-content { position: relative; padding: 20px; }
-    .code-content pre { font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: 13px; overflow-x: auto; color: var(--text); white-space: pre-wrap; }
-    .copy-btn {
-      position: absolute; top: 14px; right: 14px; background: var(--accent-strong); color: #fff;
-      border: none; border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
-    }
-
+    /* Footer */
     footer {
-      border-top: 1px solid var(--border); padding: 40px 24px; text-align: center;
-      color: var(--muted); font-size: 13.5px; background: var(--glass);
+      border-top: 1px solid var(--border); padding: 44px 24px;
+      max-width: 1140px; margin: 0 auto;
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px;
+      font-size: 13px; color: var(--text-3);
     }
-    footer a { color: var(--accent); text-decoration: none; }
+    footer a { color: var(--text-2); text-decoration: none; margin-left: 18px; }
+    footer a:hover { color: var(--text); }
   </style>
 </head>
 <body>
-  <div class="aurora">
-    <div class="orb orb1"></div>
-    <div class="orb orb2"></div>
-    <div class="orb orb3"></div>
-  </div>
+  <div class="scroll-bar" id="scrollBar"></div>
+  <div class="top-beam"></div>
 
   <header>
-    <div class="nav-wrap">
+    <div class="nav-inner">
       <a class="brand" href="#">
-        <img src="assets/arento-logo.svg" alt="Arento OS Logo" />
+        <img src="assets/arento-logo.svg" alt="Arento OS" />
         <span>Arento OS</span>
       </a>
-      <nav class="nav-links">
-        <a href="#demo">Live Demo</a>
-        <a href="#features">Functies</a>
-        <a href="#gallery">Screenshots</a>
-        <a href="#compare">Vergelijk</a>
+      <nav>
+        <a href="#experience">Ervaring</a>
+        <a href="#architecture">Architectuur</a>
+        <a href="#screenshots">Screenshots</a>
         <a href="#install">Installeren</a>
       </nav>
-      <div class="nav-actions">
-        <button class="icon-btn" id="themeToggle" title="Wissel Licht / Donker thema">☀️ Licht</button>
-        <a class="btn btn-primary" style="padding: 8px 16px; font-size: 13px;" href="https://github.com/YorreSaerens/arento-os/releases/latest">Download v0.10</a>
+      <div class="nav-right">
+        <button class="theme-btn" id="themeBtn" aria-label="Wissel thema">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        </button>
+        <a class="nav-cta" href="https://github.com/YorreSaerens/arento-os/releases/latest">Download v0.10</a>
       </div>
     </div>
   </header>
 
-  <section class="hero" id="demo">
-    <div class="pill"><span class="dot"></span> v0.10.2 Nu Beschikbaar • C++17 &amp; Qt6 • 100% Open Source (GPLv3)</div>
-    <h1>De kracht van Linux.<br/>Het gevoel van thuis.</h1>
-    <p class="lead">
-      Arento OS is een volledig vanaf nul in <b>C++17 &amp; Qt6</b> geschreven desktop-omgeving op Debian Linux — met Acrylic/Mica-stijl, Snap Layouts, Flathub Store, GE-Proton gaming, 100% lokale AI en <b>nul telemetrie</b>.
-    </p>
-    <div class="cta-row">
-      <a class="btn btn-primary" href="https://github.com/YorreSaerens/arento-os/releases/latest">⬇️ Download Arento OS (.deb / ISO)</a>
-      <a class="btn btn-sec" href="https://github.com/YorreSaerens/arento-os">⭐ Bekijk op GitHub</a>
-    </div>
-
-    <!-- Interactive Browser-Playable Mini-Arento OS Desktop -->
-    <div class="sim-shell" id="simShell">
-      <div class="sim-banner">✨ Interactieve Demo — klik op iconen of de taakbalk!</div>
-      <div class="sim-icons">
-        <div class="sim-desk-icon" onclick="openSimApp('explorer')"><span>📁</span>Verkenner</div>
-        <div class="sim-desk-icon" onclick="openSimApp('store')"><span>🛍️</span>Store</div>
-        <div class="sim-desk-icon" onclick="openSimApp('gamebar')"><span>🎮</span>Game Bar</div>
-        <div class="sim-desk-icon" onclick="openSimApp('ai')"><span>🤖</span>Arento AI</div>
+  <main>
+    <section class="hero">
+      <div class="eyebrow"><i></i> Release v0.10.2 &middot; Debian 12 &amp; 13 &middot; GNU GPLv3</div>
+      <h1>Een desktop gebouwd in puur C++17 &amp; Qt6.</h1>
+      <p class="hero-sub">
+        Arento OS combineert een vertrouwde, verfijnde werkomgeving met de snelheid en openheid van Debian Linux. Geen Electron, geen telemetrie, geen verplicht cloud-account.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="https://github.com/YorreSaerens/arento-os/releases/latest">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Download Arento OS
+        </a>
+        <a class="btn btn-outline" href="https://github.com/YorreSaerens/arento-os">Broncode op GitHub</a>
       </div>
 
-      <div class="sim-win" id="simWin">
-        <div class="sim-titlebar">
-          <span id="simWinTitle">🤖 Arento AI — 100% Lokaal</span>
-          <div class="sim-win-btns">
-            <button onclick="snapSim('left')" title="Links snappen">◧</button>
-            <button onclick="snapSim('right')" title="Rechts snappen">◨</button>
-            <button onclick="snapSim('normal')" title="Normaal">▢</button>
-            <button class="close" onclick="closeSimWin()">✕</button>
+      <div class="stage-perspective">
+        <div class="display-frame" id="heroFrame">
+          <div class="display-screen">
+            <img src="assets/desktop-quicksettings.png" alt="Arento OS Desktop" />
+          </div>
+          <div class="display-meta">
+            <span>ARENTO SHELL 1.0 // X11 + WAYLAND (LABWC)</span>
+            <span>LIVE VM CAPTURE</span>
           </div>
         </div>
-        <div class="sim-body" id="simWinBody"></div>
       </div>
+    </section>
 
-      <div class="sim-start" id="simStart">
-        <div style="font-size: 13px; font-weight: 700; display:flex; justify-content:space-between;">
-          <span>Vastgemaakt — Arento Start</span>
-          <span style="color:#38bdf8; font-size:11px;">Win + Z voor Snap</span>
+    <hr class="divider" />
+
+    <!-- Interactive Feature Showcase -->
+    <section class="section reveal" id="experience">
+      <span class="kicker">Ontworpen tot in detail</span>
+      <h2>Elke werkstroom voelt direct vertrouwd.</h2>
+      <p class="section-lead">Klik door de kernonderdelen van Arento OS — elk screenshot is direct opgenomen vanuit een draaiende Debian 12-sessie.</p>
+
+      <div class="showcase-grid">
+        <div class="feature-tabs">
+          <button class="ftab active" data-idx="0">
+            <span class="ftab-num">01</span>
+            <h3>Snap Layouts &amp; Vensterbeheer</h3>
+            <p>Deel je scherm op met Win+Z, groepeer externe X11-vensters of schakel naar de Wayland-sessie met fractionele schaling en VRR.</p>
+          </button>
+          <button class="ftab" data-idx="1">
+            <span class="ftab-num">02</span>
+            <h3>Verkenner met Tabbladen &amp; Preview</h3>
+            <p>Live voorbeeldpaneel (Alt+P), MD5-miniatuurcache, 4-tabbladen Eigenschappen (POSIX, SHA-256, Timeshift) en in-app archief-browser.</p>
+          </button>
+          <button class="ftab" data-idx="2">
+            <span class="ftab-num">03</span>
+            <h3>Arento Store &amp; Flathub</h3>
+            <p>Asynchrone pakketwinkel met typfout-tolerante zoekfunctie, permissie-overzicht en installatie in de app zonder terminalvensters.</p>
+          </button>
+          <button class="ftab" data-idx="3">
+            <span class="ftab-num">04</span>
+            <h3>Gaming Hub &amp; Game Bar</h3>
+            <p>GE-Proton/UMU-detectie, Winetricks-prefixbeheer, hybride GPU-offload en een HUD-overlay onder Win+G.</p>
+          </button>
+          <button class="ftab" data-idx="4">
+            <span class="ftab-num">05</span>
+            <h3>Beveiliging, LUKS2 &amp; Privacy</h3>
+            <p>Polkit/UAC, 10.000-rondes gesalte PIN, LUKS2 + TPM2 herstelsleutels via systemd-cryptenroll en 100% lokale Arento AI.</p>
+          </button>
         </div>
-        <div class="sim-start-grid">
-          <div class="sim-start-app" onclick="openSimApp('explorer')"><b>📁</b>Verkenner</div>
-          <div class="sim-start-app" onclick="openSimApp('store')"><b>🛍️</b>Store</div>
-          <div class="sim-start-app" onclick="openSimApp('gamebar')"><b>🎮</b>Game Bar</div>
-          <div class="sim-start-app" onclick="openSimApp('ai')"><b>🤖</b>Arento AI</div>
-          <div class="sim-start-app" onclick="openSimApp('settings')"><b>⚙️</b>Instellingen</div>
-          <div class="sim-start-app" onclick="openSimApp('security')"><b>🛡️</b>Beveiliging</div>
-          <div class="sim-start-app" onclick="openSimApp('taskmgr')"><b>📊</b>Taakbeheer</div>
-          <div class="sim-start-app" onclick="toggleSiteTheme()"><b>🌓</b>Thema</div>
+
+        <div class="showcase-stage">
+          <div class="showcase-img-wrap" id="stageImages">
+            <img class="visible" src="assets/snap-bar.png" alt="Snap Layouts" />
+            <img src="assets/explorer-preview.png" alt="Verkenner" />
+            <img src="assets/store-v3-detail.png" alt="Arento Store" />
+            <img src="assets/gamebar.png" alt="Game Bar" />
+            <img src="assets/security-uac.png" alt="Arento Beveiliging" />
+          </div>
+          <div class="showcase-caption">
+            <span id="stageLabel">Interactieve Snap Layouts</span>
+            <code id="stageShortcut">Win + Z</code>
+          </div>
         </div>
       </div>
+    </section>
 
-      <div class="sim-taskbar">
-        <button class="tb-btn" onclick="toggleSimStart()"><img src="assets/arento-logo.svg" alt="Start" /> Start</button>
-        <button class="tb-btn" onclick="openSimApp('explorer')">📁 Verkenner</button>
-        <button class="tb-btn" onclick="openSimApp('store')">🛍️ Store</button>
-        <button class="tb-btn" onclick="openSimApp('gamebar')">🎮 Game Bar</button>
-        <button class="tb-btn" onclick="openSimApp('ai')">🤖 Arento AI</button>
-        <div class="tb-clock" id="simClock">--:--<br/>--/--/----</div>
-      </div>
-    </div>
-  </section>
+    <hr class="divider" />
 
-  <!-- Live Stats -->
-  <div class="stats">
-    <div class="stat-card"><div class="stat-num">25+</div><div class="stat-lbl">Ingebouwde Qt6 Apps</div></div>
-    <div class="stat-card"><div class="stat-num">18</div><div class="stat-lbl">CTest &amp; ASan Suites</div></div>
-    <div class="stat-card"><div class="stat-num">0%</div><div class="stat-lbl">Telemetrie of Trackers</div></div>
-    <div class="stat-card"><div class="stat-num">X11 + WL</div><div class="stat-lbl">Dual Wayland (labwc)</div></div>
-    <div class="stat-card"><div class="stat-num">GPLv3</div><div class="stat-lbl">100% Gratis &amp; Open Source</div></div>
-  </div>
+    <!-- Architectural 1px Spec Grid -->
+    <section class="section reveal" id="architecture">
+      <span class="kicker">Architectuur</span>
+      <h2>Geen laagje verf, maar echte systeemintegratie.</h2>
+      <p class="section-lead">Rechtstreeks gekoppeld aan de standaard Linux D-Bus-diensten, met strenge CI-controles onder <code>-Werror</code> en AddressSanitizer.</p>
 
-  <!-- Spotlight Bento Features -->
-  <section class="block" id="features">
-    <div class="sec-head">
-      <h2>Gebouwd voor snelheid, schoonheid en controle</h2>
-      <p>Geen traag web-wrapper-framework — elke pixel wordt direct gerenderd in native C++17 &amp; Qt6.</p>
-    </div>
-    <div class="bento">
-      <div class="bento-card wide">
-        <span class="bento-ico">🪟</span>
-        <h3>Snap Layouts (Win+Z), Mica &amp; Wayland</h3>
-        <p>Interactieve Snap-zones, externe X11 Snap Groups, Auto-Hide &amp; Compacte Taakbalk, externe .desktop Jump Lists én een volledige <b>Arento OS (Wayland)</b>-sessie op <code>labwc</code>/wlroots met fractionele schaling en VRR.</p>
+      <div class="spec-grid">
+        <div class="spec-cell">
+          <div class="spec-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18M3 9h18"/></svg></div>
+          <h3>Dual X11 &amp; Wayland</h3>
+          <p>Stabiele Openbox + picom X11-sessie naast een moderne wlroots/labwc Wayland-sessie met <code>wlr-randr</code> en libinput-gebaren.</p>
+        </div>
+        <div class="spec-cell">
+          <div class="spec-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2v20M2 12h20"/><circle cx="12" cy="12" r="4"/></svg></div>
+          <h3>Native D-Bus Backends</h3>
+          <p>Directe integratie met BlueZ (PIN + oordopjes-batterij), PipeWire per-app mixer, AccountsService, NetworkManager en systemd-logind.</p>
+        </div>
+        <div class="spec-cell">
+          <div class="spec-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+          <h3>Privacy als fundament</h3>
+          <p>Nul telemetrie, nul advertenties. Arento AI werkt offline voor systeemacties en praat uitsluitend lokaal met Ollama op 127.0.0.1.</p>
+        </div>
+        <div class="spec-cell">
+          <div class="spec-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></div>
+          <h3>25+ Ingebouwde Apps</h3>
+          <p>Taakbeheer per CPU-kern &amp; GPU, Logboeken, Apparaatbeheer, Services, Mediaspeler, RDP-client, Telefoonkoppeling, Weer, Kaarten &amp; Mail.</p>
+        </div>
+        <div class="spec-cell">
+          <div class="spec-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg></div>
+          <h3>Multi-Process &amp; Plug-in API</h3>
+          <p>Start kernapps geïsoleerd via <code>--app=</code> en breid Zoeken, Verkenner en Snelle instellingen uit via de C++17 Plug-in Registry.</p>
+        </div>
+        <div class="spec-cell">
+          <div class="spec-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="20 6 9 17 4 12"/></svg></div>
+          <h3>Getest op Debian 12 &amp; 13</h3>
+          <p>18 geautomatiseerde CTest-suites, AddressSanitizer/UBSan, cppcheck en 0 waarschuwingen onder <code>-Werror</code> bij elke commit.</p>
+        </div>
       </div>
-      <div class="bento-card wide">
-        <span class="bento-ico">🎮</span>
-        <h3>Gaming Hub, GE-Proton/UMU &amp; Game Bar (Win+G)</h3>
-        <p>Start Windows <code>.exe</code>/<code>.msi</code> in geïsoleerde prefixes met 1-klik Winetricks (DXVK, VKD3D, VC++, Corefonts), automatische GE-Proton/UMU-detectie, hybride GPU-offload en een verenigde Steam/Heroic/Wine-bibliotheek.</p>
-      </div>
-      <div class="bento-card">
-        <span class="bento-ico">📁</span>
-        <h3>Verkenner Pro</h3>
-        <p>Tabbladen, Freedesktop MD5-miniatuurcache, 4-tabbladen Eigenschappen (POSIX, SHA-256, Timeshift), in-app <code>.zip</code>/<code>.tar.gz</code> archief-browser, GIO SMB/SFTP-koppeling en Samba netwerkdelen.</p>
-      </div>
-      <div class="bento-card">
-        <span class="bento-ico">🤖</span>
-        <h3>100% Lokale Arento AI</h3>
-        <p>Voer direct offline systeemcommando's uit ("zet donkere modus aan", "open logboeken") of chat privé via een lokaal Ollama-model op <code>127.0.0.1:11434</code> zonder dat één byte je pc verlaat.</p>
-      </div>
-      <div class="bento-card">
-        <span class="bento-ico">🛡️</span>
-        <h3>Beveiliging &amp; Herstel</h3>
-        <p>Polkit/UAC, 10.000-rondes gesalte PIN, LUKS2 + TPM2 herstelsleutelbeheer (<code>systemd-cryptenroll</code>), SmartScreen-downloadwaarschuwing, ClamAV, offline updates (<code>pk-offline-update</code>) en volledige fabrieksreset.</p>
-      </div>
-      <div class="bento-card">
-        <span class="bento-ico">🧰</span>
-        <h3>25+ Native Systeem-apps</h3>
-        <p>Taakbeheer (per CPU-kern + GPU), Logboeken (<code>journalctl</code>), Apparaatbeheer, Services (<code>systemd</code>), Mediaspeler (<code>mpv</code>), RDP-client, Telefoonkoppeling (KDE Connect), Weer, Kaarten, Mail, Contacten, Paint met lagen &amp; Grafieken-rekenmachine.</p>
-      </div>
-      <div class="bento-card wide">
-        <span class="bento-ico">🔌</span>
-        <h3>Echte Linux D-Bus Backends &amp; Plug-in API</h3>
-        <p>Native <code>org.bluez</code> (PIN-koppeling + oordopjes-batterij %), PipeWire per-app audiomixer &amp; 3s microfoontest, <code>org.freedesktop.Accounts</code>, NetworkManager Captive-Portal + Gemeten-verbinding-detectie, <code>logind SetBrightness</code> en een C++17 Plug-in API.</p>
-      </div>
-    </div>
-  </section>
+    </section>
 
-  <!-- Live VM Screenshot Gallery -->
-  <section class="block" id="gallery">
-    <div class="sec-head">
-      <h2>Echte Live VM Screenshots</h2>
-      <p>Geen nep-mockups — elk screenshot hieronder is direct opgenomen vanuit een draaiende Arento OS Debian 12 VM. Klik om te vergroten.</p>
-    </div>
-    <div class="filter-pills">
-      <button class="fpill active" onclick="filterGallery('all', this)">Alles</button>
-      <button class="fpill" onclick="filterGallery('shell', this)">Desktop &amp; Shell</button>
-      <button class="fpill" onclick="filterGallery('explorer', this)">Verkenner</button>
-      <button class="fpill" onclick="filterGallery('store', this)">Store &amp; Gaming</button>
-      <button class="fpill" onclick="filterGallery('sys', this)">Instellingen &amp; Beveiliging</button>
-    </div>
-    <div class="gallery" id="galleryGrid">
-      <div class="shot" data-cat="shell" onclick="openLightbox('assets/snap-bar.png', 'Interactieve Snap Layouts (Win+Z)')"><img src="assets/snap-bar.png" loading="lazy" alt="Snap Layouts" /><div class="shot-cap">Snap Layouts (Win+Z) <span>SHELL</span></div></div>
-      <div class="shot" data-cat="shell" onclick="openLightbox('assets/search-actions.png', 'Universeel Zoeken met Systeemacties & Rekenmachine')"><img src="assets/search-actions.png" loading="lazy" alt="Search" /><div class="shot-cap">Universeel Zoeken <span>SHELL</span></div></div>
-      <div class="shot" data-cat="shell" onclick="openLightbox('assets/desktop-quicksettings.png', 'Bureaublad & Snelle Instellingen')"><img src="assets/desktop-quicksettings.png" loading="lazy" alt="Quick Settings" /><div class="shot-cap">Snelle Instellingen <span>SHELL</span></div></div>
-      <div class="shot" data-cat="explorer" onclick="openLightbox('assets/explorer-preview.png', 'Verkenner met Tabbladen & Live Voorbeeldpaneel')"><img src="assets/explorer-preview.png" loading="lazy" alt="Explorer" /><div class="shot-cap">Verkenner &amp; Preview <span>EXPLORER</span></div></div>
-      <div class="shot" data-cat="explorer" onclick="openLightbox('assets/explorer-properties-v2.png', '4-Tabbladen Eigenschappen (POSIX, SHA-256 & Timeshift)')"><img src="assets/explorer-properties-v2.png" loading="lazy" alt="Properties" /><div class="shot-cap">4-Tab Eigenschappen <span>EXPLORER</span></div></div>
-      <div class="shot" data-cat="store" onclick="openLightbox('assets/store-v3-detail.png', 'Arento Store v3 met Flathub & Permissies')"><img src="assets/store-v3-detail.png" loading="lazy" alt="Store" /><div class="shot-cap">Arento Store v3 <span>STORE</span></div></div>
-      <div class="shot" data-cat="store" onclick="openLightbox('assets/gamebar.png', 'Arento Game Bar (Win+G) & Wine/Proton')"><img src="assets/gamebar.png" loading="lazy" alt="Game Bar" /><div class="shot-cap">Arento Game Bar (Win+G) <span>GAMING</span></div></div>
-      <div class="shot" data-cat="sys" onclick="openLightbox('assets/security-uac.png', 'Arento Beveiliging & UAC/Polkit')"><img src="assets/security-uac.png" loading="lazy" alt="Security" /><div class="shot-cap">Arento Beveiliging <span>SECURITY</span></div></div>
-      <div class="shot" data-cat="sys" onclick="openLightbox('assets/arento-update.png', 'Arento Update (APT + Flatpak + LVFS Firmware)')"><img src="assets/arento-update.png" loading="lazy" alt="Update" /><div class="shot-cap">Arento Update Center <span>SYSTEM</span></div></div>
-    </div>
-  </section>
+    <hr class="divider" />
 
-  <!-- Comparison Table -->
-  <section class="block" id="compare">
-    <div class="sec-head">
-      <h2>Waarom Arento OS?</h2>
-      <p>De vertrouwde productiviteit van een moderne desktop, zonder reclame, licentiekosten of gedwongen cloud-accounts.</p>
-    </div>
-    <div class="comp-wrap">
-      <table>
-        <thead>
-          <tr><th>Eigenschap</th><th>Arento OS (v0.10)</th><th>Standaard Commercieel OS</th></tr>
-        </thead>
-        <tbody>
-          <tr><td>Prijs &amp; Licentie</td><td class="yes">100% Gratis &amp; Open Source (GNU GPLv3)</td><td class="no">Betaalde licentie / gesloten broncode</td></tr>
-          <tr><td>Telemetrie &amp; Startmenu-reclame</td><td class="yes">Nul telemetrie, nul advertenties</td><td class="no">Uitgebreide telemetrie &amp; aanbevolen apps</td></tr>
-          <tr><td>Verplicht Cloud-account</td><td class="yes">Nee — 100% lokaal account</td><td class="no">Standaard verplicht bij installatie</td></tr>
-          <tr><td>AI-Assistent Privacy</td><td class="yes">100% lokaal (Ollama + offline systeemacties)</td><td class="no">Cloud-verwerking</td></tr>
-          <tr><td>Pakketbeheer &amp; CLI</td><td class="yes">Flathub + APT + <code>arento install</code> CLI</td><td>Microsoft Store + winget</td></tr>
-          <tr><td>Oudere hardware &amp; RAM-gebruik</td><td class="yes">Draait vlot op 4 GB RAM zonder TPM-dwang</td><td class="no">Strikte CPU/TPM 2.0 blokkades</td></tr>
-        </tbody>
-      </table>
-    </div>
-  </section>
+    <!-- Horizontal Filmstrip Gallery -->
+    <section class="section reveal" id="screenshots">
+      <span class="kicker">Galerij</span>
+      <h2>Bekijk Arento OS in actie.</h2>
+      <p class="section-lead">Scroll horizontaal of klik op een screenshot om op volledig scherm te bekijken.</p>
 
-  <!-- Install Tabs -->
-  <section class="block" id="install">
-    <div class="sec-head">
-      <h2>Installeer in enkele seconden</h2>
-      <p>Beschikbaar als kant-en-klaar Debian <code>.deb</code>-pakket, vanuit broncode of met de Wayland-sessie.</p>
-    </div>
-    <div class="code-box">
-      <div class="code-tabs">
-        <button class="ctab active" onclick="showCode('deb', this)">Debian / Ubuntu (.deb)</button>
-        <button class="ctab" onclick="showCode('build', this)">Bouwen uit broncode</button>
-        <button class="ctab" onclick="showCode('wayland', this)">Wayland Sessie (labwc)</button>
-        <button class="ctab" onclick="showCode('cli', this)">Arento CLI</button>
+      <div class="filmstrip">
+        <figure class="film-card" onclick="openLb('assets/search-actions.png', 'Universeel Zoeken met Systeemacties &amp; Rekenmachine')"><img src="assets/search-actions.png" loading="lazy" alt="Search" /><figcaption><b>Universeel Zoeken</b><span>Win + S</span></figcaption></figure>
+        <figure class="film-card" onclick="openLb('assets/explorer-properties-v2.png', '4-Tabbladen Eigenschappen (POSIX, SHA-256 &amp; Timeshift)')"><img src="assets/explorer-properties-v2.png" loading="lazy" alt="Properties" /><figcaption><b>Eigenschappen</b><span>Alt + Enter</span></figcaption></figure>
+        <figure class="film-card" onclick="openLb('assets/network-hotspot-qr.png', 'Instellingen &amp; Wi-Fi Hotspot QR-code')"><img src="assets/network-hotspot-qr.png" loading="lazy" alt="Hotspot" /><figcaption><b>Netwerk &amp; Hotspot QR</b><span>Settings</span></figcaption></figure>
+        <figure class="film-card" onclick="openLb('assets/arento-update.png', 'Arento Update (APT, Flatpak &amp; LVFS Firmware)')"><img src="assets/arento-update.png" loading="lazy" alt="Update" /><figcaption><b>Arento Update</b><span>Offline Ready</span></figcaption></figure>
+        <figure class="film-card" onclick="openLb('assets/taskmanager.png', 'Taakbeheer met Per-Kern CPU &amp; GPU-telemetrie')"><img src="assets/taskmanager.png" loading="lazy" alt="Task Manager" /><figcaption><b>Taakbeheer Pro</b><span>Ctrl + Shift + Esc</span></figcaption></figure>
       </div>
-      <div class="code-content">
-        <button class="copy-btn" id="copyBtn" onclick="copyCode()">Kopiëren</button>
-        <pre id="codeBlock">wget https://github.com/YorreSaerens/arento-os/releases/latest/download/arento-os_0.10.2_amd64.deb
+    </section>
+
+    <hr class="divider" />
+
+    <!-- Install Section -->
+    <section class="section reveal" id="install">
+      <div class="install-grid">
+        <div>
+          <span class="kicker">Aan de slag</span>
+          <h2>Klaar om te installeren op Debian 12 of 13.</h2>
+          <p class="section-lead" style="margin-bottom: 24px;">
+            Installeer het officiële <code>.deb</code>-pakket uit GitHub Releases of bouw rechtstreeks vanuit broncode in minder dan een minuut.
+          </p>
+          <a class="btn btn-primary" href="https://github.com/YorreSaerens/arento-os/releases/latest">Alle Releases bekijken</a>
+        </div>
+        <div class="term">
+          <div class="term-head">
+            <div class="term-tabs">
+              <button class="ttab active" data-key="deb">.deb</button>
+              <button class="ttab" data-key="build">source</button>
+              <button class="ttab" data-key="wayland">wayland</button>
+              <button class="ttab" data-key="cli">cli</button>
+            </div>
+            <button class="copy-btn" id="copyBtn">Kopieer</button>
+          </div>
+          <pre id="termCode">wget https://github.com/YorreSaerens/arento-os/releases/latest/download/arento-os_0.10.2_amd64.deb
 sudo apt install ./arento-os_0.10.2_amd64.deb</pre>
+        </div>
       </div>
-    </div>
-  </section>
+    </section>
+  </main>
 
   <footer>
-    <p><b>Arento OS</b> — Met passie gebouwd in C++17 &amp; Qt6 door <b>Yorre Saerens</b>.</p>
-    <p style="margin-top: 8px;">
-      <a href="https://github.com/YorreSaerens/arento-os">GitHub</a> •
-      <a href="https://github.com/YorreSaerens/arento-os/releases">Releases</a> •
-      <a href="https://github.com/YorreSaerens/arento-os/blob/main/PRIVACY.md">Privacyverklaring</a> •
-      <a href="https://github.com/YorreSaerens/arento-os/blob/main/CONTRIBUTING.md">Bijdragen</a> •
-      <a href="https://github.com/YorreSaerens/arento-os/blob/main/LICENSE">GNU GPLv3</a>
-    </p>
+    <span>&copy; 2026 Yorre Saerens &mdash; Arento OS (GNU GPLv3)</span>
+    <div>
+      <a href="https://github.com/YorreSaerens/arento-os">GitHub</a>
+      <a href="https://github.com/YorreSaerens/arento-os/releases">Releases</a>
+      <a href="https://github.com/YorreSaerens/arento-os/blob/main/PRIVACY.md">Privacy</a>
+      <a href="https://github.com/YorreSaerens/arento-os/blob/main/CONTRIBUTING.md">Bijdragen</a>
+    </div>
   </footer>
 
-  <!-- Lightbox Modal -->
   <div class="lightbox" id="lightbox" onclick="this.classList.remove('open')">
-    <img id="lbImg" src="" alt="Preview" />
-    <p id="lbCap"></p>
+    <img id="lbImg" src="" alt="" />
+    <span id="lbText"></span>
   </div>
 
   <script>
-    // 1. Live Light / Dark Theme Switcher
-    const themeBtn = document.getElementById('themeToggle');
-    function toggleSiteTheme() {
+    // 1. Theme Toggle
+    document.getElementById('themeBtn').addEventListener('click', () => {
       const html = document.documentElement;
-      const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-      html.setAttribute('data-theme', next);
-      themeBtn.textContent = next === 'dark' ? '☀️ Licht' : '🌙 Donker';
-    }
-    themeBtn.addEventListener('click', toggleSiteTheme);
+      html.setAttribute('data-theme', html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+    });
 
-    // 2. Mouse-Tracking Spotlight on Bento Cards
-    document.querySelectorAll('.bento-card').forEach(card => {
-      card.addEventListener('mousemove', e => {
-        const r = card.getBoundingClientRect();
-        card.style.setProperty('--mx', (e.clientX - r.left) + 'px');
-        card.style.setProperty('--my', (e.clientY - r.top) + 'px');
+    // 2. Scroll Progress + 3D Hero Frame Straightening (Apple / Linear motion)
+    const scrollBar = document.getElementById('scrollBar');
+    const heroFrame = document.getElementById('heroFrame');
+    window.addEventListener('scroll', () => {
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      scrollBar.style.width = (max > 0 ? (window.scrollY / max) * 100 : 0) + '%';
+      const progress = Math.min(1, window.scrollY / 420);
+      const rot = 9 * (1 - progress);
+      const scale = 0.97 + 0.03 * progress;
+      heroFrame.style.transform = `rotateX(${rot.toFixed(2)}deg) scale(${scale.toFixed(4)})`;
+    }, { passive: true });
+
+    // 3. Interactive Feature Crossfade Switcher
+    const meta = [
+      ['Interactieve Snap Layouts', 'Win + Z'],
+      ['Verkenner & Live Voorbeeldpaneel', 'Alt + P'],
+      ['Arento Store v3 (Flathub)', 'arento install'],
+      ['Arento Game Bar & Proton', 'Win + G'],
+      ['Arento Beveiliging & LUKS2/TPM2', 'Polkit / UAC']
+    ];
+    const imgs = document.querySelectorAll('#stageImages img');
+    const lbl = document.getElementById('stageLabel');
+    const sc = document.getElementById('stageShortcut');
+    document.querySelectorAll('.ftab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        const idx = Number(tab.dataset.idx);
+        document.querySelectorAll('.ftab').forEach(t => t.classList.remove('active'));
+        tab.classList.add('active');
+        imgs.forEach((im, i) => im.classList.toggle('visible', i === idx));
+        lbl.textContent = meta[idx][0];
+        sc.textContent = meta[idx][1];
       });
     });
 
-    // 3. Interactive Mini-Arento OS Desktop Simulator
-    const simWin = document.getElementById('simWin');
-    const simTitle = document.getElementById('simWinTitle');
-    const simBody = document.getElementById('simWinBody');
-    const simStart = document.getElementById('simStart');
+    // 4. Staggered Scroll Reveal
+    const io = new IntersectionObserver(entries => {
+      entries.forEach(e => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } });
+    }, { threshold: 0.12 });
+    document.querySelectorAll('.reveal').forEach(el => io.observe(el));
 
-    const simApps = {
-      ai: {
-        title: '🤖 Arento AI — 100% Lokaal (Offline Acties + Ollama)',
-        html: `<div class="ai-log" id="aiLog">
-          <div class="ai-msg ai-bot"><b>Arento AI:</b> Hoi! Ik draai 100% lokaal op Arento OS. Typ bijv. <b>"licht thema"</b>, <b>"donker thema"</b>, <b>"open store"</b> of <b>"open gamebar"</b>!</div>
-        </div>
-        <form class="ai-form" onsubmit="runAiDemo(event)">
-          <input id="aiInput" placeholder="Geef een commando (bijv. 'licht thema' of 'open verkenner')..." />
-          <button type="submit">Verstuur</button>
-        </form>`
-      },
-      explorer: { title: '📁 Arento Verkenner — Tabbladen & Live Preview', html: `<img class="preview" src="assets/explorer-preview.png" alt="Explorer" />` },
-      store:    { title: '🛍️ Arento Store v3 — Flathub & Fuzzy Search', html: `<img class="preview" src="assets/store-v3-detail.png" alt="Store" />` },
-      gamebar:  { title: '🎮 Arento Game Bar (Win+G) — Proton / Wine / FPS', html: `<img class="preview" src="assets/gamebar.png" alt="Game Bar" />` },
-      settings: { title: '⚙️ Arento Instellingen — BlueZ, PipeWire & Spotlight', html: `<img class="preview" src="assets/network-hotspot-qr.png" alt="Settings" />` },
-      security: { title: '🛡️ Arento Beveiliging — UAC, LUKS2 + TPM2 & ClamAV', html: `<img class="preview" src="assets/security-uac.png" alt="Security" />` },
-      taskmgr:  { title: '📊 Taakbeheer Pro — Per CPU-kern & GPU', html: `<img class="preview" src="assets/taskmanager.png" alt="Task Manager" />` }
-    };
-
-    function openSimApp(id) {
-      simStart.classList.remove('open');
-      const app = simApps[id] || simApps.ai;
-      simTitle.textContent = app.title;
-      simBody.innerHTML = app.html;
-      simWin.classList.remove('hidden');
-    }
-    function closeSimWin() { simWin.classList.add('hidden'); }
-    function snapSim(mode) {
-      simWin.classList.remove('snapped-left', 'snapped-right');
-      if (mode === 'left') simWin.classList.add('snapped-left');
-      if (mode === 'right') simWin.classList.add('snapped-right');
-    }
-    function toggleSimStart() { simStart.classList.toggle('open'); }
-
-    function runAiDemo(e) {
-      e.preventDefault();
-      const inp = document.getElementById('aiInput');
-      const log = document.getElementById('aiLog');
-      const q = inp.value.trim();
-      if (!q) return;
-      inp.value = '';
-      log.innerHTML += `<div class="ai-msg ai-usr">${q.replace(/</g,'&lt;')}</div>`;
-      const ql = q.toLowerCase();
-      let reply = 'Begrepen! Op Arento OS stuurt dit commando direct naar je lokale Ollama-model (127.0.0.1:11434).';
-      if (ql.includes('licht') || ql.includes('light')) {
-        document.documentElement.setAttribute('data-theme', 'light');
-        themeBtn.textContent = '🌙 Donker';
-        reply = '☀️ Lichte modus is direct lokaal ingeschakeld!';
-      } else if (ql.includes('donker') || ql.includes('dark')) {
-        document.documentElement.setAttribute('data-theme', 'dark');
-        themeBtn.textContent = '☀️ Licht';
-        reply = '🌙 Donkere modus is direct lokaal ingeschakeld!';
-      } else if (ql.includes('store')) { setTimeout(() => openSimApp('store'), 450); reply = '🛍️ Arento Store wordt geopend...'; }
-      else if (ql.includes('verkenner') || ql.includes('explorer')) { setTimeout(() => openSimApp('explorer'), 450); reply = '📁 Verkenner wordt geopend...'; }
-      else if (ql.includes('game')) { setTimeout(() => openSimApp('gamebar'), 450); reply = '🎮 Game Bar (Win+G) wordt geopend...'; }
-      log.innerHTML += `<div class="ai-msg ai-bot"><b>Arento AI:</b> ${reply}</div>`;
-      log.scrollTop = log.scrollHeight;
-    }
-
-    function updateSimClock() {
-      const d = new Date();
-      const t = d.toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' });
-      const dt = d.toLocaleDateString('nl-BE');
-      document.getElementById('simClock').innerHTML = `${t}<br/>${dt}`;
-    }
-    updateSimClock();
-    setInterval(updateSimClock, 15000);
-    openSimApp('ai');
-
-    // 4. Gallery Filter & Lightbox
-    function filterGallery(cat, btn) {
-      document.querySelectorAll('.fpill').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      document.querySelectorAll('.shot').forEach(s => {
-        s.style.display = (cat === 'all' || s.dataset.cat === cat) ? 'block' : 'none';
-      });
-    }
-    function openLightbox(src, cap) {
+    // 5. Lightbox
+    function openLb(src, text) {
       document.getElementById('lbImg').src = src;
-      document.getElementById('lbCap').textContent = cap;
+      document.getElementById('lbText').textContent = text;
       document.getElementById('lightbox').classList.add('open');
     }
 
-    // 5. Code Install Tabs & Copy
-    const snippets = {
+    // 6. Terminal Tabs & Copy
+    const cmds = {
       deb: `wget https://github.com/YorreSaerens/arento-os/releases/latest/download/arento-os_0.10.2_amd64.deb\nsudo apt install ./arento-os_0.10.2_amd64.deb`,
-      build: `sudo apt install -y build-essential cmake qt6-base-dev libx11-dev\ngit clone https://github.com/YorreSaerens/arento-os.git && cd arento-os\ncmake -S . -B build -DCMAKE_BUILD_TYPE=Release\ncmake --build build -j$(nproc)\nQT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure`,
+      build: `sudo apt install -y build-essential cmake qt6-base-dev libx11-dev\ngit clone https://github.com/YorreSaerens/arento-os.git && cd arento-os\ncmake -S . -B build -DCMAKE_BUILD_TYPE=Release\ncmake --build build -j$(nproc)`,
       wayland: `sudo apt install -y labwc qt6-wayland wlr-randr xwayland\nsudo install -m 755 session/arento-wayland-session /usr/local/bin/\nsudo install -m 644 session/arento-wayland.desktop /usr/share/wayland-sessions/\nsudo install -Dm644 session/labwc-rc.xml /etc/xdg/arento/labwc/rc.xml`,
       cli: `arento version\narento search firefox\narento install app.zen_browser.zen\narento update`
     };
-    function showCode(key, btn) {
-      document.querySelectorAll('.ctab').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      document.getElementById('codeBlock').textContent = snippets[key];
-    }
-    function copyCode() {
-      navigator.clipboard.writeText(document.getElementById('codeBlock').textContent);
-      const b = document.getElementById('copyBtn');
-      b.textContent = '✓ Gekopieerd!';
-      setTimeout(() => b.textContent = 'Kopiëren', 1800);
-    }
+    const termCode = document.getElementById('termCode');
+    document.querySelectorAll('.ttab').forEach(b => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('.ttab').forEach(x => x.classList.remove('active'));
+        b.classList.add('active');
+        termCode.textContent = cmds[b.dataset.key];
+      });
+    });
+    document.getElementById('copyBtn').addEventListener('click', () => {
+      navigator.clipboard.writeText(termCode.textContent);
+      const btn = document.getElementById('copyBtn');
+      btn.textContent = 'Gekopieerd';
+      setTimeout(() => btn.textContent = 'Kopieer', 1600);
+    });
   </script>
 </body>
 </html>
