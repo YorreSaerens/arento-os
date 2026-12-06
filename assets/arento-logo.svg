@@ -1,24 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <defs>
-    <linearGradient id="tl" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#0284c7"/>
+      <stop offset="50%" stop-color="#0067c0"/>
+      <stop offset="100%" stop-color="#1e3a8a"/>
     </linearGradient>
-    <linearGradient id="tr" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#60a5fa"/>
-      <stop offset="100%" stop-color="#2563eb"/>
+    <linearGradient id="sheen" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#ffffff" stop-opacity="0.0"/>
     </linearGradient>
-    <linearGradient id="bl" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0284c7"/>
-      <stop offset="100%" stop-color="#0369a1"/>
-    </linearGradient>
-    <linearGradient id="br" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#2563eb"/>
-      <stop offset="100%" stop-color="#1d4ed8"/>
+    <linearGradient id="bar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#7dd3fc"/>
+      <stop offset="100%" stop-color="#e0f2fe"/>
     </linearGradient>
   </defs>
-  <rect x="28" y="28" width="94" height="94" rx="18" fill="url(#tl)"/>
-  <rect x="134" y="28" width="94" height="94" rx="18" fill="url(#tr)"/>
-  <rect x="28" y="134" width="94" height="94" rx="18" fill="url(#bl)"/>
-  <rect x="134" y="134" width="94" height="94" rx="18" fill="url(#br)"/>
+  <!-- Rounded Fluent Squircle -->
+  <rect x="16" y="16" width="224" height="224" rx="54" fill="url(#bg)"/>
+  <rect x="18" y="18" width="220" height="220" rx="52" fill="url(#sheen)" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/>
+  <!-- Original Geometric Arento "A" Emblem -->
+  <path d="M128 54 L66 196 L94 196 L128 112 L162 196 L190 196 Z" fill="#ffffff"/>
+  <rect x="96" y="150" width="64" height="18" rx="9" fill="url(#bar)"/>
 </svg>
