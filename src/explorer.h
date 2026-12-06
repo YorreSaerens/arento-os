@@ -25,6 +25,9 @@ public:
 
     void setDarkTheme(bool dark);
 
+signals:
+    void openImageRequested(const QString &path);
+
 protected:
     void keyPressEvent(QKeyEvent *event) override;
 
