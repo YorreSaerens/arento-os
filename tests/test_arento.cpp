@@ -35,7 +35,9 @@
 #include "proapps.h"
 #include "taskmanager.h"
 #include "fileops.h"
+#include "winwindow.h"
 #include <QEventLoop>
+#include <QPainter>
 
 #define ARENTO_ASSERT(cond, msg) \
     do { \
@@ -381,6 +383,85 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT((layerTest.windowFlags() & Qt::FramelessWindowHint) && (layerTest.windowFlags() & Qt::WindowStaysOnTopHint),
                       "DisplayBackend::configureWaylandLayerSurface sets panel layer flags");
         ARENTO_ASSERT(!FileOps::copyDetached({}, ""), "FileOps::copyDetached safely rejects empty arguments");
+
+        // 20. Wayland LayerShellQt6 / zwlr_layer_shell_v1, Per-Monitor Taskbar & GPU Mica/Mica Alt tests
+        ARENTO_ASSERT(DisplayBackend::toWlrAnchorMask(DisplayBackend::AnchorBottom | DisplayBackend::AnchorLeft | DisplayBackend::AnchorRight) == 14u &&
+                      DisplayBackend::toWlrLayer(DisplayBackend::LayerRole::Background) == 0u &&
+                      DisplayBackend::toWlrLayer(DisplayBackend::LayerRole::Panel) == 2u &&
+                      DisplayBackend::toWlrLayer(DisplayBackend::LayerRole::Overlay) == 3u,
+                      "DisplayBackend maps zwlr_layer_shell_v1 anchor masks and layers accurately");
+
+        const auto strut2 = DisplayBackend::buildX11StrutPartial(
+            QRect(1920, 0, 1920, 1080), QRect(0, 0, 3840, 1080),
+            DisplayBackend::AnchorBottom | DisplayBackend::AnchorLeft | DisplayBackend::AnchorRight, 48);
+        ARENTO_ASSERT(strut2.size() == 12 && strut2[3] == 48 && strut2[10] == 1920 && strut2[11] == 3839,
+                      "DisplayBackend::buildX11StrutPartial computes exact multi-monitor EWMH strut");
+
+        DisplayBackend::LayerSurfaceConfig lcfg;
+        lcfg.role = DisplayBackend::LayerRole::Panel;
+        lcfg.exclusiveZone = 48;
+        lcfg.scope = "arento-test-panel";
+        DisplayBackend::configureLayerSurface(&layerTest, lcfg);
+        DisplayBackend::updateExclusiveZone(&layerTest, 40);
+        ARENTO_ASSERT(layerTest.property("_arento_layer_exclusive").toInt() == 40 &&
+                      !DisplayBackend::layerShellBackendName().isEmpty(),
+                      "DisplayBackend updates layer-shell exclusive zone metadata dynamically");
+
+        QList<ExternalWindow> multiWins;
+        ExternalWindow wMon1; wMon1.xid = 101; wMon1.title = "Browser"; wMon1.geometry = QRect(100, 100, 800, 600);
+        ExternalWindow wMon2; wMon2.xid = 202; wMon2.title = "Editor";  wMon2.geometry = QRect(2100, 100, 800, 600);
+        multiWins << wMon1 << wMon2;
+        const auto allMon = Taskbar::filterWindowsForScreen(multiWins, QRect(1920, 0, 1920, 1080), false);
+        const auto onlyMon2 = Taskbar::filterWindowsForScreen(multiWins, QRect(1920, 0, 1920, 1080), true);
+        ARENTO_ASSERT(allMon.size() == 2 && onlyMon2.size() == 1 && onlyMon2.first().xid == 202,
+                      "Taskbar::filterWindowsForScreen filters AllScreens vs OnlyThisScreen accurately");
+
+        Taskbar secTb;
+        secTb.setSecondaryMonitor(true);
+        secTb.setMultiMonitorMode(Taskbar::MultiMonitorMode::OnlyThisScreen);
+        secTb.setScreenGeometry(QRect(1920, 0, 1920, 1080));
+        secTb.setExternalWindows(multiWins, 202);
+        ARENTO_ASSERT(secTb.isSecondaryMonitor() &&
+                      secTb.multiMonitorMode() == Taskbar::MultiMonitorMode::OnlyThisScreen,
+                      "Secondary monitor Taskbar configures cleanly with per-monitor filter");
+
+        const QString shaderSrc = Acrylic::micaFragmentShaderSource();
+        ARENTO_ASSERT(shaderSrc.contains("u_wallpaper") && shaderSrc.contains("u_noiseStrength") &&
+                      shaderSrc.contains("hashNoise"),
+                      "Acrylic exposes valid GLSL GPU fragment shader for Mica & noise grain");
+
+        QPixmap testWp(160, 160);
+        testWp.fill(QColor(15, 110, 220));
+        Acrylic::updateBackdrop(testWp, QColor(15, 110, 220), QSize(320, 240));
+        const QColor mTint = Acrylic::micaTint(false);
+        const QColor mAltTint = Acrylic::micaAltTint(false);
+        ARENTO_ASSERT(Acrylic::hasBackdrop() && mAltTint.blue() != mTint.blue(),
+                      "Acrylic::updateBackdrop computes distinct Mica and Mica Alt wallpaper tints");
+
+        // Verify automatic focus-loss flattening: active Mica samples wallpaper, inactive flattens to flatFallbackColor
+        QImage activeImg(64, 64, QImage::Format_ARGB32);
+        QImage inactiveImg(64, 64, QImage::Format_ARGB32);
+        {
+            QPainter pa(&activeImg);
+            Acrylic::paintMaterial(pa, nullptr, QRect(0, 0, 64, 64),
+                                   {Acrylic::Material::MicaAlt, 0, false, true, 1.0});
+        }
+        {
+            QPainter pi(&inactiveImg);
+            Acrylic::paintMaterial(pi, nullptr, QRect(0, 0, 64, 64),
+                                   {Acrylic::Material::MicaAlt, 0, false, false, 1.0});
+        }
+        const QColor expectedFlat = Acrylic::flatFallbackColor(Acrylic::Material::MicaAlt, false);
+        ARENTO_ASSERT(inactiveImg.pixelColor(32, 32) == expectedFlat &&
+                      activeImg.pixelColor(32, 32) != expectedFlat,
+                      "Acrylic::paintMaterial samples live Mica Alt when focused and flattens to solid on focus loss");
+
+        auto *dummyContent = new QWidget;
+        WinWindow winMica(99, "Mica Test", dummyContent);
+        winMica.setMaterial(Acrylic::Material::MicaAlt);
+        winMica.setActive(false);
+        ARENTO_ASSERT(winMica.material() == Acrylic::Material::MicaAlt && !winMica.isActiveWindowState(),
+                      "WinWindow supports Mica/MicaAlt material and focus-loss flattening state");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

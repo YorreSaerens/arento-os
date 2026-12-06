@@ -4,6 +4,7 @@
 #include <QRect>
 #include <QElapsedTimer>
 #include <functional>
+#include "acrylic.h"
 
 class QLabel;
 class QPushButton;
@@ -37,7 +38,10 @@ public:
     void setTitleBarContent(QWidget *customWidget);
     void setTitle(const QString &title);
     void setActive(bool active);
+    bool isActiveWindowState() const { return m_active; }
     void setDarkTheme(bool dark);
+    void setMaterial(Acrylic::Material mat);
+    Acrylic::Material material() const { return m_material; }
     bool isMaximizedState() const { return m_maximized; }
     SnapZone snapZone() const { return m_snapZone; }
     void toggleMaximize();
@@ -63,6 +67,8 @@ signals:
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void paintEvent(QPaintEvent *e) override;
+    void moveEvent(QMoveEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
     void mouseMoveEvent(QMouseEvent *e) override;
     void mouseReleaseEvent(QMouseEvent *e) override;
@@ -95,6 +101,7 @@ private:
 
     bool m_active = true;
     bool m_dark = false;
+    Acrylic::Material m_material = Acrylic::Material::Mica;
     bool m_maximized = false;
     bool m_dragging = false;
     int m_resizeEdges = EdgeNone;

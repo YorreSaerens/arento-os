@@ -11,12 +11,14 @@ struct ExternalWindow
     QString title;
     QString wmClass;
     QString mappedAppId; // "browser", "terminal", or empty for other/Wine apps
+    QRect geometry;      // Global screen-space geometry (used for per-monitor taskbar filtering)
     bool minimized = false;
     bool demandsAttention = false;
 
     bool operator==(const ExternalWindow &o) const
     {
         return xid == o.xid && title == o.title && wmClass == o.wmClass
+            && geometry == o.geometry
             && minimized == o.minimized && demandsAttention == o.demandsAttention;
     }
 };

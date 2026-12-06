@@ -1861,6 +1861,15 @@ QWidget *SettingsApp::createColorsSubpage()
             if (on) QProcess::startDetached("picom", {"--config", "/etc/xdg/arento/picom.conf", "--backend", "xrender", "-b"});
             else QProcess::startDetached("pkill", {"-x", "picom"});
         }));
+    vl->addWidget(makeComboRow("hdr", "Compositor-Mica & Mica Alt", "Live bureaublad-sampling met GPU-shader & automatische vervlakking bij focusverlies",
+        {"Mica (Standaard)", "Mica Alt (Diepere tint)", "Vlak (Geen Mica)"},
+        QSettings("Arento", "ArentoOS").value("theme/micaMode", 0).toInt(), m_dark, page, [this](const QString &val) {
+            int mode = 0;
+            if (val.startsWith("Mica Alt")) mode = 1;
+            else if (val.startsWith("Vlak")) mode = 2;
+            QSettings("Arento", "ArentoOS").setValue("theme/micaMode", mode);
+            emit micaMaterialChanged(mode);
+        }));
 
     // Dynamic Accent Color Swatches (Design System theme.h)
     auto *accCard = new QWidget(page);
@@ -1944,6 +1953,23 @@ QWidget *SettingsApp::createTaskbarSubpage()
         }));
     behExp->addChild(makeToggleRow("", "Badges weergeven in taakbalk-apps", "", true, m_dark, behExp));
     behExp->addChild(makeToggleRow("", "Selecteer de uiterste hoek van de taakbalk om het bureaublad weer te geven", "", true, m_dark, behExp));
+    const bool showAllMon = tbCfg.value("taskbar/showOnAllMonitors", true).toBool();
+    const int monFilter = tbCfg.value("taskbar/monitorWindowFilter", 0).toInt();
+    behExp->addChild(makeToggleRow("", "Mijn taakbalk op alle beeldschermen weergeven",
+        "Toont een eigen taakbalk op elk aangesloten scherm (Wayland layer-shell / X11 dock)",
+        showAllMon, m_dark, behExp, [this](bool on) {
+            QSettings c("Arento", "ArentoOS");
+            c.setValue("taskbar/showOnAllMonitors", on);
+            emit taskbarMultiMonitorChanged(on, c.value("taskbar/monitorWindowFilter", 0).toInt() == 1);
+        }));
+    behExp->addChild(makeComboRow("", "Bij meerdere beeldschermen taakbalk-apps weergeven op",
+        "Kies of elke taakbalk alle vensters toont of alleen vensters op dat scherm",
+        {"Alle schermen", "Alleen vensters op dat scherm"}, monFilter, m_dark, behExp, [this](const QString &val) {
+            const bool onlyThis = val.startsWith("Alleen");
+            QSettings c("Arento", "ArentoOS");
+            c.setValue("taskbar/monitorWindowFilter", onlyThis ? 1 : 0);
+            emit taskbarMultiMonitorChanged(c.value("taskbar/showOnAllMonitors", true).toBool(), onlyThis);
+        }));
     vl->addWidget(behExp);
     vl->addStretch();
     return page;

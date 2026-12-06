@@ -4,6 +4,7 @@
 #include "security.h"
 #include "appindex.h"
 #include "asyncproc.h"
+#include "displaybackend.h"
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QPushButton>
@@ -563,6 +564,7 @@ void Taskbar::addWindow(int id, const QString &appId, const QString &)
 void Taskbar::removeWindow(int id)
 {
     m_windowAppId.remove(id);
+    m_windowRects.remove(id);
     if (m_activeId == id)
         m_activeId = -1;
     refreshAppIndicators();
@@ -576,6 +578,59 @@ void Taskbar::setActiveWindow(int id)
 
 void Taskbar::updateWindowTitle(int, const QString &)
 {
+}
+
+void Taskbar::updateWindowGeometry(int id, const QRect &globalRect)
+{
+    m_windowRects.insert(id, globalRect);
+    if (m_multiMonitorMode == MultiMonitorMode::OnlyThisScreen)
+        refreshAppIndicators();
+}
+
+void Taskbar::setScreenGeometry(const QRect &screenRect)
+{
+    if (m_screenRect == screenRect)
+        return;
+    m_screenRect = screenRect;
+    setExternalWindows(m_allExternalWindows, m_activeExternalXid);
+}
+
+void Taskbar::setMultiMonitorMode(MultiMonitorMode mode)
+{
+    if (m_multiMonitorMode == mode)
+        return;
+    m_multiMonitorMode = mode;
+    setExternalWindows(m_allExternalWindows, m_activeExternalXid);
+}
+
+void Taskbar::setSecondaryMonitor(bool secondary)
+{
+    m_secondaryMonitor = secondary;
+    if (m_chevronBtn) m_chevronBtn->setVisible(!secondary);
+    if (m_langBtn) m_langBtn->setVisible(!secondary);
+    if (m_sniBox) m_sniBox->setVisible(!secondary);
+    if (m_qsPill) m_qsPill->setVisible(!secondary);
+    if (m_widgetsBtn) m_widgetsBtn->setVisible(!secondary);
+    layoutItems();
+}
+
+QList<ExternalWindow> Taskbar::filterWindowsForScreen(const QList<ExternalWindow> &all,
+                                                      const QRect &screenRect,
+                                                      bool onlyThisScreen)
+{
+    if (!onlyThisScreen || !screenRect.isValid())
+        return all;
+    QList<ExternalWindow> filtered;
+    for (const auto &ew : all) {
+        if (!ew.geometry.isValid()) {
+            filtered << ew;
+            continue;
+        }
+        const QPoint center = ew.geometry.center();
+        if (screenRect.contains(center) || screenRect.intersects(ew.geometry))
+            filtered << ew;
+    }
+    return filtered;
 }
 
 void Taskbar::setLanguageLabel(const QString &label)
@@ -645,7 +700,9 @@ void Taskbar::setDarkTheme(bool dark)
 
 void Taskbar::setExternalWindows(const QList<ExternalWindow> &windows, unsigned long activeXid)
 {
-    m_externalWindows = windows;
+    m_allExternalWindows = windows;
+    m_externalWindows = filterWindowsForScreen(
+        windows, m_screenRect, m_multiMonitorMode == MultiMonitorMode::OnlyThisScreen);
     m_activeExternalXid = activeXid;
 
     QList<unsigned long> aliveUnmapped;
@@ -683,13 +740,22 @@ void Taskbar::setExternalWindows(const QList<ExternalWindow> &windows, unsigned 
 
 void Taskbar::refreshAppIndicators()
 {
-    const QString activeInternalApp = m_windowAppId.value(m_activeId);
+    auto internalWindowOnScreen = [this](int winId) -> bool {
+        if (m_multiMonitorMode != MultiMonitorMode::OnlyThisScreen || !m_screenRect.isValid())
+            return true;
+        const QRect r = m_windowRects.value(winId);
+        if (!r.isValid())
+            return !m_secondaryMonitor; // Primary screen owns unpositioned internal windows
+        return m_screenRect.contains(r.center()) || m_screenRect.intersects(r);
+    };
+
+    const QString activeInternalApp = internalWindowOnScreen(m_activeId) ? m_windowAppId.value(m_activeId) : QString();
     for (auto it = m_pinnedButtons.cbegin(); it != m_pinnedButtons.cend(); ++it) {
         const QString &appId = it.key();
         bool isOpen = false;
         bool isActive = (m_activeId != -1 && activeInternalApp == appId && m_activeExternalXid == 0);
-        for (const QString &openApp : m_windowAppId) {
-            if (openApp == appId) { isOpen = true; break; }
+        for (auto wit = m_windowAppId.cbegin(); wit != m_windowAppId.cend(); ++wit) {
+            if (wit.value() == appId && internalWindowOnScreen(wit.key())) { isOpen = true; break; }
         }
         for (const auto &ew : m_externalWindows) {
             if (ew.mappedAppId == appId) {
@@ -801,7 +867,9 @@ void Taskbar::setAppProgress(const QString &appId, int percent)
 QRect Taskbar::iconRectForApp(const QString &appId) const
 {
     if (auto *btn = m_pinnedButtons.value(appId, nullptr)) {
-        const QPoint topLeft = btn->mapTo(parentWidget(), QPoint(0, 0));
+        const QPoint topLeft = parentWidget()
+                                   ? btn->mapTo(parentWidget(), QPoint(0, 0))
+                                   : btn->mapToGlobal(QPoint(0, 0));
         return QRect(topLeft, btn->size());
     }
     return QRect(width() / 2 - 20, y() + 4, 40, 40);
@@ -820,6 +888,8 @@ void Taskbar::setCompactMode(bool compact)
     m_compact = compact;
     QSettings("Arento", "ArentoOS").setValue("taskbar/compact", compact);
     setFixedHeight(m_autoHide && !m_hovered ? 4 : (compact ? 40 : 48));
+    if (isWindow())
+        DisplayBackend::updateExclusiveZone(this, m_autoHide ? 0 : height());
     emit layoutHeightChanged();
     layoutItems();
 }
@@ -829,6 +899,8 @@ void Taskbar::setAutoHide(bool autoHide)
     m_autoHide = autoHide;
     QSettings("Arento", "ArentoOS").setValue("taskbar/autoHide", autoHide);
     setFixedHeight(m_autoHide && !m_hovered ? 4 : (m_compact ? 40 : 48));
+    if (isWindow())
+        DisplayBackend::updateExclusiveZone(this, m_autoHide ? 0 : height());
     emit layoutHeightChanged();
 }
 

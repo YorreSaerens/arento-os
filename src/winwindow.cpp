@@ -5,6 +5,8 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QMouseEvent>
+#include <QMoveEvent>
+#include <QPainter>
 #include <QApplication>
 #include <QTimer>
 #include <QEvent>
@@ -110,36 +112,60 @@ void WinWindow::setActive(bool active)
         return;
     m_active = active;
     applyStyle();
+    update();
 }
 
 void WinWindow::setDarkTheme(bool dark)
 {
     m_dark = dark;
     applyStyle();
+    update();
+}
+
+void WinWindow::setMaterial(Acrylic::Material mat)
+{
+    if (m_material == mat)
+        return;
+    m_material = mat;
+    applyStyle();
+    update();
+}
+
+void WinWindow::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    Acrylic::SurfaceOptions opts;
+    opts.material = m_material;
+    opts.radius = m_maximized ? 0 : 8;
+    opts.dark = m_dark;
+    opts.active = m_active;
+    opts.opacity = 1.0;
+    Acrylic::paintMaterial(p, this, rect(), opts);
+}
+
+void WinWindow::moveEvent(QMoveEvent *e)
+{
+    QWidget::moveEvent(e);
+    if (m_active && (m_material == Acrylic::Material::Mica || m_material == Acrylic::Material::MicaAlt))
+        update();
 }
 
 void WinWindow::applyStyle()
 {
-    const QString bg = m_dark ? "#191919" : "#ffffff";
-    const QString borderColor = m_dark ? (m_active ? "#484848" : "#303030")
-                                       : (m_active ? "#b8b8b8" : "#d4d4d4");
-    const QString tbBg = m_dark ? (m_active ? "#202020" : "#1a1a1a")
-                                : (m_active ? "#f3f3f3" : "#e8e8e8");
     const QString titleColor = m_dark ? (m_active ? "#ffffff" : "#8a8a8a")
                                       : (m_active ? "#1a1a1a" : "#666666");
     const QString btnHover = m_dark ? "rgba(255, 255, 255, 18)" : "rgba(0, 0, 0, 14)";
     const QString radius = m_maximized ? "0px" : "8px";
-    const QString border = m_maximized ? "none" : QString("1px solid %1").arg(borderColor);
 
     setStyleSheet(QString(
-        "WinWindow { background-color: %1; border: %2; border-radius: %3; }"
-        "QWidget#titleBar { background-color: %4; border-top-left-radius: %3; border-top-right-radius: %3; }"
-        "QLabel#titleLabel { color: %5; font-size: 13px; background: transparent; }"
-        "QPushButton#winBtn, QPushButton#closeBtn { color: %5; background: transparent; border: none; font-size: 13px; }"
-        "QPushButton#winBtn:hover { background-color: %6; }"
-        "QPushButton#closeBtn { border-top-right-radius: %3; }"
+        "WinWindow { background: transparent; border: none; border-radius: %1; }"
+        "QWidget#titleBar { background: transparent; border-top-left-radius: %1; border-top-right-radius: %1; }"
+        "QLabel#titleLabel { color: %2; font-size: 13px; background: transparent; }"
+        "QPushButton#winBtn, QPushButton#closeBtn { color: %2; background: transparent; border: none; font-size: 13px; }"
+        "QPushButton#winBtn:hover { background-color: %3; }"
+        "QPushButton#closeBtn { border-top-right-radius: %1; }"
         "QPushButton#closeBtn:hover { background-color: #c42b1c; color: white; }")
-        .arg(bg, border, radius, tbBg, titleColor, btnHover));
+        .arg(radius, titleColor, btnHover));
 }
 
 void WinWindow::toggleMaximize()

@@ -5,9 +5,14 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets DBus)
-find_package(Qt6 QUIET COMPONENTS LinguistTools)
+find_package(Qt6 REQUIRED COMPONENTS Widgets DBus OpenGL)
+find_package(Qt6 QUIET COMPONENTS LinguistTools GuiPrivate)
 find_package(X11 REQUIRED)
+find_package(LayerShellQt 6 QUIET)
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(WAYLAND_CLIENT QUIET wayland-client)
+endif()
 
 add_library(arento_core STATIC
     src/desktop.cpp
@@ -85,7 +90,19 @@ add_library(arento_core STATIC
     src/pluginapi.h
 )
 target_include_directories(arento_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(arento_core PUBLIC Qt6::Widgets Qt6::DBus X11::X11)
+target_link_libraries(arento_core PUBLIC Qt6::Widgets Qt6::DBus Qt6::OpenGL X11::X11)
+if(LayerShellQt_FOUND)
+    target_link_libraries(arento_core PUBLIC LayerShellQt::Interface)
+    target_compile_definitions(arento_core PUBLIC ARENTO_HAS_LAYERSHELLQT=1)
+    message(STATUS "Arento OS: Wayland LayerShellQt6 enabled")
+elseif(WAYLAND_CLIENT_FOUND AND TARGET Qt6::GuiPrivate)
+    target_include_directories(arento_core PUBLIC ${WAYLAND_CLIENT_INCLUDE_DIRS})
+    target_link_libraries(arento_core PUBLIC ${WAYLAND_CLIENT_LIBRARIES} Qt6::GuiPrivate)
+    target_compile_definitions(arento_core PUBLIC ARENTO_HAS_WLR_LAYER_SHELL=1)
+    message(STATUS "Arento OS: Native zwlr_layer_shell_v1 (wayland-client) enabled")
+else()
+    message(STATUS "Arento OS: Building without Wayland layer-shell dev headers (X11 EWMH struts active)")
+endif()
 target_compile_options(arento_core PRIVATE -Wall -Wextra)
 
 add_executable(arento src/main.cpp)

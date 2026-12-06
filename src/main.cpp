@@ -21,6 +21,7 @@
 #include "builtinapps.h"
 #include "proapps.h"
 #include "theme.h"
+#include "displaybackend.h"
 
 static int runCliSubcommand(int argc, char *argv[])
 {
@@ -189,7 +190,14 @@ int main(int argc, char *argv[])
     }
 
     Desktop desktop;
-    desktop.setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnBottomHint);
+    DisplayBackend::LayerSurfaceConfig bgCfg;
+    bgCfg.role = DisplayBackend::LayerRole::Background;
+    bgCfg.anchors = DisplayBackend::AnchorTop | DisplayBackend::AnchorBottom
+                  | DisplayBackend::AnchorLeft | DisplayBackend::AnchorRight;
+    bgCfg.exclusiveZone = -1;
+    bgCfg.scope = QStringLiteral("arento-desktop");
+    bgCfg.screen = QGuiApplication::primaryScreen();
+    DisplayBackend::configureLayerSurface(&desktop, bgCfg);
     if (auto *scr = QGuiApplication::primaryScreen()) {
         desktop.setGeometry(scr->geometry());
         QObject::connect(scr, &QScreen::geometryChanged, &desktop, [&desktop](const QRect &g) {
