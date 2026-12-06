@@ -57,6 +57,9 @@ cups-browsed
 sane-utils
 brightnessctl
 firmware-linux-free
+timeshift
+rsync
+fwupd
 x11-xserver-utils
 flatpak
 kdeconnect

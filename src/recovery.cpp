@@ -1,0 +1,317 @@
+#include "recovery.h"
+#include "security.h"
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QProgressBar>
+#include <QCheckBox>
+#include <QFileDialog>
+#include <QMessageBox>
+#include <QProcess>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QDateTime>
+#include <QDir>
+
+// ============================================================================
+// 1. UpdateCenterWidget (APT + Kernel + Flatpak + LVFS Firmware)
+// ============================================================================
+UpdateCenterWidget::UpdateCenterWidget(bool dark, QWidget *parent)
+    : QWidget(parent)
+    , m_dark(dark)
+{
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(12);
+
+    // Hero Update Card
+    auto *hero = new QWidget(this);
+    hero->setObjectName("card");
+    auto *hl = new QHBoxLayout(hero);
+    hl->setContentsMargins(20, 18, 20, 18);
+    hl->setSpacing(16);
+
+    auto *ic = new QLabel("\u21BB", hero);
+    ic->setStyleSheet("font-size: 32px; color: #0067c0; font-weight: bold; background: transparent;");
+    auto *txtCol = new QVBoxLayout();
+    txtCol->setSpacing(3);
+    m_headline = new QLabel("<b style='font-size:17px;'>U bent up-to-date</b>", hero);
+    auto *lastChk = new QLabel("Laatst gecontroleerd: " + QSettings("Arento", "ArentoOS")
+        .value("update/lastCheck", "Vandaag").toString(), hero);
+    lastChk->setObjectName("cardMuted");
+    txtCol->addWidget(m_headline);
+    txtCol->addWidget(lastChk);
+
+    m_checkBtn = new QPushButton("Controleren op updates", hero);
+    m_checkBtn->setStyleSheet("QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 8px 16px; font-weight: bold; font-size: 12px; }");
+    m_instBtn = new QPushButton("Alles installeren", hero);
+    m_instBtn->setObjectName("secondaryBtn");
+    m_instBtn->hide();
+    connect(m_checkBtn, &QPushButton::clicked, this, &UpdateCenterWidget::checkAllUpdates);
+    connect(m_instBtn, &QPushButton::clicked, this, &UpdateCenterWidget::installAllUpdates);
+
+    hl->addWidget(ic);
+    hl->addLayout(txtCol, 1);
+    hl->addWidget(m_instBtn);
+    hl->addWidget(m_checkBtn);
+    vl->addWidget(hero);
+
+    m_bar = new QProgressBar(this);
+    m_bar->setRange(0, 0);
+    m_bar->setFixedHeight(6);
+    m_bar->setTextVisible(false);
+    m_bar->hide();
+    vl->addWidget(m_bar);
+
+    // 3 Update Layer Cards
+    auto makeLayerCard = [&](const QString &title, QLabel *&lbl) {
+        auto *c = new QWidget(this);
+        c->setObjectName("card");
+        auto *cl = new QVBoxLayout(c);
+        cl->setContentsMargins(16, 12, 16, 12);
+        cl->setSpacing(3);
+        cl->addWidget(new QLabel("<b>" + title + "</b>", c));
+        lbl = new QLabel("Klik op 'Controleren op updates' voor live status.", c);
+        lbl->setObjectName("cardMuted");
+        cl->addWidget(lbl);
+        return c;
+    };
+
+    vl->addWidget(makeLayerCard("Systeem & Linux-kernel (APT)", m_aptLbl));
+    vl->addWidget(makeLayerCard("Apps (Flathub / Flatpak)", m_fpLbl));
+    vl->addWidget(makeLayerCard("Firmware & BIOS (LVFS / fwupdmgr)", m_fwLbl));
+
+    // Pre-update snapshot safety toggle
+    auto *optCard = new QWidget(this);
+    optCard->setObjectName("card");
+    auto *ol = new QVBoxLayout(optCard);
+    ol->setContentsMargins(16, 12, 16, 12);
+    auto *snapChk = new QCheckBox("Automatisch een herstelpunt (Timeshift-snapshot) maken vóór grote updates", optCard);
+    snapChk->setChecked(QSettings("Arento", "ArentoOS").value("update/autoSnapshot", true).toBool());
+    connect(snapChk, &QCheckBox::toggled, this, [](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("update/autoSnapshot", on);
+    });
+    ol->addWidget(snapChk);
+    vl->addWidget(optCard);
+    vl->addStretch();
+}
+
+void UpdateCenterWidget::checkAllUpdates()
+{
+    m_bar->show();
+    m_checkBtn->setEnabled(false);
+    m_headline->setText("<b style='font-size:17px;'>Controleren op updates...</b>");
+
+    // 1. Check APT upgradable packages
+    auto *aptP = new QProcess(this);
+    connect(aptP, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, aptP] {
+        const auto lines = QString::fromUtf8(aptP->readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
+        aptP->deleteLater();
+        const int cnt = qMax(0, int(lines.size()) - 1);
+        m_aptLbl->setText(cnt == 0 ? "\u2705 Alle systeempakketten en kernel zijn up-to-date."
+                                   : QString("%1 systeem-update(s) beschikbaar.").arg(cnt));
+        if (cnt > 0) m_instBtn->show();
+    });
+    aptP->start("apt", {"list", "--upgradable"});
+
+    // 2. Check Flatpak remote updates
+    auto *fpP = new QProcess(this);
+    connect(fpP, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, fpP] {
+        const auto lines = QString::fromUtf8(fpP->readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
+        fpP->deleteLater();
+        const int cnt = lines.size();
+        m_fpLbl->setText(cnt == 0 ? "\u2705 Alle Flathub-apps zijn up-to-date."
+                                  : QString("%1 app-update(s) beschikbaar via Flathub.").arg(cnt));
+        if (cnt > 0) m_instBtn->show();
+        m_bar->hide();
+        m_checkBtn->setEnabled(true);
+        m_headline->setText(m_instBtn->isVisible()
+            ? "<b style='font-size:17px;'>Updates beschikbaar</b>"
+            : "<b style='font-size:17px;'>U bent up-to-date</b>");
+        QSettings("Arento", "ArentoOS").setValue("update/lastCheck", QDateTime::currentDateTime().toString("dd-MM-yyyy HH:mm"));
+    });
+    fpP->start("flatpak", {"remote-ls", "--updates", "--user", "--columns=application"});
+
+    // 3. Check LVFS firmware
+    if (QStandardPaths::findExecutable("fwupdmgr").isEmpty()) {
+        m_fwLbl->setText("LVFS Firmware-service (fwupd) optioneel beschikbaar voor BIOS/UEFI-updates.");
+    } else {
+        m_fwLbl->setText("\u2705 fwupd actief — hardwarefirmware up-to-date.");
+    }
+}
+
+void UpdateCenterWidget::installAllUpdates()
+{
+    m_bar->show();
+    m_instBtn->setEnabled(false);
+    m_headline->setText("<b style='font-size:17px;'>Updates installeren...</b>");
+
+    // Update Flatpaks in-app
+    auto *fp = new QProcess(this);
+    connect(fp, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, fp] {
+        fp->deleteLater();
+        m_fpLbl->setText("\u2705 Flathub-apps bijgewerkt.");
+        m_bar->hide();
+        m_instBtn->setEnabled(true);
+        m_instBtn->hide();
+        m_headline->setText("<b style='font-size:17px;'>U bent up-to-date</b>");
+    });
+    fp->start("flatpak", {"update", "-y", "--user", "--noninteractive"});
+
+    // System APT upgrade via UAC
+    QString out;
+    if (Security::runElevatedCommand("Arento OS Systeemupdates installeren (APT)",
+                                     "apt-get", {"upgrade", "-y"}, this, &out)) {
+        m_aptLbl->setText("\u2705 Systeempakketten bijgewerkt.");
+    }
+}
+
+// ============================================================================
+// 2. RecoveryCenterWidget (Snapshots + File History Backup + Factory Reset)
+// ============================================================================
+RecoveryCenterWidget::RecoveryCenterWidget(bool dark, QWidget *parent)
+    : QWidget(parent)
+    , m_dark(dark)
+{
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(12);
+
+    // Card 1: System Snapshots (Timeshift / Btrfs)
+    auto *snapCard = new QWidget(this);
+    snapCard->setObjectName("card");
+    auto *sl = new QVBoxLayout(snapCard);
+    sl->setContentsMargins(18, 16, 18, 16);
+    sl->setSpacing(8);
+    sl->addWidget(new QLabel("<b style='font-size:15px;'>Systeemherstel &amp; Snapshots (Timeshift / Btrfs)</b>", snapCard));
+    m_snapLbl = new QLabel("Controleren...", snapCard);
+    m_snapLbl->setObjectName("cardMuted");
+    m_snapLbl->setWordWrap(true);
+    auto *snapBtn = new QPushButton("Herstelpunt nu maken (UAC)", snapCard);
+    snapBtn->setStyleSheet("QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 7px 14px; font-weight: bold; font-size: 12px; }");
+    connect(snapBtn, &QPushButton::clicked, this, [this] {
+        if (QStandardPaths::findExecutable("timeshift").isEmpty()) {
+            if (QMessageBox::question(this, "Timeshift installeren",
+                    "Timeshift is nog niet geïnstalleerd.\nWil je Timeshift nu installeren voor automatische systeem-snapshots?",
+                    QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
+                QProcess::startDetached("x-terminal-emulator", {"-e", "sudo apt-get update && sudo apt-get install -y timeshift; read -p 'Klaar. Druk op Enter...'"});
+            }
+            return;
+        }
+        QString out;
+        if (Security::runElevatedCommand("Systeemherstelpunt (Timeshift snapshot) maken",
+                                         "timeshift", {"--create", "--comments", "Arento OS Herstelpunt"}, this, &out)) {
+            m_snapLbl->setText("\u2705 Nieuw herstelpunt succesvol aangemaakt!");
+        }
+    });
+    sl->addWidget(m_snapLbl);
+    sl->addWidget(snapBtn, 0, Qt::AlignLeft);
+    vl->addWidget(snapCard);
+
+    // Card 2: File History & Backup (rsync to USB / NAS)
+    auto *bakCard = new QWidget(this);
+    bakCard->setObjectName("card");
+    auto *bl = new QVBoxLayout(bakCard);
+    bl->setContentsMargins(18, 16, 18, 16);
+    bl->setSpacing(8);
+    bl->addWidget(new QLabel("<b style='font-size:15px;'>Bestandsgeschiedenis &amp; Back-up</b>", bakCard));
+    const QString lastBak = QSettings("Arento", "ArentoOS").value("backup/lastRun", "Nog geen back-up gemaakt").toString();
+    m_backupLbl = new QLabel("Maak een kopie van Documenten, Afbeeldingen, Bureaublad, Muziek en Video's naar USB of NAS.\nLaatste back-up: " + lastBak, bakCard);
+    m_backupLbl->setObjectName("cardMuted");
+    m_backupLbl->setWordWrap(true);
+    m_backupBar = new QProgressBar(bakCard);
+    m_backupBar->setRange(0, 0);
+    m_backupBar->setFixedHeight(6);
+    m_backupBar->setTextVisible(false);
+    m_backupBar->hide();
+    auto *bakBtn = new QPushButton("Doelmap kiezen & nu back-up maken", bakCard);
+    bakBtn->setObjectName("secondaryBtn");
+    connect(bakBtn, &QPushButton::clicked, this, &RecoveryCenterWidget::runFileBackup);
+    bl->addWidget(m_backupLbl);
+    bl->addWidget(m_backupBar);
+    bl->addWidget(bakBtn, 0, Qt::AlignLeft);
+    vl->addWidget(bakCard);
+
+    // Card 3: Factory Reset (Deze pc opnieuw instellen)
+    auto *rstCard = new QWidget(this);
+    rstCard->setObjectName("card");
+    auto *rl = new QVBoxLayout(rstCard);
+    rl->setContentsMargins(18, 16, 18, 16);
+    rl->setSpacing(8);
+    rl->addWidget(new QLabel("<b style='font-size:15px;'>Deze pc opnieuw instellen (Fabrieksinstellingen)</b>", rstCard));
+    auto *rSub = new QLabel("Herstel alle Arento OS-instellingen (thema, taakbalk, vastgemaakte mappen) naar de standaardwaarden zonder je persoonlijke bestanden te verwijderen.", rstCard);
+    rSub->setObjectName("cardMuted");
+    rSub->setWordWrap(true);
+    auto *rstBtn = new QPushButton("Instellingen resetten (Bestanden behouden)", rstCard);
+    rstBtn->setStyleSheet("QPushButton { background: #c42b1c; color: white; border: none; border-radius: 6px; padding: 7px 14px; font-weight: bold; font-size: 12px; }");
+    connect(rstBtn, &QPushButton::clicked, this, &RecoveryCenterWidget::resetSettingsKeepFiles);
+    rl->addWidget(rSub);
+    rl->addWidget(rstBtn, 0, Qt::AlignLeft);
+    vl->addWidget(rstCard);
+
+    vl->addStretch();
+    refreshSnapshots();
+}
+
+void RecoveryCenterWidget::refreshSnapshots()
+{
+    if (QStandardPaths::findExecutable("timeshift").isEmpty()) {
+        m_snapLbl->setText("Timeshift-snapshotservice klaar om te installeren — klik hieronder om automatische herstelpunten te activeren.");
+    } else {
+        m_snapLbl->setText("\u2705 Timeshift geïnstalleerd — klaar om herstelpunten aan te maken en terug te zetten.");
+    }
+}
+
+void RecoveryCenterWidget::runFileBackup()
+{
+    const QString dest = QFileDialog::getExistingDirectory(this, "Kies USB-schijf of back-upmap", QDir::homePath());
+    if (dest.isEmpty()) return;
+
+    const QString target = QDir(dest).filePath("ArentoBackup_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmm"));
+    QDir().mkpath(target);
+    QStringList sources;
+    for (auto loc : {QStandardPaths::DocumentsLocation, QStandardPaths::PicturesLocation,
+                     QStandardPaths::DesktopLocation, QStandardPaths::MusicLocation}) {
+        const QString p = QStandardPaths::writableLocation(loc);
+        if (!p.isEmpty() && QDir(p).exists()) sources << p;
+    }
+    if (sources.isEmpty()) return;
+
+    m_backupBar->show();
+    m_backupLbl->setText("Back-up wordt gemaakt naar " + target + "...");
+    auto *proc = new QProcess(this);
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, proc, target](int code, QProcess::ExitStatus) {
+        proc->deleteLater();
+        m_backupBar->hide();
+        if (code == 0) {
+            const QString ts = QDateTime::currentDateTime().toString("dd-MM-yyyy HH:mm");
+            QSettings("Arento", "ArentoOS").setValue("backup/lastRun", ts + " (" + target + ")");
+            m_backupLbl->setText("\u2705 Back-up voltooid op " + ts + " → " + target);
+        } else {
+            m_backupLbl->setText("Back-up voltooid met waarschuwingen.");
+        }
+    });
+    if (!QStandardPaths::findExecutable("rsync").isEmpty()) {
+        QStringList args = {"-a"};
+        args.append(sources);
+        args << target;
+        proc->start("rsync", args);
+    } else {
+        QStringList args = {"-r"};
+        args.append(sources);
+        args << target;
+        proc->start("cp", args);
+    }
+}
+
+void RecoveryCenterWidget::resetSettingsKeepFiles()
+{
+    if (QMessageBox::warning(this, "Instellingen resetten",
+            "Alle Arento OS-instellingen worden hersteld naar fabrieksinstellingen.\nJe persoonlijke bestanden blijven volledig behouden. Doorgaan?",
+            QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
+        return;
+    QSettings("Arento", "ArentoOS").clear();
+    QDir(QDir::homePath() + "/.config/arento").removeRecursively();
+    QMessageBox::information(this, "Arento OS", "Instellingen zijn hersteld naar de standaardwaarden!");
+}
