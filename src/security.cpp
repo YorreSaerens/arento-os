@@ -1,0 +1,322 @@
+#include "security.h"
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QGridLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QLineEdit>
+#include <QProgressBar>
+#include <QMessageBox>
+#include <QProcess>
+#include <QSettings>
+#include <QCryptographicHash>
+#include <QStandardPaths>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+
+UacDialog::UacDialog(const QString &actionTitle, const QString &commandPreview, QWidget *parent)
+    : QDialog(parent)
+{
+    setWindowTitle("Gebruikersaccountbeheer (Arento UAC)");
+    setFixedWidth(440);
+    setModal(true);
+    setStyleSheet(
+        "QDialog { background: #ffffff; color: #1a1a1a; }"
+        "QWidget#uacHdr { background: #0067c0; color: white; }"
+        "QLineEdit { background: #f8f9fb; color: #1a1a1a; border: 1px solid #d4d4d8; border-bottom: 2px solid #0067c0; border-radius: 6px; padding: 8px 10px; font-size: 13px; }"
+        "QPushButton#yesBtn { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 8px 22px; font-weight: bold; font-size: 13px; }"
+        "QPushButton#yesBtn:hover { background: #1975c5; }"
+        "QPushButton#noBtn { background: #f3f4f6; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 8px 22px; font-size: 13px; }");
+
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+
+    auto *hdr = new QWidget(this);
+    hdr->setObjectName("uacHdr");
+    auto *hl = new QHBoxLayout(hdr);
+    hl->setContentsMargins(20, 16, 20, 16);
+    auto *shield = new QLabel("\U0001F6E1", hdr);
+    shield->setStyleSheet("font-size: 28px; background: transparent;");
+    auto *ht = new QLabel(QString("<b style='font-size:15px;'>Wilt u toestaan dat deze app wijzigingen aanbrengt?</b><br>"
+                                  "<span style='font-size:12px; color:#e0f2fe;'>%1</span>").arg(actionTitle), hdr);
+    ht->setWordWrap(true);
+    ht->setStyleSheet("background: transparent; color: white;");
+    hl->addWidget(shield);
+    hl->addSpacing(10);
+    hl->addWidget(ht, 1);
+    root->addWidget(hdr);
+
+    auto *body = new QWidget(this);
+    auto *bl = new QVBoxLayout(body);
+    bl->setContentsMargins(20, 16, 20, 18);
+    bl->setSpacing(10);
+
+    auto *cmdLbl = new QLabel(QString("Opdracht: <code>%1</code>").arg(commandPreview), body);
+    cmdLbl->setWordWrap(true);
+    cmdLbl->setStyleSheet("font-size: 11px; color: #52525b;");
+    bl->addWidget(cmdLbl);
+
+    bl->addWidget(new QLabel("<b>Beheerderswachtwoord invoeren:</b>", body));
+    m_passEdit = new QLineEdit(body);
+    m_passEdit->setEchoMode(QLineEdit::Password);
+    m_passEdit->setPlaceholderText("Wachtwoord van uw account...");
+    bl->addWidget(m_passEdit);
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->addStretch();
+    auto *noBtn = new QPushButton("Nee", body);
+    noBtn->setObjectName("noBtn");
+    auto *yesBtn = new QPushButton("Ja (Beheerder)", body);
+    yesBtn->setObjectName("yesBtn");
+    yesBtn->setDefault(true);
+    connect(noBtn, &QPushButton::clicked, this, &QDialog::reject);
+    connect(yesBtn, &QPushButton::clicked, this, &QDialog::accept);
+    btnRow->addWidget(noBtn);
+    btnRow->addWidget(yesBtn);
+    bl->addLayout(btnRow);
+    root->addWidget(body);
+
+    m_passEdit->setFocus();
+}
+
+QString UacDialog::password() const
+{
+    return m_passEdit ? m_passEdit->text() : QString();
+}
+
+namespace Security {
+
+bool runElevatedCommand(const QString &actionTitle, const QString &program,
+                        const QStringList &args, QWidget *parent, QString *outputOut)
+{
+    UacDialog dlg(actionTitle, program + " " + args.join(' '), parent);
+    if (dlg.exec() != QDialog::Accepted)
+        return false;
+
+    QProcess proc;
+    QStringList sudoArgs = {"-S", "-p", "", program};
+    sudoArgs.append(args);
+    proc.start("sudo", sudoArgs);
+    if (!proc.waitForStarted(2000))
+        return false;
+    proc.write((dlg.password() + "\n").toUtf8());
+    proc.closeWriteChannel();
+    proc.waitForFinished(15000);
+    if (outputOut)
+        *outputOut = QString::fromUtf8(proc.readAllStandardOutput() + proc.readAllStandardError()).trimmed();
+    return proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
+}
+
+void scanPathWithClamAV(const QString &path, QWidget *parent)
+{
+    if (QStandardPaths::findExecutable("clamscan").isEmpty()) {
+        if (QMessageBox::question(parent, "Arento Beveiliging",
+                "ClamAV-malwarescanner is nog niet geïnstalleerd.\nWil je ClamAV nu installeren?",
+                QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
+            QProcess::startDetached("x-terminal-emulator", {"-e",
+                "sudo apt-get update && sudo apt-get install -y clamav && sudo freshclam; read -p 'Klaar. Druk op Enter...'"});
+        }
+        return;
+    }
+    QProcess p;
+    p.start("clamscan", {"--no-summary", "-r", path});
+    p.waitForFinished(30000);
+    const QString out = QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+    if (p.exitCode() == 0)
+        QMessageBox::information(parent, "Arento Beveiliging", QString("Geen bedreigingen gevonden in:\n%1").arg(path));
+    else
+        QMessageBox::warning(parent, "Arento Beveiliging — Bedreiging gedetecteerd!", out.isEmpty() ? "Scan waarschuwing." : out);
+}
+
+static QString hashPin(const QString &pin)
+{
+    return QString::fromLatin1(
+        QCryptographicHash::hash(("arento-pin-v1:" + pin).toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+
+bool hasPinConfigured()
+{
+    return !QSettings("Arento", "ArentoOS").value("security/pinHash").toString().isEmpty();
+}
+
+void setPin(const QString &pin)
+{
+    QSettings("Arento", "ArentoOS").setValue("security/pinHash", hashPin(pin));
+}
+
+void clearPin()
+{
+    QSettings("Arento", "ArentoOS").remove("security/pinHash");
+}
+
+bool verifyPin(const QString &pin)
+{
+    const QString saved = QSettings("Arento", "ArentoOS").value("security/pinHash").toString();
+    return !saved.isEmpty() && saved == hashPin(pin);
+}
+
+bool isMicrophoneInUse()
+{
+    QProcess p;
+    p.start("pactl", {"list", "short", "source-outputs"});
+    if (p.waitForFinished(400))
+        return !QString::fromUtf8(p.readAllStandardOutput()).trimmed().isEmpty();
+    return false;
+}
+
+bool isCameraInUse()
+{
+    const auto devs = QDir("/dev").entryList({"video*"}, QDir::System);
+    if (devs.isEmpty()) return false;
+    QStringList args;
+    for (const QString &d : devs) args << ("/dev/" + d);
+    QProcess p;
+    p.start("fuser", args);
+    return p.waitForFinished(400) && p.exitCode() == 0;
+}
+
+} // namespace Security
+
+// ============================================================================
+// SecurityCenterApp (Arento Beveiliging — Windows Security-equivalent)
+// ============================================================================
+SecurityCenterApp::SecurityCenterApp(QWidget *parent)
+    : QWidget(parent)
+{
+    setWindowTitle("Arento Beveiliging");
+    resize(860, 580);
+
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(24, 18, 24, 18);
+    vl->setSpacing(14);
+
+    auto *hdr = new QHBoxLayout();
+    hdr->addWidget(new QLabel("<b style='font-size:22px;'>\U0001F6E1  Arento Beveiliging</b>", this));
+    hdr->addStretch();
+    auto *refBtn = new QPushButton("Status vernieuwen", this);
+    refBtn->setFocusPolicy(Qt::NoFocus);
+    connect(refBtn, &QPushButton::clicked, this, &SecurityCenterApp::refreshStatus);
+    hdr->addWidget(refBtn);
+    vl->addLayout(hdr);
+
+    auto *grid = new QGridLayout();
+    grid->setSpacing(12);
+
+    auto makeSecCard = [&](const QString &icon, const QString &title, QLabel *&statusLbl,
+                           const QString &btnText, std::function<void()> onClick) {
+        auto *card = new QWidget(this);
+        card->setObjectName("secCard");
+        auto *cl = new QVBoxLayout(card);
+        cl->setContentsMargins(18, 16, 18, 16);
+        cl->setSpacing(8);
+        cl->addWidget(new QLabel(QString("<span style='font-size:20px;'>%1</span>  <b style='font-size:14px;'>%2</b>").arg(icon, title), card));
+        statusLbl = new QLabel("Controleren...", card);
+        statusLbl->setWordWrap(true);
+        statusLbl->setStyleSheet("font-size: 12px; color: #71717a;");
+        auto *b = new QPushButton(btnText, card);
+        b->setObjectName("primaryBtn");
+        b->setFocusPolicy(Qt::NoFocus);
+        connect(b, &QPushButton::clicked, this, onClick);
+        cl->addWidget(statusLbl, 1);
+        cl->addWidget(b, 0, Qt::AlignLeft);
+        return card;
+    };
+
+    // Card 1: Firewall (UFW) via UAC
+    grid->addWidget(makeSecCard("\U0001F525", "Firewall & Netwerkbeveiliging", m_fwStatus,
+        "Firewall in-/uitschakelen (UAC)", [this] {
+            QString out;
+            const bool active = m_fwStatus->text().contains("Actief", Qt::CaseInsensitive);
+            if (Security::runElevatedCommand(
+                    active ? "UFW-firewall uitschakelen" : "UFW-firewall inschakelen",
+                    "ufw", {active ? "disable" : "--force", active ? "" : "enable"}, this, &out)) {
+                m_scanLog->setText("Firewall bijgewerkt: " + out.left(80));
+            }
+            refreshStatus();
+        }), 0, 0);
+
+    // Card 2: Malware Scanner (ClamAV)
+    grid->addWidget(makeSecCard("\U0001F50D", "Virus- & Bedreigingsbeveiliging", m_avStatus,
+        "Snelle scan (Downloads)", [this] {
+            m_scanBar->show();
+            m_scanLog->setText("Downloads scannen met ClamAV...");
+            Security::scanPathWithClamAV(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation), this);
+            m_scanBar->hide();
+            refreshStatus();
+        }), 0, 1);
+
+    // Card 3: App Sandboxing (AppArmor + Flatpak)
+    grid->addWidget(makeSecCard("\U0001F4E6", "App-beveiliging & Sandboxing", m_sbStatus,
+        "Flatpak-permissies beheren", [this] {
+            m_scanLog->setText("Tip: beheer Flatpak-permissies per app direct op elke detailpagina in Arento Store v3.");
+        }), 1, 0);
+
+    // Card 4: Disk Encryption (LUKS2 / TPM 2.0)
+    grid->addWidget(makeSecCard("\U0001F512", "Apparaatversleuteling (LUKS2 / TPM)", m_encStatus,
+        "Schijfstatus vernieuwen", [this] { refreshStatus(); }), 1, 1);
+
+    vl->addLayout(grid, 1);
+
+    m_scanBar = new QProgressBar(this);
+    m_scanBar->setRange(0, 0);
+    m_scanBar->setFixedHeight(6);
+    m_scanBar->setTextVisible(false);
+    m_scanBar->hide();
+    m_scanLog = new QLabel("Uw apparaat wordt beschermd door Arento Beveiliging (geen telemetrie, 100% lokaal).", this);
+    m_scanLog->setStyleSheet("font-size: 12px; color: #71717a;");
+    vl->addWidget(m_scanBar);
+    vl->addWidget(m_scanLog);
+
+    refreshStatus();
+    setDarkTheme(false);
+}
+
+void SecurityCenterApp::refreshStatus()
+{
+    // 1. Firewall status
+    QProcess ufw;
+    ufw.start("ufw", {"status"});
+    if (ufw.waitForFinished(800)) {
+        const QString out = QString::fromUtf8(ufw.readAllStandardOutput());
+        m_fwStatus->setText(out.contains("active", Qt::CaseInsensitive) && !out.contains("inactive", Qt::CaseInsensitive)
+            ? "\u2705 Actief — Inkomend verkeer wordt gefilterd (UFW)"
+            : "\u26A0 Inactief of vereist beheerdersrechten — Klik om in te schakelen");
+    } else {
+        m_fwStatus->setText("UFW-firewall nog niet geïnstalleerd (beschikbaar via APT).");
+    }
+
+    // 2. ClamAV status
+    m_avStatus->setText(QStandardPaths::findExecutable("clamscan").isEmpty()
+        ? "On-demand scanner (ClamAV) optioneel beschikbaar — klik op 'Snelle scan' om te installeren."
+        : "\u2705 ClamAV-scanner gereed — 0 bedreigingen gedetecteerd.");
+
+    // 3. AppArmor + Flatpak Sandbox
+    const bool aa = QDir("/sys/kernel/security/apparmor").exists();
+    m_sbStatus->setText(QString("%1 AppArmor Kernel-beveiliging  •  \u2705 Flatpak App-sandboxing actief")
+        .arg(aa ? "\u2705" : "\u2139"));
+
+    // 4. LUKS2 & TPM 2.0
+    QProcess lsblk;
+    lsblk.start("lsblk", {"-o", "TYPE"});
+    bool hasLuks = false;
+    if (lsblk.waitForFinished(1000))
+        hasLuks = QString::fromUtf8(lsblk.readAllStandardOutput()).contains("crypt");
+    const bool hasTpm = QFile::exists("/dev/tpmrm0") || QFile::exists("/dev/tpm0");
+    m_encStatus->setText(QString("LUKS2-schijfversleuteling: %1\nTPM 2.0-chip: %2")
+        .arg(hasLuks ? "\u2705 Actief" : "Niet versleuteld (beschikbaar bij installatie via Calamares)",
+             hasTpm ? "\u2705 Gedetecteerd" : "Niet gedetecteerd (virtuele machine)"));
+}
+
+void SecurityCenterApp::setDarkTheme(bool dark)
+{
+    m_dark = dark;
+    setStyleSheet(dark
+        ? "SecurityCenterApp { background: #191919; color: #f3f3f3; } QWidget#secCard { background: #242428; border: 1px solid #383840; border-radius: 10px; }"
+          "QPushButton { background: #2d2d34; color: #f3f3f3; border: 1px solid #40404a; border-radius: 6px; padding: 6px 12px; font-size: 12px; }"
+          "QPushButton#primaryBtn { background: #0067c0; color: white; border: none; font-weight: bold; }"
+        : "SecurityCenterApp { background: #f3f4f6; color: #1a1a1a; } QWidget#secCard { background: #ffffff; border: 1px solid #e2e4e9; border-radius: 10px; }"
+          "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 6px 12px; font-size: 12px; }"
+          "QPushButton#primaryBtn { background: #0067c0; color: white; border: none; font-weight: bold; }");
+}

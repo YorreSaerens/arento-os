@@ -78,6 +78,7 @@ private:
     void openDiskManager();
     void openCamera();
     void openDriverManager();
+    void openSecurityCenter();
     void openTerminal(const QString &dir = QString());
     void openSnippingTool(const QPixmap &initialSnip = QPixmap());
     void openOobeWizard();

@@ -1,6 +1,7 @@
 #include "taskbar.h"
 #include "icons.h"
 #include "acrylic.h"
+#include "security.h"
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QPushButton>
@@ -354,7 +355,34 @@ Taskbar::Taskbar(QWidget *parent)
     auto *trayLayout = new QHBoxLayout(m_trayBox);
     trayLayout->setContentsMargins(0, 0, 0, 0);
     trayLayout->setSpacing(2);
+
+    // Privacy indicator dots (Orange = Mic active, Green = Camera active)
+    m_micDot = new QLabel(m_trayBox);
+    m_micDot->setFixedSize(10, 10);
+    m_micDot->setToolTip("Privacy-indicator: Microfoon is actief in gebruik");
+    m_micDot->setStyleSheet("background: #f97316; border-radius: 5px;");
+    m_micDot->hide();
+    m_camDot = new QLabel(m_trayBox);
+    m_camDot->setFixedSize(10, 10);
+    m_camDot->setToolTip("Privacy-indicator: Camera is actief in gebruik");
+    m_camDot->setStyleSheet("background: #22c55e; border-radius: 5px;");
+    m_camDot->hide();
+
+    trayLayout->addWidget(m_micDot);
+    trayLayout->addWidget(m_camDot);
     trayLayout->addWidget(m_chevronBtn);
+
+    auto *privTimer = new QTimer(this);
+    connect(privTimer, &QTimer::timeout, this, [this] {
+        const bool mic = Security::isMicrophoneInUse();
+        const bool cam = Security::isCameraInUse();
+        if (m_micDot->isVisible() != mic || m_camDot->isVisible() != cam) {
+            m_micDot->setVisible(mic);
+            m_camDot->setVisible(cam);
+            layoutItems();
+        }
+    });
+    privTimer->start(4000);
     trayLayout->addWidget(m_langBtn);
     trayLayout->addWidget(m_qsPill);
     trayLayout->addWidget(m_clockPill);
