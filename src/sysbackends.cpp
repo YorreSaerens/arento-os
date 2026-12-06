@@ -266,6 +266,16 @@ ConnectivityState queryNmConnectivity()
     }
 }
 
+bool isMeteredConnection()
+{
+    QDBusInterface nm("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
+                      "org.freedesktop.NetworkManager", QDBusConnection::systemBus());
+    if (!nm.isValid()) return false;
+    const uint m = nm.property("Metered").toUInt();
+    // NMMetered: 1 = YES, 3 = GUESS_YES
+    return (m == 1 || m == 3);
+}
+
 QList<WifiEntry> parseNmcliWifi(const QString &output)
 {
     QList<WifiEntry> out;

@@ -1908,6 +1908,15 @@ QWidget *SettingsApp::createTaskbarSubpage()
             QSettings("Arento", "ArentoOS").setValue("taskbar/showSearch", on);
             emitTbItems();
         }));
+    vl->addWidget(makeComboRow("taskbar", "Taakbalkknoppen combineren", "Kies of app-knoppen altijd gegroepeerd worden weergegeven",
+        {"Altijd (alleen iconen)", "Nooit (met labels)"},
+        tbCfg.value("taskbar/combineMode", 0).toInt(), m_dark, page, [](const QString &v) {
+            QSettings("Arento", "ArentoOS").setValue("taskbar/combineMode", v.startsWith("Nooit") ? 1 : 0);
+        }));
+    vl->addWidget(makeToggleRow("night", "Niet storen-tijdschema (23:00–07:00)", "Dempt meldingen automatisch tijdens de nachtelijke stille uren",
+        tbCfg.value("notifications/dndSchedule", false).toBool(), m_dark, page, [](bool on) {
+            QSettings("Arento", "ArentoOS").setValue("notifications/dndSchedule", on);
+        }));
     vl->addWidget(makeToggleRow("multitask", "Taakweergave", "Knop voor virtuele bureaubladen weergeven",
         tbCfg.value("taskbar/showTaskView", true).toBool(), m_dark, page, [emitTbItems](bool on) {
             QSettings("Arento", "ArentoOS").setValue("taskbar/showTaskView", on);

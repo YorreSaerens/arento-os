@@ -1,5 +1,6 @@
 #include "recovery.h"
 #include "security.h"
+#include "sysbackends.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -103,6 +104,11 @@ UpdateCenterWidget::UpdateCenterWidget(bool dark, QWidget *parent)
 
 void UpdateCenterWidget::checkAllUpdates()
 {
+    if (SysBackends::isMeteredConnection()) {
+        m_headline->setText("<b style='font-size:17px;'>Gemeten verbinding — automatische downloads gepauzeerd</b>");
+        m_aptLbl->setText("Verbonden via een gemeten netwerk (bijv. 4G/hotspot). Klik op 'Alles installeren' om handmatig door te gaan.");
+        return;
+    }
     m_bar->show();
     m_checkBtn->setEnabled(false);
     m_headline->setText("<b style='font-size:17px;'>Controleren op updates...</b>");

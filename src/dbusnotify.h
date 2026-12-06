@@ -3,6 +3,7 @@
 #include <QStringList>
 #include <QVariantMap>
 #include <QMap>
+#include <QTime>
 
 struct ActiveNotification {
     uint id = 0;
@@ -26,6 +27,7 @@ public:
     void invokeAction(uint id, const QString &actionKey);
     static void setAppMuted(const QString &appName, bool muted);
     static bool isAppMuted(const QString &appName);
+    static bool isDndScheduleActive(const QTime &now = QTime::currentTime());
 
 public slots:
     QStringList GetCapabilities() const;

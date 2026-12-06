@@ -62,11 +62,25 @@ uint DbusNotificationServer::Notify(const QString &appName, uint replacesId, con
 
     m_active.insert(id, {id, resolvedApp, title, body, actions});
 
-    const bool dnd = QSettings("Arento", "ArentoOS").value("notifications/dnd", false).toBool();
+    const bool dnd = QSettings("Arento", "ArentoOS").value("notifications/dnd", false).toBool()
+                  || isDndScheduleActive();
     if (!dnd && !isAppMuted(resolvedApp)) {
         emit notificationReceived(resolvedApp, title, body);
     }
     return id;
+}
+
+bool DbusNotificationServer::isDndScheduleActive(const QTime &now)
+{
+    QSettings cfg("Arento", "ArentoOS");
+    if (!cfg.value("notifications/dndSchedule", false).toBool())
+        return false;
+    const int startH = cfg.value("notifications/dndStartHour", 23).toInt();
+    const int endH   = cfg.value("notifications/dndEndHour", 7).toInt();
+    const int h = now.hour();
+    if (startH > endH)
+        return (h >= startH || h < endH);
+    return (h >= startH && h < endH);
 }
 
 void DbusNotificationServer::CloseNotification(uint id)

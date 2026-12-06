@@ -364,6 +364,15 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(alarmArgs.contains("--user") && alarmArgs.contains("--on-calendar=*-*-* 07:30:00") &&
                       alarmArgs.contains("Wakker worden"),
                       "ClockApp::buildSystemdAlarmArgs builds valid systemd-run timer arguments");
+
+        // 18. Parity M8 unit tests (DND Schedule & Metered Connection)
+        QSettings("Arento", "ArentoOS").setValue("notifications/dndSchedule", true);
+        ARENTO_ASSERT(DbusNotificationServer::isDndScheduleActive(QTime(23, 30)) &&
+                      DbusNotificationServer::isDndScheduleActive(QTime(3, 15)) &&
+                      !DbusNotificationServer::isDndScheduleActive(QTime(14, 0)),
+                      "DbusNotificationServer::isDndScheduleActive enforces quiet hours 23:00-07:00");
+        QSettings("Arento", "ArentoOS").setValue("notifications/dndSchedule", false);
+        (void)SysBackends::isMeteredConnection();
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

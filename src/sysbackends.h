@@ -68,6 +68,7 @@ struct WifiEntry {
 
 enum class ConnectivityState { Unknown, None, Portal, Limited, Full };
 ConnectivityState queryNmConnectivity();
+bool isMeteredConnection();
 QList<WifiEntry> parseNmcliWifi(const QString &output);
 void scanWifiAsync(QObject *ctx, std::function<void(const QList<WifiEntry> &)> cb);
 bool shareFolderSamba(const QString &folderPath, const QString &shareName, QString *errOut = nullptr);
