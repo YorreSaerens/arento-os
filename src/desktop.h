@@ -36,6 +36,7 @@ class SettingsDaemon;
 class QToolButton;
 class QLabel;
 class QTimer;
+class QScreen;
 
 class Desktop : public QWidget
 {
@@ -129,8 +130,16 @@ private:
     void onAeroShake(int id);
     void setBackgroundColor(const QString &hexColor);
     void setWallpaper(const QString &imagePath);
+    void syncMonitorTaskbars();
+    void applyMultiMonitorSettings(bool showOnAll, bool onlyThisScreen);
+    void applyMicaMode(int mode);
+    void connectSecondaryTaskbarSignals(Taskbar *tb);
 
     Taskbar *m_taskbar;
+    QMap<QScreen *, Taskbar *> m_secondaryTaskbars;
+    bool m_showTaskbarAllMonitors = true;
+    bool m_taskbarOnlyThisScreen = false;
+    int m_micaMode = 0;
     StartMenu *m_startMenu;
     SearchPopup *m_searchPopup = nullptr;
     WidgetsPopup *m_widgetsPanel = nullptr;

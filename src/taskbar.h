@@ -15,13 +15,27 @@ class Taskbar : public QWidget
 {
     Q_OBJECT
 public:
+    enum class MultiMonitorMode {
+        AllScreens = 0,
+        OnlyThisScreen = 1
+    };
+
     explicit Taskbar(QWidget *parent = nullptr);
 
     void addWindow(int id, const QString &appId, const QString &title);
     void removeWindow(int id);
     void setActiveWindow(int id);
     void updateWindowTitle(int id, const QString &title);
+    void updateWindowGeometry(int id, const QRect &globalRect);
     void setExternalWindows(const QList<ExternalWindow> &windows, unsigned long activeXid);
+    void setScreenGeometry(const QRect &screenRect);
+    void setMultiMonitorMode(MultiMonitorMode mode);
+    MultiMonitorMode multiMonitorMode() const { return m_multiMonitorMode; }
+    void setSecondaryMonitor(bool secondary);
+    bool isSecondaryMonitor() const { return m_secondaryMonitor; }
+    static QList<ExternalWindow> filterWindowsForScreen(const QList<ExternalWindow> &all,
+                                                        const QRect &screenRect,
+                                                        bool onlyThisScreen);
     void setLanguageLabel(const QString &label);
     void setDarkTheme(bool dark);
     void setCentered(bool centered);
@@ -110,10 +124,15 @@ private:
 
     // Track open internal & external windows
     QMap<int, QString> m_windowAppId;
+    QMap<int, QRect> m_windowRects;
     int m_activeId = -1;
+    QList<ExternalWindow> m_allExternalWindows;
     QList<ExternalWindow> m_externalWindows;
     unsigned long m_activeExternalXid = 0;
     QMap<unsigned long, TaskbarAppButton *> m_dynamicExtButtons;
+    QRect m_screenRect;
+    MultiMonitorMode m_multiMonitorMode = MultiMonitorMode::AllScreens;
+    bool m_secondaryMonitor = false;
     bool m_centered = true;
     bool m_dark = false;
     bool m_showSeconds = false;

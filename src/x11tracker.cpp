@@ -205,6 +205,20 @@ void X11WindowTracker::poll()
                 ew.mappedAppId = mapClassToAppId(cls);
                 ew.minimized = hasAtom(d->display, w, d->netWmState, d->netWmStateHidden);
                 ew.demandsAttention = hasAtom(d->display, w, d->netWmState, d->netWmStateDemandsAttention);
+                {
+                    Window rootRet = 0, childRet = 0;
+                    int x = 0, y = 0, rx = 0, ry = 0;
+                    unsigned int ww = 0, wh = 0, bw = 0, depth = 0;
+                    if (XGetGeometry(d->display, w, &rootRet, &x, &y, &ww, &wh, &bw, &depth)) {
+                        if (XTranslateCoordinates(d->display, w, d->root, 0, 0, &rx, &ry, &childRet)) {
+                            qreal dpr = 1.0;
+                            if (auto *scr = QGuiApplication::primaryScreen())
+                                dpr = qMax<qreal>(1.0, scr->devicePixelRatio());
+                            ew.geometry = QRect(qRound(rx / dpr), qRound(ry / dpr),
+                                                qRound(ww / dpr), qRound(wh / dpr));
+                        }
+                    }
+                }
                 result << ew;
             }
             XFree(prop);

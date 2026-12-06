@@ -26,6 +26,7 @@
 #include "globalhotkeys.h"
 #include "snihost.h"
 #include "settingsdaemon.h"
+#include "displaybackend.h"
 #include <QPropertyAnimation>
 #include <QSaveFile>
 #include <QRegularExpression>
@@ -124,12 +125,32 @@ Desktop::Desktop(QWidget *parent)
 
     QSettings cfg("Arento", "ArentoOS");
     m_dark = cfg.value("theme/dark", false).toBool();
+    m_showTaskbarAllMonitors = cfg.value("taskbar/showOnAllMonitors", true).toBool();
+    m_taskbarOnlyThisScreen = (cfg.value("taskbar/monitorWindowFilter", 0).toInt() == 1);
+    m_micaMode = cfg.value("theme/micaMode", 0).toInt();
     m_taskbar->setDarkTheme(m_dark);
     m_taskbar->setCentered(cfg.value("taskbar/centered", true).toBool());
     m_taskbar->setItemsVisible(
         cfg.value("taskbar/showSearch", true).toBool(),
         cfg.value("taskbar/showTaskView", true).toBool(),
         cfg.value("taskbar/showWidgets", true).toBool());
+    m_taskbar->setMultiMonitorMode(m_taskbarOnlyThisScreen
+                                       ? Taskbar::MultiMonitorMode::OnlyThisScreen
+                                       : Taskbar::MultiMonitorMode::AllScreens);
+    if (auto *ps = QGuiApplication::primaryScreen())
+        m_taskbar->setScreenGeometry(ps->geometry());
+    if (DisplayBackend::isWayland()) {
+        // On Wayland, promote primary taskbar to a true zwlr_layer_shell_v1 Panel surface with exclusive zone
+        m_taskbar->setParent(nullptr);
+        DisplayBackend::LayerSurfaceConfig tbCfg;
+        tbCfg.role = DisplayBackend::LayerRole::Panel;
+        tbCfg.anchors = DisplayBackend::AnchorBottom | DisplayBackend::AnchorLeft | DisplayBackend::AnchorRight;
+        tbCfg.exclusiveZone = m_taskbar->autoHide() ? 0 : m_taskbar->height();
+        tbCfg.scope = QStringLiteral("arento-taskbar-primary");
+        tbCfg.screen = QGuiApplication::primaryScreen();
+        DisplayBackend::configureLayerSurface(m_taskbar, tbCfg);
+        m_taskbar->show();
+    }
     const QString savedKb = cfg.value("input/keyboard").toString();
     if (!savedKb.isEmpty())
         QProcess::startDetached("setxkbmap", {savedKb});
@@ -258,7 +279,14 @@ Desktop::Desktop(QWidget *parent)
     applyGlobalTheme(m_dark);
 
     m_x11 = new X11WindowTracker(this);
-    connect(m_x11, &X11WindowTracker::windowsChanged, m_taskbar, &Taskbar::setExternalWindows);
+    connect(m_x11, &X11WindowTracker::windowsChanged, this, [this](const QList<ExternalWindow> &wins, unsigned long activeXid) {
+        m_taskbar->setExternalWindows(wins, activeXid);
+        for (auto *tb : m_secondaryTaskbars)
+            tb->setExternalWindows(wins, activeXid);
+    });
+    connect(qGuiApp, &QGuiApplication::screenAdded, this, [this](QScreen *) { syncMonitorTaskbars(); });
+    connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this](QScreen *) { syncMonitorTaskbars(); });
+    syncMonitorTaskbars();
     connect(m_taskbar, &Taskbar::externalWindowClicked, this, [this](unsigned long xid) {
         if (!m_x11) return;
         if (m_extSnapGroups.contains(xid))
@@ -569,6 +597,8 @@ void Desktop::applyGlobalTheme(bool dark)
 {
     m_dark = dark;
     m_taskbar->setDarkTheme(dark);
+    for (auto *tb : m_secondaryTaskbars)
+        tb->setDarkTheme(dark);
     if (m_startMenu) m_startMenu->setDarkTheme(dark);
     if (m_searchPopup) m_searchPopup->setDarkTheme(dark);
     if (m_widgetsPanel) m_widgetsPanel->setDarkTheme(dark);
@@ -673,8 +703,16 @@ void Desktop::openSettings()
     connect(s, &SettingsApp::backgroundColorChanged, this, &Desktop::setBackgroundColor);
     connect(s, &SettingsApp::wallpaperChanged, this, &Desktop::setWallpaper);
     connect(s, &SettingsApp::themeChanged, this, &Desktop::applyGlobalTheme);
-    connect(s, &SettingsApp::taskbarAlignmentChanged, m_taskbar, &Taskbar::setCentered);
-    connect(s, &SettingsApp::taskbarItemsChanged, m_taskbar, &Taskbar::setItemsVisible);
+    connect(s, &SettingsApp::taskbarAlignmentChanged, this, [this](bool centered) {
+        m_taskbar->setCentered(centered);
+        for (auto *tb : m_secondaryTaskbars) tb->setCentered(centered);
+    });
+    connect(s, &SettingsApp::taskbarItemsChanged, this, [this](bool shSearch, bool shTv, bool shWid) {
+        m_taskbar->setItemsVisible(shSearch, shTv, shWid);
+        for (auto *tb : m_secondaryTaskbars) tb->setItemsVisible(shSearch, shTv, false);
+    });
+    connect(s, &SettingsApp::taskbarMultiMonitorChanged, this, &Desktop::applyMultiMonitorSettings);
+    connect(s, &SettingsApp::micaMaterialChanged, this, &Desktop::applyMicaMode);
     connect(s, &SettingsApp::lockRequested, this, &Desktop::lockScreen);
     openWindow("settings", "Instellingen", s, QSize(1040, 660));
     if (auto *win = m_windows.value(m_nextWindowId - 1, nullptr))
@@ -1169,6 +1207,8 @@ void Desktop::setBackgroundColor(const QString &hexColor)
     Acrylic::updateBackdrop(m_wallpaper, QColor(m_bgColor), size());
     update();
     m_taskbar->update();
+    for (auto *tb : m_secondaryTaskbars) tb->update();
+    for (auto *win : m_windows) win->update();
 }
 
 void Desktop::setWallpaper(const QString &imagePath)
@@ -1179,6 +1219,127 @@ void Desktop::setWallpaper(const QString &imagePath)
         Acrylic::updateBackdrop(m_wallpaper, QColor(m_bgColor), size());
         update();
         m_taskbar->update();
+        for (auto *tb : m_secondaryTaskbars) tb->update();
+        for (auto *win : m_windows) win->update();
+    }
+}
+
+void Desktop::connectSecondaryTaskbarSignals(Taskbar *tb)
+{
+    connect(tb, &Taskbar::startClicked, this, &Desktop::toggleStartMenu);
+    connect(tb, &Taskbar::searchClicked, this, &Desktop::toggleSearchPopup);
+    connect(tb, &Taskbar::taskViewClicked, this, &Desktop::showTaskView);
+    connect(tb, &Taskbar::pinnedAppClicked, this, &Desktop::launchPinnedApp);
+    connect(tb, &Taskbar::clockClicked, this, &Desktop::toggleCalendar);
+    connect(tb, &Taskbar::showDesktopClicked, this, &Desktop::toggleShowDesktop);
+    connect(tb, &Taskbar::windowClicked, this, &Desktop::onTaskbarWindowClicked);
+    connect(tb, &Taskbar::closeWindowRequested, this, &Desktop::closeWindow);
+    connect(tb, &Taskbar::taskManagerRequested, this, &Desktop::openTaskManager);
+    connect(tb, &Taskbar::taskbarSettingsRequested, this, &Desktop::openSettings);
+    connect(tb, &Taskbar::externalWindowClicked, this, [this](unsigned long xid) {
+        if (!m_x11) return;
+        if (m_extSnapGroups.contains(xid))
+            m_x11->toggleWindow(m_extSnapGroups.value(xid));
+        m_x11->toggleWindow(xid);
+    });
+}
+
+void Desktop::syncMonitorTaskbars()
+{
+    QScreen *primary = QGuiApplication::primaryScreen();
+    if (primary)
+        m_taskbar->setScreenGeometry(primary->geometry());
+
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    // Remove taskbars for disconnected screens or if disabled
+    for (auto it = m_secondaryTaskbars.begin(); it != m_secondaryTaskbars.end(); ) {
+        if (!m_showTaskbarAllMonitors || !screens.contains(it.key()) || it.key() == primary) {
+            it.value()->hide();
+            it.value()->deleteLater();
+            it = m_secondaryTaskbars.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    if (!m_showTaskbarAllMonitors)
+        return;
+
+    const auto mmMode = m_taskbarOnlyThisScreen
+                            ? Taskbar::MultiMonitorMode::OnlyThisScreen
+                            : Taskbar::MultiMonitorMode::AllScreens;
+    const QSettings cfg("Arento", "ArentoOS");
+    const bool centered = cfg.value("taskbar/centered", true).toBool();
+
+    for (QScreen *scr : screens) {
+        if (!scr || scr == primary)
+            continue;
+        Taskbar *tb = m_secondaryTaskbars.value(scr, nullptr);
+        const QRect sg = scr->geometry();
+        if (!tb) {
+            tb = new Taskbar(nullptr);
+            tb->setSecondaryMonitor(true);
+            tb->setDarkTheme(m_dark);
+            tb->setCentered(centered);
+            tb->setCompactMode(m_taskbar->compactMode());
+            tb->setAutoHide(m_taskbar->autoHide());
+            tb->setShowSeconds(m_taskbar->showSeconds());
+            tb->setMultiMonitorMode(mmMode);
+            tb->setScreenGeometry(sg);
+            tb->setGeometry(sg.x(), sg.y() + sg.height() - tb->height(), sg.width(), tb->height());
+
+            DisplayBackend::LayerSurfaceConfig lcfg;
+            lcfg.role = DisplayBackend::LayerRole::Panel;
+            lcfg.anchors = DisplayBackend::AnchorBottom | DisplayBackend::AnchorLeft | DisplayBackend::AnchorRight;
+            lcfg.exclusiveZone = tb->autoHide() ? 0 : tb->height();
+            lcfg.scope = QStringLiteral("arento-taskbar-secondary");
+            lcfg.screen = scr;
+            DisplayBackend::configureLayerSurface(tb, lcfg);
+
+            // Sync currently open windows
+            for (auto wit = m_windows.cbegin(); wit != m_windows.cend(); ++wit) {
+                tb->addWindow(wit.key(), m_windowAppIds.value(wit.key()), wit.value()->title());
+                tb->updateWindowGeometry(wit.key(), QRect(wit.value()->mapToGlobal(QPoint(0, 0)), wit.value()->size()));
+            }
+            tb->setActiveWindow(m_activeWindowId);
+            if (m_x11)
+                tb->setExternalWindows(m_x11->windows(), m_x11->activeWindowXid());
+
+            connectSecondaryTaskbarSignals(tb);
+            connect(scr, &QScreen::geometryChanged, this, [this](const QRect &) { syncMonitorTaskbars(); });
+            tb->show();
+            m_secondaryTaskbars.insert(scr, tb);
+        } else {
+            tb->setMultiMonitorMode(mmMode);
+            tb->setScreenGeometry(sg);
+            tb->setGeometry(sg.x(), sg.y() + sg.height() - tb->height(), sg.width(), tb->height());
+            DisplayBackend::updateExclusiveZone(tb, tb->autoHide() ? 0 : tb->height());
+        }
+    }
+}
+
+void Desktop::applyMultiMonitorSettings(bool showOnAll, bool onlyThisScreen)
+{
+    m_showTaskbarAllMonitors = showOnAll;
+    m_taskbarOnlyThisScreen = onlyThisScreen;
+    const auto mode = onlyThisScreen ? Taskbar::MultiMonitorMode::OnlyThisScreen
+                                     : Taskbar::MultiMonitorMode::AllScreens;
+    m_taskbar->setMultiMonitorMode(mode);
+    syncMonitorTaskbars();
+    showToast("Taakbalk", onlyThisScreen
+                              ? "Per-monitor filter: alleen vensters op dat scherm."
+                              : "Per-monitor filter: alle vensters op alle schermen.");
+}
+
+void Desktop::applyMicaMode(int mode)
+{
+    m_micaMode = mode;
+    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+        const QString appId = m_windowAppIds.value(it.key());
+        Acrylic::Material mat = Acrylic::Material::Mica;
+        if (mode == 2) mat = Acrylic::Material::Solid;
+        else if (mode == 1 || appId == "explorer" || appId == "settings") mat = Acrylic::Material::MicaAlt;
+        it.value()->setMaterial(mat);
     }
 }
 
@@ -1212,7 +1373,13 @@ void Desktop::placeChildren()
     const int h = m_taskbar->height();
     const QRect workArea(0, 0, width(), height() - h);
     m_iconArea->setGeometry(0, 0, qMin(460, workArea.width()), workArea.height());
-    m_taskbar->setGeometry(0, height() - h, width(), h);
+    if (m_taskbar->isWindow()) {
+        const QRect pg = QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry() : geometry();
+        m_taskbar->setGeometry(pg.x(), pg.y() + pg.height() - h, pg.width(), h);
+        DisplayBackend::updateExclusiveZone(m_taskbar, m_taskbar->autoHide() ? 0 : h);
+    } else {
+        m_taskbar->setGeometry(0, height() - h, width(), h);
+    }
     m_startMenu->move((width() - m_startMenu->width()) / 2,
                       height() - h - m_startMenu->height() - 10);
     if (m_searchPopup)
@@ -1303,6 +1470,10 @@ void Desktop::openWindow(const QString &appId, const QString &title, QWidget *co
     const int id = m_nextWindowId++;
     auto *win = new WinWindow(id, title, content, this);
     win->setDarkTheme(m_dark);
+    Acrylic::Material mat = Acrylic::Material::Mica;
+    if (m_micaMode == 2) mat = Acrylic::Material::Solid;
+    else if (m_micaMode == 1 || appId == "explorer" || appId == "settings") mat = Acrylic::Material::MicaAlt;
+    win->setMaterial(mat);
     const QRect workArea(0, 0, width(), height() - m_taskbar->height());
     win->updateWorkArea(workArea);
     win->resize(initialSize);
@@ -1316,6 +1487,12 @@ void Desktop::openWindow(const QString &appId, const QString &title, QWidget *co
     m_windowAppIds.insert(id, appId);
     m_windowDesktop.insert(id, m_currentDesktop);
     m_taskbar->addWindow(id, appId, win->title());
+    const QRect globalWinRect(mapToGlobal(win->pos()), win->size());
+    m_taskbar->updateWindowGeometry(id, globalWinRect);
+    for (auto *tb : m_secondaryTaskbars) {
+        tb->addWindow(id, appId, win->title());
+        tb->updateWindowGeometry(id, globalWinRect);
+    }
 
     connect(win, &WinWindow::activated, this, &Desktop::activateWindow);
     connect(win, &WinWindow::minimizeRequested, this, &Desktop::minimizeWindow);
@@ -1348,6 +1525,7 @@ void Desktop::activateWindow(int id)
     for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it)
         it.value()->setActive(it.key() == id);
     m_taskbar->setActiveWindow(id);
+    for (auto *tb : m_secondaryTaskbars) tb->setActiveWindow(id);
     raiseOverlays();
 }
 
@@ -1360,6 +1538,7 @@ void Desktop::minimizeWindow(int id)
         if (m_activeWindowId == id) {
             m_activeWindowId = -1;
             m_taskbar->setActiveWindow(-1);
+            for (auto *tb : m_secondaryTaskbars) tb->setActiveWindow(-1);
         }
     }
 }
@@ -1375,9 +1554,11 @@ void Desktop::closeWindow(int id)
         }
         m_aeroShakenIds.removeAll(id);
         m_taskbar->removeWindow(id);
+        for (auto *tb : m_secondaryTaskbars) tb->removeWindow(id);
         if (m_activeWindowId == id) {
             m_activeWindowId = -1;
             m_taskbar->setActiveWindow(-1);
+            for (auto *tb : m_secondaryTaskbars) tb->setActiveWindow(-1);
         }
         win->animateClose([win] { win->deleteLater(); });
     }

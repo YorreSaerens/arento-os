@@ -5,38 +5,116 @@
 #include <QRadialGradient>
 #include <QImage>
 #include <QWidget>
+#include <QGuiApplication>
+#include <QOffscreenSurface>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
+#include <QOpenGLFramebufferObject>
+#include <QOpenGLShaderProgram>
 #include <QtMath>
 
 namespace {
 
-QPixmap &blurredBackdrop()
+struct BackdropCache {
+    QPixmap blurredBase;
+    QPixmap micaLight;
+    QPixmap micaDark;
+    QPixmap micaAltLight;
+    QPixmap micaAltDark;
+    bool gpuUsed = false;
+};
+
+BackdropCache &cache()
 {
-    static QPixmap pm;
-    return pm;
+    static BackdropCache c;
+    return c;
 }
 
-QPixmap buildNoiseTile()
+const char *kVertexShaderSrc = R"GLSL(
+#version 120
+attribute vec2 a_pos;
+attribute vec2 a_uv;
+varying vec2 v_uv;
+void main() {
+    v_uv = a_uv;
+    gl_Position = vec4(a_pos, 0.0, 1.0);
+}
+)GLSL";
+
+const char *kMicaFragmentShaderSrc = R"GLSL(
+#version 120
+uniform sampler2D u_wallpaper;
+uniform vec2 u_texelSize;
+uniform vec3 u_tintColor;
+uniform float u_tintOpacity;
+uniform float u_saturation;
+uniform float u_noiseStrength;
+uniform float u_blurRadius;
+varying vec2 v_uv;
+
+float hashNoise(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z) - 0.5;
+}
+
+void main() {
+    // 13-tap dual-ring Kawase/Gaussian wallpaper sample
+    vec2 r1 = u_texelSize * u_blurRadius;
+    vec2 r2 = u_texelSize * (u_blurRadius * 2.1);
+
+    vec3 col = texture2D(u_wallpaper, v_uv).rgb * 0.22;
+    col += texture2D(u_wallpaper, v_uv + vec2( r1.x,  0.0 )).rgb * 0.09;
+    col += texture2D(u_wallpaper, v_uv + vec2(-r1.x,  0.0 )).rgb * 0.09;
+    col += texture2D(u_wallpaper, v_uv + vec2( 0.0 ,  r1.y)).rgb * 0.09;
+    col += texture2D(u_wallpaper, v_uv + vec2( 0.0 , -r1.y)).rgb * 0.09;
+    col += texture2D(u_wallpaper, v_uv + vec2( r1.x,  r1.y)).rgb * 0.065;
+    col += texture2D(u_wallpaper, v_uv + vec2(-r1.x,  r1.y)).rgb * 0.065;
+    col += texture2D(u_wallpaper, v_uv + vec2( r1.x, -r1.y)).rgb * 0.065;
+    col += texture2D(u_wallpaper, v_uv + vec2(-r1.x, -r1.y)).rgb * 0.065;
+    col += texture2D(u_wallpaper, v_uv + vec2( r2.x,  r2.y)).rgb * 0.04;
+    col += texture2D(u_wallpaper, v_uv + vec2(-r2.x,  r2.y)).rgb * 0.04;
+    col += texture2D(u_wallpaper, v_uv + vec2( r2.x, -r2.y)).rgb * 0.04;
+    col += texture2D(u_wallpaper, v_uv + vec2(-r2.x, -r2.y)).rgb * 0.04;
+
+    // Subtle Fluent saturation boost before luminosity tint blend
+    float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col = mix(vec3(luma), col, u_saturation);
+
+    // Blend with Mica / Mica Alt tint layer
+    vec3 outRgb = mix(col, u_tintColor, u_tintOpacity);
+
+    // Fine GPU procedural micro-noise grain to eliminate banding
+    float grain = hashNoise(gl_FragCoord.xy) * u_noiseStrength;
+    outRgb = clamp(outRgb + vec3(grain), 0.0, 1.0);
+
+    gl_FragColor = vec4(outRgb, 1.0);
+}
+)GLSL";
+
+QPixmap buildNoiseTile(int alpha = 6)
 {
-    static QPixmap noiseTile;
-    if (!noiseTile.isNull())
-        return noiseTile;
+    static QPixmap tileLight;
+    static QPixmap tileMicro;
+    QPixmap &target = (alpha >= 6) ? tileLight : tileMicro;
+    if (!target.isNull())
+        return target;
     constexpr int N = 96;
     QImage img(N, N, QImage::Format_ARGB32);
-    quint32 seed = 0xA2E7011u;
+    quint32 seed = 0xA2E7011u + static_cast<quint32>(alpha * 97);
     for (int y = 0; y < N; ++y) {
         auto *row = reinterpret_cast<QRgb *>(img.scanLine(y));
         for (int x = 0; x < N; ++x) {
             seed = seed * 1664525u + 1013904223u;
             const int v = static_cast<int>((seed >> 24) & 0xFF);
-            // Very subtle 2% luminance grain like Windows 11 Acrylic
-            row[x] = qRgba(v, v, v, 5);
+            row[x] = qRgba(v, v, v, alpha);
         }
     }
-    noiseTile = QPixmap::fromImage(img);
-    return noiseTile;
+    target = QPixmap::fromImage(img);
+    return target;
 }
 
-// Fast 3-pass separable box blur on a small downscaled image approximates Gaussian blur smoothly in < 8ms
+// Fast 3-pass separable box blur on a downscaled image approximates Gaussian blur smoothly in < 8ms
 QImage fastGaussianBlur(QImage img, int radius)
 {
     img = img.convertToFormat(QImage::Format_ARGB32);
@@ -49,7 +127,6 @@ QImage fastGaussianBlur(QImage img, int radius)
     const int div = radius * 2 + 1;
 
     for (int pass = 0; pass < 3; ++pass) {
-        // Horizontal pass
         for (int y = 0; y < h; ++y) {
             const auto *src = reinterpret_cast<const QRgb *>(img.constScanLine(y));
             auto *dst = reinterpret_cast<QRgb *>(tmp.scanLine(y));
@@ -67,7 +144,6 @@ QImage fastGaussianBlur(QImage img, int radius)
                 bSum += qBlue(inC) - qBlue(outC);
             }
         }
-        // Vertical pass
         for (int x = 0; x < w; ++x) {
             int rSum = 0, gSum = 0, bSum = 0;
             for (int i = -radius; i <= radius; ++i) {
@@ -87,6 +163,149 @@ QImage fastGaussianBlur(QImage img, int radius)
     return img;
 }
 
+// CPU parity implementation of the Mica / Mica Alt shader (used when offscreen / no GL context)
+QImage renderMicaCpu(const QImage &blurred, const QColor &tintColor,
+                     float tintOpacity, float saturation, float noiseStrength)
+{
+    QImage out(blurred.size(), QImage::Format_ARGB32);
+    const int w = blurred.width();
+    const int h = blurred.height();
+    const float tr = tintColor.redF();
+    const float tg = tintColor.greenF();
+    const float tb = tintColor.blueF();
+    quint32 seed = 0x51A7F31u;
+
+    for (int y = 0; y < h; ++y) {
+        const auto *src = reinterpret_cast<const QRgb *>(blurred.constScanLine(y));
+        auto *dst = reinterpret_cast<QRgb *>(out.scanLine(y));
+        for (int x = 0; x < w; ++x) {
+            const QRgb c = src[x];
+            float r = qRed(c) / 255.0f;
+            float g = qGreen(c) / 255.0f;
+            float b = qBlue(c) / 255.0f;
+            const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            r = luma + (r - luma) * saturation;
+            g = luma + (g - luma) * saturation;
+            b = luma + (b - luma) * saturation;
+
+            r = r * (1.0f - tintOpacity) + tr * tintOpacity;
+            g = g * (1.0f - tintOpacity) + tg * tintOpacity;
+            b = b * (1.0f - tintOpacity) + tb * tintOpacity;
+
+            seed = seed * 1664525u + 1013904223u;
+            const float grain = (static_cast<float>((seed >> 24) & 0xFF) / 255.0f - 0.5f) * noiseStrength;
+            const int ri = qBound(0, qRound((r + grain) * 255.0f), 255);
+            const int gi = qBound(0, qRound((g + grain) * 255.0f), 255);
+            const int bi = qBound(0, qRound((b + grain) * 255.0f), 255);
+            dst[x] = qRgb(ri, gi, bi);
+        }
+    }
+    return out;
+}
+
+// GPU OpenGL GLSL fragment-shader pass for Mica / Mica Alt wallpaper sampling + procedural noise
+bool renderAllMicaPassesGpu(const QImage &blurredSmall, const QSize &desktopSize, BackdropCache &out)
+{
+    const QString plat = QGuiApplication::platformName().toLower();
+    if (plat == "offscreen" || plat == "minimal")
+        return false;
+
+    QSurfaceFormat fmt;
+    fmt.setRenderableType(QSurfaceFormat::OpenGL);
+    fmt.setVersion(2, 1);
+
+    QOffscreenSurface surface;
+    surface.setFormat(fmt);
+    surface.create();
+    if (!surface.isValid())
+        return false;
+
+    QOpenGLContext ctx;
+    ctx.setFormat(fmt);
+    if (!ctx.create() || !ctx.makeCurrent(&surface))
+        return false;
+
+    QOpenGLFunctions *gl = ctx.functions();
+    if (!gl) {
+        ctx.doneCurrent();
+        return false;
+    }
+
+    QOpenGLShaderProgram prog;
+    if (!prog.addShaderFromSourceCode(QOpenGLShader::Vertex, kVertexShaderSrc) ||
+        !prog.addShaderFromSourceCode(QOpenGLShader::Fragment, kMicaFragmentShaderSrc) ||
+        !prog.link()) {
+        ctx.doneCurrent();
+        return false;
+    }
+
+    const QImage rgba = blurredSmall.convertToFormat(QImage::Format_RGBA8888);
+    const int tw = rgba.width();
+    const int th = rgba.height();
+
+    GLuint texId = 0;
+    gl->glGenTextures(1, &texId);
+    gl->glBindTexture(GL_TEXTURE_2D, texId);
+    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.constBits());
+
+    QOpenGLFramebufferObject fbo(tw, th);
+    if (!fbo.isValid()) {
+        gl->glDeleteTextures(1, &texId);
+        ctx.doneCurrent();
+        return false;
+    }
+
+    static const GLfloat kQuadVerts[] = {
+        -1.0f, -1.0f, 0.0f, 0.0f,
+         1.0f, -1.0f, 1.0f, 0.0f,
+        -1.0f,  1.0f, 0.0f, 1.0f,
+         1.0f,  1.0f, 1.0f, 1.0f
+    };
+
+    auto runPass = [&](const QColor &tint, float tintOpacity, float sat, float noise, float radius) -> QPixmap {
+        fbo.bind();
+        gl->glViewport(0, 0, tw, th);
+        prog.bind();
+        gl->glActiveTexture(GL_TEXTURE0);
+        gl->glBindTexture(GL_TEXTURE_2D, texId);
+        prog.setUniformValue("u_wallpaper", 0);
+        prog.setUniformValue("u_texelSize", QVector2D(1.0f / float(tw), 1.0f / float(th)));
+        prog.setUniformValue("u_tintColor", QVector3D(float(tint.redF()), float(tint.greenF()), float(tint.blueF())));
+        prog.setUniformValue("u_tintOpacity", tintOpacity);
+        prog.setUniformValue("u_saturation", sat);
+        prog.setUniformValue("u_noiseStrength", noise);
+        prog.setUniformValue("u_blurRadius", radius);
+
+        const int posLoc = prog.attributeLocation("a_pos");
+        const int uvLoc = prog.attributeLocation("a_uv");
+        prog.enableAttributeArray(posLoc);
+        prog.enableAttributeArray(uvLoc);
+        prog.setAttributeArray(posLoc, GL_FLOAT, kQuadVerts, 2, 4 * sizeof(GLfloat));
+        prog.setAttributeArray(uvLoc, GL_FLOAT, kQuadVerts + 2, 2, 4 * sizeof(GLfloat));
+        gl->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        prog.disableAttributeArray(posLoc);
+        prog.disableAttributeArray(uvLoc);
+        prog.release();
+        fbo.release();
+
+        const QImage rendered = fbo.toImage(true);
+        return QPixmap::fromImage(rendered.scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+    };
+
+    out.micaLight    = runPass(QColor(243, 243, 245), 0.82f, 1.25f, 0.018f, 2.2f);
+    out.micaDark     = runPass(QColor(32, 32, 36),    0.88f, 1.20f, 0.016f, 2.2f);
+    out.micaAltLight = runPass(QColor(232, 236, 242), 0.68f, 1.45f, 0.022f, 2.8f);
+    out.micaAltDark  = runPass(QColor(22, 24, 28),    0.76f, 1.40f, 0.020f, 2.8f);
+
+    gl->glDeleteTextures(1, &texId);
+    ctx.doneCurrent();
+    return true;
+}
+
 } // namespace
 
 namespace Acrylic {
@@ -96,7 +315,6 @@ void updateBackdrop(const QPixmap &wallpaper, const QColor &bgColor, const QSize
     if (desktopSize.width() < 16 || desktopSize.height() < 16)
         return;
 
-    // Render desktop wallpaper/gradient at 1/4 resolution, blur strongly, then scale back smoothly
     const QSize smallSize(qMax(64, desktopSize.width() / 4), qMax(64, desktopSize.height() / 4));
     QImage base(smallSize, QImage::Format_ARGB32);
     QPainter p(&base);
@@ -118,68 +336,153 @@ void updateBackdrop(const QPixmap &wallpaper, const QColor &bgColor, const QSize
     p.end();
 
     QImage blurred = fastGaussianBlur(base, 7);
-    blurredBackdrop() = QPixmap::fromImage(
+    auto &c = cache();
+    c.blurredBase = QPixmap::fromImage(
         blurred.scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+
+    // Try real OpenGL GPU fragment shader first; fall back seamlessly to CPU parity pipeline when headless
+    c.gpuUsed = renderAllMicaPassesGpu(blurred, desktopSize, c);
+    if (!c.gpuUsed) {
+        c.micaLight = QPixmap::fromImage(
+            renderMicaCpu(blurred, QColor(243, 243, 245), 0.82f, 1.25f, 0.018f)
+                .scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+        c.micaDark = QPixmap::fromImage(
+            renderMicaCpu(blurred, QColor(32, 32, 36), 0.88f, 1.20f, 0.016f)
+                .scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+        c.micaAltLight = QPixmap::fromImage(
+            renderMicaCpu(blurred, QColor(232, 236, 242), 0.68f, 1.45f, 0.022f)
+                .scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+        c.micaAltDark = QPixmap::fromImage(
+            renderMicaCpu(blurred, QColor(22, 24, 28), 0.76f, 1.40f, 0.020f)
+                .scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+    }
 }
 
 bool hasBackdrop()
 {
-    return !blurredBackdrop().isNull();
+    return !cache().blurredBase.isNull();
 }
 
-void paintSurface(QPainter &p, const QWidget *widget, const QRect &rect,
-                  int radius, bool dark, bool mica)
+bool isGpuShaderActive()
+{
+    return cache().gpuUsed;
+}
+
+QString micaFragmentShaderSource()
+{
+    return QString::fromLatin1(kMicaFragmentShaderSrc);
+}
+
+QColor flatFallbackColor(Material mat, bool dark)
+{
+    if (mat == Material::MicaAlt)
+        return dark ? QColor(28, 28, 30) : QColor(232, 234, 238);
+    return dark ? QColor(32, 32, 34) : QColor(243, 243, 245);
+}
+
+void paintMaterial(QPainter &p, const QWidget *widget, const QRect &rect, const SurfaceOptions &opts)
 {
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
+    if (opts.opacity < 0.999)
+        p.setOpacity(qBound<qreal>(0.0, opts.opacity, 1.0));
 
     QPainterPath clip;
-    if (radius > 0)
-        clip.addRoundedRect(QRectF(rect), radius, radius);
+    if (opts.radius > 0)
+        clip.addRoundedRect(QRectF(rect), opts.radius, opts.radius);
     else
         clip.addRect(QRectF(rect));
     p.setClipPath(clip);
 
-    // 1. Sample exact desktop coordinates of this widget from the blurred backdrop
-    if (!blurredBackdrop().isNull() && widget) {
-        QPoint origin = widget->mapTo(widget->window(), rect.topLeft());
-        // If widget IS a top-level popup (Qt::Popup), mapToGlobal gives its screen position
-        if (widget->isWindow())
-            origin = widget->mapToGlobal(rect.topLeft());
-        p.drawPixmap(rect, blurredBackdrop(), QRect(origin, rect.size()));
+    const bool flattenToSolid = (opts.material == Material::Solid) ||
+                                (!opts.active && (opts.material == Material::Mica || opts.material == Material::MicaAlt));
+
+    if (flattenToSolid) {
+        // Automatic focus-loss flattening (Windows 11 Mica/Mica Alt inactive behavior)
+        p.fillRect(rect, flatFallbackColor(opts.material, opts.dark));
+    } else {
+        auto &c = cache();
+        QPoint origin(0, 0);
+        if (widget) {
+            origin = widget->isWindow()
+                         ? widget->mapToGlobal(rect.topLeft())
+                         : widget->mapTo(widget->window(), rect.topLeft());
+        }
+
+        if (opts.material == Material::Mica || opts.material == Material::MicaAlt) {
+            const QPixmap &src = (opts.material == Material::MicaAlt)
+                                     ? (opts.dark ? c.micaAltDark : c.micaAltLight)
+                                     : (opts.dark ? c.micaDark : c.micaLight);
+            if (!src.isNull()) {
+                p.drawPixmap(rect, src, QRect(origin, rect.size()));
+            } else {
+                p.fillRect(rect, flatFallbackColor(opts.material, opts.dark));
+            }
+            // Subtle micro-noise texture reinforcement
+            p.drawTiledPixmap(rect, buildNoiseTile(4));
+        } else {
+            // Acrylic frosted glass
+            if (!c.blurredBase.isNull()) {
+                p.drawPixmap(rect, c.blurredBase, QRect(origin, rect.size()));
+            }
+            const int tintAlpha = opts.dark ? 202 : 206;
+            const QColor tint = opts.dark ? QColor(30, 30, 34, tintAlpha) : QColor(246, 248, 252, tintAlpha);
+            p.fillRect(rect, tint);
+            p.drawTiledPixmap(rect, buildNoiseTile(6));
+        }
     }
 
-    // 2. Windows 11 luminosity & tint overlay
-    const int tintAlpha = mica ? (dark ? 228 : 224) : (dark ? 202 : 206);
-    const QColor tint = dark ? QColor(30, 30, 34, tintAlpha) : QColor(246, 248, 252, tintAlpha);
-    p.fillRect(rect, tint);
-
-    // 3. Subtle Acrylic noise grain texture
-    if (!mica) {
-        p.drawTiledPixmap(rect, buildNoiseTile());
-    }
-
-    // 4. Crisp 1px inner Fluent glass rim
+    // Crisp 1px inner Fluent glass / focus rim
     p.setClipping(false);
-    const QColor border = dark ? QColor(255, 255, 255, 26) : QColor(0, 0, 0, 24);
+    const QColor border = opts.dark
+                              ? QColor(255, 255, 255, opts.active ? 32 : 18)
+                              : QColor(0, 0, 0, opts.active ? 28 : 16);
     p.setPen(QPen(border, 1));
     p.setBrush(Qt::NoBrush);
-    if (radius > 0)
-        p.drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+    if (opts.radius > 0)
+        p.drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), opts.radius, opts.radius);
     else
         p.drawRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5));
 
     p.restore();
 }
 
+void paintSurface(QPainter &p, const QWidget *widget, const QRect &rect,
+                  int radius, bool dark, bool mica)
+{
+    SurfaceOptions opts;
+    opts.material = mica ? Material::Mica : Material::Acrylic;
+    opts.radius = radius;
+    opts.dark = dark;
+    opts.active = true;
+    paintMaterial(p, widget, rect, opts);
+}
+
 QColor micaTint(bool dark)
 {
-    const QPixmap &bg = blurredBackdrop();
+    const QPixmap &bg = cache().blurredBase;
     QColor base = dark ? QColor(28, 30, 36) : QColor(242, 246, 252);
     if (!bg.isNull()) {
         const QImage tiny = bg.toImage().scaled(1, 1, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
         const QColor dom = tiny.pixelColor(0, 0);
         const qreal blend = dark ? 0.14 : 0.08;
+        base = QColor(
+            qRound(base.red()   * (1.0 - blend) + dom.red()   * blend),
+            qRound(base.green() * (1.0 - blend) + dom.green() * blend),
+            qRound(base.blue()  * (1.0 - blend) + dom.blue()  * blend)
+        );
+    }
+    return base;
+}
+
+QColor micaAltTint(bool dark)
+{
+    const QPixmap &bg = cache().blurredBase;
+    QColor base = dark ? QColor(20, 22, 28) : QColor(230, 236, 244);
+    if (!bg.isNull()) {
+        const QImage tiny = bg.toImage().scaled(1, 1, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        const QColor dom = tiny.pixelColor(0, 0);
+        const qreal blend = dark ? 0.24 : 0.18;
         base = QColor(
             qRound(base.red()   * (1.0 - blend) + dom.red()   * blend),
             qRound(base.green() * (1.0 - blend) + dom.green() * blend),

@@ -1,8 +1,301 @@
 #include "displaybackend.h"
 #include <QGuiApplication>
+#include <QScreen>
 #include <QWidget>
+#include <QWindow>
 #include <QProcess>
 #include <QStandardPaths>
+#include <QVariant>
+#include <QHash>
+#include <cstring>
+
+#include <X11/Xlib.h>
+#include <X11/Xatom.h>
+// Avoid X11 macro collisions with Qt enums
+#undef None
+#undef Bool
+#undef Status
+
+#if defined(ARENTO_HAS_LAYERSHELLQT)
+#include <LayerShellQt/Window>
+#elif defined(ARENTO_HAS_WLR_LAYER_SHELL)
+#include <wayland-client-core.h>
+#include <wayland-client-protocol.h>
+#include <qpa/qplatformnativeinterface.h>
+#endif
+
+namespace {
+
+#if defined(ARENTO_HAS_WLR_LAYER_SHELL) && !defined(ARENTO_HAS_LAYERSHELLQT)
+// Self-contained zwlr_layer_shell_v1 / zwlr_layer_surface_v1 wire protocol binding
+// Matches wlr-layer-shell-unstable-v1.xml (v1..v4) without external scanner dependencies.
+struct zwlr_layer_shell_v1;
+struct zwlr_layer_surface_v1;
+
+static const struct wl_interface *wlr_layer_shell_get_surface_types[] = {
+    nullptr, // filled at runtime with &zwlr_layer_surface_v1_interface
+    &wl_surface_interface,
+    &wl_output_interface,
+    nullptr,
+    nullptr,
+};
+
+static const struct wl_message zwlr_layer_surface_v1_requests[] = {
+    { "set_size", "uu", nullptr },
+    { "set_anchor", "u", nullptr },
+    { "set_exclusive_zone", "i", nullptr },
+    { "set_margin", "iiii", nullptr },
+    { "set_keyboard_interactivity", "u", nullptr },
+    { "get_popup", "o", nullptr },
+    { "ack_configure", "u", nullptr },
+    { "destroy", "", nullptr },
+    { "set_layer", "u", nullptr },
+};
+
+static const struct wl_message zwlr_layer_surface_v1_events[] = {
+    { "configure", "uuu", nullptr },
+    { "closed", "", nullptr },
+};
+
+static const struct wl_interface zwlr_layer_surface_v1_interface = {
+    "zwlr_layer_surface_v1", 4,
+    9, zwlr_layer_surface_v1_requests,
+    2, zwlr_layer_surface_v1_events,
+};
+
+static const struct wl_message zwlr_layer_shell_v1_requests[] = {
+    { "get_layer_surface", "no?ous", wlr_layer_shell_get_surface_types },
+    { "destroy", "", nullptr },
+};
+
+static const struct wl_interface zwlr_layer_shell_v1_interface = {
+    "zwlr_layer_shell_v1", 4,
+    2, zwlr_layer_shell_v1_requests,
+    0, nullptr,
+};
+
+struct zwlr_layer_surface_v1_listener {
+    void (*configure)(void *data, struct zwlr_layer_surface_v1 *surface,
+                      uint32_t serial, uint32_t width, uint32_t height);
+    void (*closed)(void *data, struct zwlr_layer_surface_v1 *surface);
+};
+
+struct WlrLayerClient {
+    wl_display *display = nullptr;
+    wl_registry *registry = nullptr;
+    zwlr_layer_shell_v1 *shell = nullptr;
+    uint32_t shellVersion = 0;
+    QHash<QWidget *, zwlr_layer_surface_v1 *> surfaces;
+
+    static WlrLayerClient &instance()
+    {
+        static WlrLayerClient c;
+        return c;
+    }
+
+    static void onRegistryGlobal(void *data, wl_registry *reg, uint32_t name,
+                                 const char *iface, uint32_t version)
+    {
+        auto *self = static_cast<WlrLayerClient *>(data);
+        if (std::strcmp(iface, "zwlr_layer_shell_v1") == 0) {
+            wlr_layer_shell_get_surface_types[0] = &zwlr_layer_surface_v1_interface;
+            self->shellVersion = qMin<uint32_t>(version, 4);
+            self->shell = static_cast<zwlr_layer_shell_v1 *>(
+                wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, self->shellVersion));
+        }
+    }
+
+    static void onRegistryRemove(void *, wl_registry *, uint32_t) {}
+
+    static void onLayerConfigure(void *data, zwlr_layer_surface_v1 *ls,
+                                 uint32_t serial, uint32_t width, uint32_t height)
+    {
+        // Opcode 6: ack_configure(serial)
+        wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 6, nullptr,
+                               wl_proxy_get_version(reinterpret_cast<wl_proxy *>(ls)), 0, serial);
+        auto *w = static_cast<QWidget *>(data);
+        if (w && width > 0 && height > 0) {
+            w->resize(static_cast<int>(width), static_cast<int>(height));
+        }
+    }
+
+    static void onLayerClosed(void *data, zwlr_layer_surface_v1 *)
+    {
+        auto *w = static_cast<QWidget *>(data);
+        if (w)
+            WlrLayerClient::instance().surfaces.remove(w);
+    }
+
+    bool ensureBound()
+    {
+        if (shell) return true;
+        auto *pni = QGuiApplication::platformNativeInterface();
+        if (!pni) return false;
+        display = static_cast<wl_display *>(pni->nativeResourceForIntegration("wl_display"));
+        if (!display) return false;
+        wlr_layer_shell_get_surface_types[0] = &zwlr_layer_surface_v1_interface;
+        static const wl_registry_listener regListener = { onRegistryGlobal, onRegistryRemove };
+        registry = wl_display_get_registry(display);
+        if (!registry) return false;
+        wl_registry_add_listener(registry, &regListener, this);
+        wl_display_roundtrip(display);
+        return shell != nullptr;
+    }
+
+    bool attachSurface(QWidget *w, const DisplayBackend::LayerSurfaceConfig &cfg)
+    {
+        if (!w || !ensureBound()) return false;
+        auto *pni = QGuiApplication::platformNativeInterface();
+        if (!pni) return false;
+        w->winId();
+        QWindow *qw = w->windowHandle();
+        if (!qw) return false;
+        if (cfg.screen)
+            qw->setScreen(cfg.screen);
+
+        auto *wlSurf = static_cast<wl_surface *>(pni->nativeResourceForWindow("surface", qw));
+        if (!wlSurf) return false;
+
+        wl_output *wlOut = nullptr;
+        QScreen *scr = cfg.screen ? cfg.screen : QGuiApplication::primaryScreen();
+        if (scr)
+            wlOut = static_cast<wl_output *>(pni->nativeResourceForScreen("output", scr));
+
+        zwlr_layer_surface_v1 *ls = surfaces.value(w, nullptr);
+        if (!ls) {
+            const QByteArray ns = cfg.scope.toUtf8();
+            ls = reinterpret_cast<zwlr_layer_surface_v1 *>(wl_proxy_marshal_flags(
+                reinterpret_cast<wl_proxy *>(shell), 0, &zwlr_layer_surface_v1_interface,
+                shellVersion, 0, nullptr, wlSurf, wlOut,
+                DisplayBackend::toWlrLayer(cfg.role), ns.constData()));
+            if (!ls) return false;
+            static const zwlr_layer_surface_v1_listener lsListener = { onLayerConfigure, onLayerClosed };
+            wl_proxy_add_listener(reinterpret_cast<wl_proxy *>(ls),
+                                  reinterpret_cast<void (**)(void)>(const_cast<zwlr_layer_surface_v1_listener *>(&lsListener)),
+                                  w);
+            surfaces.insert(w, ls);
+            QObject::connect(w, &QObject::destroyed, [w]() {
+                if (auto *old = WlrLayerClient::instance().surfaces.take(w)) {
+                    wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(old), 7, nullptr,
+                                           wl_proxy_get_version(reinterpret_cast<wl_proxy *>(old)),
+                                           WL_MARSHAL_FLAG_DESTROY);
+                }
+            });
+        }
+
+        const uint32_t ver = wl_proxy_get_version(reinterpret_cast<wl_proxy *>(ls));
+        // Opcode 0: set_size(width, height) — 0 lets compositor stretch along anchored axis
+        const uint32_t reqW = (cfg.anchors.testFlag(DisplayBackend::AnchorLeft) &&
+                               cfg.anchors.testFlag(DisplayBackend::AnchorRight))
+                                  ? 0u : static_cast<uint32_t>(qMax(0, w->width()));
+        const uint32_t reqH = (cfg.anchors.testFlag(DisplayBackend::AnchorTop) &&
+                               cfg.anchors.testFlag(DisplayBackend::AnchorBottom))
+                                  ? 0u : static_cast<uint32_t>(qMax(0, w->height()));
+        wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 0, nullptr, ver, 0, reqW, reqH);
+        // Opcode 1: set_anchor(anchor)
+        wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 1, nullptr, ver, 0,
+                               DisplayBackend::toWlrAnchorMask(cfg.anchors));
+        // Opcode 2: set_exclusive_zone(zone)
+        wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 2, nullptr, ver, 0,
+                               static_cast<int32_t>(cfg.exclusiveZone));
+        // Opcode 3: set_margin(top, right, bottom, left)
+        wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 3, nullptr, ver, 0,
+                               static_cast<int32_t>(cfg.margins.top()),
+                               static_cast<int32_t>(cfg.margins.right()),
+                               static_cast<int32_t>(cfg.margins.bottom()),
+                               static_cast<int32_t>(cfg.margins.left()));
+        // Opcode 4: set_keyboard_interactivity(mode)
+        wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 4, nullptr, ver, 0,
+                               static_cast<uint32_t>(cfg.keyboard));
+        wl_surface_commit(wlSurf);
+        wl_display_flush(display);
+        return true;
+    }
+
+    bool setExclusiveZone(QWidget *w, int px)
+    {
+        auto *ls = surfaces.value(w, nullptr);
+        if (!ls || !display) return false;
+        const uint32_t ver = wl_proxy_get_version(reinterpret_cast<wl_proxy *>(ls));
+        wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 2, nullptr, ver, 0,
+                               static_cast<int32_t>(px));
+        if (auto *pni = QGuiApplication::platformNativeInterface()) {
+            if (auto *qw = w->windowHandle()) {
+                if (auto *wlSurf = static_cast<wl_surface *>(pni->nativeResourceForWindow("surface", qw)))
+                    wl_surface_commit(wlSurf);
+            }
+        }
+        wl_display_flush(display);
+        return true;
+    }
+};
+#endif
+
+QRect computeVirtualDesktopBounds()
+{
+    QRect bounds;
+    for (QScreen *s : QGuiApplication::screens()) {
+        if (s) bounds = bounds.united(s->geometry());
+    }
+    return bounds;
+}
+
+bool applyX11DockStrut(QWidget *w, const DisplayBackend::LayerSurfaceConfig &cfg)
+{
+    if (!w) return false;
+    Display *dpy = XOpenDisplay(nullptr);
+    if (!dpy) return false;
+
+    const Window xwin = static_cast<Window>(w->winId());
+    if (!xwin) {
+        XCloseDisplay(dpy);
+        return false;
+    }
+
+    // 1. Set _NET_WM_WINDOW_TYPE
+    Atom wmTypeAtom = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE", False);
+    const char *typeName = "_NET_WM_WINDOW_TYPE_DOCK";
+    if (cfg.role == DisplayBackend::LayerRole::Background)
+        typeName = "_NET_WM_WINDOW_TYPE_DESKTOP";
+    else if (cfg.role == DisplayBackend::LayerRole::Overlay)
+        typeName = "_NET_WM_WINDOW_TYPE_NOTIFICATION";
+    Atom typeVal = XInternAtom(dpy, typeName, False);
+    XChangeProperty(dpy, xwin, wmTypeAtom, XA_ATOM, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char *>(&typeVal), 1);
+
+    // 2. Keep panels sticky across virtual desktops & hidden from Alt+Tab / pager
+    if (cfg.role == DisplayBackend::LayerRole::Panel) {
+        Atom wmState = XInternAtom(dpy, "_NET_WM_STATE", False);
+        Atom states[3] = {
+            XInternAtom(dpy, "_NET_WM_STATE_STICKY", False),
+            XInternAtom(dpy, "_NET_WM_STATE_SKIP_TASKBAR", False),
+            XInternAtom(dpy, "_NET_WM_STATE_SKIP_PAGER", False)
+        };
+        XChangeProperty(dpy, xwin, wmState, XA_ATOM, 32, PropModeReplace,
+                        reinterpret_cast<const unsigned char *>(states), 3);
+
+        QScreen *scr = cfg.screen ? cfg.screen : QGuiApplication::primaryScreen();
+        const QRect scrGeom = scr ? scr->geometry() : w->geometry();
+        const QRect virtGeom = computeVirtualDesktopBounds();
+        const QVector<unsigned long> strutPartial =
+            DisplayBackend::buildX11StrutPartial(scrGeom, virtGeom.isValid() ? virtGeom : scrGeom,
+                                                 cfg.anchors, cfg.exclusiveZone);
+
+        Atom strutPartialAtom = XInternAtom(dpy, "_NET_WM_STRUT_PARTIAL", False);
+        XChangeProperty(dpy, xwin, strutPartialAtom, XA_CARDINAL, 32, PropModeReplace,
+                        reinterpret_cast<const unsigned char *>(strutPartial.constData()), 12);
+
+        Atom strutAtom = XInternAtom(dpy, "_NET_WM_STRUT", False);
+        XChangeProperty(dpy, xwin, strutAtom, XA_CARDINAL, 32, PropModeReplace,
+                        reinterpret_cast<const unsigned char *>(strutPartial.constData()), 4);
+    }
+
+    XFlush(dpy);
+    XCloseDisplay(dpy);
+    return true;
+}
+
+} // namespace
 
 namespace DisplayBackend {
 
@@ -26,13 +319,86 @@ bool isX11()
     return activeProtocol() == Protocol::X11;
 }
 
+QString layerShellBackendName()
+{
+    if (isWayland()) {
+#if defined(ARENTO_HAS_LAYERSHELLQT)
+        return QStringLiteral("LayerShellQt6 (zwlr_layer_shell_v1)");
+#elif defined(ARENTO_HAS_WLR_LAYER_SHELL)
+        return QStringLiteral("zwlr_layer_shell_v1 (native wayland-client)");
+#else
+        return QStringLiteral("Wayland (Qt window hints fallback)");
+#endif
+    }
+    if (isX11())
+        return QStringLiteral("X11 EWMH (_NET_WM_STRUT_PARTIAL)");
+    return QStringLiteral("Offscreen");
+}
+
 QString sessionSummary()
 {
     switch (activeProtocol()) {
-    case Protocol::Wayland: return "Wayland (wlroots / labwc — fractionele schaal & VRR gereed)";
-    case Protocol::X11:     return "X11 (Openbox + picom)";
-    default:                return "Headless / Offscreen";
+    case Protocol::Wayland:
+        return QStringLiteral("Wayland (wlroots / labwc — %1)").arg(layerShellBackendName());
+    case Protocol::X11:
+        return QStringLiteral("X11 (Openbox + picom — EWMH struts)");
+    default:
+        return QStringLiteral("Headless / Offscreen");
     }
+}
+
+quint32 toWlrAnchorMask(Anchors anchors)
+{
+    quint32 mask = 0;
+    if (anchors.testFlag(AnchorTop))    mask |= 1u;
+    if (anchors.testFlag(AnchorBottom)) mask |= 2u;
+    if (anchors.testFlag(AnchorLeft))   mask |= 4u;
+    if (anchors.testFlag(AnchorRight))  mask |= 8u;
+    return mask;
+}
+
+quint32 toWlrLayer(LayerRole role)
+{
+    switch (role) {
+    case LayerRole::Background: return 0u; // ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND
+    case LayerRole::Panel:      return 2u; // ZWLR_LAYER_SHELL_V1_LAYER_TOP
+    case LayerRole::Overlay:    return 3u; // ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY
+    }
+    return 2u;
+}
+
+QVector<unsigned long> buildX11StrutPartial(const QRect &screenGeom, const QRect &virtualGeom,
+                                            Anchors anchors, int exclusiveZone)
+{
+    QVector<unsigned long> s(12, 0);
+    if (exclusiveZone <= 0 || !screenGeom.isValid())
+        return s;
+
+    const QRect v = virtualGeom.isValid() ? virtualGeom : screenGeom;
+    const unsigned long zone = static_cast<unsigned long>(exclusiveZone);
+
+    if (anchors.testFlag(AnchorBottom) && !anchors.testFlag(AnchorTop)) {
+        const int distFromBottom = qMax(0, v.bottom() - screenGeom.bottom());
+        s[3]  = zone + static_cast<unsigned long>(distFromBottom); // bottom
+        s[10] = static_cast<unsigned long>(qMax(0, screenGeom.left()));  // bottom_start_x
+        s[11] = static_cast<unsigned long>(qMax(0, screenGeom.right())); // bottom_end_x
+    } else if (anchors.testFlag(AnchorTop) && !anchors.testFlag(AnchorBottom)) {
+        const int distFromTop = qMax(0, screenGeom.top() - v.top());
+        s[2] = zone + static_cast<unsigned long>(distFromTop); // top
+        s[8] = static_cast<unsigned long>(qMax(0, screenGeom.left()));  // top_start_x
+        s[9] = static_cast<unsigned long>(qMax(0, screenGeom.right())); // top_end_x
+    } else if (anchors.testFlag(AnchorLeft) && !anchors.testFlag(AnchorRight)) {
+        const int distFromLeft = qMax(0, screenGeom.left() - v.left());
+        s[0] = zone + static_cast<unsigned long>(distFromLeft); // left
+        s[4] = static_cast<unsigned long>(qMax(0, screenGeom.top()));    // left_start_y
+        s[5] = static_cast<unsigned long>(qMax(0, screenGeom.bottom())); // left_end_y
+    } else if (anchors.testFlag(AnchorRight) && !anchors.testFlag(AnchorLeft)) {
+        const int distFromRight = qMax(0, v.right() - screenGeom.right());
+        s[1] = zone + static_cast<unsigned long>(distFromRight); // right
+        s[6] = static_cast<unsigned long>(qMax(0, screenGeom.top()));    // right_start_y
+        s[7] = static_cast<unsigned long>(qMax(0, screenGeom.bottom())); // right_end_y
+    }
+    return s;
 }
 
 QStringList buildOutputArgs(bool wayland, const OutputConfig &cfg)
@@ -42,7 +408,6 @@ QStringList buildOutputArgs(bool wayland, const OutputConfig &cfg)
         return args;
 
     if (wayland) {
-        // wlr-randr supports per-monitor fractional scaling & VRR adaptive-sync natively
         args << "--output" << cfg.outputName;
         if (!cfg.mode.isEmpty())
             args << "--mode" << cfg.mode;
@@ -50,7 +415,6 @@ QStringList buildOutputArgs(bool wayland, const OutputConfig &cfg)
             args << "--scale" << QString::number(cfg.scale, 'f', 2);
         args << "--adaptive-sync" << (cfg.adaptiveSync ? "enabled" : "disabled");
     } else {
-        // xrandr fallback for X11 sessions
         args << "--output" << cfg.outputName;
         if (!cfg.mode.isEmpty())
             args << "--mode" << cfg.mode.section('@', 0, 0);
@@ -74,18 +438,124 @@ bool applyOutputConfig(const OutputConfig &cfg)
     return QProcess::startDetached(tool, args);
 }
 
-void configureWaylandLayerSurface(QWidget *w, LayerRole role)
+bool configureLayerSurface(QWidget *w, const LayerSurfaceConfig &cfg)
 {
-    if (!w) return;
+    if (!w) return false;
+
     Qt::WindowFlags flags = Qt::FramelessWindowHint;
-    if (role == LayerRole::Background) {
+    if (cfg.role == LayerRole::Background) {
         flags |= Qt::WindowStaysOnBottomHint;
-    } else if (role == LayerRole::Panel) {
+    } else if (cfg.role == LayerRole::Panel) {
         flags |= Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus;
     } else {
         flags |= Qt::WindowStaysOnTopHint | Qt::Tool;
     }
     w->setWindowFlags(flags);
+
+    // Persist layer-shell metadata on widget so updateExclusiveZone() works dynamically
+    w->setProperty("_arento_layer_role", static_cast<int>(cfg.role));
+    w->setProperty("_arento_layer_anchors", static_cast<int>(cfg.anchors));
+    w->setProperty("_arento_layer_exclusive", cfg.exclusiveZone);
+    w->setProperty("_arento_layer_scope", cfg.scope);
+
+    if (isWayland()) {
+#if defined(ARENTO_HAS_LAYERSHELLQT)
+        w->winId();
+        if (QWindow *qw = w->windowHandle()) {
+            if (cfg.screen)
+                qw->setScreen(cfg.screen);
+            if (auto *lsw = LayerShellQt::Window::get(qw)) {
+                using LSW = LayerShellQt::Window;
+                if (cfg.role == LayerRole::Background)
+                    lsw->setLayer(LSW::LayerBackground);
+                else if (cfg.role == LayerRole::Panel)
+                    lsw->setLayer(LSW::LayerTop);
+                else
+                    lsw->setLayer(LSW::LayerOverlay);
+
+                LSW::Anchors a = LSW::AnchorNone;
+                if (cfg.anchors.testFlag(AnchorTop))    a |= LSW::AnchorTop;
+                if (cfg.anchors.testFlag(AnchorBottom)) a |= LSW::AnchorBottom;
+                if (cfg.anchors.testFlag(AnchorLeft))   a |= LSW::AnchorLeft;
+                if (cfg.anchors.testFlag(AnchorRight))  a |= LSW::AnchorRight;
+                lsw->setAnchors(a);
+                lsw->setExclusiveZone(cfg.exclusiveZone);
+                lsw->setMargins(cfg.margins);
+                lsw->setScope(cfg.scope);
+
+                if (cfg.keyboard == KeyboardInteractivity::Exclusive)
+                    lsw->setKeyboardInteractivity(LSW::KeyboardInteractivityExclusive);
+                else if (cfg.keyboard == KeyboardInteractivity::OnDemand)
+                    lsw->setKeyboardInteractivity(LSW::KeyboardInteractivityOnDemand);
+                else
+                    lsw->setKeyboardInteractivity(LSW::KeyboardInteractivityNone);
+                return true;
+            }
+        }
+#elif defined(ARENTO_HAS_WLR_LAYER_SHELL)
+        return WlrLayerClient::instance().attachSurface(w, cfg);
+#endif
+        return false;
+    }
+
+    if (isX11()) {
+        return applyX11DockStrut(w, cfg);
+    }
+
+    return false;
+}
+
+bool updateExclusiveZone(QWidget *w, int exclusiveZone)
+{
+    if (!w) return false;
+    w->setProperty("_arento_layer_exclusive", exclusiveZone);
+
+    if (isWayland()) {
+#if defined(ARENTO_HAS_LAYERSHELLQT)
+        if (QWindow *qw = w->windowHandle()) {
+            if (auto *lsw = LayerShellQt::Window::get(qw)) {
+                lsw->setExclusiveZone(exclusiveZone);
+                return true;
+            }
+        }
+#elif defined(ARENTO_HAS_WLR_LAYER_SHELL)
+        return WlrLayerClient::instance().setExclusiveZone(w, exclusiveZone);
+#endif
+        return false;
+    }
+
+    if (isX11()) {
+        LayerSurfaceConfig cfg;
+        cfg.role = static_cast<LayerRole>(w->property("_arento_layer_role").toInt());
+        cfg.anchors = static_cast<Anchors>(w->property("_arento_layer_anchors").toInt());
+        cfg.exclusiveZone = exclusiveZone;
+        cfg.scope = w->property("_arento_layer_scope").toString();
+        cfg.screen = w->screen();
+        return applyX11DockStrut(w, cfg);
+    }
+
+    return false;
+}
+
+void configureWaylandLayerSurface(QWidget *w, LayerRole role)
+{
+    LayerSurfaceConfig cfg;
+    cfg.role = role;
+    if (role == LayerRole::Background) {
+        cfg.anchors = AnchorTop | AnchorBottom | AnchorLeft | AnchorRight;
+        cfg.exclusiveZone = -1;
+        cfg.scope = QStringLiteral("arento-desktop");
+    } else if (role == LayerRole::Panel) {
+        cfg.anchors = AnchorBottom | AnchorLeft | AnchorRight;
+        cfg.exclusiveZone = w ? w->height() : 48;
+        cfg.scope = QStringLiteral("arento-taskbar");
+    } else {
+        cfg.anchors = AnchorNone;
+        cfg.exclusiveZone = 0;
+        cfg.keyboard = KeyboardInteractivity::OnDemand;
+        cfg.scope = QStringLiteral("arento-overlay");
+    }
+    configureLayerSurface(w, cfg);
 }
 
 } // namespace DisplayBackend
