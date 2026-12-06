@@ -762,7 +762,7 @@ StoreApp::StoreApp(QWidget *parent)
     vl->addLayout(hdrRow);
 
     auto *catRow = new QHBoxLayout();
-    for (const char *cat : {"Alles", "Media", "Creatief", "Kantoor", "Ontwikkeling", "Gaming"}) {
+    for (const char *cat : {"Alles", "Internet", "Media", "Creatief", "Kantoor", "Ontwikkeling", "Gaming"}) {
         auto *b = new QPushButton(cat, this);
         b->setObjectName("catBtn");
         b->setFocusPolicy(Qt::NoFocus);
@@ -820,20 +820,21 @@ void StoreApp::rebuildCards()
     grid->setContentsMargins(0, 4, 4, 8);
     grid->setSpacing(12);
 
-    struct Entry { const char *name; const char *cat; const char *desc; const char *cmd; const char *bin; };
+    struct Entry { const char *name; const char *cat; const char *desc; const char *cmd; const char *bin; const char *flatpakId; };
     const Entry catalog[] = {
-        {"VLC Mediaspeler", "Media",        "Video's en muziek afspelen in elk formaat",              "sudo apt update && sudo apt install -y vlc", "vlc"},
-        {"OBS Studio",      "Media",        "Scherm opnemen en livestreamen",                         "sudo apt update && sudo apt install -y obs-studio", "obs"},
-        {"Audacity",        "Media",        "Audio opnemen en bewerken",                              "sudo apt update && sudo apt install -y audacity", "audacity"},
-        {"GIMP",            "Creatief",     "Krachtige afbeeldingsbewerker (Photoshop-alternatief)",  "sudo apt update && sudo apt install -y gimp", "gimp"},
-        {"Blender",         "Creatief",     "Professioneel 3D-modelleren en animatie",                "sudo apt update && sudo apt install -y blender", "blender"},
-        {"Inkscape",        "Creatief",     "Vectorillustraties en logo-ontwerp",                     "sudo apt update && sudo apt install -y inkscape", "inkscape"},
-        {"Kdenlive",        "Creatief",     "Video-editor met meerdere sporen",                       "sudo apt update && sudo apt install -y kdenlive", "kdenlive"},
-        {"LibreOffice",     "Kantoor",      "Tekstverwerker, spreadsheets en presentaties",           "sudo apt update && sudo apt install -y libreoffice", "libreoffice"},
-        {"VS Code",         "Ontwikkeling", "Code-editor (via Flatpak / Flathub)",                    "flatpak install -y flathub com.visualstudio.code", "code"},
-        {"Discord",         "Gaming",       "Spraak-, video- en tekstchat (via Flatpak)",             "flatpak install -y flathub com.discordapp.Discord", "discord"},
-        {"Steam",           "Gaming",       "PC-games en Proton voor Windows-games (via Flatpak)",    "flatpak install -y flathub com.valvesoftware.Steam", "steam"},
-        {"Spotify",         "Media",        "Muziek streamen (via Flatpak / Flathub)",                "flatpak install -y flathub com.spotify.Client", "spotify"},
+        {"Zen Browser",     "Internet",     "Moderne, snelle open-source browser op Firefox-basis (MPL 2.0)", "flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo && flatpak install -y --user flathub app.zen_browser.zen", "zen-browser", "app.zen_browser.zen"},
+        {"VLC Mediaspeler", "Media",        "Video's en muziek afspelen in elk formaat (GPLv2+)",              "sudo apt update && sudo apt install -y vlc", "vlc", ""},
+        {"OBS Studio",      "Media",        "Scherm opnemen en livestreamen (GPLv2+)",                         "sudo apt update && sudo apt install -y obs-studio", "obs", ""},
+        {"Audacity",        "Media",        "Audio opnemen en bewerken (GPLv3)",                              "sudo apt update && sudo apt install -y audacity", "audacity", ""},
+        {"GIMP",            "Creatief",     "Krachtige afbeeldingsbewerker (GPLv3)",                          "sudo apt update && sudo apt install -y gimp", "gimp", ""},
+        {"Blender",         "Creatief",     "Professioneel 3D-modelleren en animatie (GPLv2+)",               "sudo apt update && sudo apt install -y blender", "blender", ""},
+        {"Inkscape",        "Creatief",     "Vectorillustraties en logo-ontwerp (GPLv2+)",                    "sudo apt update && sudo apt install -y inkscape", "inkscape", ""},
+        {"Kdenlive",        "Creatief",     "Video-editor met meerdere sporen (GPLv3)",                       "sudo apt update && sudo apt install -y kdenlive", "kdenlive", ""},
+        {"LibreOffice",     "Kantoor",      "Tekstverwerker, spreadsheets en presentaties (MPL 2.0)",         "sudo apt update && sudo apt install -y libreoffice", "libreoffice", ""},
+        {"VSCodium",        "Ontwikkeling", "100% open-source code-editor zonder telemetrie (MIT)",           "flatpak install -y --user flathub com.vscodium.codium", "codium", "com.vscodium.codium"},
+        {"Discord",         "Gaming",       "Spraak-, video- en tekstchat (via Flathub)",                     "flatpak install -y --user flathub com.discordapp.Discord", "discord", "com.discordapp.Discord"},
+        {"Steam",           "Gaming",       "PC-games en Proton voor Windows-games (via Flathub)",            "flatpak install -y --user flathub com.valvesoftware.Steam", "steam", "com.valvesoftware.Steam"},
+        {"Spotify",         "Media",        "Muziek streamen (via Flathub)",                                  "flatpak install -y --user flathub com.spotify.Client", "spotify", "com.spotify.Client"},
     };
 
     const QString q = m_search->text().trimmed().toLower();
@@ -853,7 +854,13 @@ void StoreApp::rebuildCards()
         d->setStyleSheet("color: #71717a; font-size: 11px;");
         cl->addWidget(d, 1);
 
-        const bool installed = !QStandardPaths::findExecutable(e.bin).isEmpty();
+        bool installed = !QStandardPaths::findExecutable(e.bin).isEmpty();
+        if (!installed && e.flatpakId[0] != '\0') {
+            QProcess fpCheck;
+            fpCheck.start("flatpak", {"info", e.flatpakId});
+            if (fpCheck.waitForFinished(800) && fpCheck.exitCode() == 0)
+                installed = true;
+        }
         auto *btn = new QPushButton(installed ? "Geïnstalleerd \u2713" : "Installeren", card);
         btn->setObjectName("instBtn");
         btn->setEnabled(!installed);

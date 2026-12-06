@@ -47,6 +47,21 @@
 #include <functional>
 
 namespace {
+void launchDefaultBrowser()
+{
+    if (!QStandardPaths::findExecutable("zen-browser").isEmpty()) {
+        QProcess::startDetached("zen-browser", {});
+        return;
+    }
+    QProcess check;
+    check.start("flatpak", {"info", "app.zen_browser.zen"});
+    if (check.waitForFinished(1200) && check.exitCode() == 0) {
+        QProcess::startDetached("flatpak", {"run", "app.zen_browser.zen"});
+        return;
+    }
+    QProcess::startDetached("xdg-open", {"https://www.google.com"});
+}
+
 class DesktopIconButton : public QToolButton
 {
 public:
@@ -221,9 +236,7 @@ void Desktop::rebuildDesktopIcons()
         openExplorerAt(trashDir);
     });
     addIcon("Verkenner", WinIcons::explorer(48), [this] { openExplorerAt(QDir::homePath()); });
-    addIcon("Browser", WinIcons::browser(48), [] {
-        QProcess::startDetached("xdg-open", {"https://www.google.com"});
-    });
+    addIcon("Browser", WinIcons::browser(48), [] { launchDefaultBrowser(); });
     addIcon("Instellingen", WinIcons::settings(48), [this] { openSettings(); });
     addIcon("Arento Store", WinIcons::taskView(48, QColor("#60cdff")), [this] { openArentoStore(); });
 
@@ -660,7 +673,7 @@ void Desktop::launchPinnedApp(const QString &appId)
     else if (appId == "snip")
         takeScreenshot();
     else if (appId == "browser")
-        QProcess::startDetached("xdg-open", {"https://www.google.com"});
+        launchDefaultBrowser();
     else if (appId == "terminal")
         QProcess::startDetached("x-terminal-emulator", {});
 }

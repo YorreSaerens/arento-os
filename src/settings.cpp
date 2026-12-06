@@ -1670,7 +1670,9 @@ QWidget *SettingsApp::createDefaultAppsSubpage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(6);
 
-    vl->addWidget(makeInfoCard("Webbrowser (HTTP / HTTPS)", "Firefox ESR", page));
+    const bool hasZen = !runQuickCmd("flatpak", {"info", "app.zen_browser.zen"}, 800).isEmpty()
+                     || !QStandardPaths::findExecutable("zen-browser").isEmpty();
+    vl->addWidget(makeInfoCard("Webbrowser (HTTP / HTTPS)", hasZen ? "Zen Browser (Open Source — MPL 2.0)" : "Firefox ESR", page));
     vl->addWidget(makeInfoCard("Afbeeldingen (.png, .jpg, .webp)", "Arento Foto's", page));
     vl->addWidget(makeInfoCard("Bestandsbeheer", "Arento Verkenner", page));
     vl->addWidget(makeInfoCard("Windows-programma's (.exe, .msi)", "Wine 8.0", page));
