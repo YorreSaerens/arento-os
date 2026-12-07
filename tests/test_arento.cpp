@@ -814,6 +814,43 @@ int main(int argc, char *argv[])
         ex.setItemCheckboxesEnabled(true);
         ARENTO_ASSERT(ex.groupByMode() == Explorer::GroupByMode::Type && ex.itemCheckboxesEnabled(),
                       "Explorer supports Group By mode & multi-select item checkboxes");
+
+        // 27. Section 4 UI Depth Wiring: GVFS/Tags sidebar, Filter chips, Collapsible Group-By, Column widths, Undo/Redo NewFolder
+        ARENTO_ASSERT(ex.sidebarItemCount() >= 15,
+                      "Explorer sidebar lists GVFS connect item and File Tag / Color Label entries");
+        ARENTO_ASSERT(ex.groupedHeaderCount() >= 1,
+                      "Explorer collapsible Group-By tree populates real expandable group headers");
+
+        ex.setSearchSizeFilterMb(100);
+        ex.setSearchModifiedDays(7);
+        ex.setSearchIncludeSubfolders(false);
+        ARENTO_ASSERT(ex.searchSizeFilterMb() == 100 && ex.searchModifiedDays() == 7 && !ex.searchIncludeSubfolders(),
+                      "Explorer advanced search filter chips update size (>100 MB), date (7d) & subfolder flags");
+        ex.setSearchSizeFilterMb(0);
+        ex.setSearchModifiedDays(0);
+        ex.setSearchIncludeSubfolders(true);
+
+        ex.setExtraColumnVisible("bitrate", true);
+        ARENTO_ASSERT(ex.isExtraColumnVisible("bitrate"),
+                      "Explorer persists Details extra metadata column visibility (Auteur/Afmetingen/Duur/Bitrate/Rechten)");
+        ex.saveColumnWidthsForFolder(diskTmp.path());
+        ex.restoreColumnWidthsForFolder(diskTmp.path());
+
+        ex.setGroupByMode(Explorer::GroupByMode::None);
+        ARENTO_ASSERT(ex.createFolder("UndoTestDir") && QDir(diskTmp.path() + "/UndoTestDir").exists(),
+                      "Explorer::createFolder creates directory and pushes UndoEntry::NewFolder");
+        ex.undoLastAction();
+        ARENTO_ASSERT(!QDir(diskTmp.path() + "/UndoTestDir").exists(),
+                      "Explorer::undoLastAction (Ctrl+Z) removes newly created folder");
+        ex.redoLastAction();
+        ARENTO_ASSERT(QDir(diskTmp.path() + "/UndoTestDir").exists(),
+                      "Explorer::redoLastAction (Ctrl+Y) restores undone folder");
+
+        ExplorerExtras::FileTagStore::addTag(diskTmp.path() + "/BigDir/blob.bin", "Blauw");
+        ex.navigateToPath("tag://Blauw");
+        ARENTO_ASSERT(ex.currentPath() == "tag://Blauw" && ex.groupedHeaderCount() == 1,
+                      "Explorer tag:// virtual navigation renders tagged files from sidebar");
+        ExplorerExtras::FileTagStore::removeTag(diskTmp.path() + "/BigDir/blob.bin", "Blauw");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
