@@ -846,6 +846,7 @@ void Desktop::openExplorerAt(const QString &path)
     auto *ex = new Explorer(path);
     ex->setDarkTheme(m_dark);
     connect(ex, &Explorer::openImageRequested, this, &Desktop::openPhotoViewer);
+    connect(ex, &Explorer::detachTabRequested, this, [this](const QString &p) { openExplorerAt(p); });
     openWindow("explorer", "Verkenner", ex, QSize(1040, 640));
 }
 

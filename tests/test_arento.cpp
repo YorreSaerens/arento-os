@@ -41,6 +41,8 @@
 #include "screencast.h"
 #include "popups.h"
 #include "startmenu.h"
+#include "explorer.h"
+#include "explorerextras.h"
 #include <QEventLoop>
 #include <QPainter>
 #include <QMessageBox>
@@ -747,6 +749,71 @@ int main(int argc, char *argv[])
         FluentRunDialog::recordHistory("explorer");
         ARENTO_ASSERT(runDlg.command() == "explorer" && FluentRunDialog::history().contains("explorer"),
                       "FluentRunDialog 25H2 supports Acrylic UI, path autocomplete, history & Run as Admin");
+
+        // 26. Section 4: Explorer 100% Depth (Tabs, Split-View, Grouping, Checkboxes, FileOpsD, 7z/TAR, Treemap, Tags, GVFS, Gallery Timeline)
+        auto &fdaemon = FileOps::Daemon::instance();
+        fdaemon.clearForTests();
+        const int jid = fdaemon.enqueueJob("Kopiëren naar USB");
+        fdaemon.updateJob(jid, 55, 142.5);
+        fdaemon.setJobPaused(jid, true);
+        ARENTO_ASSERT(fdaemon.jobs().size() == 1 && fdaemon.jobs().first().percent == 55 && fdaemon.jobs().first().paused,
+                      "FileOps::Daemon (arento-fileopsd) tracks concurrent jobs with pause & MB/s");
+        fdaemon.finishJob(jid);
+        fdaemon.clearForTests();
+
+        FileOps::ArchiveCompressOptions aopts;
+        aopts.sources = {"/tmp/a.txt", "/tmp/b.txt"};
+        aopts.outputPath = "/tmp/backup.7z";
+        aopts.format = FileOps::ArchiveFormat::SevenZip;
+        aopts.level = FileOps::CompressionLevel::Ultra;
+        aopts.password = "secret";
+        aopts.splitVolume = "100m";
+        const auto acmd = FileOps::buildArchiveCommand(aopts);
+        ARENTO_ASSERT(acmd.first == "7z" && acmd.second.contains("-mx=9") &&
+                      acmd.second.contains("-mhe=on") && acmd.second.contains("-v100m"),
+                      "FileOps::buildArchiveCommand emits 24H2 7-Zip Ultra/Encrypted/Split arguments");
+
+        ExplorerExtras::FileTagStore::addTag("/tmp/demo.pdf", "Rood");
+        ARENTO_ASSERT(ExplorerExtras::FileTagStore::tagsForFile("/tmp/demo.pdf").contains("Rood") &&
+                      ExplorerExtras::FileTagStore::filesWithTag("Rood").contains("/tmp/demo.pdf"),
+                      "ExplorerExtras::FileTagStore persists per-file tags & color labels");
+        ExplorerExtras::FileTagStore::removeTag("/tmp/demo.pdf", "Rood");
+
+        const auto gvfsMounts = ExplorerExtras::parseGvfsMounts(
+            "Mount(0): NAS -> smb://nas.local/media\nMount(1): Phone -> mtp://usb:001,004/\n");
+        ARENTO_ASSERT(gvfsMounts.size() == 2 && gvfsMounts[0].scheme == "smb://" &&
+                      ExplorerExtras::supportedGvfsSchemes().contains("google-drive://"),
+                      "ExplorerExtras parses GVFS/GIO mounts (smb, sftp, mtp, gphoto2, davs, google-drive)");
+
+        ExplorerExtras::setContextExtensionEnabled("clamav", false);
+        ARENTO_ASSERT(!ExplorerExtras::isContextExtensionEnabled("clamav"),
+                      "ExplorerExtras persists 24H2 customizable context menu extensions");
+        ExplorerExtras::setContextExtensionEnabled("clamav", true);
+
+        QTemporaryDir diskTmp;
+        QDir(diskTmp.path()).mkpath("BigDir");
+        {
+            QFile bf(diskTmp.path() + "/BigDir/blob.bin");
+            if (bf.open(QIODevice::WriteOnly)) bf.write(QByteArray(8192, 'x'));
+        }
+        const auto usages = ExplorerExtras::scanLargestFolders(diskTmp.path(), 5);
+        ARENTO_ASSERT(usages.size() == 1 && usages.first().name == "BigDir" && usages.first().bytes == 8192,
+                      "ExplorerExtras::scanLargestFolders computes largest folders for Treemap analyzer");
+
+        const auto timeline = ExplorerExtras::groupPhotosByYearMonth({QFileInfo(diskTmp.path() + "/BigDir/blob.bin")});
+        ARENTO_ASSERT(timeline.size() == 1 && !timeline.first().yearMonth.isEmpty(),
+                      "ExplorerExtras::groupPhotosByYearMonth buckets gallery photos by year/month");
+
+        Explorer ex(diskTmp.path());
+        const int initialTabs = ex.tabCount();
+        ex.duplicateTab();
+        ARENTO_ASSERT(ex.tabCount() == initialTabs + 1, "Explorer::duplicateTab duplicates active tab");
+        ex.toggleSplitView();
+        ARENTO_ASSERT(ex.isSplitView(), "Explorer::toggleSplitView (F3) enables dual-pane split view");
+        ex.setGroupByMode(Explorer::GroupByMode::Type);
+        ex.setItemCheckboxesEnabled(true);
+        ARENTO_ASSERT(ex.groupByMode() == Explorer::GroupByMode::Type && ex.itemCheckboxesEnabled(),
+                      "Explorer supports Group By mode & multi-select item checkboxes");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

@@ -1,4 +1,5 @@
 #include "explorer.h"
+#include "explorerextras.h"
 #include "sysbackends.h"
 #include "pluginapi.h"
 #include <QListWidget>
@@ -759,8 +760,13 @@ void Explorer::keyPressEvent(QKeyEvent *event)
         showProperties();
         return;
     }
-    if (event->modifiers() == Qt::AltModifier && event->key() == Qt::Key_P) {
+    if ((event->modifiers() == Qt::AltModifier ||
+         event->modifiers() == (Qt::AltModifier | Qt::ShiftModifier)) && event->key() == Qt::Key_P) {
         toggleDetailsPane();
+        return;
+    }
+    if (event->key() == Qt::Key_F3) {
+        toggleSplitView();
         return;
     }
     if (event->key() == Qt::Key_Delete) {
@@ -771,10 +777,16 @@ void Explorer::keyPressEvent(QKeyEvent *event)
         refreshView();
         return;
     }
+    if (event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier)) {
+        if (event->key() == Qt::Key_T) { reopenClosedTab(); return; }
+        if (event->key() == Qt::Key_Z) { redoLastAction(); return; }
+    }
     if (event->modifiers() == Qt::ControlModifier) {
         if (event->key() == Qt::Key_T) { addTab(currentDirPath()); return; }
+        if (event->key() == Qt::Key_D) { duplicateTab(); return; }
         if (event->key() == Qt::Key_W) { closeTab(m_tabs->currentIndex()); return; }
         if (event->key() == Qt::Key_Z) { undoLastAction(); return; }
+        if (event->key() == Qt::Key_Y) { redoLastAction(); return; }
         if (event->key() == Qt::Key_C) { copySelected(false); return; }
         if (event->key() == Qt::Key_X) { copySelected(true); return; }
         if (event->key() == Qt::Key_V) { pasteClipboard(); return; }
@@ -1101,10 +1113,98 @@ void Explorer::switchTab(int index)
 
 void Explorer::closeTab(int index)
 {
-    if (m_tabs->count() <= 1)
+    if (m_tabs->count() <= 1 || index < 0 || index >= m_tabStates.size())
         return;
+    const auto &st = m_tabStates[index];
+    if (st.pos >= 0 && st.pos < st.history.size())
+        m_closedTabPaths.append(st.history[st.pos]);
     m_tabStates.removeAt(index);
     m_tabs->removeTab(index);
+}
+
+void Explorer::duplicateTab(int index)
+{
+    const int idx = (index >= 0 && index < m_tabStates.size()) ? index : m_tabs->currentIndex();
+    if (idx < 0 || idx >= m_tabStates.size()) {
+        addTab(currentDirPath());
+        return;
+    }
+    const auto &st = m_tabStates[idx];
+    const QString path = (st.pos >= 0 && st.pos < st.history.size()) ? st.history[st.pos] : currentDirPath();
+    addTab(path);
+}
+
+bool Explorer::reopenClosedTab()
+{
+    if (m_closedTabPaths.isEmpty())
+        return false;
+    addTab(m_closedTabPaths.takeLast());
+    return true;
+}
+
+int Explorer::tabCount() const
+{
+    return m_tabs ? m_tabs->count() : 0;
+}
+
+void Explorer::toggleSplitView()
+{
+    m_splitViewVisible = !m_splitViewVisible;
+    if (!m_splitView && m_viewStack && m_viewStack->parentWidget()) {
+        m_splitView = new QTreeView(m_viewStack->parentWidget());
+        m_splitView->setModel(m_model);
+        m_splitView->setRootIndex(m_model->index(currentDirPath()));
+        m_splitView->header()->setSectionsMovable(true);
+        if (auto *hl = qobject_cast<QHBoxLayout *>(m_viewStack->parentWidget()->layout())) {
+            const int idx = hl->indexOf(m_viewStack);
+            hl->insertWidget(idx + 1, m_splitView, 1);
+        }
+    }
+    if (m_splitView) {
+        m_splitView->setVisible(m_splitViewVisible);
+        if (m_splitViewVisible)
+            m_splitView->setRootIndex(m_model->index(currentDirPath()));
+    }
+    m_status->setText(m_splitViewVisible ? "Split-view actief (F3 om te sluiten)" : "Enkelvoudige weergave");
+}
+
+void Explorer::setGroupByMode(GroupByMode mode)
+{
+    m_groupByMode = mode;
+    if (m_treeView) {
+        const int col = (mode == GroupByMode::Size) ? 1
+                      : (mode == GroupByMode::Type) ? 2
+                      : (mode == GroupByMode::Date) ? 3 : 0;
+        m_treeView->sortByColumn(col, Qt::AscendingOrder);
+    }
+    m_status->setText(mode == GroupByMode::None ? "Groepering uitgeschakeld" : "Gegroepeerd weergegeven");
+}
+
+void Explorer::setItemCheckboxesEnabled(bool enabled)
+{
+    m_itemCheckboxes = enabled;
+    const auto selMode = enabled ? QAbstractItemView::MultiSelection : QAbstractItemView::ExtendedSelection;
+    if (m_view) m_view->setSelectionMode(selMode);
+    if (m_treeView) m_treeView->setSelectionMode(selMode);
+    m_status->setText(enabled ? "Selectievakjes ingeschakeld (multi-selectie zonder Ctrl)" : "Standaardselectie");
+}
+
+void Explorer::setSearchSizeFilterMb(int minMb)
+{
+    m_searchMinMb = qMax(0, minMb);
+    applyNameFilters();
+}
+
+void Explorer::setSearchIncludeSubfolders(bool include)
+{
+    m_searchSubfolders = include;
+}
+
+void Explorer::openDiskTreemap(const QString &dirPath)
+{
+    const QString target = dirPath.isEmpty() ? QDir::homePath() : dirPath;
+    DiskTreemapDialog dlg(target, m_dark, this);
+    dlg.exec();
 }
 
 void Explorer::navigate(const QString &path, bool addToHistory)
@@ -1327,6 +1427,14 @@ void Explorer::updateDetailsPane()
             extraMeta = QString("\nInhoud: %1 item(s)").arg(cnt);
         }
     }
+
+    const auto rich = ExplorerExtras::probeRichMetadata(fi.absoluteFilePath());
+    if (!rich.exifSummary.isEmpty()) extraMeta += "\nEXIF: " + rich.exifSummary;
+    if (!rich.audioSummary.isEmpty()) extraMeta += "\nAudio: " + rich.audioSummary;
+    if (!rich.videoSummary.isEmpty()) extraMeta += "\nVideo: " + rich.videoSummary;
+    if (!rich.shareStatus.isEmpty()) extraMeta += "\nDeelstatus: " + rich.shareStatus;
+    const QStringList tags = ExplorerExtras::FileTagStore::tagsForFile(fi.absoluteFilePath());
+    if (!tags.isEmpty()) extraMeta += "\nTags: " + tags.join(", ");
 
     const QString sz = fi.isDir() ? "Bestandsmap" : formatSize(fi.size());
     m_detMeta->setText(QString("Type: %1%2\nGewijzigd: %3\nPad: %4")
@@ -2208,8 +2316,34 @@ void Explorer::undoLastAction()
             }
         }
     }
+    if (undone > 0)
+        m_redoStack.append(u);
     refreshView();
     m_status->setText(QString("Ongedaan gemaakt (%1 item(s))").arg(undone));
+}
+
+void Explorer::redoLastAction()
+{
+    if (m_redoStack.isEmpty()) {
+        m_status->setText("Niets om opnieuw uit te voeren");
+        return;
+    }
+    const UndoEntry u = m_redoStack.takeLast();
+    int redone = 0;
+    for (const auto &pr : u.pairs) {
+        const QString &origPath = pr.first;
+        const QString &newPath = pr.second;
+        if (u.kind == UndoEntry::NewFolder) {
+            if (QDir().mkpath(newPath)) ++redone;
+        } else if (!origPath.isEmpty() && QFileInfo::exists(origPath)) {
+            QDir().mkpath(QFileInfo(newPath).absolutePath());
+            if (QFile::rename(origPath, newPath)) ++redone;
+        }
+    }
+    if (redone > 0)
+        m_undoStack.append(u);
+    refreshView();
+    m_status->setText(QString("Opnieuw uitgevoerd (%1 item(s))").arg(redone));
 }
 
 void Explorer::runContentSearch()

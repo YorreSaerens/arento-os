@@ -23,6 +23,8 @@ add_library(arento_core STATIC
     src/startmenu.h
     src/explorer.cpp
     src/explorer.h
+    src/explorerextras.cpp
+    src/explorerextras.h
     src/winwindow.cpp
     src/winwindow.h
     src/settings.cpp
