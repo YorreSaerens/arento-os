@@ -23,6 +23,7 @@ public:
     explicit PhotoViewer(const QString &initialPath = QString(), QWidget *parent = nullptr);
     void openImage(const QString &path);
     void setDarkTheme(bool dark);
+    void printImage(bool preview);
 
     static QImage applyFilter(const QImage &src, int filterIdx);
     static QImage cropAspect(const QImage &src, double aspectRatio);
@@ -53,10 +54,13 @@ class PaintApp : public QWidget
 public:
     explicit PaintApp(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
+    bool openImage(const QString &path);
+    void printCanvas(bool preview);
 
 private:
     PaintCanvas *m_canvas = nullptr;
     QLabel *m_status = nullptr;
+    QString m_currentPath;
 };
 
 class ClockApp : public QWidget
@@ -134,6 +138,14 @@ public:
     void setNotificationPreview(const QString &summary);
     int widgetCardCount() const { return m_widgetCards.size(); }
 
+    // Locks the session: full-screen top-level window above every other
+    // window, with keyboard and mouse grabbed, and a marker file in
+    // $XDG_RUNTIME_DIR so a restarted shell comes back locked.
+    void engage(const QRect &geometry);
+    bool isEngaged() const { return m_engaged; }
+    static QString lockStatePath();
+    static bool lockStatePending();
+
 signals:
     void unlocked();
 
@@ -145,6 +157,9 @@ protected:
 private:
     void showSignIn();
     void tryUnlock();
+    void finishUnlock();
+    void rejectAttempt(const QString &message);
+    void keepOnTop();
     void refreshLockWidgets();
 
     QPixmap m_wallpaper;
@@ -161,6 +176,10 @@ private:
     QLineEdit *m_passEdit = nullptr;
     QLabel *m_errLbl = nullptr;
     bool m_inLogin = false;
+    bool m_engaged = false;
+    bool m_checking = false;
+    int m_failedAttempts = 0;
+    QTimer *m_guardTimer = nullptr;
 };
 
 // Modern Windows 11 25H2 Fluent Acrylic Win+R Run Dialog (path autocomplete, history & Run as Admin)

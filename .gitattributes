@@ -1,3 +1,23 @@
+# Arento OS is built and run on Linux: always check text files out with LF,
+# also on Windows clones with core.autocrlf=true. A CRLF in a shebang line
+# ("#!/bin/sh\r") or in a config read by openbox/picom breaks the session
+# and causes a login loop.
+* text=auto eol=lf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.svgz binary
+*.ttf binary
+*.otf binary
+*.wav binary
+*.ogg binary
+*.iso binary
+*.deb binary
+
+# Kept explicit for readability
 *.sh text eol=lf
 session/arento-session text eol=lf
 session/arento-wayland-session text eol=lf

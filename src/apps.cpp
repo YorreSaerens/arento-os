@@ -2,6 +2,9 @@
 #include "icons.h"
 #include "accessibility.h"
 #include "security.h"
+#include "printhelper.h"
+#include <QShortcut>
+#include <QKeySequence>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -29,6 +32,12 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QSettings>
+#include <QProcess>
+#include <QFile>
+#include <QDateTime>
+#include <QWindow>
+#include <pwd.h>
+#include <unistd.h>
 #include <QProcess>
 #include <QDateTime>
 #include <QTimeZone>
@@ -77,6 +86,7 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     filterCombo->addItems({"Origineel", "Zwart-wit", "Sepia", "Helderder", "Hoog contrast"});
     filterCombo->setFixedWidth(115);
     auto *btnSaveAs = makeBtn("Opslaan als...", "Bewerkte afbeelding opslaan");
+    auto *btnPrint = makeBtn("Afdrukken…", "Afbeelding afdrukken, passend op de pagina (Ctrl+P; Ctrl+Shift+P: voorbeeld)");
     auto *btnWp = makeBtn("Als achtergrond", "Instellen als bureaubladachtergrond");
     btnWp->setObjectName("primaryBtn");
 
@@ -115,6 +125,15 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
         if (!out.isEmpty() && buildProcessedPixmap().save(out))
             m_infoLabel->setText("Opgeslagen: " + out);
     });
+    connect(btnPrint, &QPushButton::clicked, this, [this] { printImage(false); });
+    {
+        auto *scPrint = new QShortcut(QKeySequence::Print, this);
+        scPrint->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(scPrint, &QShortcut::activated, this, [this] { printImage(false); });
+        auto *scPreview = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), this);
+        scPreview->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(scPreview, &QShortcut::activated, this, [this] { printImage(true); });
+    }
     connect(btnWp, &QPushButton::clicked, this, [this] {
         if (!m_currentPath.isEmpty()) {
             QSettings cfg("Arento", "ArentoOS");
@@ -135,6 +154,7 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     bl->addWidget(btnCrop11);
     bl->addWidget(filterCombo);
     bl->addWidget(btnSaveAs);
+    bl->addWidget(btnPrint);
     bl->addStretch();
     bl->addWidget(btnWp);
 
@@ -153,9 +173,21 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     vl->addWidget(m_scroll, 1);
     vl->addWidget(m_infoLabel);
 
+    setFocusPolicy(Qt::StrongFocus);
     setDarkTheme(false);
     if (!initialPath.isEmpty())
         openImage(initialPath);
+}
+
+void PhotoViewer::printImage(bool preview)
+{
+    if (m_origPixmap.isNull()) {
+        m_infoLabel->setText("Geen afbeelding om af te drukken.");
+        return;
+    }
+    const QString name = QFileInfo(m_currentPath).fileName();
+    if (ArentoPrint::printImage(this, buildProcessedPixmap().toImage(), name, preview) && !preview)
+        m_infoLabel->setText("Afgedrukt: " + name);
 }
 
 void PhotoViewer::setDarkTheme(bool dark)
@@ -360,14 +392,19 @@ public:
         return true;
     }
 
-    bool saveImage(const QString &path) const
+    QImage flattened() const
     {
         QImage flat = m_bgLayer.copy();
         if (m_fgVisible) {
             QPainter p(&flat);
             p.drawImage(0, 0, m_fgLayer);
         }
-        return flat.save(path);
+        return flat;
+    }
+
+    bool saveImage(const QString &path) const
+    {
+        return flattened().save(path);
     }
 
 protected:
@@ -499,6 +536,8 @@ PaintApp::PaintApp(QWidget *parent)
 
     auto *btnOpen = makeBtn("Openen");
     auto *btnSave = makeBtn("Opslaan");
+    auto *btnPrint = makeBtn("Afdrukken…");
+    btnPrint->setToolTip("Canvas afdrukken (Ctrl+P; Ctrl+Shift+P: afdrukvoorbeeld)");
     auto *btnUndo = makeBtn("\u21B6 Ongedaan");
     auto *btnClear = makeBtn("Wissen");
     auto *btnBrush = makeBtn("Penseel");
@@ -516,8 +555,17 @@ PaintApp::PaintApp(QWidget *parent)
 
     connect(btnOpen, &QPushButton::clicked, this, [this] {
         const QString p = QFileDialog::getOpenFileName(this, "Afbeelding openen", QDir::homePath(), "Afbeeldingen (*.png *.jpg *.bmp)");
-        if (!p.isEmpty()) m_canvas->loadImage(p);
+        if (!p.isEmpty()) openImage(p);
     });
+    connect(btnPrint, &QPushButton::clicked, this, [this] { printCanvas(false); });
+    {
+        auto *scPrint = new QShortcut(QKeySequence::Print, this);
+        scPrint->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(scPrint, &QShortcut::activated, this, [this] { printCanvas(false); });
+        auto *scPreview = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), this);
+        scPreview->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(scPreview, &QShortcut::activated, this, [this] { printCanvas(true); });
+    }
     connect(btnSave, &QPushButton::clicked, this, [this] {
         const QString p = QFileDialog::getSaveFileName(this, "Afbeelding opslaan",
             QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/tekening.png", "PNG (*.png);;JPEG (*.jpg)");
@@ -551,6 +599,7 @@ PaintApp::PaintApp(QWidget *parent)
 
     rl->addWidget(btnOpen);
     rl->addWidget(btnSave);
+    rl->addWidget(btnPrint);
     rl->addWidget(btnUndo);
     rl->addWidget(btnClear);
     rl->addSpacing(6);
@@ -598,7 +647,25 @@ PaintApp::PaintApp(QWidget *parent)
     vl->addWidget(ribbon);
     vl->addWidget(sc, 1);
     vl->addWidget(m_status);
+    setFocusPolicy(Qt::StrongFocus);
     setDarkTheme(false);
+}
+
+bool PaintApp::openImage(const QString &path)
+{
+    if (!m_canvas->loadImage(path))
+        return false;
+    m_currentPath = path;
+    setWindowTitle(QFileInfo(path).fileName() + " — Paint");
+    m_status->setText("Geopend: " + path);
+    return true;
+}
+
+void PaintApp::printCanvas(bool preview)
+{
+    const QString name = m_currentPath.isEmpty() ? QStringLiteral("Tekening") : QFileInfo(m_currentPath).fileName();
+    if (ArentoPrint::printImage(this, m_canvas->flattened(), name, preview) && !preview)
+        m_status->setText("Afgedrukt: " + name);
 }
 
 void PaintApp::setDarkTheme(bool dark)
@@ -1101,6 +1168,11 @@ void StoreApp::rebuildCards()
 LockScreen::LockScreen(QWidget *parent)
     : QWidget(parent)
 {
+    // A top-level window (even when it has a parent) so it can cover external
+    // X11 apps too, not just the shell's own child widgets. The bypass hint
+    // makes it override-redirect on X11, so Openbox cannot restack it.
+    setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
+                   | Qt::X11BypassWindowManagerHint);
     setFocusPolicy(Qt::StrongFocus);
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
@@ -1260,6 +1332,61 @@ LockScreen::LockScreen(QWidget *parent)
     updClock();
 }
 
+QString LockScreen::lockStatePath()
+{
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (dir.isEmpty())
+        dir = QDir::tempPath();
+    return dir + "/arento-locked";
+}
+
+bool LockScreen::lockStatePending()
+{
+    return QFileInfo::exists(lockStatePath());
+}
+
+void LockScreen::engage(const QRect &geometry)
+{
+    // Persist the locked state first: if the shell crashes or is killed while
+    // locked, the session watchdog restarts it and Desktop re-locks at startup.
+    QFile marker(lockStatePath());
+    if (marker.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        marker.write(QByteArray::number(QDateTime::currentSecsSinceEpoch()));
+        marker.close();
+    }
+
+    m_engaged = true;
+    setGeometry(geometry);
+    resetToClock();
+    show();
+    keepOnTop();
+
+    if (!m_guardTimer) {
+        m_guardTimer = new QTimer(this);
+        m_guardTimer->setInterval(500);
+        connect(m_guardTimer, &QTimer::timeout, this, &LockScreen::keepOnTop);
+    }
+    m_guardTimer->start();
+}
+
+void LockScreen::keepOnTop()
+{
+    if (!m_engaged)
+        return;
+    if (!isVisible())
+        show();
+    raise();
+    activateWindow();
+    // Retry the grabs every tick: they fail while another client (a menu, a
+    // drag) still holds a grab, and Openbox/global hotkeys must not see keys.
+    if (QWindow *w = windowHandle()) {
+        w->setKeyboardGrabEnabled(true);
+        w->setMouseGrabEnabled(true);
+    }
+    if (m_inLogin && !m_passEdit->hasFocus())
+        m_passEdit->setFocus();
+}
+
 void LockScreen::setWallpaper(const QPixmap &wp, const QString &bgHex)
 {
     m_wallpaper = wp;
@@ -1319,7 +1446,9 @@ FluentRunDialog::FluentRunDialog(bool dark, QWidget *parent)
     , m_dark(dark)
 {
     setWindowTitle("Uitvoeren (Win + R)");
-    setFixedSize(460, 196);
+    // Roomy enough for 13px text at 100% scale: the old 460x196 box squeezed the
+    // combo box and the OK/Annuleren buttons so their text was clipped in half.
+    setFixedSize(500, 252);
     setAttribute(Qt::WA_TranslucentBackground, true);
     Acrylic::enableCompositorBlur(this, 12);
 
@@ -1330,20 +1459,24 @@ FluentRunDialog::FluentRunDialog(bool dark, QWidget *parent)
 
     setStyleSheet(QString(
         "QLabel { color: %1; background: transparent; }"
-        "QComboBox { background: %2; color: %1; border: 1px solid %3; border-bottom: 2px solid #0067c0; border-radius: 6px; padding: 6px 10px; font-size: 13px; }"
-        "QCheckBox { color: %1; background: transparent; font-size: 12px; }"
-        "QPushButton#runPrimary { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 7px 18px; font-weight: bold; }"
-        "QPushButton#runSec { background: %2; color: %1; border: 1px solid %3; border-radius: 6px; padding: 7px 14px; }")
+        "QComboBox { background: %2; color: %1; border: 1px solid %3; border-bottom: 2px solid #0067c0; border-radius: 6px; padding: 0px 10px; min-height: 34px; font-size: 13px; }"
+        "QComboBox QLineEdit { background: transparent; color: %1; border: none; padding: 0px; margin: 0px; min-height: 0px; font-size: 13px; }"
+        "QComboBox::drop-down { border: none; width: 26px; }"
+        "QCheckBox { color: %1; background: transparent; font-size: 12px; min-height: 20px; }"
+        "QPushButton#runPrimary { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 0px 18px; min-height: 32px; min-width: 96px; font-size: 13px; font-weight: bold; }"
+        "QPushButton#runPrimary:hover { background: #1975c5; }"
+        "QPushButton#runSec { background: %2; color: %1; border: 1px solid %3; border-radius: 6px; padding: 0px 14px; min-height: 32px; min-width: 96px; font-size: 13px; }")
         .arg(fg, inputBg, border));
 
     auto *vl = new QVBoxLayout(this);
-    vl->setContentsMargins(20, 16, 20, 16);
+    vl->setContentsMargins(22, 18, 22, 18);
     vl->setSpacing(10);
 
     auto *hdr = new QLabel("<b>Uitvoeren</b>", this);
     hdr->setStyleSheet("font-size: 15px;");
     auto *desc = new QLabel("Typ de naam van een programma, map, document of opdracht:", this);
     desc->setStyleSheet(QString("font-size: 12px; color: %1;").arg(sub));
+    desc->setWordWrap(true);
     vl->addWidget(hdr);
     vl->addWidget(desc);
 
@@ -1356,18 +1489,26 @@ FluentRunDialog::FluentRunDialog(bool dark, QWidget *parent)
     auto *comp = new QCompleter(fsModel, m_cmdBox);
     comp->setCaseSensitivity(Qt::CaseInsensitive);
     m_cmdBox->setCompleter(comp);
+    m_cmdBox->setFixedHeight(38);
+    m_cmdBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     vl->addWidget(m_cmdBox);
 
     m_adminCheck = new QCheckBox("Als beheerder uitvoeren (pkexec)", this);
     vl->addWidget(m_adminCheck);
 
+    vl->addStretch(1);
     auto *row = new QHBoxLayout;
+    row->setSpacing(8);
     row->addStretch();
     auto *okBtn = new QPushButton("OK", this);
     okBtn->setObjectName("runPrimary");
     okBtn->setDefault(true);
     auto *cancelBtn = new QPushButton("Annuleren", this);
     cancelBtn->setObjectName("runSec");
+    for (auto *b : {okBtn, cancelBtn}) {
+        b->setFixedHeight(34);
+        b->setMinimumWidth(qMax(100, b->fontMetrics().horizontalAdvance(b->text()) + 40));
+    }
     connect(okBtn, &QPushButton::clicked, this, [this] {
         recordHistory(command());
         accept();
@@ -1421,28 +1562,124 @@ void LockScreen::showSignIn()
     m_inLogin = true;
     m_clockLayer->hide();
     m_loginLayer->show();
+    m_passEdit->clear();
     update();
     m_passEdit->setFocus();
 }
 
+static QString findUnixChkpwd()
+{
+    for (const char *p : {"/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd", "/usr/bin/unix_chkpwd"}) {
+        if (QFileInfo(QString::fromLatin1(p)).isExecutable())
+            return QString::fromLatin1(p);
+    }
+    return QString();
+}
+
 void LockScreen::tryUnlock()
 {
+    if (m_checking)
+        return;
+
     // PIN is stored as a salted hash (security/pinHash); a legacy plain-text PIN is verified once and migrated
+    const QString entered = m_passEdit->text();
     QSettings pinCfg("Arento", "ArentoOS");
     const QString legacyPin = pinCfg.value("security/pin").toString();
-    bool pinOk = true;
-    if (Security::hasPinConfigured()) {
-        pinOk = Security::verifyPin(m_passEdit->text());
-    } else if (!legacyPin.isEmpty()) {
-        pinOk = (m_passEdit->text() == legacyPin);
-        if (pinOk) Security::setPin(legacyPin);
-    }
-    if (pinOk && !legacyPin.isEmpty()) pinCfg.remove("security/pin");
-    if (!pinOk) {
-        m_errLbl->setText("Onjuiste pincode. Probeer het opnieuw.");
-        m_passEdit->clear();
+    if (Security::hasPinConfigured() || !legacyPin.isEmpty()) {
+        bool pinOk = false;
+        if (Security::hasPinConfigured()) {
+            pinOk = Security::verifyPin(entered);
+        } else {
+            pinOk = (entered == legacyPin);
+            if (pinOk) Security::setPin(legacyPin);
+        }
+        if (pinOk && !legacyPin.isEmpty()) pinCfg.remove("security/pin");
+        if (pinOk)
+            finishUnlock();
+        else
+            rejectAttempt("Onjuiste pincode. Probeer het opnieuw.");
         return;
     }
+
+    // No PIN: check the account password. unix_chkpwd is the setuid helper
+    // from Linux-PAM that verifies the calling user's own password, so the
+    // shell never needs to read /etc/shadow.
+    if (entered.isEmpty()) {
+        rejectAttempt("Voer je wachtwoord in.");
+        return;
+    }
+    const QString helper = findUnixChkpwd();
+    if (helper.isEmpty()) {
+        rejectAttempt("Wachtwoordcontrole niet beschikbaar (unix_chkpwd ontbreekt).");
+        return;
+    }
+    const struct passwd *pw = getpwuid(getuid());
+    if (!pw) {
+        rejectAttempt("Gebruiker niet gevonden.");
+        return;
+    }
+
+    m_checking = true;
+    m_passEdit->setEnabled(false);
+    m_errLbl->setText("Bezig met controleren...");
+
+    auto *proc = new QProcess(this);
+    connect(proc, &QProcess::finished, this, [this, proc](int code, QProcess::ExitStatus st) {
+        proc->deleteLater();
+        m_checking = false;
+        m_passEdit->setEnabled(true);
+        if (st == QProcess::NormalExit && code == 0)
+            finishUnlock();
+        else
+            rejectAttempt("Onjuist wachtwoord. Probeer het opnieuw.");
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
+        if (err != QProcess::FailedToStart)
+            return;
+        proc->deleteLater();
+        m_checking = false;
+        m_passEdit->setEnabled(true);
+        rejectAttempt("Wachtwoordcontrole kon niet starten.");
+    });
+    proc->start(helper, {QString::fromLocal8Bit(pw->pw_name), "nonull"});
+    QByteArray secret = entered.toUtf8();
+    secret.append('\0');
+    proc->write(secret);
+    secret.fill('\0');
+    proc->closeWriteChannel();
+}
+
+void LockScreen::rejectAttempt(const QString &message)
+{
+    m_passEdit->clear();
+    ++m_failedAttempts;
+    m_errLbl->setText(message);
+    // Slow down guessing: after 3 failures wait 2 s, 4 s, ... up to 30 s.
+    if (m_failedAttempts >= 3) {
+        const int waitMs = qMin(30000, 2000 * (m_failedAttempts - 2));
+        m_passEdit->setEnabled(false);
+        m_errLbl->setText(message + QString(" Wacht %1 seconden.").arg(waitMs / 1000));
+        QTimer::singleShot(waitMs, this, [this] {
+            m_passEdit->setEnabled(true);
+            m_passEdit->setFocus();
+        });
+    } else {
+        m_passEdit->setFocus();
+    }
+}
+
+void LockScreen::finishUnlock()
+{
+    m_failedAttempts = 0;
+    m_engaged = false;
+    if (m_guardTimer)
+        m_guardTimer->stop();
+    if (QWindow *w = windowHandle()) {
+        w->setKeyboardGrabEnabled(false);
+        w->setMouseGrabEnabled(false);
+    }
+    QFile::remove(lockStatePath());
+    m_passEdit->clear();
     hide();
     emit unlocked();
 }
@@ -1485,7 +1722,9 @@ void LockScreen::keyPressEvent(QKeyEvent *e)
         resetToClock();
         return;
     }
-    QWidget::keyPressEvent(e);
+    // Swallow everything else (Alt+F4 included): only the password field and
+    // the buttons may react while the screen is locked.
+    e->accept();
 }
 
 // ============================================================================

@@ -1,0 +1,80 @@
+#include "shellipc.h"
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusMessage>
+#include <QDir>
+#include <QFileInfo>
+#include <QUrl>
+
+ShellIpc::ShellIpc(QObject *parent)
+    : QObject(parent)
+{
+}
+
+bool ShellIpc::registerService()
+{
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return false;
+    return bus.registerService(QString::fromLatin1(kService))
+        && bus.registerObject(QString::fromLatin1(kPath), this, QDBusConnection::ExportAllSlots);
+}
+
+bool ShellIpc::isFileApp(const QString &appId)
+{
+    static const QStringList apps = {"notepad", "photos", "paint", "mediaplayer"};
+    return apps.contains(appId);
+}
+
+QStringList ShellIpc::normalizeFileArgs(const QStringList &args, const QString &cwd)
+{
+    QStringList out;
+    const QDir base(cwd.isEmpty() ? QDir::currentPath() : cwd);
+    for (const QString &raw : args) {
+        if (raw.isEmpty())
+            continue;
+        QString path = raw;
+        if (raw.startsWith(QLatin1String("file:"), Qt::CaseInsensitive)) {
+            const QUrl url(raw);
+            if (!url.isLocalFile())
+                continue;
+            path = url.toLocalFile();
+        } else if (raw.contains(QLatin1String("://"))) {
+            out << raw; // netwerk-URI (bv. stream voor de mediaspeler)
+            continue;
+        }
+        out << QDir::cleanPath(base.absoluteFilePath(path));
+    }
+    return out;
+}
+
+bool ShellIpc::forwardToRunningShell(const QString &appId, const QStringList &files)
+{
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return false;
+    auto *iface = bus.interface();
+    if (!iface || !iface->isServiceRegistered(QString::fromLatin1(kService)).value())
+        return false;
+    QDBusMessage msg = QDBusMessage::createMethodCall(QString::fromLatin1(kService), QString::fromLatin1(kPath),
+                                                      QString::fromLatin1(kInterface), QStringLiteral("OpenApp"));
+    msg << appId << files;
+    const QDBusMessage reply = bus.call(msg, QDBus::Block, 5000);
+    return reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()
+        && reply.arguments().constFirst().toBool();
+}
+
+bool ShellIpc::OpenApp(const QString &app, const QStringList &files)
+{
+    const QString id = app.trimmed().toLower();
+    if (!isFileApp(id))
+        return false;
+    QStringList clean;
+    for (const QString &f : files) {
+        // Alleen absolute paden of netwerk-URI's; voorkomt verrassingen met de cwd van de shell.
+        if (f.contains(QLatin1String("://")) || QFileInfo(f).isAbsolute())
+            clean << f;
+    }
+    emit openAppRequested(id, clean);
+    return true;
+}

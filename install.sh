@@ -16,6 +16,12 @@ sudo mkdir -p /usr/local/share/arento
 sudo install -m 644 assets/wallpaper.jpg /usr/local/share/arento/wallpaper.jpg
 sudo install -m 755 session/arento-session /usr/local/bin/arento-session
 sudo install -m 644 session/arento.desktop /usr/share/xsessions/arento.desktop
+# Bestandsassociaties voor ingebouwde apps (Kladblok, Foto's, Paint, Mediaspeler)
+for f in session/applications/*.desktop; do
+    sudo install -D -m 644 "$f" "/usr/share/applications/$(basename "$f")"
+done
+sudo install -D -m 644 session/arento-mimeapps.list /etc/xdg/arento-mimeapps.list
+command -v update-desktop-database >/dev/null 2>&1 && sudo update-desktop-database /usr/share/applications || true
 
 # Configure Openbox window theme for external apps
 mkdir -p "$HOME/.themes/Arento/openbox-3" "$HOME/.config/openbox"

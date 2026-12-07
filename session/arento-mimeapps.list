@@ -1,0 +1,26 @@
+# Arento OS standaard-bestandsassociaties (XDG mimeapps.list).
+# Geïnstalleerd als /etc/xdg/arento-mimeapps.list (XDG: $desktop-mimeapps.list,
+# actief omdat XDG_CURRENT_DESKTOP=Arento). Gebruikers kunnen dit
+# overschrijven in ~/.config/mimeapps.list.
+[Default Applications]
+text/plain=arento-notepad.desktop
+text/markdown=arento-notepad.desktop
+text/x-log=arento-notepad.desktop
+text/csv=arento-notepad.desktop
+image/png=arento-photos.desktop
+image/jpeg=arento-photos.desktop
+image/webp=arento-photos.desktop
+image/bmp=arento-photos.desktop
+image/gif=arento-photos.desktop
+video/mp4=arento-mediaplayer.desktop
+video/x-matroska=arento-mediaplayer.desktop
+video/webm=arento-mediaplayer.desktop
+audio/mpeg=arento-mediaplayer.desktop
+audio/flac=arento-mediaplayer.desktop
+audio/ogg=arento-mediaplayer.desktop
+audio/x-wav=arento-mediaplayer.desktop
+
+[Added Associations]
+image/png=arento-photos.desktop;arento-paint.desktop;
+image/jpeg=arento-photos.desktop;arento-paint.desktop;
+image/bmp=arento-photos.desktop;arento-paint.desktop;

@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Mediaspeler
+Name[en]=Media Player
+GenericName=Audio- en videospeler
+GenericName[en]=Audio and Video Player
+Comment=Audio en video afspelen
+Comment[en]=Play audio and video
+Exec=/usr/local/bin/arento --app=mediaplayer %F
+Icon=multimedia-video-player
+Terminal=false
+NoDisplay=false
+StartupNotify=true
+Categories=AudioVideo;Audio;Video;Player;
+Keywords=media;video;audio;muziek;music;wmplayer;
+MimeType=video/mp4;video/x-matroska;video/webm;video/x-msvideo;video/quicktime;video/mpeg;video/ogg;video/x-flv;video/3gpp;audio/mpeg;audio/mp4;audio/flac;audio/x-flac;audio/ogg;audio/x-vorbis+ogg;audio/opus;audio/wav;audio/x-wav;audio/aac;audio/x-m4a;audio/webm;

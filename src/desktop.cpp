@@ -26,6 +26,7 @@
 #include "globalhotkeys.h"
 #include "snihost.h"
 #include "settingsdaemon.h"
+#include "shellipc.h"
 #include "displaybackend.h"
 #include "fluentchrome.h"
 #include "gestures.h"
@@ -340,6 +341,10 @@ Desktop::Desktop(QWidget *parent)
     connect(m_lockScreen, &LockScreen::unlocked, this, [this] {
         showToast("Welkom terug", "Arento OS is ontgrendeld.");
     });
+    // The shell was restarted (crash, kill, watchdog) while the session was
+    // locked: lock again before anything else can be used.
+    if (LockScreen::lockStatePending())
+        QTimer::singleShot(0, this, &Desktop::lockScreen);
 
     // Snap Layouts Top Bar, Preview, Snap Assist & Virtual Desktop HUD
     m_snapPreview = new SnapPreviewOverlay(this);
@@ -537,9 +542,18 @@ Desktop::Desktop(QWidget *parent)
     connect(m_settingsDaemon, &SettingsDaemon::ThemeChanged, this, &Desktop::applyGlobalTheme);
     connect(m_settingsDaemon, &SettingsDaemon::TaskbarAlignmentChanged, m_taskbar, &Taskbar::setCentered);
 
+    // org.arento.Shell: `arento --app=notepad|photos|paint|mediaplayer <bestand>` (xdg-open)
+    // stuurt het verzoek door naar deze draaiende shell.
+    auto *shellIpc = new ShellIpc(this);
+    shellIpc->registerService();
+    connect(shellIpc, &ShellIpc::openAppRequested, this, &Desktop::openAppWithFiles);
+
     m_globalHotkeys = new GlobalHotkeyManager(this);
     m_globalHotkeys->registerDefaults();
     connect(m_globalHotkeys, &GlobalHotkeyManager::hotkeyTriggered, this, [this](int act) {
+        // No shortcuts (screenshot, run, game bar, ...) while the screen is locked.
+        if (m_lockScreen && m_lockScreen->isEngaged())
+            return;
         switch (act) {
         case GlobalHotkeyManager::ActExplorer:     openExplorerAt(); break;
         case GlobalHotkeyManager::ActSettings:     openSettings(); break;
@@ -938,10 +952,8 @@ void Desktop::lockScreen()
     if (!m_lockScreen) return;
     hidePopups();
     m_lockScreen->setWallpaper(m_wallpaper, m_bgColor);
-    m_lockScreen->setGeometry(rect());
-    m_lockScreen->resetToClock();
-    m_lockScreen->show();
-    m_lockScreen->raise();
+    QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen();
+    m_lockScreen->engage(scr ? scr->virtualGeometry() : geometry());
 }
 
 void Desktop::openRunDialog()
@@ -1175,6 +1187,31 @@ void Desktop::openMediaPlayer(const QString &path)
     auto *mp = new MediaPlayerApp(path);
     mp->setDarkTheme(m_dark);
     openWindow("mediaplayer", "Mediaspeler", mp, QSize(860, 540));
+}
+
+void Desktop::openAppWithFiles(const QString &appId, const QStringList &files)
+{
+    if (appId == "notepad") {
+        auto *np = new NotepadAppV2;
+        np->setDarkTheme(m_dark);
+        for (const QString &f : files)
+            np->openFile(f);
+        openWindow("notepad", "Kladblok", np, QSize(840, 560));
+    } else if (appId == "photos") {
+        openPhotoViewer(files.value(0));
+    } else if (appId == "paint") {
+        auto *pa = new PaintApp;
+        pa->setDarkTheme(m_dark);
+        if (!files.isEmpty())
+            pa->openImage(files.first());
+        openWindow("paint", "Paint", pa, QSize(980, 640));
+    } else if (appId == "mediaplayer") {
+        auto *mp = new MediaPlayerApp(files.value(0));
+        mp->setDarkTheme(m_dark);
+        for (int i = 1; i < files.size(); ++i)
+            mp->openMediaFile(files.at(i));
+        openWindow("mediaplayer", "Mediaspeler", mp, QSize(860, 540));
+    }
 }
 
 void Desktop::openServicesManager()
@@ -1659,8 +1696,9 @@ void Desktop::raiseOverlays()
         m_gameBar->raise();
     if (m_osd && m_osd->isVisible())
         m_osd->raise();
-    if (m_lockScreen && m_lockScreen->isVisible()) {
-        m_lockScreen->setGeometry(rect());
+    if (m_lockScreen && m_lockScreen->isEngaged()) {
+        if (QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen())
+            m_lockScreen->setGeometry(scr->virtualGeometry());
         m_lockScreen->raise();
     }
 }
@@ -1685,6 +1723,7 @@ void Desktop::openWindow(const QString &appId, const QString &title, QWidget *co
 {
     const int id = m_nextWindowId++;
     auto *win = new WinWindow(id, title, content, this);
+    win->setProperty("arentoAppId", appId); // read by Taakbeheer to list built-in apps
     win->setDarkTheme(m_dark);
     Acrylic::Material mat = Acrylic::Material::Mica;
     if (m_micaMode == 2) mat = Acrylic::Material::Solid;

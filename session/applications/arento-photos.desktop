@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Foto's
+Name[en]=Photos
+GenericName=Afbeeldingsviewer
+GenericName[en]=Image Viewer
+Comment=Foto's bekijken, bewerken en afdrukken
+Comment[en]=View, edit and print photos
+Exec=/usr/local/bin/arento --app=photos %F
+Icon=image-viewer
+Terminal=false
+NoDisplay=false
+StartupNotify=true
+Categories=Graphics;Viewer;RasterGraphics;
+Keywords=photos;fotos;afbeelding;image;viewer;
+MimeType=image/png;image/jpeg;image/webp;image/bmp;image/gif;image/x-bmp;image/x-portable-pixmap;image/x-portable-graymap;image/x-portable-bitmap;image/x-xpixmap;image/x-xbitmap;image/svg+xml;

@@ -80,6 +80,7 @@ protected:
 private:
     void addNewTab(const QString &title = "Naamloos", const QString &content = QString(), const QString &filePath = QString());
     void saveCurrentTab(bool saveAs = false);
+    void printCurrentTab(bool preview);
     void saveSession();
     void loadSession();
     void updateStatusBar();

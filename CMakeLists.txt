@@ -8,7 +8,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets DBus OpenGL)
+find_package(Qt6 REQUIRED COMPONENTS Widgets DBus OpenGL PrintSupport)
 find_package(Qt6 QUIET COMPONENTS LinguistTools GuiPrivate)
 find_package(X11 REQUIRED)
 find_package(LayerShellQt 6 QUIET)
@@ -125,9 +125,13 @@ add_library(arento_core STATIC
     src/proapps.h
     src/theme.h
     src/pluginapi.h
+    src/printhelper.cpp
+    src/printhelper.h
+    src/shellipc.cpp
+    src/shellipc.h
 )
 target_include_directories(arento_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(arento_core PUBLIC Qt6::Widgets Qt6::DBus Qt6::OpenGL X11::X11)
+target_link_libraries(arento_core PUBLIC Qt6::Widgets Qt6::DBus Qt6::OpenGL Qt6::PrintSupport X11::X11)
 if(LayerShellQt_FOUND)
     target_link_libraries(arento_core PUBLIC LayerShellQt::Interface)
     target_compile_definitions(arento_core PUBLIC ARENTO_HAS_LAYERSHELLQT=1)
