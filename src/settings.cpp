@@ -425,7 +425,7 @@ void startUpdateStatusCheck(QLabel *lbl)
 // picom arguments; fade animations follow the "Visuele effecten" switch (ui/animations)
 QStringList picomArgs()
 {
-    QStringList args = {"--config", "/etc/xdg/arento/picom.conf", "--backend", "xrender", "-b"};
+    QStringList args = {"--config", "/etc/xdg/arento/picom.conf", "--backend", "xrender", "--blur-method", "none", "-b"};
     if (!QSettings("Arento", "ArentoOS").value("ui/animations", true).toBool())
         args << "--no-fading-openclose" << "--no-fading-destroyed-argb";
     return args;

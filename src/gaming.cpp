@@ -410,7 +410,7 @@ GameBarOverlay::GameBarOverlay(QWidget *parent)
         QSettings("Arento", "ArentoOS").setValue("notifications/dnd", on);
         m_gmBtn->setText(on ? "Game Mode: AAN" : "Game Mode: UIT");
         if (on) QProcess::startDetached("pkill", {"-x", "picom"});
-        else QProcess::startDetached("picom", {"--config", "/etc/xdg/arento/picom.conf", "--backend", "xrender", "-b"});
+        else QProcess::startDetached("picom", {"--config", "/etc/xdg/arento/picom.conf", "--backend", "xrender", "--blur-method", "none", "-b"});
         emit toastRequested("Game Mode", on ? "Game Mode actief (Niet storen + lage latentie)." : "Game Mode uitgeschakeld.");
     });
 
