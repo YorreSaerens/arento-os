@@ -50,8 +50,8 @@ Section: x11
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: Yorre Saerens <yorre@arento-os.org>
-Depends: libqt6widgets6, libqt6dbus6, libqt6svg6, libx11-6, openbox, picom, xdotool, wmctrl
-Recommends: flatpak, wine, timeshift, fwupd, pipewire, network-manage
+Depends: libqt6widgets6, libqt6dbus6, libqt6svg6, libx11-6, libxss1, openbox, picom, xdotool, wmctrl
+Recommends: xprintidle, flatpak, wine, timeshift, fwupd, pipewire, network-manage
 Homepage: https://github.com/YorreSaerens/arento-os
 Description: Arento OS Desktop Environment (Windows 11-inspired open-source shell)
  Free and open-source (GPLv3) C++17 / Qt6 desktop shell for Debian Linux

@@ -957,16 +957,18 @@ QWidget *SettingsApp::createSystemPage()
                 const QString prof = (idx == 0) ? "power-saver" : (idx == 2 ? "performance" : "balanced");
                 QProcess::startDetached("powerprofilesctl", {"set", prof});
             }));
-        vl->addWidget(makeComboRow("", "Scherm uitschakelen na", "Stelt X11 DPMS slaaptijd in",
-            {"5 minuten", "10 minuten", "15 minuten", "Nooit"},
-            cfg.value("power/dpms", 2).toInt(), m_dark, sub, [](const QString &v) {
-                int idx = 2;
-                if (v == "5 minuten") { idx = 0; QProcess::startDetached("xset", {"dpms", "300", "300", "300"}); }
-                else if (v == "10 minuten") { idx = 1; QProcess::startDetached("xset", {"dpms", "600", "600", "600"}); }
-                else if (v == "15 minuten") { idx = 2; QProcess::startDetached("xset", {"dpms", "900", "900", "900"}); }
-                else { idx = 3; QProcess::startDetached("xset", {"-dpms"}); }
-                QSettings("Arento", "ArentoOS").setValue("power/dpms", idx);
-            }));
+        // Applied by IdleWatcher (idlelock.cpp), which re-reads these keys.
+        static const QList<int> idleMins = {1, 2, 3, 5, 10, 15, 20, 30, 60, 0};
+        QStringList idleLabels;
+        for (int m : idleMins)
+            idleLabels << (m == 0 ? QString("Nooit") : m == 1 ? QString("1 minuut") : QString("%1 minuten").arg(m));
+        auto minsOf = [](const QString &v) { return v == "Nooit" ? 0 : v.section(' ', 0, 0).toInt(); };
+        vl->addWidget(makeComboRow("", "Scherm uitschakelen na", "Zet het beeldscherm uit na deze periode van inactiviteit",
+            idleLabels, idleMins.indexOf(cfg.value("power/screenOffMinutes", 10).toInt()), m_dark, sub,
+            [minsOf](const QString &v) { QSettings("Arento", "ArentoOS").setValue("power/screenOffMinutes", minsOf(v)); }));
+        vl->addWidget(makeComboRow("", "Vergrendelen na inactiviteit", "Niet tijdens volledig scherm-video, games of andere blokkeringen",
+            idleLabels, idleMins.indexOf(cfg.value("security/lockAfterMinutes", 15).toInt()), m_dark, sub,
+            [minsOf](const QString &v) { QSettings("Arento", "ArentoOS").setValue("security/lockAfterMinutes", minsOf(v)); }));
         vl->addWidget(makeToggleRow("power", "Energiebesparingsmodus (animaties & achtergrondsync beperken)",
             "Schakelt UI-animaties uit en activeert het energiebesparingsprofiel voor langere accuduur",
             cfg.value("power/saverMode", false).toBool(), m_dark, sub, [](bool on) {
