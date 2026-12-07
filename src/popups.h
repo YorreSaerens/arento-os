@@ -14,9 +14,14 @@ public:
     explicit QuickSettingsPopup(QWidget *parent = nullptr);
     void resetToMain();
     void setDarkTheme(bool dark);
+    QStringList visibleTileIds() const;
+    void setTileHidden(const QString &id, bool hidden);
+    bool moveTile(const QString &id, int delta);
 
 signals:
     void openSettingsRequested();
+    void liveCaptionsToggled(bool on);
+    void screenShareRequested();
 
 protected:
     void paintEvent(QPaintEvent *e) override;
@@ -28,16 +33,24 @@ private:
     QWidget *buildAccessibilitySubpage();
     QWidget *buildPowerSubpage();
     QWidget *buildSoundOutputSubpage();
+    QWidget *buildVpnSubpage();
+    QWidget *buildTileEditorSubpage();
+    void rebuildScrollableTiles();
     void refreshWifiList();
     void refreshBluetoothList();
+    void refreshVpnList();
     void refreshSoundMixer();
     void refreshMediaControls();
     void setNightLight(bool on);
 
     QStackedWidget *m_stack;
     QStackedWidget *m_gridPages;
+    QWidget *m_tileGridHost = nullptr;
+    QStringList m_tileOrder;
+    QStringList m_hiddenTiles;
     QWidget *m_wifiListBox = nullptr;
     QWidget *m_btListBox = nullptr;
+    QWidget *m_vpnListBox = nullptr;
     QWidget *m_soundMixerBox = nullptr;
     QWidget *m_mediaCard = nullptr;
     QLabel *m_mediaTitle = nullptr;
@@ -56,6 +69,9 @@ public:
     void setDarkTheme(bool dark);
     void addNotification(const QString &appName, const QString &title, const QString &body);
     int unreadCount() const { return m_notifCount; }
+    void addCalendarEvent(const QString &timeStr, const QString &title);
+    QStringList todayEvents() const;
+    static QString formatWorldClocks();
 
 signals:
     void unreadCountChanged(int count);
@@ -63,12 +79,18 @@ signals:
 private:
     void updateFocusLabel();
     void rebuildNotifEmptyState();
+    void refreshAgendaAndClocks();
 
     QWidget *m_notifListBox = nullptr;
     QLabel *m_notifEmptyLbl = nullptr;
     QPushButton *m_clearAllBtn = nullptr;
     QPushButton *m_dndBtn = nullptr;
     int m_notifCount = 0;
+
+    QLabel *m_worldClocksLbl = nullptr;
+    QLabel *m_agendaListLbl = nullptr;
+    QLineEdit *m_quickEventTime = nullptr;
+    QLineEdit *m_quickEventTitle = nullptr;
 
     QLabel *m_focusLabel;
     QPushButton *m_focusBtn;

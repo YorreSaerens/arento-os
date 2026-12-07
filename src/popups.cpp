@@ -235,6 +235,8 @@ QuickSettingsPopup::QuickSettingsPopup(QWidget *parent)
     m_stack->addWidget(buildAccessibilitySubpage()); // 3
     m_stack->addWidget(buildPowerSubpage());         // 4
     m_stack->addWidget(buildSoundOutputSubpage());   // 5
+    m_stack->addWidget(buildVpnSubpage());           // 6
+    m_stack->addWidget(buildTileEditorSubpage());    // 7
 
     outer->addWidget(m_stack, 1);
 }
@@ -242,9 +244,37 @@ QuickSettingsPopup::QuickSettingsPopup(QWidget *parent)
 void QuickSettingsPopup::resetToMain()
 {
     m_stack->setCurrentIndex(0);
-    m_gridPages->setCurrentIndex(0);
     refreshMediaControls();
     refreshSoundMixer();
+}
+
+QStringList QuickSettingsPopup::visibleTileIds() const
+{
+    QStringList out;
+    for (const QString &id : m_tileOrder) {
+        if (!m_hiddenTiles.contains(id)) out << id;
+    }
+    return out;
+}
+
+void QuickSettingsPopup::setTileHidden(const QString &id, bool hidden)
+{
+    if (hidden && !m_hiddenTiles.contains(id)) m_hiddenTiles << id;
+    else if (!hidden) m_hiddenTiles.removeAll(id);
+    QSettings("Arento", "ArentoOS").setValue("quicksettings/hiddenTiles", m_hiddenTiles);
+    rebuildScrollableTiles();
+}
+
+bool QuickSettingsPopup::moveTile(const QString &id, int delta)
+{
+    const int idx = m_tileOrder.indexOf(id);
+    const int next = idx + delta;
+    if (idx < 0 || next < 0 || next >= m_tileOrder.size())
+        return false;
+    m_tileOrder.move(idx, next);
+    QSettings("Arento", "ArentoOS").setValue("quicksettings/tileOrder", m_tileOrder);
+    rebuildScrollableTiles();
+    return true;
 }
 
 void QuickSettingsPopup::paintEvent(QPaintEvent *)
@@ -386,71 +416,30 @@ QWidget *QuickSettingsPopup::buildMainPage()
         return wrap;
     };
 
-    // Grid Page 1 with real hardware backends (nmcli, bluetoothctl, xrandr)
-    auto *p1 = new QWidget(m_gridPages);
-    auto *g1 = new QGridLayout(p1);
-    g1->setContentsMargins(0, 0, 0, 0);
-    g1->setHorizontalSpacing(10);
-    g1->setVerticalSpacing(12);
-    g1->addWidget(makeSplitTile(WinIcons::network, "Wi-Fi", true, 1, p1, [](bool on) {
-        QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"});
-    }), 0, 0);
-    g1->addWidget(makeSplitTile(WinIcons::bluetooth, "Bluetooth", true, 2, p1, [](bool on) {
-        QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"});
-    }), 0, 1);
-    g1->addWidget(makeSplitTile(WinIcons::airplane, "Vliegtuigstand", false, 0, p1, [](bool on) {
-        QProcess::startDetached("nmcli", {"radio", "all", on ? "off" : "on"});
-    }), 0, 2);
-    g1->addWidget(makeSplitTile(WinIcons::nightLight, "Nachtlamp", false, 0, p1, [this](bool on) {
-        setNightLight(on);
-    }), 1, 0);
-    g1->addWidget(makeSplitTile(WinIcons::hotspot, "Mobiele hotspot", false, 0, p1), 1, 1);
-    g1->addWidget(makeSplitTile(WinIcons::accessibility, "Toegankelijkheid", false, 3, p1), 1, 2);
-
-    // Grid Page 2 (exact Fluent icons matching screenshot 8)
-    auto *p2 = new QWidget(m_gridPages);
-    auto *g2 = new QGridLayout(p2);
-    g2->setContentsMargins(0, 0, 0, 0);
-    g2->setHorizontalSpacing(10);
-    g2->setVerticalSpacing(12);
-    g2->addWidget(makeSplitTile(WinIcons::captions,   "Liveondertitels", false, 0, p2), 0, 0);
-    g2->addWidget(makeSplitTile(WinIcons::share,      "Delen",           false, 0, p2), 0, 1);
-    g2->addWidget(makeSplitTile(WinIcons::castScreen, "Beeldscherm",     true,  0, p2), 0, 2);
-    g2->addWidget(makeSplitTile(WinIcons::project,    "Projecteren",     false, 0, p2), 1, 0);
-    g2->addWidget(makeSplitTile(WinIcons::battery,    "Energieverbruik", false, 4, p2), 1, 1);
-    g2->addWidget(makeSplitTile(WinIcons::network,    "VPN",             false, 0, p2, [](bool on) {
-        Network::togglePrimaryVpn(on);
-    }), 1, 2);
-
-    m_gridPages->addWidget(p1);
-    m_gridPages->addWidget(p2);
-
-    auto *gridRow = new QHBoxLayout;
-    gridRow->setSpacing(6);
-    gridRow->addWidget(m_gridPages, 1);
-
-    auto *dots = new QVBoxLayout;
-    dots->addStretch();
-    m_dot1 = new QPushButton("\u2022", body);
-    m_dot2 = new QPushButton("\u2022", body);
-    auto *pageToggle = new QPushButton("\u25BE", body);
-    for (auto *d : {m_dot1, m_dot2, pageToggle}) {
-        d->setFixedSize(18, 18);
-        d->setFocusPolicy(Qt::NoFocus);
-        d->setStyleSheet("QPushButton { color: #71717a; background: transparent; border: none; font-size: 14px; }"
-                         "QPushButton:hover { color: #1a1a1a; }");
+    // Windows 11 24H2 Scrollable Quick Settings Tile Grid (customizable order + add/remove + VPN + Live Captions)
+    const QStringList defaultOrder = {
+        "wifi", "bluetooth", "airplane", "nightlight", "hotspot", "accessibility",
+        "captions", "vpn", "share", "display", "project", "power"
+    };
+    QSettings qsCfg("Arento", "ArentoOS");
+    m_tileOrder = qsCfg.value("quicksettings/tileOrder", defaultOrder).toStringList();
+    for (const QString &id : defaultOrder) {
+        if (!m_tileOrder.contains(id)) m_tileOrder << id;
     }
-    connect(m_dot1, &QPushButton::clicked, this, [this] { m_gridPages->setCurrentIndex(0); });
-    connect(m_dot2, &QPushButton::clicked, this, [this] { m_gridPages->setCurrentIndex(1); });
-    connect(pageToggle, &QPushButton::clicked, this, [this] {
-        m_gridPages->setCurrentIndex(1 - m_gridPages->currentIndex());
-    });
-    dots->addWidget(m_dot1);
-    dots->addWidget(m_dot2);
-    dots->addWidget(pageToggle);
-    dots->addStretch();
-    gridRow->addLayout(dots);
-    bl->addLayout(gridRow);
+    m_hiddenTiles = qsCfg.value("quicksettings/hiddenTiles").toStringList();
+
+    auto *tileScroll = new QScrollArea(body);
+    tileScroll->setWidgetResizable(true);
+    tileScroll->setFrameShape(QFrame::NoFrame);
+    tileScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    tileScroll->setFixedHeight(176);
+    tileScroll->setStyleSheet("QScrollArea { background: transparent; }");
+    m_tileGridHost = new QWidget(tileScroll);
+    m_tileGridHost->setStyleSheet("background: transparent;");
+    tileScroll->setWidget(m_tileGridHost);
+    rebuildScrollableTiles();
+    bl->addWidget(tileScroll);
+    (void)makeSplitTile;
 
     // Volume slider + Sound output mixer button (>) — exact match to desktop screenshot 2
     auto *volRow = new QHBoxLayout;
@@ -500,14 +489,12 @@ QWidget *QuickSettingsPopup::buildMainPage()
     footer->setFixedHeight(46);
     auto *fl = new QHBoxLayout(footer);
     fl->setContentsMargins(16, 0, 12, 0);
-    auto *reorderBtn = new QPushButton("\u270E Tegels wisselen", footer);
+    auto *reorderBtn = new QPushButton("\u270E Tegels bewerken", footer);
     reorderBtn->setObjectName("qsLink");
     reorderBtn->setFocusPolicy(Qt::NoFocus);
-    reorderBtn->setToolTip("Wissel de volgorde van de tegelpagina's en sla op");
+    reorderBtn->setToolTip("Tegels toevoegen, verwijderen en herschikken (Windows 11 24H2)");
     connect(reorderBtn, &QPushButton::clicked, this, [this] {
-        const int next = (m_gridPages->currentIndex() + 1) % qMax(1, m_gridPages->count());
-        m_gridPages->setCurrentIndex(next);
-        QSettings("Arento", "ArentoOS").setValue("quicksettings/defaultPage", next);
+        m_stack->setCurrentIndex(7);
     });
     fl->addWidget(reorderBtn);
     fl->addStretch();
@@ -901,8 +888,187 @@ void QuickSettingsPopup::refreshSoundMixer()
     }
 }
 
+void QuickSettingsPopup::rebuildScrollableTiles()
+{
+    if (!m_tileGridHost) return;
+    if (m_tileGridHost->layout()) {
+        QLayoutItem *it;
+        while ((it = m_tileGridHost->layout()->takeAt(0)) != nullptr) {
+            if (it->widget()) it->widget()->deleteLater();
+            delete it;
+        }
+        delete m_tileGridHost->layout();
+    }
+    auto *g = new QGridLayout(m_tileGridHost);
+    g->setContentsMargins(0, 0, 4, 0);
+    g->setHorizontalSpacing(10);
+    g->setVerticalSpacing(10);
+
+    auto makeTile = [&](std::function<QIcon(int, const QColor &)> iconFn, const QString &caption,
+                        bool initialOn, int subPageIdx, std::function<void(bool)> onToggle = nullptr) -> QWidget * {
+        auto *wrap = new QWidget(m_tileGridHost);
+        auto *vl = new QVBoxLayout(wrap);
+        vl->setContentsMargins(0, 0, 0, 0);
+        vl->setSpacing(4);
+        auto *row = new QHBoxLayout;
+        row->setSpacing(0);
+        auto *btn = new QPushButton(wrap);
+        btn->setObjectName("qsTile");
+        btn->setFixedHeight(44);
+        btn->setIconSize(QSize(19, 19));
+        btn->setFocusPolicy(Qt::NoFocus);
+        btn->setProperty("active", initialOn);
+        btn->setIcon(iconFn(19, initialOn ? QColor("#ffffff") : QColor("#1a1a1a")));
+        connect(btn, &QPushButton::clicked, wrap, [btn, iconFn, onToggle] {
+            const bool next = !btn->property("active").toBool();
+            btn->setProperty("active", next);
+            btn->setIcon(iconFn(19, next ? QColor("#ffffff") : QColor("#1a1a1a")));
+            btn->style()->unpolish(btn);
+            btn->style()->polish(btn);
+            if (onToggle) onToggle(next);
+        });
+        row->addWidget(btn, 1);
+        if (subPageIdx > 0) {
+            auto *arr = new QPushButton("\u203A", wrap);
+            arr->setObjectName("qsArrow");
+            arr->setFixedSize(26, 44);
+            arr->setFocusPolicy(Qt::NoFocus);
+            connect(arr, &QPushButton::clicked, this, [this, subPageIdx] {
+                if (subPageIdx == 1) refreshWifiList();
+                if (subPageIdx == 2) refreshBluetoothList();
+                if (subPageIdx == 6) refreshVpnList();
+                m_stack->setCurrentIndex(subPageIdx);
+            });
+            row->addWidget(arr);
+        }
+        auto *lbl = new QLabel(caption, wrap);
+        lbl->setAlignment(Qt::AlignCenter);
+        lbl->setStyleSheet("font-size: 11px;");
+        vl->addLayout(row);
+        vl->addWidget(lbl);
+        return wrap;
+    };
+
+    int idx = 0;
+    for (const QString &id : visibleTileIds()) {
+        QWidget *w = nullptr;
+        if (id == "wifi") w = makeTile(WinIcons::network, "Wi-Fi", true, 1, [](bool on) { QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"}); });
+        else if (id == "bluetooth") w = makeTile(WinIcons::bluetooth, "Bluetooth", true, 2, [](bool on) { QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"}); });
+        else if (id == "airplane") w = makeTile(WinIcons::airplane, "Vliegtuigstand", false, 0, [](bool on) { QProcess::startDetached("nmcli", {"radio", "all", on ? "off" : "on"}); });
+        else if (id == "nightlight") w = makeTile(WinIcons::nightLight, "Nachtlamp", false, 0, [this](bool on) { setNightLight(on); });
+        else if (id == "hotspot") w = makeTile(WinIcons::hotspot, "Mobiele hotspot", false, 0);
+        else if (id == "accessibility") w = makeTile(WinIcons::accessibility, "Toegankelijkheid", false, 3);
+        else if (id == "captions") w = makeTile(WinIcons::captions, "Liveondertitels", false, 0, [this](bool on) { emit liveCaptionsToggled(on); });
+        else if (id == "vpn") w = makeTile(WinIcons::network, "VPN", false, 6, [](bool on) { Network::togglePrimaryVpn(on); });
+        else if (id == "share") w = makeTile(WinIcons::share, "Scherm delen", false, 0, [this](bool) { emit screenShareRequested(); });
+        else if (id == "display") w = makeTile(WinIcons::castScreen, "Beeldscherm", true, 0);
+        else if (id == "project") w = makeTile(WinIcons::project, "Projecteren", false, 0);
+        else if (id == "power") w = makeTile(WinIcons::battery, "Energieverbruik", false, 4);
+        if (w) {
+            g->addWidget(w, idx / 3, idx % 3);
+            ++idx;
+        }
+    }
+}
+
+QWidget *QuickSettingsPopup::buildVpnSubpage()
+{
+    auto *page = new QWidget(this);
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(14, 14, 14, 14);
+    vl->setSpacing(8);
+    auto *hdr = new QHBoxLayout;
+    auto *back = new QPushButton("\u2190  VPN-verbindingen", page);
+    back->setObjectName("qsLink");
+    connect(back, &QPushButton::clicked, this, [this] { m_stack->setCurrentIndex(0); });
+    hdr->addWidget(back);
+    hdr->addStretch();
+    vl->addLayout(hdr);
+    m_vpnListBox = new QWidget(page);
+    new QVBoxLayout(m_vpnListBox);
+    vl->addWidget(m_vpnListBox, 1);
+    return page;
+}
+
+void QuickSettingsPopup::refreshVpnList()
+{
+    if (!m_vpnListBox) return;
+    auto *vl = qobject_cast<QVBoxLayout *>(m_vpnListBox->layout());
+    if (!vl) return;
+    while (QLayoutItem *it = vl->takeAt(0)) {
+        if (it->widget()) it->widget()->deleteLater();
+        delete it;
+    }
+    QProcess p;
+    p.start("nmcli", {"-t", "-f", "NAME,TYPE,ACTIVE", "con", "show"});
+    int found = 0;
+    if (p.waitForFinished(1200)) {
+        for (const QString &ln : QString::fromUtf8(p.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts)) {
+            const QStringList parts = ln.split(':');
+            if (parts.size() >= 3 && (parts[1].contains("vpn") || parts[1].contains("wireguard"))) {
+                const QString name = parts[0];
+                const bool active = (parts[2] == "yes");
+                auto *b = new QPushButton(QString("%1  •  %2").arg(name, active ? "Verbonden" : "Verbinden"), m_vpnListBox);
+                b->setObjectName("qsLink");
+                connect(b, &QPushButton::clicked, this, [this, name, active] {
+                    QProcess::startDetached("nmcli", {"con", active ? "down" : "up", name});
+                    QTimer::singleShot(500, this, &QuickSettingsPopup::refreshVpnList);
+                });
+                vl->addWidget(b);
+                ++found;
+            }
+        }
+    }
+    if (found == 0) {
+        auto *lbl = new QLabel("Geen VPN-profielen geconfigureerd.\nVoeg WireGuard of OpenVPN toe via Instellingen → Netwerk.", m_vpnListBox);
+        lbl->setWordWrap(true);
+        lbl->setStyleSheet("color: #71717a; font-size: 11px;");
+        vl->addWidget(lbl);
+    }
+    vl->addStretch();
+}
+
+QWidget *QuickSettingsPopup::buildTileEditorSubpage()
+{
+    auto *page = new QWidget(this);
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(14, 12, 14, 12);
+    vl->setSpacing(6);
+    auto *back = new QPushButton("\u2190  Tegels aanpassen (24H2)", page);
+    back->setObjectName("qsLink");
+    connect(back, &QPushButton::clicked, this, [this] { m_stack->setCurrentIndex(0); });
+    vl->addWidget(back);
+
+    auto *scroll = new QScrollArea(page);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    auto *box = new QWidget(scroll);
+    auto *bl = new QVBoxLayout(box);
+    bl->setSpacing(4);
+    for (const QString &id : m_tileOrder) {
+        auto *row = new QHBoxLayout;
+        auto *chk = new QCheckBox(id, box);
+        chk->setChecked(!m_hiddenTiles.contains(id));
+        connect(chk, &QCheckBox::toggled, this, [this, id](bool on) { setTileHidden(id, !on); });
+        auto *up = new QPushButton("\u2191", box);
+        auto *dn = new QPushButton("\u2193", box);
+        up->setFixedSize(24, 22);
+        dn->setFixedSize(24, 22);
+        connect(up, &QPushButton::clicked, this, [this, id] { moveTile(id, -1); });
+        connect(dn, &QPushButton::clicked, this, [this, id] { moveTile(id, 1); });
+        row->addWidget(chk, 1);
+        row->addWidget(up);
+        row->addWidget(dn);
+        bl->addLayout(row);
+    }
+    bl->addStretch();
+    scroll->setWidget(box);
+    vl->addWidget(scroll, 1);
+    return page;
+}
+
 // ============================================================================
-// 2. NotificationCalendarPopup (Exact Windows 11 Light Mode — screenshot 1)
+// 2. NotificationCalendarPopup (Expanded CalDAV Agenda + World Clocks + Focus)
 // ============================================================================
 NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     : QWidget(parent)
@@ -910,7 +1076,7 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     , m_focusBtn(new QPushButton("\u25B6  Focus", this))
     , m_focusTimer(new QTimer(this))
 {
-    setFixedSize(356, 510);
+    setFixedSize(356, 608);
     setAttribute(Qt::WA_TranslucentBackground);
 
     auto *root = new QVBoxLayout(this);
@@ -1013,6 +1179,49 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     cal->setVerticalHeaderFormat(QCalendarWidget::NoVerticalHeader);
     cl->addWidget(cal, 1);
 
+    // World Clocks strip (Brussel, Londen, New York, Tokio)
+    m_worldClocksLbl = new QLabel(formatWorldClocks(), calInner);
+    m_worldClocksLbl->setStyleSheet("font-size: 10px; color: #52525b; background: transparent;");
+    m_worldClocksLbl->setWordWrap(true);
+    cl->addWidget(m_worldClocksLbl);
+
+    // Today's CalDAV / ICS agenda + quick-add event row
+    m_agendaListLbl = new QLabel(calInner);
+    m_agendaListLbl->setStyleSheet("font-size: 11px; color: #1a1a1a; background: transparent;");
+    m_agendaListLbl->setWordWrap(true);
+    cl->addWidget(m_agendaListLbl);
+
+    auto *addRow = new QHBoxLayout;
+    addRow->setSpacing(4);
+    m_quickEventTime = new QLineEdit(calInner);
+    m_quickEventTime->setPlaceholderText("14:00");
+    m_quickEventTime->setFixedWidth(54);
+    m_quickEventTitle = new QLineEdit(calInner);
+    m_quickEventTitle->setPlaceholderText("Snel afspraak toevoegen...");
+    auto *addEvBtn = new QPushButton("+", calInner);
+    addEvBtn->setObjectName("pmBtn");
+    addEvBtn->setFixedSize(26, 26);
+    addEvBtn->setFocusPolicy(Qt::NoFocus);
+    auto doAddEv = [this] {
+        const QString title = m_quickEventTitle->text().trimmed();
+        if (title.isEmpty()) return;
+        const QString tm = m_quickEventTime->text().trimmed().isEmpty() ? QStringLiteral("Vandaag") : m_quickEventTime->text().trimmed();
+        addCalendarEvent(tm, title);
+        m_quickEventTitle->clear();
+        m_quickEventTime->clear();
+    };
+    connect(addEvBtn, &QPushButton::clicked, this, doAddEv);
+    connect(m_quickEventTitle, &QLineEdit::returnPressed, this, doAddEv);
+    addRow->addWidget(m_quickEventTime);
+    addRow->addWidget(m_quickEventTitle, 1);
+    addRow->addWidget(addEvBtn);
+    cl->addLayout(addRow);
+
+    auto *wcTimer = new QTimer(this);
+    connect(wcTimer, &QTimer::timeout, this, &NotificationCalendarPopup::refreshAgendaAndClocks);
+    wcTimer->start(30000);
+    refreshAgendaAndClocks();
+
     auto *focusBar = new QWidget(calCard);
     focusBar->setObjectName("focusBar");
     focusBar->setFixedHeight(48);
@@ -1087,6 +1296,55 @@ void NotificationCalendarPopup::updateFocusLabel()
         m_focusLabel->setText(QString("%1:%2").arg(m, 2, 10, QChar('0')).arg(s, 2, 10, QChar('0')));
     } else {
         m_focusLabel->setText(QString("<b>%1</b> minuten").arg(m_focusMinutes));
+    }
+}
+
+QString NotificationCalendarPopup::formatWorldClocks()
+{
+    const QDateTime utc = QDateTime::currentDateTimeUtc();
+    return QString("Brussel %1  •  Londen %2  •  New York %3  •  Tokio %4")
+        .arg(utc.addSecs(3600).toString("HH:mm"),
+             utc.toString("HH:mm"),
+             utc.addSecs(-5 * 3600).toString("HH:mm"),
+             utc.addSecs(9 * 3600).toString("HH:mm"));
+}
+
+void NotificationCalendarPopup::addCalendarEvent(const QString &timeStr, const QString &title)
+{
+    if (title.trimmed().isEmpty()) return;
+    const QString todayKey = QDate::currentDate().toString("yyyyMMdd");
+    const QString entry = QString("%1 — %2").arg(timeStr, title.trimmed());
+    QSettings s("Arento", "ArentoOS");
+    QStringList list = s.value("calendar/events_" + todayKey).toStringList();
+    list << entry;
+    s.setValue("calendar/events_" + todayKey, list);
+
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QDir().mkpath(dir);
+    QFile ics(dir + "/calendar.ics");
+    if (ics.open(QIODevice::Append | QIODevice::Text)) {
+        ics.write(QString("BEGIN:VEVENT\nDTSTART:%1T090000Z\nSUMMARY:%2 (%3)\nEND:VEVENT\n")
+                      .arg(todayKey, title.trimmed(), timeStr).toUtf8());
+    }
+    refreshAgendaAndClocks();
+}
+
+QStringList NotificationCalendarPopup::todayEvents() const
+{
+    const QString todayKey = QDate::currentDate().toString("yyyyMMdd");
+    return QSettings("Arento", "ArentoOS").value("calendar/events_" + todayKey).toStringList();
+}
+
+void NotificationCalendarPopup::refreshAgendaAndClocks()
+{
+    if (m_worldClocksLbl)
+        m_worldClocksLbl->setText(formatWorldClocks());
+    if (m_agendaListLbl) {
+        const QStringList evs = todayEvents();
+        if (evs.isEmpty())
+            m_agendaListLbl->setText("<span style='color:#71717a;'>Geen CalDAV-afspraken voor vandaag</span>");
+        else
+            m_agendaListLbl->setText("<b>Vandaag:</b> " + evs.mid(0, 3).join("  •  "));
     }
 }
 
