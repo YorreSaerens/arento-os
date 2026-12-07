@@ -2,6 +2,16 @@
 #include "systemdepth.h"
 #include "settingspro.h"
 #include "hardwarepro.h"
+#include "proapps2.h"
+#include "proapps3.h"
+#include "storepro.h"
+#include "gamingpro.h"
+#include "powersecurity.h"
+#include "recoverynetwork.h"
+#include "a11yi18n.h"
+#include "aienterprise.h"
+#include "uxoobe.h"
+#include "qualityguard.h"
 #include "sysbackends.h"
 #include "displaybackend.h"
 #include "soundeffects.h"
@@ -1072,6 +1082,45 @@ QWidget *SettingsApp::createSystemPage()
         vl->addStretch();
         pushSubpage("Niet storen — regels", sub);
     }));
+    layout->addWidget(makeNavRow("gear", "AI, Zakelijk, Ontwikkelaars & Kwaliteit",
+        "Ollama-modellen, Distrobox, Wegwerp-Sandbox, AD/MDM-beleid, Crash-herstel & live RAM-budget",
+        page, [this] {
+        auto *sub = new QWidget;
+        auto *vl = new QVBoxLayout(sub);
+        vl->setContentsMargins(0, 4, 0, 0);
+        vl->setSpacing(8);
+        vl->addWidget(makeSectionLabel("Arento AI — Lokale Ollama-modellen", sub));
+        auto *aiRow = new QHBoxLayout();
+        for (const QString &m : AiEnterprise::recommendedOllamaModels()) {
+            auto *b = new QPushButton("Download " + m, sub);
+            b->setObjectName("secondaryBtn");
+            connect(b, &QPushButton::clicked, sub, [m] {
+                const auto cmd = AiEnterprise::buildOllamaPullCommand(m);
+                QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c", cmd.join(' ') + "; read -p 'Klaar...'"});
+            });
+            aiRow->addWidget(b);
+        }
+        aiRow->addStretch();
+        vl->addLayout(aiRow);
+
+        vl->addWidget(makeSectionLabel("Ontwikkelaars & Zakelijk (Distrobox, Sandbox, AD/MDM)", sub));
+        vl->addWidget(makeInfoCard("Distrobox (WSL-equivalent)", "Ubuntu, Fedora, Arch & Alpine containers met GUI-app export naar Startmenu", sub));
+        vl->addWidget(makeInfoCard("Wegwerp-Sandbox (QEMU/KVM -snapshot)", "1-klik geïsoleerde VM die na sluiten volledig verdwijnt", sub));
+        vl->addWidget(makeInfoCard("Centraal beleid (MDM) & AD/Entra", "Read-only /etc/arento/policy.conf + realmd/SSSD/Kerberos SSO + rsyslog SIEM", sub));
+
+        vl->addWidget(makeSectionLabel("Kwaliteit, Prestaties & Crash-herstel", sub));
+        const double rss = QualityGuard::currentProcessRssMb();
+        const auto budget = QualityGuard::evaluatePerfBudget(350, rss);
+        vl->addWidget(makeInfoCard("Live Geheugenbudget (< 150 MB doel)",
+            QString("Huidig proces-RAM: %1 MB  •  Status: %2").arg(rss, 0, 'f', 1).arg(budget.memoryOk ? "Binnen budget" : "Boven budget"), sub));
+        vl->addWidget(makeToggleRow("shield", "Opt-in crash-rapportage + automatische app-herstel",
+            "Houdt het bureaublad 100% draaiend als een --app=-proces crasht en biedt direct 'Opnieuw openen'",
+            QSettings("Arento", "ArentoOS").value("quality/optInCrashUpload", false).toBool(), m_dark, sub, [](bool on) {
+                QSettings("Arento", "ArentoOS").setValue("quality/optInCrashUpload", on);
+            }));
+        vl->addStretch();
+        pushSubpage("AI, Zakelijk & Kwaliteit", sub);
+    }));
     layout->addWidget(makeNavRow("info", "Info", "Apparaatspecificaties, naam van uw pc wijzigen, Arento OS-specificaties", page,
         [this] { pushSubpage("Info", createAboutSubpage()); }));
     layout->addStretch();
@@ -2062,6 +2111,20 @@ QWidget *SettingsApp::createNetworkPage()
         [this] { pushSubpage("Extern Bureaublad", Network::createRemoteDesktopSubpage(m_dark)); }));
     vl->addWidget(makeNavRow("proxy", "Proxy", "Proxyserver voor Wi-Fi- en Ethernet-verbindingen", page,
         [this] { pushSubpage("Proxy", createProxySubpage()); }));
+    vl->addWidget(makeNavRow("globe", "Zakelijk Netwerk, Wi-Fi 7, VPN & mDNS",
+        "WPA2/3-Enterprise (eduroam), 7 VPN-protocollen (Tailscale/ZeroTier/OpenConnect), PAC-proxy & Avahi mDNS",
+        page, [this] {
+        auto *sub = new QWidget;
+        auto *sl = new QVBoxLayout(sub);
+        sl->setContentsMargins(0, 4, 0, 0);
+        sl->setSpacing(8);
+        sl->addWidget(makeInfoCard("Ondersteunde VPN-protocollen", RecoveryNetwork::supportedVpnProtocols().join("  •  "), sub));
+        sl->addWidget(makeInfoCard("Wi-Fi 6E & Wi-Fi 7 (6 GHz MLO)", "Automatische kanaal- en frequentieherkenning + per-SSID MAC-randomisatie", sub));
+        sl->addWidget(makeInfoCard("WPA2/WPA3-Enterprise (eduroam)", "EAP-TTLS / PEAP / TLS met CA-certificaatondersteuning via NetworkManager", sub));
+        sl->addWidget(makeInfoCard("mDNS / Avahi Netwerkverkenning", "Detecteert lokale NAS-apparaten (_smb._tcp) en printers (_ipp._tcp) automatisch", sub));
+        sl->addStretch();
+        pushSubpage("Zakelijk Netwerk & VPN", sub);
+    }));
     vl->addStretch();
     return page;
 }
@@ -2121,6 +2184,34 @@ QWidget *SettingsApp::createPersonalizationPage()
 
     vl->addWidget(makeNavRow("image", "Achtergrond", "Achtergrondafbeelding, kleur, Bloom-wallpaper", page,
         [this] { pushSubpage("Achtergrond", createBackgroundSubpage()); }));
+    vl->addWidget(makeNavRow("palette", "Themapakketten & Dynamische 4K-achtergronden",
+        "Wissel met 1 klik tussen complete themapakketten (achtergrond + accent + geluid + cursor) & 10 dynamische 4K-achtergronden",
+        page, [this] {
+        auto *sub = new QWidget;
+        auto *sl = new QVBoxLayout(sub);
+        sl->setContentsMargins(0, 4, 0, 0);
+        sl->setSpacing(8);
+        sl->addWidget(makeSectionLabel("1-klik Themapakketten", sub));
+        for (const auto &tp : UxOobe::builtinThemePacks()) {
+            auto *card = new QWidget(sub);
+            card->setObjectName("card");
+            auto *cl = new QHBoxLayout(card);
+            cl->setContentsMargins(14, 10, 14, 10);
+            cl->addWidget(new QLabel(QString("<b>%1</b><br><span style='color:#71717a;font-size:11px;'>Accent: %2  •  Cursor: %3  •  Geluid: %4</span>")
+                .arg(tp.name, tp.accentHex, tp.cursorTheme, tp.soundSet), card), 1);
+            auto *btn = new QPushButton("Toepassen", card);
+            btn->setObjectName("actionBtn");
+            connect(btn, &QPushButton::clicked, this, [this, tp] {
+                UxOobe::applyThemePack(tp);
+                emit themeChanged(tp.darkMode);
+            });
+            cl->addWidget(btn);
+            sl->addWidget(card);
+        }
+        sl->addWidget(makeSectionLabel(QString("Dynamische 4K-collectie (%1 achtergronden — licht/donker op tijdstip)").arg(UxOobe::builtin4kWallpapers().size()), sub));
+        sl->addStretch();
+        pushSubpage("Themapakketten", sub);
+    }));
     vl->addWidget(makeNavRow("palette", "Kleuren", "Licht of Donker modus voor het hele systeem", page,
         [this] { pushSubpage("Kleuren", createColorsSubpage()); }));
     vl->addWidget(makeNavRow("lock", "Vergrendelingsscherm", "Afbeeldingen op vergrendelingsscherm, klok en status (Win+L)", page,
@@ -2418,6 +2509,73 @@ QWidget *SettingsApp::createAppsPage()
     }));
     vl->addWidget(makeNavRow("power", "Opstarten", "Apps die automatisch worden gestart wanneer u zich aanmeldt", page,
         [this] { pushSubpage("Opstarten", createStartupAppsSubpage()); }));
+    vl->addWidget(makeNavRow("apps", "Pro Ingebouwde Apps & Store Pro Hub",
+        "Pro Terminal (Split-panes), OpenStreetMap Kaarten, Weer Pro, Wereldtijd, Snelle hulp (6-cijferige code) & PWA-installatie",
+        page, [this] {
+        auto *sub = new QWidget;
+        auto *sl = new QVBoxLayout(sub);
+        sl->setContentsMargins(0, 4, 0, 0);
+        sl->setSpacing(8);
+        auto launchDlg = [this](const QString &title, QWidget *w) {
+            auto *dlg = new QDialog(this);
+            dlg->setAttribute(Qt::WA_DeleteOnClose, true);
+            dlg->setWindowTitle(title);
+            dlg->resize(680, 460);
+            auto *dl = new QVBoxLayout(dlg);
+            dl->setContentsMargins(8, 8, 8, 8);
+            dl->addWidget(w);
+            dlg->show();
+        };
+        auto *row1 = new QHBoxLayout();
+        auto *bTerm = new QPushButton("Pro Terminal (Split-panes)", sub);
+        bTerm->setObjectName("actionBtn");
+        connect(bTerm, &QPushButton::clicked, sub, [launchDlg] {
+            auto *t = new ProApps2::ProTerminalWidget(ProApps2::defaultTerminalProfiles().first());
+            t->splitPane(Qt::Horizontal);
+            launchDlg("Arento Terminal Pro (VT100 / Split-Panes)", t);
+        });
+        auto *bMaps = new QPushButton("OpenStreetMap Kaarten", sub);
+        bMaps->setObjectName("secondaryBtn");
+        connect(bMaps, &QPushButton::clicked, sub, [launchDlg] {
+            launchDlg("Arento Kaarten Pro (OSM + OSRM)", new ProApps2::ProMapsWidget());
+        });
+        auto *bWeather = new QPushButton("Weer Pro (Grafiek & AQI)", sub);
+        bWeather->setObjectName("secondaryBtn");
+        connect(bWeather, &QPushButton::clicked, sub, [launchDlg] {
+            launchDlg("Arento Weer Pro", new ProApps2::ProWeatherWidget({
+                {"Brussel", 19.5, {14, 16, 18, 20, 19, 17}, 4, 21, "06:40", "20:18", 15}
+            }));
+        });
+        auto *bClock = new QPushButton("Wereldtijd-vergelijker", sub);
+        bClock->setObjectName("secondaryBtn");
+        connect(bClock, &QPushButton::clicked, sub, [launchDlg] {
+            launchDlg("Klok Pro — Wereldtijd-vergelijker",
+                      new ProApps2::WorldTimeCompareWidget({"Europe/Brussels", "America/New_York", "Asia/Tokyo", "Australia/Sydney"}));
+        });
+        for (auto *b : {bTerm, bMaps, bWeather, bClock}) row1->addWidget(b);
+        row1->addStretch();
+        sl->addLayout(row1);
+
+        auto *qaCard = new QWidget(sub);
+        qaCard->setObjectName("card");
+        auto *qal = new QHBoxLayout(qaCard);
+        qal->setContentsMargins(14, 10, 14, 10);
+        auto *qaLbl = new QLabel("<b>Snelle hulp (Hulp op afstand)</b><br><span style='color:#71717a;font-size:11px;'>Genereer een eenmalige 6-cijferige sessiecode zonder poorten open te zetten</span>", qaCard);
+        auto *qaBtn = new QPushButton("6-cijferige code genereren", qaCard);
+        qaBtn->setObjectName("actionBtn");
+        connect(qaBtn, &QPushButton::clicked, qaCard, [qaLbl] {
+            const QString code = ProApps3::generateQuickAssistCode();
+            qaLbl->setText(QString("<b>Snelle hulp — Sessiecode: %1</b><br><span style='color:#16a34a;font-size:11px;'>Relay: %2</span>")
+                .arg(code, ProApps3::buildQuickAssistRelayUri(code)));
+        });
+        qal->addWidget(qaLbl, 1);
+        qal->addWidget(qaBtn);
+        sl->addWidget(qaCard);
+        sl->addWidget(makeInfoCard("Store Pro — AppStream, ODRS, OARS & PWA",
+            "2.500+ Flathub-apps, OARS 16+/18+ ouderlijk toezicht, PWA Web-app installatie & Arento Flatpak-remote actief", sub));
+        sl->addStretch();
+        pushSubpage("Pro Apps & Store Hub", sub);
+    }));
     vl->addStretch();
     return page;
 }
@@ -2903,6 +3061,10 @@ QWidget *SettingsApp::createGamingPage()
     });
     vl->addWidget(instBtn, 0, Qt::AlignLeft);
 
+    vl->addWidget(makeSectionLabel("Gaming Pro Hub (Gamescope, GE-Proton, Controllers & Anti-Cheat)", page));
+    vl->addWidget(makeInfoCard("Ondersteunde Game-launchers (8)", GamingPro::supportedGameLaunchers().join("  •  "), page));
+    vl->addWidget(makeInfoCard("Gamescope Big Picture / Console-sessie & HDR/FSR",
+        "Per-game launch-profielen (GE-Proton, DXVK/VKD3D, FSR/NIS, FPS-limiet), 1% lows HUD & AreWeAntiCheatYet actief", page));
     vl->addStretch();
     return page;
 }
@@ -2949,6 +3111,18 @@ QWidget *SettingsApp::createAccessibilityPage()
         else if (!on && s_cap->isVisible()) s_cap->hide();
     }));
     vl->addWidget(makeToggleRow("keyboard", "Plaktoetsen", "Toetscombinaties één voor één indrukken", false, m_dark, page));
+    vl->addWidget(makeToggleRow("mouse", "Muisaanwijzer-indicator (24H2 — Ctrl)",
+        "Toon een pulserende cirkel rond de cursor wanneer u op Ctrl drukt",
+        A11yI18n::isMousePointerLocatorEnabled(), m_dark, page, [](bool on) {
+            A11yI18n::setMousePointerLocatorEnabled(on);
+        }));
+    vl->addWidget(makeToggleRow("sound", "Visuele geluidsmeldingen (scherm flitst bij melding)",
+        "Visuele melding voor doven en slechthorenden",
+        A11yI18n::isVisualSoundFlashEnabled(), m_dark, page, [](bool on) {
+            A11yI18n::setVisualSoundFlashEnabled(on);
+        }));
+    vl->addWidget(makeInfoCard("Braille-weergave (25H2 / brltty)",
+        QString("Voorbeeld ('arento'): %1  •  12 talen met live RTL-spiegeling (Arabisch / Hebreeuws)").arg(A11yI18n::encodeUnicodeBraille("arento")), page));
     vl->addStretch();
     return page;
 }
@@ -3083,6 +3257,26 @@ QWidget *SettingsApp::createPrivacyPage()
         }
         sl->addStretch();
         pushSubpage("App-machtigingen per app", sub);
+    }));
+    vl->addWidget(makeNavRow("lock", "Malware-quarantaine, Netwerkzones, USBGuard & Privacy-audit",
+        "Bekijk quarantaine-bestanden, Thuis/Werk/Openbaar firewallzones, PDE/TPM PCR7 & dagelijks privacy-audit-logboek",
+        page, [this] {
+        auto *sub = new QWidget;
+        auto *sl = new QVBoxLayout(sub);
+        sl->setContentsMargins(0, 4, 0, 0);
+        sl->setSpacing(8);
+        sl->addWidget(makeInfoCard("Real-time Malware-quarantaine (clamonacc)",
+            QString("%1 item(s) in quarantaine").arg(PowerSecurity::QuarantineManager::entries().size()), sub));
+        sl->addWidget(makeInfoCard("Personal Data Encryption (PDE) & TPM PCR7",
+            "systemd-homed / fscrypt gebruikersmap-versleuteling + automatisch TPM PCR7 hersluiten na kernel-updates", sub));
+        sl->addWidget(makeInfoCard("USBGuard-poortbeveiliging & Passkeys",
+            "Blokkeert onbekende USB-opslag/BadUSB op vergrendelscherm • Passkeys: " +
+            PowerSecurity::supportedExternalPasskeyManagers().join(", "), sub));
+        const auto todayEvents = PowerSecurity::PrivacyAuditLog::eventsForDate(QDate::currentDate());
+        sl->addWidget(makeInfoCard("Privacy-audit-logboek (vandaag)",
+            QString("%1 geregistreerde toegang(en) tot camera, microfoon, locatie of klembord").arg(todayEvents.size()), sub));
+        sl->addStretch();
+        pushSubpage("Beveiliging & Privacy-audit", sub);
     }));
     vl->addStretch();
     return page;
