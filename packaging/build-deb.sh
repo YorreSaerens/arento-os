@@ -1,13 +1,48 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds a Debian .deb package for Arento OS OTA distribution via APT
-VERSION="${1:-24.2.0}"
-ARCH="${2:-amd64}"
+# Builds a Debian .deb package for Arento OS OTA distribution via APT.
+#
+# Usage: packaging/build-deb.sh [VERSION] [ARCH]
+#   VERSION  optional; default is derived (in this order) from
+#            CMakeLists.txt `project(... VERSION x.y.z)`, `git describe --tags`
+#            (v0.20.1-3-gabc123 -> 0.20.1+3.gabc123), or 0.0.0.
+#   ARCH     default amd64
+#
+# Writes arento-os_<VERSION>_<ARCH>.deb into the repository root and prints the
+# file name on the last line as "DEB=<path>" for CI.
+
+umask 022
+
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=packaging/deps.sh
+. "${REPO_DIR}/packaging/deps.sh"
+
+derive_version() {
+    local v=""
+    v="$(sed -nE 's/^[[:space:]]*project[[:space:]]*\([^)]*VERSION[[:space:]]+([0-9][0-9A-Za-z.~+-]*).*/\1/Ip' \
+        "${REPO_DIR}/CMakeLists.txt" | head -n1 || true)"
+    if [ -z "$v" ] && command -v git >/dev/null 2>&1; then
+        v="$(git -C "${REPO_DIR}" describe --tags --match 'v[0-9]*' 2>/dev/null || true)"
+        v="${v#v}"
+        # 0.20.1-3-gabc1234 -> 0.20.1+3.gabc1234 (sorts after 0.20.1 in dpkg)
+        v="$(printf '%s' "$v" | sed -E 's/-([0-9]+)-g([0-9a-f]+)$/+\1.g\2/')"
+    fi
+    printf '%s' "${v:-0.0.0}"
+}
+
+VERSION="${1:-$(derive_version)}"
+VERSION="${VERSION#v}"
+ARCH="${2:-amd64}"
 BUILD_DIR="${BUILD_DIR:-/tmp/arento-deb-build}"
 PKG_ROOT="/tmp/arento-os_${VERSION}_${ARCH}"
 OUT_DEB="${REPO_DIR}/arento-os_${VERSION}_${ARCH}.deb"
+
+if ! printf '%s' "$VERSION" | grep -Eq '^[0-9][A-Za-z0-9.+~-]*$'; then
+    echo "Invalid Debian version: '${VERSION}'" >&2
+    exit 1
+fi
+echo "Arento OS package version: ${VERSION} (${ARCH})"
 
 echo "=== 1/3 Building Arento OS release binary ==="
 cmake -S "${REPO_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release
@@ -15,15 +50,17 @@ cmake --build "${BUILD_DIR}" -j"$(nproc)"
 
 echo "=== 2/3 Staging .deb package tree ==="
 rm -rf "${PKG_ROOT}"
-mkdir -p "${PKG_ROOT}/DEBIAN" \
+# install -d -m 755: every directory must be world-readable/traversable
+# (a 700 /etc/xdg/arento made picom.conf invisible to the user session).
+install -d -m 755 "${PKG_ROOT}/DEBIAN" \
          "${PKG_ROOT}/usr/local/bin" \
          "${PKG_ROOT}/usr/local/share/arento/boot/plymouth" \
          "${PKG_ROOT}/usr/local/share/arento/boot/grub" \
          "${PKG_ROOT}/usr/share/xsessions" \
-         "${PKG_ROOT}/etc/xdg/arento" \
+         "${PKG_ROOT}/etc/xdg/arento/openbox" \
          "${PKG_ROOT}/usr/share/polkit-1/actions" \
          "${PKG_ROOT}/usr/lib/systemd/user" \
-         "${PKG_ROOT}/etc/lightdm" \
+         "${PKG_ROOT}/usr/share/lightdm/lightdm-gtk-greeter.conf.d" \
          "${PKG_ROOT}/usr/share/themes/Arento-Dark/openbox-3" \
          "${PKG_ROOT}/usr/share/themes/Arento-Light/openbox-3"
 
@@ -31,6 +68,7 @@ install -m 755 "${BUILD_DIR}/arento" "${PKG_ROOT}/usr/local/bin/arento"
 install -m 755 "${REPO_DIR}/session/arento-session" "${PKG_ROOT}/usr/local/bin/arento-session"
 install -m 644 "${REPO_DIR}/session/arento.desktop" "${PKG_ROOT}/usr/share/xsessions/arento.desktop"
 install -m 644 "${REPO_DIR}/session/picom.conf" "${PKG_ROOT}/etc/xdg/arento/picom.conf"
+install -m 644 "${REPO_DIR}/session/openbox-rc.xml" "${PKG_ROOT}/etc/xdg/arento/openbox/rc.xml"
 install -m 644 "${REPO_DIR}/session/themerc" "${PKG_ROOT}/usr/share/themes/Arento-Dark/openbox-3/themerc"
 install -m 644 "${REPO_DIR}/session/themerc-light" "${PKG_ROOT}/usr/share/themes/Arento-Light/openbox-3/themerc"
 install -m 644 "${REPO_DIR}/assets/wallpaper.jpg" "${PKG_ROOT}/usr/local/share/arento/wallpaper.jpg"
@@ -41,7 +79,27 @@ install -m 644 "${REPO_DIR}/iso/plymouth/arento.script" "${PKG_ROOT}/usr/local/s
 install -m 644 "${REPO_DIR}/iso/grub/theme.txt" "${PKG_ROOT}/usr/local/share/arento/boot/grub/theme.txt"
 install -m 644 "${REPO_DIR}/packaging/org.arento.policy" "${PKG_ROOT}/usr/share/polkit-1/actions/org.arento.policy"
 install -m 644 "${REPO_DIR}/session/arento-shell.service" "${PKG_ROOT}/usr/lib/systemd/user/arento-shell.service"
-install -m 644 "${REPO_DIR}/session/lightdm-gtk-greeter.conf" "${PKG_ROOT}/etc/lightdm/lightdm-gtk-greeter.conf"
+# Greeter drop-in instead of /etc/lightdm/lightdm-gtk-greeter.conf, which is
+# owned by the lightdm-gtk-greeter package (dpkg file conflict).
+install -m 644 "${REPO_DIR}/session/lightdm-gtk-greeter.conf" \
+    "${PKG_ROOT}/usr/share/lightdm/lightdm-gtk-greeter.conf.d/50-arento.conf"
+
+# Shared-library dependencies of the binary, as computed by dpkg-shlibdeps
+# (merged with the static list from packaging/deps.sh).
+SHLIBS=""
+if command -v dpkg-shlibdeps >/dev/null 2>&1; then
+    SHLIB_TMP="$(mktemp -d)"
+    mkdir -p "${SHLIB_TMP}/debian"
+    printf 'Source: arento-os\n\nPackage: arento-os\nArchitecture: any\n' > "${SHLIB_TMP}/debian/control"
+    if (cd "${SHLIB_TMP}" && dpkg-shlibdeps -O "${PKG_ROOT}/usr/local/bin/arento" 2>/dev/null) > "${SHLIB_TMP}/out"; then
+        SHLIBS="$(sed -n 's/^shlibs:Depends=//p' "${SHLIB_TMP}/out")"
+    fi
+    rm -rf "${SHLIB_TMP}"
+fi
+DEPENDS="$(arento_control_field "${ARENTO_DEPENDS[@]}")"
+[ -n "${SHLIBS}" ] && DEPENDS="${SHLIBS}, ${DEPENDS}"
+RECOMMENDS="$(arento_control_field "${ARENTO_RECOMMENDS[@]}")"
+SUGGESTS="$(arento_control_field "${ARENTO_SUGGESTS[@]}")"
 # Bestandsassociaties: .desktop-entries voor ingebouwde apps (xdg-open) + standaard mimeapps.list
 for f in "${REPO_DIR}"/session/applications/*.desktop; do
     install -D -m 644 "$f" "${PKG_ROOT}/usr/share/applications/$(basename "$f")"
@@ -55,8 +113,9 @@ Section: x11
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: Yorre Saerens <yorre@arento-os.org>
-Depends: libqt6widgets6, libqt6dbus6, libqt6svg6, libqt6printsupport6, libx11-6, openbox, picom, xdotool, wmctrl
-Recommends: flatpak, wine, timeshift, fwupd, pipewire, network-manage
+Depends: ${DEPENDS}
+Recommends: ${RECOMMENDS}
+Suggests: ${SUGGESTS}
 Homepage: https://github.com/YorreSaerens/arento-os
 Description: Arento OS Desktop Environment (Windows 11-inspired open-source shell)
  Free and open-source (GPLv3) C++17 / Qt6 desktop shell for Debian Linux
@@ -64,9 +123,19 @@ Description: Arento OS Desktop Environment (Windows 11-inspired open-source shel
  Game Bar, Security Center, Recovery Center, PowerToys and crash watchdog.
 EOF
 
+cat <<'EOF' > "${PKG_ROOT}/DEBIAN/conffiles"
+/etc/xdg/arento/picom.conf
+/etc/xdg/arento/openbox/rc.xml
+EOF
+chmod 644 "${PKG_ROOT}/DEBIAN/control" "${PKG_ROOT}/DEBIAN/conffiles"
+
 cat <<'EOF' > "${PKG_ROOT}/DEBIAN/postinst"
 #!/bin/sh
 set -e
+# Repair permissions from older installs (a 700 /etc/xdg/arento hid picom.conf
+# and the Openbox rc.xml from the user session).
+chmod 755 /etc/xdg/arento /etc/xdg/arento/openbox 2>/dev/null || true
+chmod 644 /etc/xdg/arento/picom.conf /etc/xdg/arento/openbox/rc.xml 2>/dev/null || true
 if [ -x /usr/local/share/arento/boot/install-boot-theme.sh ]; then
     /usr/local/share/arento/boot/install-boot-theme.sh || true
 fi
@@ -78,3 +147,4 @@ echo "=== 3/3 Building .deb package ==="
 dpkg-deb --build --root-owner-group "${PKG_ROOT}" "${OUT_DEB}"
 ls -lh "${OUT_DEB}"
 echo "Done! Package ready at: ${OUT_DEB}"
+echo "DEB=${OUT_DEB}"

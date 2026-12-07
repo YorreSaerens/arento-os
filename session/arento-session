@@ -1,29 +1,121 @@
 #!/bin/sh
+# Arento OS X11 session launcher (Exec= of /usr/share/xsessions/arento.desktop).
+#
+# Starts Openbox (with the Arento rc.xml), picom and the Arento shell, and keeps
+# the shell alive with a small crash-recovery watchdog. When the shell exits
+# normally the session ends (= logout).
+
+# Informational flags must never start a second window manager/compositor on an
+# already running display (e.g. `arento-session --version` from a terminal).
+case "${1:-}" in
+    -v|--version|version)
+        exec /usr/local/bin/arento --version ;;
+    -h|--help)
+        echo "Gebruik: arento-session   (wordt gestart door de display manager)"
+        echo "Start Openbox + picom + de Arento-shell met crash-watchdog."
+        exit 0 ;;
+esac
+
 export QT_QPA_PLATFORM=xcb
+# XDG_CURRENT_DESKTOP=Arento: XDG autostart entries with OnlyShowIn=GNOME
+# (tracker-miner, goa, evolution alarm notify, gnome-software, ...) are not
+# meant for this desktop. Nothing in this session runs XDG autostart for them
+# anyway (we start plain `openbox`, not `openbox-session`). Remaining GNOME
+# daemons are D-Bus/systemd activated; see docs/USER_GUIDE.md
+# ("GNOME-achtergronddiensten") for opt-in `systemctl --user mask` commands.
+# We deliberately do not mask them here: user units are shared with any GNOME
+# session of the same user.
 export XDG_CURRENT_DESKTOP=Arento
+export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-arento}"
 export GTK_CSD=1
 
 # Apply user-selected display language (from Settings -> Tijd en taal)
+# shellcheck disable=SC1091
 [ -f "$HOME/.config/arento/locale.env" ] && . "$HOME/.config/arento/locale.env"
 
-dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP LANG LC_ALL 2>/dev/null || true
+dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP LANG LC_ALL 2>/dev/null || true
 
-openbox &
+# ---------------------------------------------------------------------------
+# Openbox
+# The Arento rc.xml has no Super (W-) keybindings, so Win+E, Win+L, Win+Arrows
+# etc. reach the shell's global hotkeys (the stock Openbox rc.xml binds W-e to
+# kfmclient). The user copy in ~/.config/openbox/rc.xml is what the shell edits
+# when switching light/dark (Arento-Light / Arento-Dark titlebars).
+# ---------------------------------------------------------------------------
+OB_SYS_RC=/etc/xdg/arento/openbox/rc.xml
+OB_USER_RC="$HOME/.config/openbox/rc.xml"
+if [ -r "$OB_SYS_RC" ]; then
+    # Seed on first login, or replace a stock Openbox rc.xml (recognisable by
+    # its kfmclient binding). A user-customised rc.xml is left alone.
+    if [ ! -f "$OB_USER_RC" ] || grep -q "<command>kfmclient" "$OB_USER_RC" 2>/dev/null; then
+        mkdir -p "$HOME/.config/openbox" 2>/dev/null
+        [ -f "$OB_USER_RC" ] && cp -f "$OB_USER_RC" "$OB_USER_RC.pre-arento" 2>/dev/null
+        cp -f "$OB_SYS_RC" "$OB_USER_RC" 2>/dev/null || true
+    fi
+fi
+if [ -r "$OB_USER_RC" ]; then
+    openbox --config-file "$OB_USER_RC" &
+elif [ -r "$OB_SYS_RC" ]; then
+    openbox --config-file "$OB_SYS_RC" &
+else
+    openbox &
+fi
 sleep 0.5
+
+# ---------------------------------------------------------------------------
+# picom
+# /etc/xdg/arento/picom.conf enables dual_kawase blur (needs the GLX backend).
+# - Hardware OpenGL (direct rendering, not llvmpipe/softpipe): GLX + blur,
+#   plus --vsync on bare metal (vsync stays off in VMs, see picom.conf).
+# - Otherwise (VMs without 3D, software GL, glxinfo missing): xrender without
+#   blur, which is always safe.
+# Set ARENTO_PICOM_BACKEND=xrender in ~/.config/arento/locale.env (or the
+# environment) to force the safe path.
+# ---------------------------------------------------------------------------
 if command -v picom >/dev/null 2>&1; then
     PICOM_CFG=""
-    [ -f /etc/xdg/arento/picom.conf ] && PICOM_CFG="--config /etc/xdg/arento/picom.conf"
-    # Use GLX + dual_kawase blur when hardware OpenGL is available; disable picom blur on xrender to prevent artifacts
-    if command -v glxinfo >/dev/null 2>&1 && glxinfo -B 2>/dev/null | grep -qi "direct rendering: yes" && ! glxinfo -B 2>/dev/null | grep -qi "llvmpipe"; then
-        picom $PICOM_CFG --backend glx -b 2>/dev/null \
+    [ -r /etc/xdg/arento/picom.conf ] && PICOM_CFG="--config /etc/xdg/arento/picom.conf"
+
+    USE_GLX=0
+    if [ "${ARENTO_PICOM_BACKEND:-auto}" = "glx" ]; then
+        USE_GLX=1
+    elif [ "${ARENTO_PICOM_BACKEND:-auto}" = "auto" ] && command -v glxinfo >/dev/null 2>&1; then
+        GLX_INFO=$(glxinfo -B 2>/dev/null)
+        if printf '%s\n' "$GLX_INFO" | grep -qi "direct rendering: yes" \
+           && ! printf '%s\n' "$GLX_INFO" | grep -qiE "llvmpipe|softpipe|software rasterizer"; then
+            USE_GLX=1
+        fi
+    fi
+
+    PICOM_VSYNC=""
+    if [ "$USE_GLX" -eq 1 ] && command -v systemd-detect-virt >/dev/null 2>&1 \
+       && ! systemd-detect-virt -q 2>/dev/null; then
+        PICOM_VSYNC="--vsync"
+    fi
+
+    # shellcheck disable=SC2086  # PICOM_CFG / PICOM_VSYNC are intentionally word-split
+    if [ "$USE_GLX" -eq 1 ]; then
+        picom $PICOM_CFG --backend glx $PICOM_VSYNC -b 2>/dev/null \
             || picom $PICOM_CFG --backend xrender --blur-method none -b 2>/dev/null || true
     else
         picom $PICOM_CFG --backend xrender --blur-method none -b 2>/dev/null || true
     fi
 fi
 
-# Arento Shell Crash-Recovery Watchdog:
-# Restarts the desktop shell within 0.4s if it ever crashes — without closing any open user apps!
+# ---------------------------------------------------------------------------
+# Arento shell crash-recovery watchdog
+# Restarts the desktop shell within 0.4s if it crashes, without closing any
+# open user apps. Exit codes:
+#   0    normal exit (Uitloggen / Afsluiten from the shell)   -> end session
+#   143  128+SIGTERM: the shell was asked to terminate (logout via
+#        loginctl/display manager, `pkill arento`, shutdown)   -> end session.
+#        This is intentional: SIGTERM means "log out", not "crash".
+#   other (segfault 139, abort 134, SIGKILL/OOM 137, ...)     -> restart,
+#        at most 8 times per 60 s, then give up and end the session.
+# The shell is started without arguments; CLI subcommands such as
+# `arento --version` / `arento install` are separate one-shot invocations and
+# never pass through this loop.
+# ---------------------------------------------------------------------------
 LOG_DIR="$HOME/.local/share/arento"
 mkdir -p "$LOG_DIR"
 CRASH_COUNT=0
@@ -32,7 +124,6 @@ WINDOW_START=0
 while true; do
     /usr/local/bin/arento
     RC=$?
-    # Clean exit (logout / shutdown / SIGTERM)
     if [ "$RC" -eq 0 ] || [ "$RC" -eq 143 ]; then
         exit 0
     fi
