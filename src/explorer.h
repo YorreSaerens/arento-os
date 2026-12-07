@@ -18,6 +18,7 @@ class QTabBar;
 class QHBoxLayout;
 class QAbstractItemView;
 class QPlainTextEdit;
+class FileOpProgressDialog;
 
 class Explorer : public QWidget
 {
@@ -94,6 +95,12 @@ private:
     void copySelected(bool cut);
     void shareSelected();
     void pasteClipboard();
+    QStringList clipboardFilePaths(bool *cut = nullptr) const;
+    FileOpProgressDialog *runFileOperation(const QStringList &sources, const QString &destDir, bool move);
+    void copyOrMoveSelectedTo(bool move);
+    void startFileDrag(QAbstractItemView *view);
+    QString dropTargetDir(QObject *viewport, const QPoint &pos) const;
+    bool handleFileDropEvent(QObject *viewport, QEvent *event);
     void deleteSelected();
     void renameSelected();
     void showProperties();

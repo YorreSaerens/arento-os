@@ -1,6 +1,7 @@
 #include <QApplication>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QSet>
 #include <QFileInfo>
 #include <QDir>
 #include <QImage>
@@ -846,6 +847,67 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(acmd.first == "7z" && acmd.second.contains("-mx=9") &&
                       acmd.second.contains("-mhe=on") && acmd.second.contains("-v100m"),
                       "FileOps::buildArchiveCommand emits 24H2 7-Zip Ultra/Encrypted/Split arguments");
+
+        // Explorer copy/move: Windows "Beide behouden" conflict naming
+        {
+            const QSet<QString> taken = {"/d/rapport.pdf", "/d/rapport (2).pdf", "/d/foto (2).jpg", "/d/archief.tar.gz"};
+            auto ex = [&](const QString &p) { return taken.contains(p); };
+            ARENTO_ASSERT(FileOps::uniqueConflictName("/d/rapport.pdf", false, ex) == "/d/rapport (3).pdf" &&
+                          FileOps::uniqueConflictName("/d/foto (2).jpg", false, ex) == "/d/foto (3).jpg" &&
+                          FileOps::uniqueConflictName("/d/notitie.txt", false, ex) == "/d/notitie (2).txt" &&
+                          FileOps::uniqueConflictName("/d/.bashrc", false, ex) == "/d/.bashrc (2)" &&
+                          FileOps::uniqueConflictName("/d/Map.v2", true, ex) == "/d/Map.v2 (2)" &&
+                          FileOps::uniqueConflictName("/d/archief.tar.gz", false, ex) == "/d/archief.tar (2).gz",
+                          "FileOps::uniqueConflictName produces Windows 'naam (2).ext' keep-both names");
+            ARENTO_ASSERT(FileOps::copyNameInSameFolder("/d/brief.odt", false, ex) == "/d/brief - Kopie.odt",
+                          "FileOps::copyNameInSameFolder produces 'naam - Kopie.ext'");
+            ARENTO_ASSERT(FileOps::dropActionForModifiers(Qt::NoModifier) == Qt::CopyAction &&
+                          FileOps::dropActionForModifiers(Qt::ShiftModifier) == Qt::MoveAction &&
+                          FileOps::dropActionForModifiers(Qt::ControlModifier) == Qt::CopyAction &&
+                          FileOps::dropActionForModifiers(Qt::ControlModifier | Qt::ShiftModifier) == Qt::CopyAction,
+                          "Explorer drag & drop: copy by default, Shift moves, Ctrl forces copy");
+            ARENTO_ASSERT(FileOps::trashInfoOriginalPath("[Trash Info]\nPath=/home/u/Mijn%20Documenten/a%23b.txt\nDeletionDate=2026-12-07T10:00:00\n",
+                                                         "/home/u/.local/share/Trash") == "/home/u/Mijn Documenten/a#b.txt" &&
+                          FileOps::trashInfoOriginalPath("[Trash Info]\nPath=foto%201.jpg\n", "/media/usb/.Trash-1000") == "/media/usb/foto 1.jpg" &&
+                          FileOps::trashInfoOriginalPath("[Other]\nPath=/x\n", "/t").isEmpty(),
+                          "FileOps::trashInfoOriginalPath follows the freedesktop Trash spec (Path=, percent-encoding, relative)");
+            ARENTO_ASSERT(FileOps::formatRemainingTime(65).contains("1 minuut") && FileOps::formatRemainingTime(-1) == "Berekenen...",
+                          "FileOps::formatRemainingTime renders Dutch remaining-time labels");
+
+            QTemporaryDir opsDir;
+            const QString srcDir = opsDir.filePath("bron"), dstDir = opsDir.filePath("doel");
+            QDir().mkpath(srcDir + "/sub");
+            QDir().mkpath(dstDir);
+            auto writeFile = [](const QString &path, const QByteArray &data) {
+                QFile f(path);
+                if (f.open(QIODevice::WriteOnly)) f.write(data);
+            };
+            writeFile(srcDir + "/a.txt", QByteArray(300000, 'x'));
+            writeFile(srcDir + "/sub/b.txt", "bbb");
+            writeFile(dstDir + "/a.txt", "oud");
+
+            FileOpProgressDialog keepBoth(QStringList{srcDir + "/a.txt", srcDir + "/sub"}, dstDir, false, false);
+            keepBoth.setConflictPolicy(FileOps::ConflictChoice::KeepBoth);
+            const FileOpResult kb = keepBoth.runOperation();
+            ARENTO_ASSERT(kb.completed && kb.processedCount == 2 &&
+                          QFileInfo(dstDir + "/a (2).txt").size() == 300000 && QFileInfo(dstDir + "/a.txt").size() == 3 &&
+                          QFileInfo::exists(dstDir + "/sub/b.txt") && QFileInfo::exists(srcDir + "/a.txt"),
+                          "FileOpProgressDialog copies on a worker thread and keeps both on conflict");
+
+            FileOpProgressDialog replaceMove(QStringList{srcDir + "/a.txt"}, dstDir, true, true);
+            replaceMove.setConflictPolicy(FileOps::ConflictChoice::Replace);
+            const FileOpResult rm = replaceMove.runOperation();
+            ARENTO_ASSERT(rm.completed && rm.movedPairs.size() == 1 && !QFileInfo::exists(srcDir + "/a.txt") &&
+                          QFileInfo(dstDir + "/a.txt").size() == 300000,
+                          "FileOpProgressDialog moves with 'Bestand vervangen' and records undo pairs");
+
+            FileOpProgressDialog skipCopy(QStringList{dstDir + "/a.txt"}, srcDir + "/sub", false, false);
+            writeFile(srcDir + "/sub/a.txt", "x");
+            skipCopy.setConflictPolicy(FileOps::ConflictChoice::Skip);
+            const FileOpResult sk = skipCopy.runOperation();
+            ARENTO_ASSERT(sk.skippedCount == 1 && sk.processedCount == 0 && QFileInfo(srcDir + "/sub/a.txt").size() == 1,
+                          "FileOpProgressDialog 'Overslaan' leaves the existing file untouched");
+        }
 
         ExplorerExtras::FileTagStore::addTag("/tmp/demo.pdf", "Rood");
         ARENTO_ASSERT(ExplorerExtras::FileTagStore::tagsForFile("/tmp/demo.pdf").contains("Rood") &&
