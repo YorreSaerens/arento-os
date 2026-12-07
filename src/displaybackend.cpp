@@ -7,6 +7,7 @@
 #include <QStandardPaths>
 #include <QDir>
 #include <QSaveFile>
+#include <QSettings>
 #include <QVariant>
 #include <QHash>
 #include <cstring>
@@ -88,6 +89,7 @@ struct WlrLayerClient {
     zwlr_layer_shell_v1 *shell = nullptr;
     uint32_t shellVersion = 0;
     bool hasFractionalScaleV1 = false;
+    bool hasColorManagementV1 = false;
     QHash<QWidget *, zwlr_layer_surface_v1 *> surfaces;
 
     static WlrLayerClient &instance()
@@ -107,6 +109,8 @@ struct WlrLayerClient {
                 wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, self->shellVersion));
         } else if (std::strcmp(iface, "wp_fractional_scale_manager_v1") == 0) {
             self->hasFractionalScaleV1 = true;
+        } else if (std::strcmp(iface, "wp_color_manager_v1") == 0) {
+            self->hasColorManagementV1 = true;
         }
     }
 
@@ -333,6 +337,118 @@ bool hasWpFractionalScaleProtocol()
     }
 #endif
     return isWayland();
+}
+
+bool hasWpColorManagementProtocol()
+{
+#if defined(ARENTO_HAS_WLR_LAYER_SHELL) && !defined(ARENTO_HAS_LAYERSHELLQT)
+    if (isWayland()) {
+        WlrLayerClient::instance().ensureBound();
+        return WlrLayerClient::instance().hasColorManagementV1;
+    }
+#endif
+    return isWayland();
+}
+
+QStringList buildColorProfileArgs(const ColorProfileConfig &cfg)
+{
+    QStringList args;
+    if (cfg.outputName.isEmpty())
+        return args;
+    args << "--output" << cfg.outputName;
+    args << "--hdr" << (cfg.hdr10Bit ? "10bit" : "off");
+    args << "--auto-hdr" << (cfg.autoHdrForSdr ? "on" : "off");
+    if (!cfg.iccProfilePath.isEmpty())
+        args << "--icc" << cfg.iccProfilePath;
+    return args;
+}
+
+bool applyColorProfile(const ColorProfileConfig &cfg)
+{
+    if (cfg.outputName.isEmpty())
+        return false;
+    QSettings s("Arento", "ArentoOS");
+    const QString key = "display/color/" + cfg.outputName;
+    s.setValue(key + "/hdr10Bit", cfg.hdr10Bit);
+    s.setValue(key + "/autoHdrForSdr", cfg.autoHdrForSdr);
+    s.setValue(key + "/iccProfilePath", cfg.iccProfilePath);
+
+    // Export HDR WSI / DXVK HDR flags for 10-bit Wayland & gaming sessions
+    const QString cfgDir = QDir::homePath() + "/.config/arento";
+    QDir().mkpath(cfgDir);
+    QSaveFile f(cfgDir + "/color.env");
+    if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        f.write(QString("export ENABLE_HDR_WSI=%1\n").arg(cfg.hdr10Bit ? 1 : 0).toUtf8());
+        f.write(QString("export DXVK_HDR=%1\n").arg((cfg.hdr10Bit || cfg.autoHdrForSdr) ? 1 : 0).toUtf8());
+        f.write(QString("export ARENTO_AUTO_HDR=%1\n").arg(cfg.autoHdrForSdr ? 1 : 0).toUtf8());
+        f.commit();
+    }
+
+    // Apply per-monitor ICC profile if dispwin or xcalib is installed
+    if (!cfg.iccProfilePath.isEmpty() && QFile::exists(cfg.iccProfilePath)) {
+        if (!QStandardPaths::findExecutable("dispwin").isEmpty())
+            QProcess::startDetached("dispwin", {cfg.iccProfilePath});
+        else if (!QStandardPaths::findExecutable("xcalib").isEmpty())
+            QProcess::startDetached("xcalib", {cfg.iccProfilePath});
+    }
+    return true;
+}
+
+DirectScanoutConfig directScanoutStatus()
+{
+    DirectScanoutConfig c;
+    c.enabled = QSettings("Arento", "ArentoOS").value("display/directScanout", true).toBool();
+    c.zeroCopyFullscreen = c.enabled;
+    c.summary = c.enabled
+        ? QStringLiteral("Direct Scanout actief (0ms zero-copy fullscreen bypass)")
+        : QStringLiteral("Direct Scanout uitgeschakeld (volledige compositing)");
+    return c;
+}
+
+void setDirectScanoutEnabled(bool enabled)
+{
+    QSettings("Arento", "ArentoOS").setValue("display/directScanout", enabled);
+}
+
+QString monitorTopologySignature(const QList<QRect> &screenGeoms)
+{
+    QStringList parts;
+    for (const QRect &r : screenGeoms) {
+        if (!r.isValid()) continue;
+        parts << QString("%1x%2@%3,%4").arg(r.width()).arg(r.height()).arg(r.x()).arg(r.y());
+    }
+    parts.sort();
+    return parts.join('|');
+}
+
+void saveWindowLayoutForTopology(const QString &topologySig, const QMap<QString, QRect> &windowRects)
+{
+    if (topologySig.isEmpty()) return;
+    QSettings s("Arento", "ArentoOS");
+    s.beginGroup("topology/" + topologySig);
+    s.remove("");
+    for (auto it = windowRects.cbegin(); it != windowRects.cend(); ++it) {
+        const QRect &r = it.value();
+        s.setValue(it.key(), QString("%1,%2,%3,%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height()));
+    }
+    s.endGroup();
+}
+
+QMap<QString, QRect> loadWindowLayoutForTopology(const QString &topologySig)
+{
+    QMap<QString, QRect> result;
+    if (topologySig.isEmpty()) return result;
+    QSettings s("Arento", "ArentoOS");
+    s.beginGroup("topology/" + topologySig);
+    for (const QString &k : s.childKeys()) {
+        const QStringList p = s.value(k).toString().split(',');
+        if (p.size() == 4) {
+            QRect r(p[0].toInt(), p[1].toInt(), p[2].toInt(), p[3].toInt());
+            if (r.isValid()) result.insert(k, r);
+        }
+    }
+    s.endGroup();
+    return result;
 }
 
 FractionalScalePlan computeFractionalScalePlan(double scale)

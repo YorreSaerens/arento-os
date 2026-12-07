@@ -8,6 +8,10 @@
 #include <QMoveEvent>
 #include <QPainter>
 #include <QApplication>
+#include <QGuiApplication>
+#include <QScreen>
+#include <QMenu>
+#include <QTabWidget>
 #include <QTimer>
 #include <QEvent>
 #include <QPropertyAnimation>
@@ -149,6 +153,15 @@ void WinWindow::moveEvent(QMoveEvent *e)
     QWidget::moveEvent(e);
     if (m_active && (m_material == Acrylic::Material::Mica || m_material == Acrylic::Material::MicaAlt))
         update();
+    // Live DPI rescale animation when dragged between screens with different scale factors (e.g. 4K 200% -> 1080p 100%)
+    if (QScreen *scr = QGuiApplication::screenAt(mapToGlobal(rect().center()))) {
+        const qreal dpr = qMax<qreal>(1.0, scr->devicePixelRatio());
+        if (m_lastDpr > 0.0 && qAbs(dpr - m_lastDpr) > 0.05) {
+            animateDpiTransition(m_lastDpr, dpr);
+        } else {
+            m_lastDpr = dpr;
+        }
+    }
 }
 
 void WinWindow::syncElevationShadow()
@@ -268,12 +281,117 @@ void WinWindow::snapTo(SnapZone zone, bool emitSignal)
         emit snapped(m_id, zone);
 }
 
+QRect WinWindow::computeScaleRect(const QRect &base, qreal factor)
+{
+    const qreal f = qBound<qreal>(0.1, factor, 2.0);
+    const int nw = qMax(16, qRound(base.width() * f));
+    const int nh = qMax(16, qRound(base.height() * f));
+    const QPoint c = base.center();
+    return QRect(c.x() - nw / 2, c.y() - nh / 2, nw, nh);
+}
+
+QRect WinWindow::computeDpiRescaledRect(const QRect &currentGeom, qreal fromScale, qreal toScale)
+{
+    if (!currentGeom.isValid() || fromScale <= 0.0 || toScale <= 0.0)
+        return currentGeom;
+    const qreal ratio = qBound<qreal>(0.4, fromScale / toScale, 2.5);
+    const int nw = qBound(320, qRound(currentGeom.width() * ratio), 3840);
+    const int nh = qBound(200, qRound(currentGeom.height() * ratio), 2160);
+    const QPoint c = currentGeom.center();
+    return QRect(c.x() - nw / 2, c.y() - nh / 2, nw, nh);
+}
+
+void WinWindow::animateDpiTransition(qreal fromScale, qreal toScale)
+{
+    m_lastDpr = toScale;
+    const QRect target = computeDpiRescaledRect(geometry(), fromScale, toScale);
+    if (!target.isValid() || target == geometry())
+        return;
+    auto *anim = new QPropertyAnimation(this, "geometry", this);
+    anim->setDuration(160);
+    anim->setEasingCurve(QEasingCurve::OutCubic);
+    anim->setStartValue(geometry());
+    anim->setEndValue(target);
+    anim->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void WinWindow::togglePictureInPicture(const QRect &workArea)
+{
+    const QRect area = workArea.isValid() ? workArea : m_workArea;
+    if (!m_pipMode) {
+        m_prePipGeom = geometry();
+        m_pipMode = true;
+        m_maximized = false;
+        m_snapZone = SnapNone;
+        setMinimumSize(280, 170);
+        m_titleBar->setFixedHeight(26);
+        for (auto *btn : {m_minBtn, m_maxBtn, m_closeBtn})
+            btn->setFixedSize(32, 26);
+        const int pw = 360, ph = 210;
+        const QRect pipRect = area.isValid()
+            ? QRect(area.right() - pw - 18, area.bottom() - ph - 18, pw, ph)
+            : QRect(geometry().x(), geometry().y(), pw, ph);
+        applyStyle();
+        auto *anim = new QPropertyAnimation(this, "geometry", this);
+        anim->setDuration(160);
+        anim->setEasingCurve(QEasingCurve::OutCubic);
+        anim->setStartValue(geometry());
+        anim->setEndValue(pipRect);
+        anim->start(QAbstractAnimation::DeleteWhenStopped);
+    } else {
+        m_pipMode = false;
+        setMinimumSize(460, 320);
+        m_titleBar->setFixedHeight(36);
+        for (auto *btn : {m_minBtn, m_maxBtn, m_closeBtn})
+            btn->setFixedSize(46, 36);
+        applyStyle();
+        if (m_prePipGeom.isValid()) {
+            auto *anim = new QPropertyAnimation(this, "geometry", this);
+            anim->setDuration(160);
+            anim->setEasingCurve(QEasingCurve::OutCubic);
+            anim->setStartValue(geometry());
+            anim->setEndValue(m_prePipGeom);
+            anim->start(QAbstractAnimation::DeleteWhenStopped);
+        }
+    }
+    emit pipToggled(m_id, m_pipMode);
+}
+
+void WinWindow::addTabbedContent(const QString &tabTitle, QWidget *otherContent)
+{
+    if (!otherContent)
+        return;
+    if (!m_tabContainer) {
+        m_tabContainer = new QTabWidget(this);
+        m_tabContainer->setTabsClosable(true);
+        m_tabContainer->setDocumentMode(true);
+        if (auto *vl = qobject_cast<QVBoxLayout *>(layout())) {
+            vl->removeWidget(m_content);
+            m_tabContainer->addTab(m_content, m_titleLabel->text());
+            vl->addWidget(m_tabContainer, 1);
+        }
+        connect(m_tabContainer, &QTabWidget::tabCloseRequested, this, [this](int idx) {
+            if (m_tabContainer && m_tabContainer->count() > 1) {
+                QWidget *w = m_tabContainer->widget(idx);
+                m_tabContainer->removeTab(idx);
+                if (w && w != m_content) w->deleteLater();
+            }
+        });
+    }
+    otherContent->setParent(m_tabContainer);
+    const int newIdx = m_tabContainer->addTab(otherContent, tabTitle.isEmpty() ? QStringLiteral("Tabblad") : tabTitle);
+    m_tabContainer->setCurrentIndex(newIdx);
+}
+
+int WinWindow::tabCount() const
+{
+    return m_tabContainer ? m_tabContainer->count() : 1;
+}
+
 void WinWindow::animateOpen()
 {
     const QRect finalGeom = geometry();
-    const int dx = qMax(14, finalGeom.width() / 28);
-    const int dy = qMax(10, finalGeom.height() / 28);
-    const QRect startGeom = finalGeom.adjusted(dx, dy, -dx, -dy);
+    const QRect startGeom = computeScaleRect(finalGeom, 0.96);
 
     auto *eff = new QGraphicsOpacityEffect(this);
     eff->setOpacity(0.0);
@@ -283,13 +401,13 @@ void WinWindow::animateOpen()
 
     auto *grp = new QParallelAnimationGroup(this);
     auto *gAnim = new QPropertyAnimation(this, "geometry", grp);
-    gAnim->setDuration(165);
+    gAnim->setDuration(150);
     gAnim->setEasingCurve(QEasingCurve::OutCubic);
     gAnim->setStartValue(startGeom);
     gAnim->setEndValue(finalGeom);
 
     auto *oAnim = new QPropertyAnimation(eff, "opacity", grp);
-    oAnim->setDuration(155);
+    oAnim->setDuration(150);
     oAnim->setEasingCurve(QEasingCurve::OutCubic);
     oAnim->setStartValue(0.0);
     oAnim->setEndValue(1.0);
@@ -311,9 +429,7 @@ void WinWindow::animateClose(std::function<void()> onFinished)
     hideSnapFlyout();
 
     const QRect cur = geometry();
-    const int dx = qMax(12, cur.width() / 32);
-    const int dy = qMax(8, cur.height() / 32);
-    const QRect endGeom = cur.adjusted(dx, dy, -dx, -dy);
+    const QRect endGeom = computeScaleRect(cur, 0.96);
 
     auto *eff = new QGraphicsOpacityEffect(this);
     eff->setOpacity(1.0);
@@ -321,13 +437,13 @@ void WinWindow::animateClose(std::function<void()> onFinished)
 
     auto *grp = new QParallelAnimationGroup(this);
     auto *gAnim = new QPropertyAnimation(this, "geometry", grp);
-    gAnim->setDuration(130);
+    gAnim->setDuration(150);
     gAnim->setEasingCurve(QEasingCurve::InCubic);
     gAnim->setStartValue(cur);
     gAnim->setEndValue(endGeom);
 
     auto *oAnim = new QPropertyAnimation(eff, "opacity", grp);
-    oAnim->setDuration(125);
+    oAnim->setDuration(150);
     oAnim->setEasingCurve(QEasingCurve::InCubic);
     oAnim->setStartValue(1.0);
     oAnim->setEndValue(0.0);
@@ -548,6 +664,23 @@ void WinWindow::mousePressEvent(QMouseEvent *e)
 {
     emit activated(m_id);
     hideSnapFlyout();
+    if (e->button() == Qt::RightButton && m_titleBar->geometry().contains(e->pos())) {
+        QMenu menu(this);
+        auto *pipAct = menu.addAction("Picture-in-Picture (PiP)");
+        pipAct->setCheckable(true);
+        pipAct->setChecked(m_pipMode);
+        connect(pipAct, &QAction::triggered, this, [this] { togglePictureInPicture(m_workArea); });
+
+        auto *stickyAct = menu.addAction("Dit venster op alle bureaubladen tonen");
+        stickyAct->setCheckable(true);
+        stickyAct->setChecked(m_onAllDesktops);
+        connect(stickyAct, &QAction::triggered, this, [this] { emit allDesktopsToggled(m_id); });
+
+        menu.addAction("Samenvoegen als tabblad...", this, [this] { emit tabMergeRequested(m_id); });
+        menu.exec(e->globalPosition().toPoint());
+        e->accept();
+        return;
+    }
     if (e->button() == Qt::LeftButton) {
         const int edges = hitTestEdges(e->pos());
         if (edges != EdgeNone) {

@@ -45,6 +45,10 @@ add_library(arento_core STATIC
     src/fluentchrome.h
     src/snapoverlays.cpp
     src/snapoverlays.h
+    src/gestures.cpp
+    src/gestures.h
+    src/screencast.cpp
+    src/screencast.h
     src/fileops.cpp
     src/fileops.h
     src/dbusnotify.cpp

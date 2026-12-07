@@ -9,6 +9,7 @@
 class QLabel;
 class QPushButton;
 class QTimer;
+class QTabWidget;
 
 class WinWindow : public QWidget
 {
@@ -51,11 +52,22 @@ public:
     QRect snapRectFor(SnapZone zone) const;
     void updateWorkArea(const QRect &workArea);
 
-    // 60fps smooth window animations
+    // 60fps smooth window animations (150ms scale 0.96 -> 1.0 + fade & exact taskbar-icon minimize)
+    static QRect computeScaleRect(const QRect &base, qreal factor);
+    static QRect computeDpiRescaledRect(const QRect &currentGeom, qreal fromScale, qreal toScale);
     void animateOpen();
     void animateClose(std::function<void()> onFinished);
     void animateMinimizeTo(const QRect &taskbarRect);
     void animateRestoreFrom(const QRect &taskbarRect);
+    void animateDpiTransition(qreal fromScale, qreal toScale);
+
+    // Compositor-level Picture-in-Picture (PiP) & Window-to-Window Tabbing
+    void togglePictureInPicture(const QRect &workArea);
+    bool isPictureInPicture() const { return m_pipMode; }
+    void addTabbedContent(const QString &tabTitle, QWidget *otherContent);
+    int tabCount() const;
+    void setOnAllDesktops(bool sticky) { m_onAllDesktops = sticky; }
+    bool isOnAllDesktops() const { return m_onAllDesktops; }
 
 signals:
     void activated(int id);
@@ -66,6 +78,9 @@ signals:
     void dragMoved(int id, const QPoint &desktopPos);
     void dragFinished(int id, const QPoint &desktopPos, bool *handled);
     void aeroShakeTriggered(int id);
+    void pipToggled(int id, bool enabled);
+    void allDesktopsToggled(int id);
+    void tabMergeRequested(int id);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -113,8 +128,13 @@ private:
     QRect m_resizeStartGeom;
     QRect m_normalGeometry;
     QRect m_preMinimizeGeom;
+    QRect m_prePipGeom;
     QRect m_workArea;
     SnapZone m_snapZone = SnapNone;
+    QTabWidget *m_tabContainer = nullptr;
+    qreal m_lastDpr = 1.0;
+    bool m_pipMode = false;
+    bool m_onAllDesktops = false;
 
     // Aero Shake detector
     int m_lastDragX = 0;

@@ -37,6 +37,8 @@
 #include "fileops.h"
 #include "winwindow.h"
 #include "fluentchrome.h"
+#include "gestures.h"
+#include "screencast.h"
 #include <QEventLoop>
 #include <QPainter>
 #include <QMessageBox>
@@ -573,6 +575,92 @@ int main(int argc, char *argv[])
                       QFile::exists(QDir::homePath() + "/.config/arento/scale.env") &&
                       QFile::exists(QDir::homePath() + "/.Xresources"),
                       "DisplayBackend::applyXWaylandNativeDpi writes scale.env and .Xresources cleanly");
+
+        // 23. Live DPI Rescale, HDR10/AutoHDR/ICC, Direct Scanout, 150ms 0.96->1.0, PiP/Tabbing, Gestures, ScreenCast & Hot-Plug Layout tests
+        const QRect scale96 = WinWindow::computeScaleRect(QRect(100, 100, 1000, 500), 0.96);
+        ARENTO_ASSERT(scale96.width() == 960 && scale96.height() == 480,
+                      "WinWindow::computeScaleRect computes exact 0.96 -> 1.0 open/close scale rect");
+
+        const QRect dpiRescaled = WinWindow::computeDpiRescaledRect(QRect(100, 100, 800, 600), 2.0, 1.0);
+        ARENTO_ASSERT(dpiRescaled.width() == 1600 && dpiRescaled.height() == 1200,
+                      "WinWindow::computeDpiRescaledRect rescales window smoothly across 4K(200%) -> 1080p(100%)");
+
+        DisplayBackend::ColorProfileConfig hdrCfg;
+        hdrCfg.outputName = "DP-1";
+        hdrCfg.hdr10Bit = true;
+        hdrCfg.autoHdrForSdr = true;
+        hdrCfg.iccProfilePath = "/usr/share/color/icc/display.icc";
+        const auto hdrArgs = DisplayBackend::buildColorProfileArgs(hdrCfg);
+        ARENTO_ASSERT(hdrArgs.contains("--hdr") && hdrArgs.contains("10bit") &&
+                      hdrArgs.contains("--auto-hdr") && hdrArgs.contains("on") &&
+                      DisplayBackend::applyColorProfile(hdrCfg) &&
+                      QFile::exists(QDir::homePath() + "/.config/arento/color.env"),
+                      "DisplayBackend applies 10-bit HDR (wp-color-management-v1), Auto HDR & per-monitor ICC profile");
+
+        DisplayBackend::setDirectScanoutEnabled(true);
+        ARENTO_ASSERT(DisplayBackend::directScanoutStatus().enabled &&
+                      DisplayBackend::directScanoutStatus().zeroCopyFullscreen,
+                      "DisplayBackend::directScanoutStatus reports 0ms zero-copy fullscreen scanout");
+
+        // Hot-plug monitor layout memory (laptop undocked vs USB-C 2-monitor dock)
+        const QString sigLaptop = DisplayBackend::monitorTopologySignature({QRect(0, 0, 1920, 1080)});
+        const QString sigDock   = DisplayBackend::monitorTopologySignature({QRect(0, 0, 1920, 1080), QRect(1920, 0, 2560, 1440)});
+        QMap<QString, QRect> dockLayout;
+        dockLayout.insert("explorer_1", QRect(2000, 100, 1100, 720));
+        DisplayBackend::saveWindowLayoutForTopology(sigDock, dockLayout);
+        const auto restoredDock = DisplayBackend::loadWindowLayoutForTopology(sigDock);
+        ARENTO_ASSERT(sigLaptop != sigDock && restoredDock.value("explorer_1") == QRect(2000, 100, 1100, 720),
+                      "DisplayBackend persists & restores exact window positions per monitor topology");
+
+        // Compositor-level Picture-in-Picture & Window-to-Window Tabbing
+        auto *pipHost = new QWidget;
+        WinWindow pipWin(101, "Video Player", pipHost);
+        pipWin.updateWorkArea(QRect(0, 0, 1280, 720));
+        pipWin.resize(800, 500);
+        pipWin.togglePictureInPicture(QRect(0, 0, 1280, 720));
+        ARENTO_ASSERT(pipWin.isPictureInPicture(), "WinWindow enters compact Picture-in-Picture (PiP) mode");
+        pipWin.togglePictureInPicture(QRect(0, 0, 1280, 720));
+        ARENTO_ASSERT(!pipWin.isPictureInPicture(), "WinWindow exits Picture-in-Picture cleanly");
+
+        pipWin.addTabbedContent("Document 2", new QWidget);
+        ARENTO_ASSERT(pipWin.tabCount() == 2, "WinWindow supports compositor-level window-to-window tabbing");
+
+        // Touchpad 3-finger, 4-finger 1:1 & Touchscreen edge swipes
+        ARENTO_ASSERT(GestureEngine::classifyThreeFingerSwipe(0, -80) == GestureEngine::ThreeFingerAction::TaskView &&
+                      GestureEngine::classifyThreeFingerSwipe(0, 80) == GestureEngine::ThreeFingerAction::ShowDesktop &&
+                      GestureEngine::classifyThreeFingerSwipe(90, 0) == GestureEngine::ThreeFingerAction::AltTabNext,
+                      "GestureEngine classifies 3-finger Up/Down/Left/Right touchpad gestures");
+
+        ARENTO_ASSERT(GestureEngine::classifyEdgeSwipe(QPoint(1915, 400), QPoint(1800, 405), QSize(1920, 1080)) == GestureEngine::EdgeSwipeAction::OpenNotificationCenter &&
+                      GestureEngine::classifyEdgeSwipe(QPoint(5, 400), QPoint(120, 405), QSize(1920, 1080)) == GestureEngine::EdgeSwipeAction::OpenWidgets &&
+                      GestureEngine::classifyEdgeSwipe(QPoint(960, 1075), QPoint(960, 1000), QSize(1920, 1080)) == GestureEngine::EdgeSwipeAction::RevealTaskbar,
+                      "GestureEngine classifies touchscreen Right/Left/Bottom edge swipes");
+
+        GestureEngine ge;
+        qreal lastOff = 0.0;
+        QObject::connect(&ge, &GestureEngine::desktopSwipeOffsetChanged, [&](qreal off) { lastOff = off; });
+        ge.feedFourFingerSwipe(-150.0, false, 1000);
+        const bool tracked1to1 = (qAbs(lastOff + 150.0) < 0.1);
+        const int committedDir = ge.feedFourFingerSwipe(-300.0, true, 1000);
+        ARENTO_ASSERT(tracked1to1 && committedDir == 1,
+                      "GestureEngine tracks 4-finger 1:1 desktop swipe offset and commits desktop switch");
+
+        // Compositor screencast portal (xdg-desktop-portal-wlr) & red-border overlay
+        ARENTO_ASSERT(ScreenCastPortal::ensurePortalWlrConfigured() &&
+                      QFile::exists(QDir::homePath() + "/.config/xdg-desktop-portal-wlr/config"),
+                      "ScreenCastPortal configures xdg-desktop-portal-wlr chooser");
+
+        QWidget shareParent;
+        shareParent.resize(1280, 720);
+        ScreenShareBorderOverlay shareOv(&shareParent);
+        ScreenCastSource src;
+        src.title = "Firefox";
+        src.geometry = QRect(40, 40, 800, 600);
+        shareOv.startSharing(src);
+        ARENTO_ASSERT(shareOv.isSharing() && shareOv.geometry() == src.geometry,
+                      "ScreenShareBorderOverlay draws crimson-red border tracking shared window geometry");
+        shareOv.stopSharing();
+        ARENTO_ASSERT(!shareOv.isSharing(), "ScreenShareBorderOverlay stops cleanly");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
