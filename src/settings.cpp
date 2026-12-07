@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "systemdepth.h"
 #include "sysbackends.h"
 #include "displaybackend.h"
 #include "soundeffects.h"
@@ -22,6 +23,8 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QComboBox>
+#include <QCheckBox>
+#include <QMessageBox>
 #include <QSlider>
 #include <QProgressBar>
 #include <QFileDialog>
@@ -1242,6 +1245,91 @@ QWidget *SettingsApp::createDisplaySubpage()
         sl->addStretch();
         pushSubpage("Kleurbeheer", sub);
     }));
+    vl->addWidget(makeNavRow("display", "Visuele Multi-Monitor-opstelling",
+        "Sleepbare schermrechthoeken, Identificeren (1/2), hoofdbeeldscherm, oriëntatie (0°/90°/180°/270°), klonen/uitbreiden & Hz",
+        page, [this] {
+        auto *sub = new QWidget;
+        auto *sl = new QVBoxLayout(sub);
+        sl->setContentsMargins(0, 4, 0, 0);
+        sl->setSpacing(10);
+
+        auto *mons = new QList<SystemDepth::MonitorConfig>(SystemDepth::detectMonitors());
+        auto *arrWidget = new SystemDepth::MonitorArrangementWidget(*mons, sub);
+        sl->addWidget(arrWidget);
+
+        auto *ctrlCard = new QWidget(sub);
+        ctrlCard->setObjectName("card");
+        auto *cl = new QVBoxLayout(ctrlCard);
+        cl->setContentsMargins(16, 12, 16, 12);
+        cl->setSpacing(8);
+
+        auto *selLbl = new QLabel(QString("<b>Geselecteerd scherm: %1</b>").arg(mons->first().name), ctrlCard);
+        auto *topRow = new QHBoxLayout();
+        auto *idBtn = new QPushButton("Identificeren (1 / 2)", ctrlCard);
+        idBtn->setObjectName("secondaryBtn");
+        auto *primBtn = new QPushButton("Als hoofdbeeldscherm instellen", ctrlCard);
+        primBtn->setObjectName("secondaryBtn");
+        topRow->addWidget(selLbl, 1);
+        topRow->addWidget(idBtn);
+        topRow->addWidget(primBtn);
+        cl->addLayout(topRow);
+
+        auto *optRow = new QHBoxLayout();
+        auto *modeBox = new QComboBox(ctrlCard);
+        modeBox->addItems({"Uitbreiden (Extend)", "Klonen (Dupliceren)"});
+        auto *rotBox = new QComboBox(ctrlCard);
+        rotBox->addItems({"0\u00B0 (Liggend)", "90\u00B0 (Staand)", "180\u00B0 (Omgekeerd)", "270\u00B0 (Staand omgekeerd)"});
+        auto *hzBox = new QComboBox(ctrlCard);
+        for (double hz : mons->first().availableHz) hzBox->addItem(QString("%1 Hz").arg(hz, 0, 'f', 0), hz);
+        auto *applyBtn = new QPushButton("Opstelling toepassen", ctrlCard);
+        applyBtn->setObjectName("actionBtn");
+        optRow->addWidget(new QLabel("Modus:", ctrlCard));
+        optRow->addWidget(modeBox);
+        optRow->addWidget(new QLabel("Oriëntatie:", ctrlCard));
+        optRow->addWidget(rotBox);
+        optRow->addWidget(new QLabel("Hz:", ctrlCard));
+        optRow->addWidget(hzBox);
+        optRow->addWidget(applyBtn);
+        cl->addLayout(optRow);
+        sl->addWidget(ctrlCard);
+
+        connect(arrWidget, &SystemDepth::MonitorArrangementWidget::monitorSelected, sub, [mons, selLbl, rotBox, hzBox](int idx) {
+            if (idx < 0 || idx >= mons->size()) return;
+            const auto &m = (*mons)[idx];
+            selLbl->setText(QString("<b>Geselecteerd scherm: %1</b> (%2x%3 @ %4,%5)")
+                .arg(m.name).arg(m.width).arg(m.height).arg(m.x).arg(m.y));
+            rotBox->setCurrentIndex((m.rotation / 90) % 4);
+            hzBox->clear();
+            for (double hz : m.availableHz) hzBox->addItem(QString("%1 Hz").arg(hz, 0, 'f', 0), hz);
+        });
+        connect(arrWidget, &SystemDepth::MonitorArrangementWidget::arrangementChanged, sub, [mons](const QList<SystemDepth::MonitorConfig> &updated) {
+            *mons = updated;
+        });
+        connect(idBtn, &QPushButton::clicked, sub, [mons] { SystemDepth::showMonitorIdentifyOverlays(*mons); });
+        connect(primBtn, &QPushButton::clicked, sub, [mons, arrWidget] {
+            const int sel = arrWidget->selectedIndex();
+            for (int i = 0; i < mons->size(); ++i) (*mons)[i].primary = (i == sel);
+            arrWidget->setMonitors(*mons);
+        });
+        connect(rotBox, QOverload<int>::of(&QComboBox::currentIndexChanged), sub, [mons, arrWidget](int idx) {
+            const int sel = arrWidget->selectedIndex();
+            if (sel >= 0 && sel < mons->size()) {
+                (*mons)[sel].rotation = idx * 90;
+                arrWidget->setMonitors(*mons);
+            }
+        });
+        connect(hzBox, QOverload<int>::of(&QComboBox::currentIndexChanged), sub, [mons, arrWidget, hzBox](int idx) {
+            const int sel = arrWidget->selectedIndex();
+            if (sel >= 0 && sel < mons->size() && idx >= 0)
+                (*mons)[sel].refreshHz = hzBox->itemData(idx).toDouble();
+        });
+        connect(applyBtn, &QPushButton::clicked, sub, [mons, modeBox] {
+            SystemDepth::applyMonitorConfigs(*mons, modeBox->currentIndex() == 1);
+        });
+        connect(sub, &QObject::destroyed, [mons] { delete mons; });
+        sl->addStretch();
+        pushSubpage("Multi-Monitor-opstelling", sub);
+    }));
     vl->addWidget(makeNavRow("game", "Graphics", "Direct Scanout (0ms fullscreen), Auto HDR & GPU-optimalisaties", page, [this] {
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
@@ -1473,6 +1561,92 @@ QWidget *SettingsApp::createSoundSubpage()
         }
     });
     vl->addWidget(mixerCard);
+
+    // PipeWire RNNoise + Voice Clarity Echo Cancellation
+    vl->addWidget(makeSectionLabel("Microfoon-verbetering (PipeWire Voice Clarity)", page));
+    vl->addWidget(makeToggleRow("mic", "PipeWire Ruisonderdrukking (RNNoise filter-chain)",
+        "Filtert achtergrondgeluid weg met een neurale RNNoise LADSPA-keten op 48 kHz",
+        SystemDepth::isRnnoiseEnabled(), m_dark, page, [](bool on) {
+            SystemDepth::applyPipeWireVoiceClarity(on, SystemDepth::isEchoCancelEnabled());
+        }));
+    vl->addWidget(makeToggleRow("mic", "Akoestische echo-onderdrukking (Voice Clarity)",
+        "WebRTC AEC + automatische versterkingsregeling voor heldere spraakgesprekken",
+        SystemDepth::isEchoCancelEnabled(), m_dark, page, [](bool on) {
+            SystemDepth::applyPipeWireVoiceClarity(SystemDepth::isRnnoiseEnabled(), on);
+        }));
+
+    // Spatial Audio (HRTF / Surround) + L/R Balance + Per-Channel Speaker Test
+    vl->addWidget(makeSectionLabel("Ruimtelijk geluid, balans & luidsprekertest", page));
+    vl->addWidget(makeComboRow("volume", "Ruimtelijk geluid (HRTF / Surround)",
+        "Kies virtueel 3D-geluid voor koptelefoons of 7.1 surround",
+        {"Uit", "Virtueel HRTF (Koptelefoon)", "Surround 7.1 Virtual"},
+        static_cast<int>(SystemDepth::spatialAudioMode()), m_dark, page, [](const QString &choice) {
+            auto mode = SystemDepth::SpatialAudioMode::Off;
+            if (choice.contains("HRTF")) mode = SystemDepth::SpatialAudioMode::VirtualHrtf;
+            else if (choice.contains("7.1")) mode = SystemDepth::SpatialAudioMode::Surround71;
+            SystemDepth::setSpatialAudioMode(mode);
+        }));
+
+    auto *balCard = new QWidget(page);
+    balCard->setObjectName("card");
+    auto *bl = new QVBoxLayout(balCard);
+    bl->setContentsMargins(16, 12, 16, 12);
+    bl->setSpacing(8);
+    auto *balRow = new QHBoxLayout();
+    auto *balLbl = new QLabel(QString("<b>Links / Rechts balans</b> (%1)").arg(SystemDepth::audioBalance()), balCard);
+    auto *balSl = new QSlider(Qt::Horizontal, balCard);
+    balSl->setRange(-100, 100);
+    balSl->setValue(SystemDepth::audioBalance());
+    balSl->setFixedWidth(200);
+    connect(balSl, &QSlider::valueChanged, balCard, [balLbl](int v) {
+        balLbl->setText(QString("<b>Links / Rechts balans</b> (%1)").arg(v));
+        SystemDepth::setAudioBalance(v);
+    });
+    balRow->addWidget(balLbl, 1);
+    balRow->addWidget(new QLabel("L", balCard));
+    balRow->addWidget(balSl);
+    balRow->addWidget(new QLabel("R", balCard));
+    bl->addLayout(balRow);
+
+    auto *testRow = new QHBoxLayout();
+    testRow->addWidget(new QLabel("Luidsprekertest per kanaal:", balCard));
+    for (const QString &ch : QStringList{"Left", "Right", "Center", "LFE", "RearLeft", "RearRight"}) {
+        auto *tb = new QPushButton(ch, balCard);
+        tb->setObjectName("secondaryBtn");
+        connect(tb, &QPushButton::clicked, balCard, [ch] { SystemDepth::testSpeakerChannel(ch); });
+        testRow->addWidget(tb);
+    }
+    testRow->addStretch();
+    bl->addLayout(testRow);
+    vl->addWidget(balCard);
+
+    // Per-App Audio Routing (Output & Input device per app)
+    vl->addWidget(makeSectionLabel("Per-app Audio-routing (uitvoer & invoer per app)", page));
+    auto *routeCard = new QWidget(page);
+    routeCard->setObjectName("card");
+    auto *rl = new QVBoxLayout(routeCard);
+    rl->setContentsMargins(16, 12, 16, 12);
+    rl->setSpacing(6);
+    const auto outDevs = SystemDepth::listAudioDevices(false);
+    const auto inDevs = SystemDepth::listAudioDevices(true);
+    const auto appStreams = SystemDepth::listPerAppAudioStreams();
+    if (appStreams.isEmpty()) {
+        rl->addWidget(new QLabel("Geen actieve app-audiostreams gevonden. Start bijv. een game of Discord om per app een uitvoer-/invoerapparaat te kiezen.", routeCard));
+    } else {
+        for (const auto &st : appStreams) {
+            auto *row = new QHBoxLayout();
+            row->addWidget(new QLabel(QString("<b>%1</b> (%2)").arg(st.appName.toHtmlEscaped(), st.isInput ? "Invoer" : "Uitvoer"), routeCard), 1);
+            auto *devBox = new QComboBox(routeCard);
+            const auto &devs = st.isInput ? inDevs : outDevs;
+            for (const auto &d : devs) devBox->addItem(d.description, d.id);
+            connect(devBox, QOverload<int>::of(&QComboBox::currentIndexChanged), routeCard, [devBox, id = st.id, isIn = st.isInput](int idx) {
+                if (idx >= 0) SystemDepth::routeAppAudioStream(id, devBox->itemData(idx).toString(), isIn);
+            });
+            row->addWidget(devBox);
+            rl->addLayout(row);
+        }
+    }
+    vl->addWidget(routeCard);
     vl->addStretch();
     return page;
 }
@@ -1642,6 +1816,31 @@ QWidget *SettingsApp::createBluetoothPage()
             vl->addWidget(card);
         }
     }
+
+    // Bluetooth Audio Codecs, LE Audio / Hearing Aid (24H2) & Swift Pair
+    vl->addWidget(makeSectionLabel("Bluetooth Audio-codecs, LE Audio & Swift Pair", page));
+    const QStringList btCodecs = SystemDepth::supportedBluetoothCodecs();
+    const int curCodecIdx = qMax(0, btCodecs.indexOf(SystemDepth::preferredBluetoothCodec()));
+    vl->addWidget(makeComboRow("bluetooth", "Bluetooth Audio-codec (PipeWire / WirePlumber)",
+        "Kies voorkeurscodec voor A2DP/BAP koptelefoons (SBC, AAC, aptX, aptX HD, LDAC, LC3)",
+        btCodecs, curCodecIdx, m_dark, page, [](const QString &codec) {
+            SystemDepth::setPreferredBluetoothCodec(codec);
+        }));
+    vl->addWidget(makeToggleRow("bluetooth", "Bluetooth LE Audio (BAP / LC3)",
+        "Lagere latentie, hoger batterijrendement en Auracast-ondersteuning",
+        SystemDepth::isBluetoothLeAudioEnabled(), m_dark, page, [](bool on) {
+            SystemDepth::setBluetoothLeAudioEnabled(on);
+        }));
+    vl->addWidget(makeToggleRow("bluetooth", "Hoortoestel-ondersteuning (24H2 ASHA / LE Audio)",
+        "Directe audiostreaming en voorinstellingen voor Bluetooth-hoortoestellen",
+        SystemDepth::isHearingAidSupportEnabled(), m_dark, page, [](bool on) {
+            SystemDepth::setHearingAidSupportEnabled(on);
+        }));
+    vl->addWidget(makeToggleRow("bluetooth", "Fast Pair / Swift Pair meldingen",
+        "Toon automatisch een toast-melding zodra een nieuw koppelbaar Bluetooth-apparaat in de buurt is",
+        SystemDepth::isSwiftPairEnabled(), m_dark, page, [](bool on) {
+            SystemDepth::setSwiftPairEnabled(on);
+        }));
 
     vl->addWidget(makeNavRow("printer", "Printers en scanners", "Voorkeuren, problemen oplossen (CUPS actief)", page,
         [this] { pushSubpage("Printers en scanners", createPrintersSubpage()); }));
@@ -2244,6 +2443,64 @@ QWidget *SettingsApp::createSignInOptionsSubpage()
     fpl->addWidget(fpLbl, 1);
     fpl->addWidget(fpBtn);
     vl->addWidget(fpCard);
+
+    // Real PAM-PIN Login (GDM3 / LightDM / sudo via pam_exec + Brute-force + TPM2)
+    auto *pamCard = new QWidget(page);
+    pamCard->setObjectName("card");
+    auto *paml = new QHBoxLayout(pamCard);
+    paml->setContentsMargins(16, 12, 16, 12);
+    const bool tpmOk = SystemDepth::hasTpm2Device();
+    auto *pamLbl = new QLabel(QString("<b>Systeem-PIN via PAM (GDM3 / LightDM / sudo)</b><br>"
+        "<span style='color:#71717a;font-size:11px;'>pam_exec met brute-force-vertraging • TPM2-binding: %1</span>")
+        .arg(tpmOk ? "TPM2 gedetecteerd (/dev/tpmrm0)" : "Software-fallback (SHA-256)"), pamCard);
+    auto *pamBtn = new QPushButton("PAM-PIN activeren...", pamCard);
+    pamBtn->setObjectName("actionBtn");
+    connect(pamBtn, &QPushButton::clicked, this, [this, tpmOk] {
+        bool ok = false;
+        const QString pin = QInputDialog::getText(this, "Systeem-PIN (PAM)", "Kies een PIN (min. 4 tekens) voor GDM3, LightDM en sudo:", QLineEdit::Password, "", &ok);
+        if (!ok || pin.size() < 4) return;
+        const QString user = qEnvironmentVariable("USER", "user");
+        SystemDepth::setUserPin(user, pin, tpmOk);
+        QMessageBox::information(this, "PAM-PIN geconfigureerd",
+            "PIN opgeslagen met brute-force-beveiliging.\n\nPAM-regel voor /etc/pam.d/{gdm-password,lightdm,sudo}:\n" +
+            SystemDepth::generatePamExecConfigLine());
+    });
+    paml->addWidget(pamLbl, 1);
+    paml->addWidget(pamBtn);
+    vl->addWidget(pamCard);
+
+    // Gezichtsherkenning (Howdy IR-camera) + Dark Room Brightness (25H2)
+    vl->addWidget(makeToggleRow("camera", "Gezichtsherkenning (Howdy IR-camera)",
+        "Ontgrendel Arento OS en sudo met een infraroodcamera via Howdy",
+        SystemDepth::isHowdyEnabled(), m_dark, page, [](bool on) { SystemDepth::setHowdyEnabled(on); }));
+    vl->addWidget(makeToggleRow("brightness", "Dark Room Brightness (25H2)",
+        "Licht het scherm kort op bij weinig omgevingslicht zodat gezichtsherkenning ook in het donker werkt",
+        SystemDepth::isDarkRoomBrightnessEnabled(), m_dark, page, [](bool on) { SystemDepth::setDarkRoomBrightnessEnabled(on); }));
+
+    // FIDO2 / WebAuthn / YubiKey (pam_u2f) Registratie-wizard
+    auto *fidoCard = new QWidget(page);
+    fidoCard->setObjectName("card");
+    auto *fl = new QHBoxLayout(fidoCard);
+    fl->setContentsMargins(16, 12, 16, 12);
+    auto *fidoLbl = new QLabel(QString("<b>FIDO2 / WebAuthn / YubiKey (pam_u2f)</b><br>"
+        "<span style='color:#71717a;font-size:11px;'>%1</span>")
+        .arg(SystemDepth::isFido2KeyEnrolled() ? "Hardware-sleutel geregistreerd" : "Registreer een USB/NFC beveiligingssleutel"), fidoCard);
+    auto *fidoBtn = new QPushButton("Registratie-wizard openen", fidoCard);
+    fidoBtn->setObjectName("actionBtn");
+    connect(fidoBtn, &QPushButton::clicked, this, [this] {
+        SystemDepth::Fido2EnrollDialog dlg(m_dark, this);
+        dlg.exec();
+    });
+    fl->addWidget(fidoLbl, 1);
+    fl->addWidget(fidoBtn);
+    vl->addWidget(fidoCard);
+
+    // Dynamische vergrendeling (30s Bluetooth proximity auto-lock)
+    vl->addWidget(makeToggleRow("lock", "Dynamische vergrendeling (Bluetooth-nabijheid)",
+        "Vergrendel de pc automatisch 30 seconden nadat je gekoppelde Bluetooth-telefoon buiten bereik is",
+        QSettings("Arento", "ArentoOS").value("security/dynamicLock", false).toBool(), m_dark, page, [](bool on) {
+            QSettings("Arento", "ArentoOS").setValue("security/dynamicLock", on);
+        }));
     vl->addStretch();
     return page;
 }
@@ -2272,13 +2529,63 @@ QWidget *SettingsApp::createTimeLanguagePage()
         sl->setSpacing(8);
         const QStringList langs = {
             "Nederlands (België)", "Nederlands (Nederland)",
-            "English (United States)", "Français (Belgique)", "Deutsch (Deutschland)"
+            "English (United States)", "Français (Belgique)", "Deutsch (Deutschland)", "Español (España)"
         };
+        const QStringList langCodes = {"nl_NL", "nl_NL", "en_US", "fr_FR", "de_DE", "es_ES"};
         const int curIdx = qMax(0, langs.indexOf(Accessibility::currentSystemLanguage()));
-        sl->addWidget(makeComboRow("globe", "Weergavetaal (i18n)", "Kies de taal voor Arento OS en nieuwe apps",
-            langs, curIdx, m_dark, sub, [](const QString &choice) {
+        sl->addWidget(makeComboRow("globe", "Weergavetaal — Live taalwissel zonder herstart",
+            "Verstuurt direct QEvent::LanguageChange naar alle open vensters",
+            langs, curIdx, m_dark, sub, [langs, langCodes](const QString &choice) {
                 Accessibility::setSystemLanguage(choice);
+                const int idx = langs.indexOf(choice);
+                SystemDepth::LanguageManager::instance().setLanguage(idx >= 0 ? langCodes[idx] : "nl_NL");
             }));
+
+        // Regional formats (first day of week, short/long date, decimal separator, currency)
+        sl->addWidget(makeSectionLabel("Regionale formaten", sub));
+        const auto curReg = SystemDepth::loadRegionalFormat();
+        auto *regCard = new QWidget(sub);
+        regCard->setObjectName("card");
+        auto *rl = new QVBoxLayout(regCard);
+        rl->setContentsMargins(16, 12, 16, 12);
+        rl->setSpacing(8);
+        auto *r1 = new QHBoxLayout();
+        auto *dayBox = new QComboBox(regCard);
+        dayBox->addItems({"Maandag", "Zondag"});
+        dayBox->setCurrentIndex(curReg.firstDayOfWeek == 7 ? 1 : 0);
+        auto *shortBox = new QComboBox(regCard);
+        shortBox->addItems({"dd-MM-yyyy", "yyyy-MM-dd", "MM/dd/yyyy"});
+        shortBox->setCurrentText(curReg.shortDateFormat);
+        auto *decBox = new QComboBox(regCard);
+        decBox->addItems({",", "."});
+        decBox->setCurrentText(curReg.decimalSeparator);
+        auto *curBox = new QComboBox(regCard);
+        curBox->addItems({"\u20AC", "$", "\u00A3", "CHF"});
+        curBox->setCurrentText(curReg.currencySymbol);
+        r1->addWidget(new QLabel("Eerste dag:", regCard)); r1->addWidget(dayBox);
+        r1->addWidget(new QLabel("Datum:", regCard)); r1->addWidget(shortBox);
+        r1->addWidget(new QLabel("Decimaal:", regCard)); r1->addWidget(decBox);
+        r1->addWidget(new QLabel("Valuta:", regCard)); r1->addWidget(curBox);
+        rl->addLayout(r1);
+        auto *sampleLbl = new QLabel(QString("Voorbeeld: %1  •  %2")
+            .arg(QDate::currentDate().toString(curReg.shortDateFormat), SystemDepth::formatSampleCurrency(1234.56, curReg)), regCard);
+        sampleLbl->setStyleSheet("color: #0067c0; font-size: 12px;");
+        rl->addWidget(sampleLbl);
+        auto saveReg = [dayBox, shortBox, decBox, curBox, sampleLbl]() {
+            SystemDepth::RegionalFormat f = SystemDepth::loadRegionalFormat();
+            f.firstDayOfWeek = (dayBox->currentIndex() == 1) ? 7 : 1;
+            f.shortDateFormat = shortBox->currentText();
+            f.decimalSeparator = decBox->currentText();
+            f.currencySymbol = curBox->currentText();
+            SystemDepth::saveRegionalFormat(f);
+            sampleLbl->setText(QString("Voorbeeld: %1  •  %2")
+                .arg(QDate::currentDate().toString(f.shortDateFormat), SystemDepth::formatSampleCurrency(1234.56, f)));
+        };
+        connect(dayBox, QOverload<int>::of(&QComboBox::currentIndexChanged), regCard, [saveReg](int) { saveReg(); });
+        connect(shortBox, QOverload<int>::of(&QComboBox::currentIndexChanged), regCard, [saveReg](int) { saveReg(); });
+        connect(decBox, QOverload<int>::of(&QComboBox::currentIndexChanged), regCard, [saveReg](int) { saveReg(); });
+        connect(curBox, QOverload<int>::of(&QComboBox::currentIndexChanged), regCard, [saveReg](int) { saveReg(); });
+        sl->addWidget(regCard);
         sl->addWidget(makeInfoCard("Actieve systeem-locale (LANG)", qEnvironmentVariable("LANG", "nl_BE.UTF-8"), sub));
         sl->addStretch();
         pushSubpage("Taal en regio", sub);
@@ -2310,6 +2617,33 @@ QWidget *SettingsApp::createDateTimeSubpage()
             QProcess::startDetached("pkexec", {"timedatectl", "set-ntp", on ? "true" : "false"});
         }));
     vl->addWidget(makeInfoCard("Tijdzone", QString::fromUtf8(QTimeZone::systemTimeZoneId()), page));
+    vl->addWidget(makeSectionLabel("Interactieve Tijdzone-wereldkaart", page));
+    auto *tzMap = new SystemDepth::WorldTimezoneMapWidget(QString::fromUtf8(QTimeZone::systemTimeZoneId()), page);
+    connect(tzMap, &SystemDepth::WorldTimezoneMapWidget::timezoneSelected, page, [](const QString &tz) {
+        QProcess::startDetached("pkexec", {"timedatectl", "set-timezone", tz});
+    });
+    vl->addWidget(tzMap);
+
+    // Custom NTP Servers
+    auto *ntpCard = new QWidget(page);
+    ntpCard->setObjectName("card");
+    auto *nl = new QHBoxLayout(ntpCard);
+    nl->setContentsMargins(16, 12, 16, 12);
+    auto *ntpEdit = new QLineEdit(SystemDepth::customNtpServers().join(", "), ntpCard);
+    ntpEdit->setPlaceholderText("be.pool.ntp.org, pool.ntp.org");
+    auto *ntpBtn = new QPushButton("NTP opslaan", ntpCard);
+    ntpBtn->setObjectName("actionBtn");
+    connect(ntpBtn, &QPushButton::clicked, page, [ntpEdit] {
+        QStringList srvs;
+        for (const QString &s : ntpEdit->text().split(',', Qt::SkipEmptyParts))
+            srvs << s.trimmed();
+        SystemDepth::setCustomNtpServers(srvs);
+    });
+    nl->addWidget(new QLabel("<b>Aangepaste NTP-servers:</b>", ntpCard));
+    nl->addWidget(ntpEdit, 1);
+    nl->addWidget(ntpBtn);
+    vl->addWidget(ntpCard);
+
     vl->addWidget(makeInfoCard("Huidige datum en tijd", QDateTime::currentDateTime().toString("dddd d MMMM yyyy — HH:mm:ss"), page));
     vl->addStretch();
     return page;
@@ -2335,6 +2669,24 @@ QWidget *SettingsApp::createTypingSubpage()
     }
     kbRow->addStretch();
     vl->addLayout(kbRow);
+
+    // Input Methods (IBus / Fcitx5): CJK, Arabic, Hebrew, Compose
+    vl->addWidget(makeSectionLabel("Invoermethoden (IBus / Fcitx5 — CJK, Arabisch, Hebreeuws, Compose)", page));
+    vl->addWidget(makeComboRow("keyboard", "Invoermethode-framework", "Kies tussen IBus en Fcitx5 voor meertalige invoer",
+        {"IBus", "Fcitx5"}, SystemDepth::inputMethodFramework() == "fcitx5" ? 1 : 0, m_dark, page, [](const QString &fw) {
+            SystemDepth::setInputMethodFramework(fw.toLower());
+        }));
+    const QStringList curIm = SystemDepth::enabledInputMethods();
+    for (const auto &im : SystemDepth::availableInputMethods()) {
+        vl->addWidget(makeToggleRow("keyboard", im.label,
+            QString("IBus: %1  •  Fcitx5: %2").arg(im.ibusEngine, im.fcitxEngine),
+            curIm.contains(im.id), m_dark, page, [id = im.id](bool on) {
+                QStringList list = SystemDepth::enabledInputMethods();
+                if (on && !list.contains(id)) list << id;
+                else if (!on) list.removeAll(id);
+                SystemDepth::setEnabledInputMethods(list);
+            }));
+    }
     vl->addStretch();
     return page;
 }
@@ -2535,6 +2887,41 @@ QWidget *SettingsApp::createPrivacyPage()
             QSettings("Arento", "ArentoOS").setValue("privacy/mic", on);
             QProcess::startDetached("pactl", {"set-source-mute", "@DEFAULT_SOURCE@", on ? "0" : "1"});
         }));
+
+    // Granular Per-App Permissions (24H2/25H2: xdg-desktop-portal + flatpak override)
+    vl->addWidget(makeNavRow("shield", "Granulaire App-machtigingen per app (24H2/25H2)",
+        "Camera, Microfoon, Locatie, Meldingen, Achtergrondactiviteit, Bestandssysteem & Netwerk per app beheren",
+        page, [this] {
+        auto *sub = new QWidget;
+        auto *sl = new QVBoxLayout(sub);
+        sl->setContentsMargins(0, 4, 0, 0);
+        sl->setSpacing(8);
+        const auto apps = SystemDepth::listInstalledPermissionApps();
+        for (const auto &app : apps) {
+            auto *card = new QWidget(sub);
+            card->setObjectName("card");
+            auto *cl = new QVBoxLayout(card);
+            cl->setContentsMargins(14, 10, 14, 10);
+            cl->setSpacing(6);
+            cl->addWidget(new QLabel(QString("<b>%1</b>  <span style='color:#71717a;font-size:11px;'>(%2)</span>")
+                .arg(app.displayName.toHtmlEscaped(), app.appId.toHtmlEscaped()), card));
+            auto *grid = new QGridLayout();
+            grid->setSpacing(6);
+            for (int p = 0; p <= static_cast<int>(SystemDepth::AppPermission::Network); ++p) {
+                const auto perm = static_cast<SystemDepth::AppPermission>(p);
+                auto *cb = new QCheckBox(SystemDepth::permissionLabel(perm), card);
+                cb->setChecked(app.grants.value(perm, false));
+                connect(cb, &QCheckBox::toggled, card, [id = app.appId, perm](bool on) {
+                    SystemDepth::setAppPermission(id, perm, on);
+                });
+                grid->addWidget(cb, p / 4, p % 4);
+            }
+            cl->addLayout(grid);
+            sl->addWidget(card);
+        }
+        sl->addStretch();
+        pushSubpage("App-machtigingen per app", sub);
+    }));
     vl->addStretch();
     return page;
 }
@@ -2969,6 +3356,39 @@ QWidget *SettingsApp::createOtherUsersSubpage()
     });
     vl->addWidget(addBtn);
 
+    // 1-Click Ephemeral Guest Account (wipes everything on logout)
+    vl->addWidget(makeSectionLabel("Gastaccount & Gezinsaccounts (Schermtijd)", page));
+    vl->addWidget(makeToggleRow("user", "Eén-klik tijdelijk Gastaccount",
+        "Start een geïsoleerde tijdelijke sessie op tmpfs die alle bestanden en geschiedenis wist bij afmelden",
+        SystemDepth::isGuestAccountEnabled(), m_dark, page, [](bool on) {
+            SystemDepth::setGuestAccountEnabled(on);
+        }));
+
+    auto *childCard = new QWidget(page);
+    childCard->setObjectName("card");
+    auto *chl = new QHBoxLayout(childCard);
+    chl->setContentsMargins(16, 12, 16, 12);
+    auto *childInfo = new QLabel("<b>Kinderaccounts met schermtijd</b><br>"
+        "<span style='color:#71717a;font-size:11px;'>Stel dagelijkse schermtijdlimieten en toegestane uren in</span>", childCard);
+    auto *childBtn = new QPushButton("+ Kinderaccount instellen...", childCard);
+    childBtn->setObjectName("secondaryBtn");
+    connect(childBtn, &QPushButton::clicked, this, [this] {
+        bool ok = false;
+        const QString cname = QInputDialog::getText(this, "Kinderaccount", "Gebruikersnaam van kind:", QLineEdit::Normal, "", &ok);
+        if (!ok || cname.trimmed().isEmpty()) return;
+        const int mins = QInputDialog::getInt(this, "Schermtijd", "Dagelijkse schermtijdlimiet (minuten):", 120, 15, 720, 15, &ok);
+        if (!ok) return;
+        SystemDepth::ChildAccountConfig cfg;
+        cfg.username = cname.trimmed();
+        cfg.dailyLimitMinutes = mins;
+        SystemDepth::saveChildAccountConfig(cfg);
+        QMessageBox::information(this, "Gezinsaccount opgeslagen",
+            QString("Kinderaccount '%1' ingesteld met %2 minuten/dag (08:00–20:00).").arg(cfg.username).arg(mins));
+    });
+    chl->addWidget(childInfo, 1);
+    chl->addWidget(childBtn);
+    vl->addWidget(childCard);
+
     const auto accUsers = SysBackends::listAccountsServiceUsers();
     if (!accUsers.isEmpty()) {
         for (const auto &u : accUsers) {
@@ -3002,6 +3422,23 @@ QWidget *SettingsApp::createOtherUsersSubpage()
     }
     vl->addStretch();
     return page;
+}
+
+void SettingsApp::changeEvent(QEvent *event)
+{
+    if (event && event->type() == QEvent::LanguageChange) {
+        const auto &lm = SystemDepth::LanguageManager::instance();
+        setWindowTitle(lm.translate("settings.title"));
+        if (m_search)
+            m_search->setPlaceholderText(lm.translate("settings.search"));
+        if (m_nav && m_nav->count() >= 11) {
+            m_nav->item(0)->setText(lm.translate("nav.home"));
+            m_nav->item(1)->setText(lm.translate("nav.system"));
+            m_nav->item(2)->setText(lm.translate("nav.bluetooth"));
+            m_nav->item(10)->setText(lm.translate("nav.privacy"));
+        }
+    }
+    QWidget::changeEvent(event);
 }
 
 QWidget *SettingsApp::createLockScreenSubpage()

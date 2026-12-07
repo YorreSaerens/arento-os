@@ -43,6 +43,8 @@
 #include "startmenu.h"
 #include "explorer.h"
 #include "explorerextras.h"
+#include "settings.h"
+#include "systemdepth.h"
 #include <QEventLoop>
 #include <QPainter>
 #include <QMessageBox>
@@ -851,6 +853,127 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(ex.currentPath() == "tag://Blauw" && ex.groupedHeaderCount() == 1,
                       "Explorer tag:// virtual navigation renders tagged files from sidebar");
         ExplorerExtras::FileTagStore::removeTag(diskTmp.path() + "/BigDir/blob.bin", "Blauw");
+
+        // 28. System Settings 100% Depth: Multi-Monitor, PipeWire RNNoise/Voice Clarity, Per-App Audio,
+        //     Spatial/Balance, BT Codecs/LE Audio/Swift Pair, PAM-PIN, Howdy+DarkRoom, FIDO2, Dynamic Lock,
+        //     Guest/Family Accounts, World TZ Map, NTP, Regional Formats, IBus/Fcitx5, Live LanguageChange, App Permissions
+        QList<SystemDepth::MonitorConfig> mons;
+        SystemDepth::MonitorConfig m1; m1.name = "DP-1"; m1.x = 0; m1.y = 0; m1.width = 2560; m1.height = 1440; m1.refreshHz = 144.0; m1.primary = true;
+        SystemDepth::MonitorConfig m2; m2.name = "HDMI-1"; m2.x = 2560; m2.y = 0; m2.width = 1920; m2.height = 1080; m2.rotation = 90; m2.refreshHz = 60.0;
+        mons << m1 << m2;
+        SystemDepth::MonitorArrangementWidget arrW(mons);
+        arrW.selectMonitor(1);
+        const QStringList xrExtend = SystemDepth::buildXrandrArgs(mons, false);
+        const QStringList xrClone = SystemDepth::buildXrandrArgs(mons, true);
+        ARENTO_ASSERT(arrW.selectedIndex() == 1 && xrExtend.contains("--rotate") && xrExtend.contains("right") &&
+                      xrExtend.contains("144.00") && xrClone.contains("--same-as"),
+                      "Visual Multi-Monitor arrangement builds xrandr args for Extend/Clone, Rotation & Refresh Rate");
+
+        const QString pwConf = SystemDepth::generatePipeWireVoiceClarityConfig(true, true);
+        ARENTO_ASSERT(pwConf.contains("rnnoise") && pwConf.contains("libpipewire-module-echo-cancel"),
+                      "PipeWire Voice Clarity generates RNNoise filter-chain & WebRTC echo-cancel config");
+
+        ARENTO_ASSERT(SystemDepth::routeAppAudioStream(42, "alsa_output.usb", false),
+                      "Per-app audio routing assigns individual apps to target output/input devices");
+        SystemDepth::setSpatialAudioMode(SystemDepth::SpatialAudioMode::Surround71);
+        SystemDepth::setAudioBalance(-25);
+        ARENTO_ASSERT(SystemDepth::spatialAudioMode() == SystemDepth::SpatialAudioMode::Surround71 &&
+                      SystemDepth::audioBalance() == -25 &&
+                      SystemDepth::buildChannelTestCommand("RearRight").contains("6"),
+                      "Spatial Audio (HRTF/7.1), L/R balance & per-channel speaker test work");
+        SystemDepth::setAudioBalance(0);
+
+        const QStringList codecs = SystemDepth::supportedBluetoothCodecs();
+        SystemDepth::setPreferredBluetoothCodec("LDAC");
+        SystemDepth::setBluetoothLeAudioEnabled(true);
+        SystemDepth::setHearingAidSupportEnabled(true);
+        ARENTO_ASSERT(codecs.contains("LDAC") && codecs.contains("LC3") && codecs.contains("aptX HD") &&
+                      SystemDepth::preferredBluetoothCodec() == "LDAC" &&
+                      SystemDepth::isBluetoothLeAudioEnabled() && SystemDepth::isHearingAidSupportEnabled(),
+                      "Bluetooth Audio codec selector (SBC..LC3), LE Audio & Hearing Aid (24H2) persist");
+
+        SystemDepth::SwiftPairMonitor swiftPair;
+        swiftPair.setEnabled(true);
+        QString swiftName;
+        QObject::connect(&swiftPair, &SystemDepth::SwiftPairMonitor::nearbyPairableDeviceFound,
+                         [&](const QString &n, const QString &, int) { swiftName = n; });
+        swiftPair.simulateNearbyDevice("Surface Headphones", "AA:BB:CC:DD:EE:FF", -48);
+        ARENTO_ASSERT(swiftName == "Surface Headphones",
+                      "Bluetooth Fast Pair / Swift Pair emits toast signal for nearby pairable devices");
+
+        const QString pamScript = SystemDepth::generatePamPinScript(true);
+        ARENTO_ASSERT(pamScript.contains("tpm2_unseal") && SystemDepth::generatePamExecConfigLine().contains("pam_exec.so"),
+                      "PAM-PIN generates pam_exec script with TPM2 policy for GDM3/LightDM/sudo");
+        SystemDepth::resetPinLockout("testpinuser");
+        ARENTO_ASSERT(SystemDepth::setUserPin("testpinuser", "2468", false), "PAM-PIN sets user PIN hash");
+        int lockSec = 0;
+        ARENTO_ASSERT(SystemDepth::verifyUserPin("testpinuser", "2468", &lockSec) && lockSec == 0,
+                      "PAM-PIN verifies correct PIN");
+        SystemDepth::verifyUserPin("testpinuser", "0000", &lockSec);
+        SystemDepth::verifyUserPin("testpinuser", "0000", &lockSec);
+        SystemDepth::verifyUserPin("testpinuser", "0000", &lockSec);
+        ARENTO_ASSERT(lockSec >= 15, "PAM-PIN enforces brute-force lockout delay after failed attempts");
+        SystemDepth::resetPinLockout("testpinuser");
+
+        ARENTO_ASSERT(SystemDepth::computeDarkRoomBoostPercent(2) >= 80 &&
+                      SystemDepth::computeDarkRoomBoostPercent(200) == 0 &&
+                      SystemDepth::fido2KeysFilePath().endsWith("u2f_keys"),
+                      "Howdy IR Dark Room Brightness (25H2) & FIDO2 pam_u2f path work");
+
+        SystemDepth::DynamicLockMonitor dynLock;
+        dynLock.setEnabled(true);
+        dynLock.setGraceSeconds(30);
+        dynLock.reportDevicePresence(false);
+        ARENTO_ASSERT(dynLock.isGraceCountdownActive() && dynLock.graceSeconds() == 30,
+                      "Dynamic Lock starts 30s grace timer when paired Bluetooth phone leaves range");
+        dynLock.reportDevicePresence(true);
+        ARENTO_ASSERT(!dynLock.isGraceCountdownActive(),
+                      "Dynamic Lock cancels countdown when Bluetooth phone returns in range");
+
+        ARENTO_ASSERT(SystemDepth::generateGuestSessionScript().contains("rm -rf"),
+                      "Ephemeral Guest Account script wipes session on logout");
+        SystemDepth::ChildAccountConfig kid{"junior", 90, 8, 20};
+        SystemDepth::saveChildAccountConfig(kid);
+        const auto loadedKid = SystemDepth::loadChildAccountConfig("junior");
+        ARENTO_ASSERT(loadedKid.dailyLimitMinutes == 90 &&
+                      SystemDepth::isChildWithinAllowedHours(loadedKid, 14) &&
+                      !SystemDepth::isChildWithinAllowedHours(loadedKid, 22),
+                      "Family Child Account persists daily screen-time quota & allowed hours");
+
+        SystemDepth::WorldTimezoneMapWidget tzMap("Europe/Brussels");
+        tzMap.setSelectedTimezone("Asia/Tokyo");
+        SystemDepth::RegionalFormat rfmt;
+        rfmt.firstDayOfWeek = 1;
+        rfmt.decimalSeparator = ",";
+        rfmt.currencySymbol = "\u20AC";
+        SystemDepth::saveRegionalFormat(rfmt);
+        ARENTO_ASSERT(tzMap.selectedTimezone() == "Asia/Tokyo" &&
+                      SystemDepth::generateTimesyncdConfig({"be.pool.ntp.org"}).contains("NTP=be.pool.ntp.org") &&
+                      SystemDepth::formatSampleCurrency(12.50, SystemDepth::loadRegionalFormat()) == "\u20AC 12,50",
+                      "Interactive World Timezone Map, custom NTP servers & regional formats work");
+
+        SystemDepth::setInputMethodFramework("fcitx5");
+        SystemDepth::setEnabledInputMethods({"zh-pinyin", "ja-mozc", "ar"});
+        ARENTO_ASSERT(SystemDepth::inputMethodFramework() == "fcitx5" &&
+                      SystemDepth::availableInputMethods().size() == 6 &&
+                      SystemDepth::enabledInputMethods().contains("ja-mozc"),
+                      "IBus / Fcitx5 input methods support CJK, Arabic, Hebrew & Compose");
+
+        SettingsApp liveLangWin;
+        SystemDepth::LanguageManager::instance().setLanguage("en_US");
+        ARENTO_ASSERT(liveLangWin.windowTitle() == "Settings",
+                      "Live LanguageChange switches open SettingsApp UI to English without restart");
+        SystemDepth::LanguageManager::instance().setLanguage("nl_NL");
+        ARENTO_ASSERT(liveLangWin.windowTitle() == "Instellingen",
+                      "Live LanguageChange switches open SettingsApp UI back to Dutch without restart");
+
+        SystemDepth::setAppPermission("com.discordapp.Discord", SystemDepth::AppPermission::Camera, false);
+        SystemDepth::setAppPermission("com.discordapp.Discord", SystemDepth::AppPermission::Microphone, true);
+        const QStringList fpArgs = SystemDepth::buildFlatpakOverrideArgs("com.discordapp.Discord", SystemDepth::AppPermission::Filesystem, false);
+        ARENTO_ASSERT(!SystemDepth::isAppPermissionGranted("com.discordapp.Discord", SystemDepth::AppPermission::Camera) &&
+                      SystemDepth::isAppPermissionGranted("com.discordapp.Discord", SystemDepth::AppPermission::Microphone) &&
+                      fpArgs.contains("--nofilesystem=home"),
+                      "Granular Per-App Permissions (24H2/25H2) persist & generate flatpak/portal overrides");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
