@@ -3,6 +3,7 @@
 #include <QPoint>
 #include <QRect>
 #include <QElapsedTimer>
+#include <QPointer>
 #include <functional>
 #include "acrylic.h"
 
@@ -39,6 +40,10 @@ public:
     void setTitleBarContent(QWidget *customWidget);
     void setTitle(const QString &title);
     void setActive(bool active);
+    // Keyboard focus: give the content (preferably its text editor/input) focus, restoring the last
+    // focused child when the window is re-activated.
+    void focusContent();
+    void rememberFocus();
     bool isActiveWindowState() const { return m_active; }
     void setDarkTheme(bool dark);
     void setMaterial(Acrylic::Material mat);
@@ -142,4 +147,5 @@ private:
     int m_shakeReversals = 0;
     QElapsedTimer m_shakeTimer;
     bool m_closing = false;
+    QPointer<QWidget> m_lastFocus;
 };

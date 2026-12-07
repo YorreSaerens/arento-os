@@ -19,6 +19,9 @@
 #include <QGraphicsOpacityEffect>
 #include <QGraphicsDropShadowEffect>
 #include <QEasingCurve>
+#include <QLineEdit>
+#include <QTextEdit>
+#include <QPlainTextEdit>
 
 WinWindow::WinWindow(int id, const QString &title, QWidget *content, QWidget *parent)
     : QWidget(parent)
@@ -800,4 +803,43 @@ void WinWindow::mouseDoubleClickEvent(QMouseEvent *e)
         return;
     }
     QWidget::mouseDoubleClickEvent(e);
+}
+
+void WinWindow::rememberFocus()
+{
+    QWidget *fw = QApplication::focusWidget();
+    if (fw && fw != this && isAncestorOf(fw) && !(m_titleBar && m_titleBar->isAncestorOf(fw)))
+        m_lastFocus = fw;
+}
+
+void WinWindow::focusContent()
+{
+    auto usable = [this](QWidget *w) {
+        return w && w->isEnabled() && w->isVisibleTo(this) && w->focusPolicy() != Qt::NoFocus
+            && !(m_titleBar && m_titleBar->isAncestorOf(w));
+    };
+    QWidget *target = usable(m_lastFocus.data()) ? m_lastFocus.data() : nullptr;
+    QWidget *scope = m_content;
+    if (m_tabContainer && m_tabContainer->currentWidget())
+        scope = m_tabContainer->currentWidget();
+    if (!target && scope) {
+        const auto kids = scope->findChildren<QWidget *>();
+        // 1. Prefer an editable text input (Notepad editor, search/address boxes, terminal input)
+        for (QWidget *w : kids) {
+            if (!usable(w)) continue;
+            if (auto *pe = qobject_cast<QPlainTextEdit *>(w)) { if (!pe->isReadOnly()) { target = w; break; } }
+            else if (auto *te = qobject_cast<QTextEdit *>(w)) { if (!te->isReadOnly()) { target = w; break; } }
+            else if (auto *le = qobject_cast<QLineEdit *>(w)) { if (!le->isReadOnly()) { target = w; break; } }
+        }
+        // 2. Otherwise the first tab-focusable widget
+        if (!target) {
+            for (QWidget *w : kids) {
+                if (usable(w) && (w->focusPolicy() & Qt::TabFocus)) { target = w; break; }
+            }
+        }
+        if (!target)
+            target = scope;
+    }
+    if (target)
+        target->setFocus(Qt::ActiveWindowFocusReason);
 }

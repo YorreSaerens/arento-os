@@ -1,6 +1,8 @@
 #pragma once
 #include <QObject>
 #include <QList>
+#include <QString>
+#include <QStringList>
 
 class QSocketNotifier;
 
@@ -14,6 +16,12 @@ public:
     ~GlobalHotkeyManager() override;
 
     void registerDefaults();
+    // Window switching keys (Alt+Tab, Alt+Shift+Tab, Alt+F4). Openbox grabs these by default, so the
+    // shell first strips them from ~/.config/openbox/rc.xml (Arento session only) and retries the grab.
+    void registerWindowSwitchKeys();
+    static bool releaseOpenboxWindowKeybinds();
+    // Pure helper (unit-testable): removes <keybind key="..."> blocks for the given keys from rc.xml text
+    static QString stripOpenboxKeybinds(const QString &rcXml, const QStringList &keys, bool *changed = nullptr);
     bool registerHotkey(int actionId, unsigned int keysym, unsigned int modifiers);
     void unregisterAll();
     int registeredCount() const { return m_grabs.size(); }
@@ -46,7 +54,10 @@ public:
         ActQuickSettings,
         ActNotifications,
         ActWidgets,
-        ActStart          // Super pressed and released on its own (Windows: toggle Start)
+        ActStart,         // Super pressed and released on its own (Windows: toggle Start)
+        ActAltTab,
+        ActAltShiftTab,
+        ActAltF4
     };
 
     // Pure decision helper for the "Win key alone" gesture (unit-testable without X11):
