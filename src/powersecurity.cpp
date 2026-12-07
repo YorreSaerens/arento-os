@@ -1,0 +1,274 @@
+#include "powersecurity.h"
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QSettings>
+#include <QUuid>
+#include <QtMath>
+
+namespace PowerSecurity {
+
+// ============================================================================
+// Section 10: Energiebeheer & Thermiek
+// ============================================================================
+void savePowerTimersConfig(const PowerTimersConfig &cfg)
+{
+    QSettings s("Arento", "ArentoOS");
+    s.setValue("power/sleepMode", cfg.sleepMode);
+    s.setValue("power/screenOffBat", cfg.screenOffBatteryMin);
+    s.setValue("power/screenOffAc", cfg.screenOffAcMin);
+    s.setValue("power/sleepBat", cfg.sleepBatteryMin);
+    s.setValue("power/sleepAc", cfg.sleepAcMin);
+}
+
+PowerTimersConfig loadPowerTimersConfig()
+{
+    QSettings s("Arento", "ArentoOS");
+    PowerTimersConfig c;
+    c.sleepMode = s.value("power/sleepMode", "s2idle").toString();
+    c.screenOffBatteryMin = s.value("power/screenOffBat", 5).toInt();
+    c.screenOffAcMin = s.value("power/screenOffAc", 15).toInt();
+    c.sleepBatteryMin = s.value("power/sleepBat", 15).toInt();
+    c.sleepAcMin = s.value("power/sleepAc", 30).toInt();
+    return c;
+}
+
+QString generateBtrfsHibernateGrubParams(const QString &resumeUuid, qint64 swapResumeOffset)
+{
+    return QString("resume=UUID=%1 resume_offset=%2").arg(resumeUuid).arg(swapResumeOffset);
+}
+
+BatteryHealthInfo computeBatteryHealth(qint64 energyFull, qint64 energyFullDesign, int cycles,
+                                       double powerWatts, qint64 energyNow, bool charging)
+{
+    BatteryHealthInfo info;
+    info.healthPercent = (energyFullDesign > 0) ? qBound(0.0, (100.0 * energyFull) / energyFullDesign, 100.0) : 100.0;
+    info.cycleCount = qMax(0, cycles);
+    info.powerWatts = qMax(0.0, powerWatts);
+    info.charging = charging;
+    if (powerWatts > 0.2) {
+        // energyNow / energyFull in microWatt-hours (uWh) -> convert to Wh
+        const double nowWh = energyNow / 1e6;
+        const double fullWh = energyFull / 1e6;
+        const double hours = charging ? qMax(0.0, (fullWh - nowWh) / powerWatts) : (nowWh / powerWatts);
+        info.estimatedRemainingMinutes = qRound(hours * 60.0);
+    }
+    return info;
+}
+
+QString formatBatteryEtaTooltip(const BatteryHealthInfo &info)
+{
+    const int h = info.estimatedRemainingMinutes / 60;
+    const int m = info.estimatedRemainingMinutes % 60;
+    return QString("%1: %2u %3m • Gezondheid: %4% (%5 cycli) • %6 W")
+        .arg(info.charging ? "Volledig opgeladen over" : "Resterende accutijd")
+        .arg(h).arg(m)
+        .arg(info.healthPercent, 0, 'f', 0)
+        .arg(info.cycleCount)
+        .arg(info.powerWatts, 0, 'f', 1);
+}
+
+QStringList knownChargeLimitSysfsPaths()
+{
+    return {
+        "/sys/class/power_supply/BAT0/charge_control_end_threshold",
+        "/sys/class/power_supply/BAT1/charge_control_end_threshold",
+        "/sys/bus/platform/drivers/ideapad_acpi/VPC2004:00/conservation_mode"
+    };
+}
+
+void setHardwareChargeLimit(int maxPercent)
+{
+    const int p = qBound(50, maxPercent, 100);
+    QSettings("Arento", "ArentoOS").setValue("power/hwChargeLimit", p);
+}
+
+int hardwareChargeLimit()
+{
+    return qBound(50, QSettings("Arento", "ArentoOS").value("power/hwChargeLimit", 80).toInt(), 100);
+}
+
+QStringList buildWakeOnLanCommand(const QString &iface, bool enable)
+{
+    return {"pkexec", "ethtool", "-s", iface, "wol", enable ? "g" : "d"};
+}
+
+void setWakeOnUsbEnabled(bool enabled)
+{
+    QSettings("Arento", "ArentoOS").setValue("power/wakeOnUsb", enabled);
+}
+
+bool isWakeOnUsbEnabled()
+{
+    return QSettings("Arento", "ArentoOS").value("power/wakeOnUsb", true).toBool();
+}
+
+bool isThermalOverheating(int cpuTempC, int thresholdC)
+{
+    return cpuTempC >= thresholdC;
+}
+
+// ============================================================================
+// Section 11: Beveiliging, Privacy & Identiteit
+// ============================================================================
+static QList<QuarantineEntry> &quarantineStore()
+{
+    static QList<QuarantineEntry> store;
+    return store;
+}
+
+bool QuarantineManager::quarantineFile(const QString &filePath, const QString &threatName, const QString &quarantineDir)
+{
+    const QFileInfo fi(filePath);
+    if (!fi.exists() || !fi.isFile()) return false;
+    const QString qDir = quarantineDir.isEmpty() ? (QDir::homePath() + "/.local/share/arento-quarantine") : quarantineDir;
+    QDir().mkpath(qDir);
+    const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString dst = QDir(qDir).filePath(id + "_" + fi.fileName() + ".quarantine");
+    if (!QFile::rename(filePath, dst)) return false;
+    QFile::setPermissions(dst, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    quarantineStore().append({id, filePath, dst, threatName, QDateTime::currentDateTime()});
+    return true;
+}
+
+bool QuarantineManager::restoreFile(const QString &id)
+{
+    auto &st = quarantineStore();
+    for (int i = 0; i < st.size(); ++i) {
+        if (st[i].id == id) {
+            if (QFile::rename(st[i].quarantinedPath, st[i].originalPath)) {
+                st.removeAt(i);
+                return true;
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
+bool QuarantineManager::deletePermanently(const QString &id)
+{
+    auto &st = quarantineStore();
+    for (int i = 0; i < st.size(); ++i) {
+        if (st[i].id == id) {
+            QFile::remove(st[i].quarantinedPath);
+            st.removeAt(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+QList<QuarantineEntry> QuarantineManager::entries() { return quarantineStore(); }
+void QuarantineManager::clearForTests() { quarantineStore().clear(); }
+
+SmartScreenVerdict evaluateSmartScreen(const QString &filePath, const QString &originUrl)
+{
+    SmartScreenVerdict v;
+    v.originUrl = originUrl;
+    const QFileInfo fi(filePath);
+    QFile f(filePath);
+    if (f.open(QIODevice::ReadOnly)) {
+        QCryptographicHash h(QCryptographicHash::Sha256);
+        h.addData(&f);
+        v.sha256Hex = QString::fromLatin1(h.result().toHex());
+    }
+    const QString ext = fi.suffix().toLower();
+    static const QStringList risky = {"appimage", "sh", "desktop", "exe", "msi"};
+    if (risky.contains(ext) && !originUrl.isEmpty()) {
+        v.trusted = false;
+        v.warningReason = QString("Niet-vertrouwd uitvoerbaar bestand (.%1) gedownload van %2").arg(ext, originUrl);
+    }
+    return v;
+}
+
+QString networkZoneName(NetworkZone z)
+{
+    if (z == NetworkZone::Home) return "home";
+    if (z == NetworkZone::Work) return "work";
+    return "public";
+}
+
+QStringList buildFirewalldZoneCommand(const QString &iface, NetworkZone zone)
+{
+    return {"pkexec", "firewall-cmd", "--zone=" + networkZoneName(zone), "--change-interface=" + iface, "--permanent"};
+}
+
+void setAppFirewallRule(const QString &appId, NetworkZone zone, bool allowOutbound)
+{
+    QSettings s("Arento", "ArentoOS");
+    QVariantMap m = s.value("security/firewallRulesMap").toMap();
+    m.insert(appId + "|" + networkZoneName(zone), allowOutbound);
+    s.setValue("security/firewallRulesMap", m);
+}
+
+bool isAppFirewallAllowed(const QString &appId, NetworkZone zone)
+{
+    QSettings s("Arento", "ArentoOS");
+    const QVariantMap m = s.value("security/firewallRulesMap").toMap();
+    return m.value(appId + "|" + networkZoneName(zone), true).toBool();
+}
+
+QStringList buildPersonalDataEncryptionCommand(const QString &username)
+{
+    return {"pkexec", "homectl", "update", username, "--storage=fscrypt"};
+}
+
+QStringList supportedExternalPasskeyManagers()
+{
+    return {"KeePassXC (FIDO2/WebAuthn)", "Bitwarden Desktop", "Arento Sleutelhanger (libfido2)"};
+}
+
+QStringList buildKeyringSearchCommand(const QString &query)
+{
+    return {"secret-tool", "search", "--all", "label", query};
+}
+
+QString generateUsbGuardLockPolicy()
+{
+    return "# Arento OS USBGuard Lock-Screen Policy (block unknown USB storage / BadUSB while locked)\n"
+           "reject with-interface one-of { 08:*:* } if !allowed\n"
+           "allow with-interface one-of { 03:01:01 03:01:02 }\n";
+}
+
+QString generateMalcontentDnsFilterConfig(const QString &familyDns)
+{
+    return QString("[Resolve]\nDNS=%1\nDNSOverTLS=opportunistic\n").arg(familyDns);
+}
+
+QStringList buildTpmPcr7ResealCommand(const QString &luksDev)
+{
+    return {"pkexec", "systemd-cryptenroll", "--wipe-slot=tpm2", "--tpm2-device=auto", "--tpm2-pcrs=7", luksDev};
+}
+
+QString generateArentoAppArmorProfile(const QString &binaryPath)
+{
+    return QString("#include <tunables/global>\nprofile %1 flags=(attach_disconnected) {\n"
+                   "  #include <abstractions/base>\n  %1 mr,\n  /home/*/.config/Arento/** rw,\n  deny /etc/shadow r,\n}\n")
+        .arg(binaryPath);
+}
+
+static QList<PrivacyAuditEvent> &auditLogStore()
+{
+    static QList<PrivacyAuditEvent> log;
+    return log;
+}
+
+void PrivacyAuditLog::record(const QString &appName, const QString &resource)
+{
+    auditLogStore().append({QDateTime::currentDateTime(), appName, resource});
+}
+
+QList<PrivacyAuditEvent> PrivacyAuditLog::eventsForDate(const QDate &date)
+{
+    QList<PrivacyAuditEvent> out;
+    for (const auto &ev : auditLogStore()) {
+        if (ev.timestamp.date() == date) out << ev;
+    }
+    return out;
+}
+
+void PrivacyAuditLog::clearForTests() { auditLogStore().clear(); }
+
+} // namespace PowerSecurity

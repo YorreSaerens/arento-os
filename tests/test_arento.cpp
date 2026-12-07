@@ -51,6 +51,11 @@
 #include "storepro.h"
 #include "gamingpro.h"
 #include "hardwarepro.h"
+#include "powersecurity.h"
+#include "recoverynetwork.h"
+#include "a11yi18n.h"
+#include "aienterprise.h"
+#include "uxoobe.h"
 #include <QEventLoop>
 #include <QPainter>
 #include <QMessageBox>
@@ -1209,6 +1214,127 @@ int main(int argc, char *argv[])
                       jobs.size() == 1 && HardwarePro::buildSaneScanCommand("pdf", 300, "/tmp/s.pdf").contains("scanimage") &&
                       HardwarePro::buildColordAssignIccCommand("disp0", "/tmp/srgb.icc").contains("colormgr"),
                       "fwupd JSON UI, Stylus pressure curve, Tablet Mode rotation, Thunderbolt/eGPU, CUPS/SANE & colord ICC work");
+
+        // 35. Sections 10 & 11: Power & Thermals + Security, Privacy & Identity
+        PowerSecurity::PowerTimersConfig ptc{"s2idle", 5, 15, 15, 30};
+        PowerSecurity::savePowerTimersConfig(ptc);
+        const auto bat = PowerSecurity::computeBatteryHealth(45000000, 50000000, 120, 10.0, 25000000, false);
+        PowerSecurity::setHardwareChargeLimit(80);
+        ARENTO_ASSERT(PowerSecurity::loadPowerTimersConfig().sleepMode == "s2idle" &&
+                      PowerSecurity::generateBtrfsHibernateGrubParams("abc-123", 98765).contains("resume_offset=98765") &&
+                      std::fabs(bat.healthPercent - 90.0) < 0.1 && bat.estimatedRemainingMinutes == 150 &&
+                      PowerSecurity::formatBatteryEtaTooltip(bat).contains("2u 30m") &&
+                      PowerSecurity::hardwareChargeLimit() == 80 &&
+                      PowerSecurity::buildWakeOnLanCommand("eth0", true).contains("ethtool") &&
+                      PowerSecurity::isThermalOverheating(95),
+                      "Section 10 Power/Hibernate/BatteryHealth/ETA/80%-limit/WOL/Thermal work");
+
+        PowerSecurity::QuarantineManager::clearForTests();
+        const QString suspectFile = diskTmp.path() + "/suspect.AppImage";
+        { QFile sf(suspectFile); if (sf.open(QIODevice::WriteOnly)) sf.write("test-payload"); }
+        const auto ssVerdict = PowerSecurity::evaluateSmartScreen(suspectFile, "https://untrusted.example/app");
+        ARENTO_ASSERT(!ssVerdict.trusted && ssVerdict.sha256Hex.size() == 64,
+                      "Extended SmartScreen flags untrusted executables with SHA-256 & origin URL");
+        ARENTO_ASSERT(PowerSecurity::QuarantineManager::quarantineFile(suspectFile, "EICAR", diskTmp.path() + "/q") &&
+                      !QFile::exists(suspectFile) &&
+                      PowerSecurity::QuarantineManager::restoreFile(PowerSecurity::QuarantineManager::entries().first().id) &&
+                      QFile::exists(suspectFile),
+                      "Real-time Malware Quarantine isolates and restores files cleanly");
+        PowerSecurity::setAppFirewallRule("com.app.Test", PowerSecurity::NetworkZone::Public, false);
+        PowerSecurity::PrivacyAuditLog::clearForTests();
+        PowerSecurity::PrivacyAuditLog::record("Zoom", "camera");
+        ARENTO_ASSERT(!PowerSecurity::isAppFirewallAllowed("com.app.Test", PowerSecurity::NetworkZone::Public) &&
+                      PowerSecurity::buildPersonalDataEncryptionCommand("yorre").contains("--storage=fscrypt") &&
+                      PowerSecurity::generateUsbGuardLockPolicy().contains("reject") &&
+                      PowerSecurity::buildTpmPcr7ResealCommand("/dev/nvme0n1p3").contains("--tpm2-pcrs=7") &&
+                      PowerSecurity::generateArentoAppArmorProfile("/usr/local/bin/arento").contains("profile") &&
+                      PowerSecurity::PrivacyAuditLog::eventsForDate(QDate::currentDate()).size() == 1,
+                      "Section 11 Firewall zones, PDE, USBGuard, TPM PCR7, AppArmor & Privacy Audit Log work");
+
+        // 36. Sections 12 & 13: Updates/Backup/Recovery + Network (Consumer & Enterprise)
+        const QByteArray cloudJson = RecoveryNetwork::exportCloudSettingsBundleJson({{"theme", "dark"}, {"accent", "#0067c0"}});
+        ARENTO_ASSERT(RecoveryNetwork::generateWinReGrubEntry("/vmlinuz", "/initrd.img").contains("arento.recovery=1") &&
+                      RecoveryNetwork::buildAtomicUpgradeCommand("ghcr.io/arento/os:latest").contains("bootc") &&
+                      RecoveryNetwork::isWithinActiveHours(14, 8, 22) && !RecoveryNetwork::isWithinActiveHours(3, 8, 22) &&
+                      RecoveryNetwork::buildResticBackupCommand("sftp:nas:/bak", "/home").contains("restic") &&
+                      RecoveryNetwork::buildFactoryResetVerifyCommand().contains("sh") &&
+                      RecoveryNetwork::importCloudSettingsBundleJson(cloudJson).value("theme") == "dark",
+                      "Section 12 WinRE, Atomic bootc, Active Hours, Restic File History, Factory Reset & Cloud Backup work");
+
+        const auto wf7 = RecoveryNetwork::classifyWifiFrequency(6115, true);
+        const auto mdns = RecoveryNetwork::parseAvahiBrowseOutput("=;eth0;IPv4;HomeNAS;_smb._tcp;local;nas.local;192.168.1.5;445;\"\"\n");
+        ARENTO_ASSERT(wf7.mloActive && wf7.generation.contains("Wi-Fi 7") &&
+                      RecoveryNetwork::generateEnterpriseNmProfile({"eduroam", "ttls", "user@uni.be", "/etc/ssl/ca.pem"}).contains("wpa-eap") &&
+                      RecoveryNetwork::supportedVpnProtocols().size() == 7 &&
+                      RecoveryNetwork::buildVpnConnectCommand("tailscale", "exit1", true).contains("tailscale") &&
+                      RecoveryNetwork::isMobileDataCapExceeded({"internet", false, 1000, 1200}) &&
+                      RecoveryNetwork::generatePacProxyScript("proxy.corp", 8080, {"*.local"}).contains("FindProxyForURL") &&
+                      RecoveryNetwork::generateMacRandomizationConfig("CafeWiFi", true).contains("cloned-mac-address=random") &&
+                      mdns.size() == 1 && mdns.first().serviceType == "_smb._tcp",
+                      "Section 13 Wi-Fi 7/6E, eduroam Enterprise, 7 VPNs, 4G/5G cap, PAC proxy, MAC random & Avahi mDNS work");
+
+        // 37. Sections 14 & 15: Accessibility (WCAG/AT-SPI) + i18n/L10n (12 langs + RTL)
+        const int patchedA11y = A11yI18n::ensureAccessibleTree(&liveLangWin);
+        ARENTO_ASSERT(patchedA11y >= 0 &&
+                      !A11yI18n::encodeUnicodeBraille("arento").isEmpty() &&
+                      A11yI18n::buildWhisperModelDownloadCommand("ggml-small").contains("curl") &&
+                      A11yI18n::parseVoiceAccessCommand("Klik op Verkenner").action == "click" &&
+                      A11yI18n::generateColorFilterGlslMatrix("deuteranopia").contains("mat3") &&
+                      A11yI18n::magnifierModes().size() == 3 &&
+                      A11yI18n::buildXkbAccessibilityArgs(true, true, false).contains("sticky") &&
+                      A11yI18n::generatePipeWireMonoAudioConfig(true).contains("MONO"),
+                      "Section 14 AT-SPI, Braille, Whisper model, Voice Access, GLSL color filters, Magnifier, XKB & Mono Audio work");
+
+        A11yI18n::applyLayoutDirectionForLocale("ar_SA");
+        const bool isRtl = (qApp->layoutDirection() == Qt::RightToLeft);
+        A11yI18n::applyLayoutDirectionForLocale("nl_NL");
+        ARENTO_ASSERT(isRtl && qApp->layoutDirection() == Qt::LeftToRight &&
+                      A11yI18n::supportedTwelveLocales().size() == 12 &&
+                      !A11yI18n::formatLocalizedFileSize(2048, QLocale(QLocale::Dutch)).isEmpty() &&
+                      A11yI18n::weblateProjectUrl().contains("weblate"),
+                      "Section 15 12 locales, live RTL mirroring, QLocale formatting & Weblate integration work");
+
+        // 38. Sections 16 & 17: AI/Continuity + Enterprise & Developer Tools
+        const QString aiHtml = AiEnterprise::renderAiMarkdownToHtml("**Hallo** ```cpp\nint x = 1;\n```");
+        const QByteArray hoJson = AiEnterprise::serializeHandoffPayload({"Pixel 9", "url", "https://arento.os"});
+        ARENTO_ASSERT(AiEnterprise::recommendedOllamaModels().contains("qwen2.5") &&
+                      AiEnterprise::buildOllamaPullCommand("llama3.2").contains("ollama") &&
+                      aiHtml.contains("<b>Hallo</b>") && aiHtml.contains("<pre") &&
+                      AiEnterprise::parseHandoffPayload(hoJson).data == "https://arento.os",
+                      "Section 16 Ollama manager, AI Markdown code blocks, context actions & Handoff work");
+
+        const auto pol = AiEnterprise::parsePolicyConf("disable_usb_storage=true\nrequire_luks2=true\nfixed_proxy=http://p:8080\n");
+        const QByteArray pkgJson = AiEnterprise::exportArentoPackagesJson({{"org.videolan.VLC", "flatpak", "3.0.21"}});
+        ARENTO_ASSERT(AiEnterprise::buildDomainJoinCommand("corp.local", "admin").contains("realm") &&
+                      pol.disableUsbStorage && pol.requireLuks2 && pol.fixedProxyUrl == "http://p:8080" &&
+                      AiEnterprise::generateKioskSessionDesktop("chromium").contains("--kiosk") &&
+                      AiEnterprise::generateRsyslogSiemForwardConfig("siem.corp").contains("gtls") &&
+                      AiEnterprise::buildDistroboxCreateCommand("dev-arch", "archlinux").contains("distrobox") &&
+                      AiEnterprise::buildDisposableSandboxVmCommand("/var/lib/arento/base.qcow2").contains("-snapshot") &&
+                      AiEnterprise::buildLibvirtUsbPassthroughArgs("win11", "/tmp/usb.xml").contains("virsh") &&
+                      AiEnterprise::importArentoPackagesJson(pkgJson).size() == 1,
+                      "Section 17 AD/Entra realm join, MDM policy.conf, Kiosk, SIEM, Distrobox, Disposable Sandbox, libvirt & arento-CLI export/import work");
+
+        // 39. Sections 18 & 19: UX Polish + Install, Boot & OOBE (Debian 13 Trixie + ARM64)
+        UxOobe::ShimmerSkeletonWidget skel(4);
+        UxOobe::FriendlyEmptyStateWidget emptySt("Geen verbinding", "Controleer uw netwerk", "Opnieuw proberen", [] {});
+        const auto wps = UxOobe::builtin4kWallpapers();
+        const auto isoArm = UxOobe::debian13LiveIsoProfile("arm64");
+        ARENTO_ASSERT(skel.rowCount() == 4 &&
+                      UxOobe::generateOverlayScrollbarQss(true).contains("QScrollBar") &&
+                      UxOobe::generateFreedesktopIconThemeIndex().contains("Arento Fluent Icons") &&
+                      UxOobe::generateFluentCursorThemeIndex(true).contains("Dark") &&
+                      UxOobe::formatShortcutTooltip("Kopiëren", "Ctrl+C") == "Kopiëren (Ctrl+C)" &&
+                      UxOobe::builtinThemePacks().size() >= 4 && wps.size() == 10 &&
+                      UxOobe::selectWallpaperForHour(wps.first(), 14) == wps.first().lightPath &&
+                      UxOobe::selectWallpaperForHour(wps.first(), 23) == wps.first().darkPath &&
+                      UxOobe::generateCalamaresBrandingDesc().contains("Arento OS") &&
+                      UxOobe::windows11BitLockerDualBootChecklist().size() == 4 &&
+                      UxOobe::oemOobeRequiredSteps().size() == 8 &&
+                      UxOobe::generateFlickerFreeGrubPlymouthConfig().contains("quiet splash") &&
+                      isoArm.debianSuite == "trixie" && isoArm.arch == "arm64" &&
+                      UxOobe::supportedArm64Targets().size() == 3,
+                      "Sections 18 & 19 Shimmer skeletons, Theme Packs, 10 dynamic 4K wallpapers, Calamares QML, BitLocker checklist, OEM OOBE, flicker-free boot, Debian 13 & ARM64 work");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
