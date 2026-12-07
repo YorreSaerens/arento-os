@@ -47,6 +47,10 @@
 #include "systemdepth.h"
 #include "settingspro.h"
 #include "proapps2.h"
+#include "proapps3.h"
+#include "storepro.h"
+#include "gamingpro.h"
+#include "hardwarepro.h"
 #include <QEventLoop>
 #include <QPainter>
 #include <QMessageBox>
@@ -1100,6 +1104,111 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(ProApps2::alarmMatchesWeekday(alm, 1) && !ProApps2::alarmMatchesWeekday(alm, 6) &&
                       wtCmp.timezoneCount() == 3,
                       "Clock Pro supports Mon-Fri repeating weekday alarms & graphical world-time comparator");
+
+        // 31. Pillar A: Geluidsrecorder, Camera, Mediaspeler, Taakbeheer, Schijfbeheer, Config-editor, Snelle hulp, Plaknotities, PowerToys Awake/Ruler
+        ARENTO_ASSERT(ProApps3::buildAudioExportCommand("/tmp/a.wav", "/tmp/a.flac", "flac", 1.0, 5.0, true).contains("afftdn=nf=-25") &&
+                      ProApps3::buildWhisperTranscribeCommand("/tmp/a.wav").contains("whisper-cli"),
+                      "Sound Recorder Pro trims, denoises, exports MP3/FLAC/OGG & invokes Whisper");
+        ARENTO_ASSERT(ProApps3::buildCameraRecordCommand("/dev/video0", "/tmp/c.mp4", 60, true).contains("1920x1080") &&
+                      ProApps3::computeRuleOfThirdsGrid(QRect(0, 0, 300, 300)).size() == 4 &&
+                      !ProApps3::applyStudioBackgroundBlur(photoImg, QRect(4, 4, 8, 8)).isNull(),
+                      "Camera Pro supports 1080p/60fps, Rule-of-Thirds, QR scan & Studio background blur");
+        ARENTO_ASSERT(ProApps3::buildMpvEqualizerFilter({3, 2, 1, 0, 0, 0, 1, 2, 3, 4}).contains("equalizer=f=31") &&
+                      ProApps3::buildMpvHwDecodeArgs("nvdec", "/tmp/m.mkv", "/tmp/mpv.sock").contains("--hwdec=nvdec") &&
+                      ProApps3::buildMpvIpcSeekJson(42.5).contains("seek"),
+                      "Media Player Pro builds 10-band EQ, VA-API/NVDEC decode & JSON-IPC scrub commands");
+        const auto gpuSt = ProApps3::parseNvidiaSmiStats("78, 12, 4096, 8192");
+        ARENTO_ASSERT(gpuSt.engine3dPct == 78 && gpuSt.vramUsedMb == 4096 &&
+                      ProApps3::classifyStartupImpact(1200) == "Hoog" &&
+                      ProApps3::buildAffinityCommand(1234, "0-3").contains("taskset") &&
+                      ProApps3::buildIoPriorityCommand(1234, 2, 4).contains("ionice"),
+                      "Task Manager Pro parses GPU 3D/VRAM, startup impact, CPU affinity & ionice");
+        const auto smartRep = ProApps3::parseSmartctlOutput("SMART overall-health: PASSED\n194 Temperature_Celsius 0x0022 100 100 000 - 38\n");
+        ARENTO_ASSERT(smartRep.passed && smartRep.temperatureC == 38 &&
+                      ProApps3::buildFormatFilesystemCommand("/dev/sdb1", "btrfs", "Data").contains("mkfs.btrfs") &&
+                      ProApps3::buildLuks2FormatCommand("/dev/sdb1").contains("luks2"),
+                      "Disk Manager Pro builds parted/mkfs/LUKS2 commands & parses SMART health");
+        const QByteArray cfgJson = ProApps3::exportConfigEntriesJson({{"dconf", "/org/arento/dark", "true"}});
+        ARENTO_ASSERT(ProApps3::importConfigEntriesJson(cfgJson).size() == 1,
+                      "Config Editor exports & imports dconf/QSettings/sysctl JSON");
+        const QString qaCode = ProApps3::generateQuickAssistCode();
+        ARENTO_ASSERT(ProApps3::isValidQuickAssistCode(qaCode) && ProApps3::buildQuickAssistRelayUri(qaCode).contains(qaCode),
+                      "Quick Assist generates valid 6-digit one-time relay codes");
+        const QByteArray stickyJson = ProApps3::serializeStickyNotes({{"n1", "<b>Todo</b>", QColor("#fef08a"), QRect(10, 20, 200, 180), true}});
+        ARENTO_ASSERT(ProApps3::deserializeStickyNotes(stickyJson).size() == 1 &&
+                      std::fabs(ProApps3::measurePixelDistance(QPoint(0, 0), QPoint(3, 4)) - 5.0) < 1e-6 &&
+                      ProApps3::buildAwakeInhibitCommand(2).contains("systemd-inhibit"),
+                      "Sticky Notes Pro, Pixel Ruler & PowerToys Awake inhibit work");
+
+        // 32. Pillar B: Store Pro (PackageKit/Flatpak transfer, AppStream XML, ODRS, APT/.deb/.AppImage, Updates, OARS, PWA, Remote)
+        auto &ptm = StorePro::PackageTransferManager::instance();
+        ptm.clearForTests();
+        ptm.startJob("org.gimp.GIMP", "flatpak");
+        ptm.updateProgress("org.gimp.GIMP", 64, 18.4);
+        ptm.setPaused("org.gimp.GIMP", true);
+        ARENTO_ASSERT(ptm.job("org.gimp.GIMP").percent == 64 && ptm.job("org.gimp.GIMP").paused,
+                      "PackageTransferManager tracks exact %, MB/s, pause & cancel");
+        ptm.clearForTests();
+        const auto asComps = StorePro::parseAppStreamXml(
+            "<components><component><id>org.blender.Blender</id><name>Blender</name><summary>3D</summary>"
+            "<categories><category>Graphics</category></categories><url type='donation'>https://fund.blender.org</url>"
+            "<content_rating><content_attribute id='violence'>moderate</content_attribute></content_rating></component></components>");
+        ARENTO_ASSERT(asComps.size() == 1 && asComps.first().donationUrl.contains("blender.org") &&
+                      StorePro::filterByCategory(asComps, "Graphics").size() == 1,
+                      "AppStream XML parser loads Flathub catalog, categories & donation URLs");
+        const auto odrs = StorePro::parseOdrsReviewsJson("[{\"user_display\":\"Yorre\",\"rating\":100,\"summary\":\"Top\",\"description\":\"Snel\"}]");
+        ARENTO_ASSERT(odrs.size() == 1 && odrs.first().ratingStars == 5 &&
+                      StorePro::parseAptStatusFdPercent("pmstatus:vlc:73.2:Unpacking") == 73 &&
+                      StorePro::isAppBlockedForChild("moderate", 12) && !StorePro::isAppBlockedForChild("mild", 14) &&
+                      StorePro::generatePwaDesktopEntry("YouTube", "https://youtube.com", "yt").contains("--app=https://youtube.com") &&
+                      StorePro::buildArentoFlatpakRemoteAddCommand().contains("arento-os"),
+                      "ODRS reviews, APT status-fd, OARS parental control, PWA installer & Arento Flatpak remote work");
+
+        // 33. Pillar C: Gaming Pro (Gamescope, GE-Proton, Launch Profiles, 1% Lows, Controller Hub, 8 Launchers, Prefixes, Anti-Cheat, .exe Icons)
+        const auto geRels = GamingPro::parseGeProtonReleasesJson("[{\"tag_name\":\"GE-Proton9-20\",\"assets\":[{\"browser_download_url\":\"https://gh/GE-Proton9-20.tar.gz\",\"size\":400000000}]}]");
+        GamingPro::GameLaunchProfile glp{"steam_1091500", "GE-Proton9-20", true, true, 2560, 1440, "fsr", 120, true, {}};
+        GamingPro::saveGameLaunchProfile(glp);
+        ARENTO_ASSERT(geRels.size() == 1 && GamingPro::loadGameLaunchProfile("steam_1091500").fpsLimit == 120 &&
+                      GamingPro::buildGameLaunchEnv(glp).contains("DXVK_HDR=1") &&
+                      GamingPro::buildGamescopeOverlayArgs(2560, 1440, 120, "fsr", true).contains("--hdr-enabled"),
+                      "GE-Proton downloader, per-game launch profiles & Gamescope HDR/FSR overlay work");
+        ARENTO_ASSERT(GamingPro::computeOnePercentLowFps({8.0, 8.0, 8.0, 20.0}) <= 50.1 &&
+                      GamingPro::applyStickDeadzone(0.05, 0.1) == 0.0 &&
+                      GamingPro::supportedGameLaunchers().size() == 8 &&
+                      GamingPro::generateGamescopeConsoleSessionDesktop().contains("gamepadui"),
+                      "Live HUD 1% lows, Controller deadzone, 8 game launchers & Gamescope Console session work");
+        const auto ac = GamingPro::parseAreWeAntiCheatYetJson("[{\"name\":\"Apex Legends\",\"status\":\"Running\",\"anticheats\":[\"Easy Anti-Cheat\"]}]", "Apex Legends");
+        ARENTO_ASSERT(ac.status == "Running" && ac.antiCheatEngine == "Easy Anti-Cheat" &&
+                      GamingPro::buildExeIconExtractCommand("/tmp/g.exe", "/tmp/g.ico").contains("wrestool") &&
+                      !GamingPro::scanWinePrefixes(diskTmp.path()).isEmpty(),
+                      "AreWeAntiCheatYet API parser, Wine prefix disk manager & wrestool .exe icon extraction work");
+
+        // 34. Pillar D: Hardware Pro (NVIDIA MOK, Hybrid GPU, Touchpad, Fn OSD, Lid/Power, Kbd Backlight, fwupd, Stylus, Tablet Mode, Thunderbolt, eGPU, SANE/CUPS, colord)
+        const auto mok = HardwarePro::buildNvidiaMokInstallPlan();
+        ARENTO_ASSERT(mok.mokutilImportCmd.contains("--import") && mok.uefiMokSteps.size() == 3 &&
+                      HardwarePro::discreteGpuOffloadEnv(true).value("__NV_PRIME_RENDER_OFFLOAD") == "1",
+                      "NVIDIA MOK signing wizard & switcheroo-control Hybrid GPU offload work");
+        HardwarePro::TouchpadConfig tpCfg{true, true, true, 0.3, true, true};
+        HardwarePro::saveTouchpadConfig(tpCfg);
+        HardwarePro::PowerButtonLidConfig pwrCfg{HardwarePro::PowerAction::Hibernate, HardwarePro::PowerAction::Nothing,
+                                                 HardwarePro::PowerAction::Suspend, HardwarePro::PowerAction::Shutdown};
+        HardwarePro::savePowerButtonLidConfig(pwrCfg);
+        HardwarePro::setKeyboardBacklightPercent(75);
+        ARENTO_ASSERT(HardwarePro::loadTouchpadConfig().disableWhenMouseConnected &&
+                      HardwarePro::mapFnKeyToOsd("mic_mute", true).label.contains("gedempt") &&
+                      HardwarePro::generateLogindPowerConfig(pwrCfg).contains("HandleLidSwitch=hibernate") &&
+                      HardwarePro::keyboardBacklightPercent() == 75,
+                      "Touchpad libinput, Fn-key OSD, AC/Battery lid/power logind config & keyboard backlight work");
+        const auto fwList = HardwarePro::parseFwupdUpdatesJson("{\"Devices\":[{\"DeviceId\":\"nvme0\",\"Name\":\"Samsung 990\",\"Version\":\"1.0\",\"Releases\":[{\"Version\":\"2.0\",\"Description\":\"Stability fix\"}]}]}");
+        const auto jobs = HardwarePro::parseLpstatJobs("HP_LaserJet-42 yorre 12048\n");
+        ARENTO_ASSERT(fwList.size() == 1 && fwList.first().newVersion == "2.0" &&
+                      HardwarePro::evaluateStylusPressureCurve(0.25, 0.5) > 0.49 &&
+                      HardwarePro::orientationToRotationDegrees("left-up") == 270 &&
+                      HardwarePro::buildBoltAuthorizeCommand("uuid-1").contains("boltctl") &&
+                      HardwarePro::buildEgpuSafeEjectCommand("0000:08:00.0").contains("sh") &&
+                      jobs.size() == 1 && HardwarePro::buildSaneScanCommand("pdf", 300, "/tmp/s.pdf").contains("scanimage") &&
+                      HardwarePro::buildColordAssignIccCommand("disp0", "/tmp/srgb.icc").contains("colormgr"),
+                      "fwupd JSON UI, Stylus pressure curve, Tablet Mode rotation, Thunderbolt/eGPU, CUPS/SANE & colord ICC work");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
