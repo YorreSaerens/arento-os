@@ -943,11 +943,16 @@ void Desktop::lockScreen()
 
 void Desktop::openRunDialog()
 {
-    bool ok = false;
-    const QString cmd = QInputDialog::getText(this, "Uitvoeren (Win + R)",
-        "Typ de naam van een programma, map, document of opdracht:", QLineEdit::Normal, "", &ok).trimmed();
-    if (!ok || cmd.isEmpty())
+    FluentRunDialog dlg(m_dark, this);
+    if (dlg.exec() != QDialog::Accepted)
         return;
+    const QString cmd = dlg.command();
+    if (cmd.isEmpty())
+        return;
+    if (dlg.runAsAdmin()) {
+        QProcess::startDetached("pkexec", {"/bin/sh", "-c", cmd});
+        return;
+    }
     if (cmd == "explorer" || cmd == "verkenner") openExplorerAt();
     else if (cmd == "taskmgr" || cmd == "taakbeheer") openTaskManager();
     else if (cmd == "eventvwr" || cmd == "logboeken") openEventViewer();

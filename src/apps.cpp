@@ -16,6 +16,10 @@
 #include <QSpinBox>
 #include <QTimer>
 #include <QFileDialog>
+#include <QCompleter>
+#include <QFileSystemModel>
+#include <QCheckBox>
+#include "acrylic.h"
 #include <QColorDialog>
 #include <QInputDialog>
 #include <QPainter>
@@ -1121,7 +1125,59 @@ LockScreen::LockScreen(QWidget *parent)
     cl->addWidget(m_bigTime);
     cl->addWidget(m_bigDate);
     cl->addStretch();
+
+    // Windows 11 24H2/25H2 Lock Screen Widgets Row (Weer, Agenda, Media, Batterij, Meldingen)
+    auto *widRow = new QHBoxLayout();
+    widRow->setSpacing(12);
+    widRow->addStretch();
+    auto makeLockCard = [&](const QString &title, QLabel **bodyOut = nullptr) -> QWidget * {
+        auto *card = new QWidget(m_clockLayer);
+        card->setFixedSize(166, 86);
+        card->setStyleSheet(
+            "QWidget { background: rgba(24,24,30,175); border: 1px solid rgba(255,255,255,48); border-radius: 12px; }"
+            "QLabel { color: white; border: none; background: transparent; }"
+            "QPushButton { color: white; background: rgba(255,255,255,24); border: none; border-radius: 6px; padding: 3px 8px; }");
+        auto *vl = new QVBoxLayout(card);
+        vl->setContentsMargins(12, 8, 12, 8);
+        vl->setSpacing(3);
+        auto *tl = new QLabel("<b>" + title + "</b>", card);
+        tl->setStyleSheet("font-size: 11px; color: rgba(255,255,255,210);");
+        vl->addWidget(tl);
+        if (bodyOut) {
+            *bodyOut = new QLabel("", card);
+            (*bodyOut)->setWordWrap(true);
+            (*bodyOut)->setStyleSheet("font-size: 11px; color: white;");
+            vl->addWidget(*bodyOut, 1);
+        }
+        m_widgetCards << card;
+        return card;
+    };
+
+    widRow->addWidget(makeLockCard("Weer", &m_lockWeatherLbl));
+    widRow->addWidget(makeLockCard("Agenda", &m_lockAgendaLbl));
+
+    // Media control card (Prev / Play-Pause / Next)
+    QWidget *medCard = makeLockCard("Media");
+    if (auto *mvl = qobject_cast<QVBoxLayout *>(medCard->layout())) {
+        auto *mr = new QHBoxLayout;
+        mr->setSpacing(6);
+        auto *bp = new QPushButton("\u23EE", medCard);
+        auto *bt = new QPushButton("\u23EF", medCard);
+        auto *bn = new QPushButton("\u23ED", medCard);
+        connect(bp, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"previous"}); });
+        connect(bt, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"play-pause"}); });
+        connect(bn, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"next"}); });
+        mr->addWidget(bp); mr->addWidget(bt); mr->addWidget(bn);
+        mvl->addLayout(mr);
+    }
+    widRow->addWidget(medCard);
+    widRow->addWidget(makeLockCard("Batterij", &m_lockBatLbl));
+    widRow->addWidget(makeLockCard("Meldingen", &m_lockNotifLbl));
+    widRow->addStretch();
+    cl->addLayout(widRow);
+    cl->addSpacing(12);
     cl->addWidget(hint);
+    refreshLockWidgets();
 
     // Stage 1: Windows 11 Sign-In Screen
     m_loginLayer = new QWidget(this);
@@ -1217,8 +1273,146 @@ void LockScreen::resetToClock()
     m_passEdit->clear();
     m_loginLayer->hide();
     m_clockLayer->show();
+    refreshLockWidgets();
     update();
     setFocus();
+}
+
+void LockScreen::setNotificationPreview(const QString &summary)
+{
+    if (m_lockNotifLbl)
+        m_lockNotifLbl->setText(summary.isEmpty() ? "Geen nieuwe meldingen" : summary.left(48));
+}
+
+void LockScreen::refreshLockWidgets()
+{
+    if (m_lockWeatherLbl)
+        m_lockWeatherLbl->setText("6°C • Bewolkt\nBelgië");
+    if (m_lockAgendaLbl) {
+        const QString todayKey = QDate::currentDate().toString("yyyyMMdd");
+        const QStringList evs = QSettings("Arento", "ArentoOS").value("calendar/events_" + todayKey).toStringList();
+        m_lockAgendaLbl->setText(evs.isEmpty() ? "Geen afspraken\nvandaag" : evs.first().left(44));
+    }
+    if (m_lockBatLbl) {
+        QString bat = "Netstroom • 100%";
+        QDir ps("/sys/class/power_supply");
+        for (const QString &e : ps.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            if (!e.startsWith("BAT")) continue;
+            QFile cf(ps.filePath(e + "/capacity"));
+            if (cf.open(QIODevice::ReadOnly)) {
+                bat = QString("%1% batterij").arg(QString::fromUtf8(cf.readAll()).trimmed());
+                break;
+            }
+        }
+        m_lockBatLbl->setText(bat);
+    }
+    if (m_lockNotifLbl && m_lockNotifLbl->text().isEmpty())
+        m_lockNotifLbl->setText("Geen nieuwe meldingen");
+}
+
+// ============================================================================
+// 8b. Modern Fluent Acrylic Win+R Run Dialog (25H2)
+// ============================================================================
+FluentRunDialog::FluentRunDialog(bool dark, QWidget *parent)
+    : QDialog(parent, Qt::Dialog | Qt::FramelessWindowHint)
+    , m_dark(dark)
+{
+    setWindowTitle("Uitvoeren (Win + R)");
+    setFixedSize(460, 196);
+    setAttribute(Qt::WA_TranslucentBackground, true);
+    Acrylic::enableCompositorBlur(this, 12);
+
+    const QString fg = dark ? "#f3f3f3" : "#1a1a1a";
+    const QString sub = dark ? "#a1a1aa" : "#52525b";
+    const QString inputBg = dark ? "#24242a" : "#ffffff";
+    const QString border = dark ? "#3f3f48" : "#d4d4dc";
+
+    setStyleSheet(QString(
+        "QLabel { color: %1; background: transparent; }"
+        "QComboBox { background: %2; color: %1; border: 1px solid %3; border-bottom: 2px solid #0067c0; border-radius: 6px; padding: 6px 10px; font-size: 13px; }"
+        "QCheckBox { color: %1; background: transparent; font-size: 12px; }"
+        "QPushButton#runPrimary { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 7px 18px; font-weight: bold; }"
+        "QPushButton#runSec { background: %2; color: %1; border: 1px solid %3; border-radius: 6px; padding: 7px 14px; }")
+        .arg(fg, inputBg, border));
+
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(20, 16, 20, 16);
+    vl->setSpacing(10);
+
+    auto *hdr = new QLabel("<b>Uitvoeren</b>", this);
+    hdr->setStyleSheet("font-size: 15px;");
+    auto *desc = new QLabel("Typ de naam van een programma, map, document of opdracht:", this);
+    desc->setStyleSheet(QString("font-size: 12px; color: %1;").arg(sub));
+    vl->addWidget(hdr);
+    vl->addWidget(desc);
+
+    m_cmdBox = new QComboBox(this);
+    m_cmdBox->setEditable(true);
+    m_cmdBox->addItems(history());
+    m_cmdBox->clearEditText();
+    auto *fsModel = new QFileSystemModel(m_cmdBox);
+    fsModel->setRootPath(QDir::homePath());
+    auto *comp = new QCompleter(fsModel, m_cmdBox);
+    comp->setCaseSensitivity(Qt::CaseInsensitive);
+    m_cmdBox->setCompleter(comp);
+    vl->addWidget(m_cmdBox);
+
+    m_adminCheck = new QCheckBox("Als beheerder uitvoeren (pkexec)", this);
+    vl->addWidget(m_adminCheck);
+
+    auto *row = new QHBoxLayout;
+    row->addStretch();
+    auto *okBtn = new QPushButton("OK", this);
+    okBtn->setObjectName("runPrimary");
+    okBtn->setDefault(true);
+    auto *cancelBtn = new QPushButton("Annuleren", this);
+    cancelBtn->setObjectName("runSec");
+    connect(okBtn, &QPushButton::clicked, this, [this] {
+        recordHistory(command());
+        accept();
+    });
+    connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
+    row->addWidget(okBtn);
+    row->addWidget(cancelBtn);
+    vl->addLayout(row);
+}
+
+QString FluentRunDialog::command() const
+{
+    return m_cmdBox ? m_cmdBox->currentText().trimmed() : QString();
+}
+
+bool FluentRunDialog::runAsAdmin() const
+{
+    return m_adminCheck && m_adminCheck->isChecked();
+}
+
+void FluentRunDialog::setCommandText(const QString &cmd)
+{
+    if (m_cmdBox) m_cmdBox->setEditText(cmd);
+}
+
+void FluentRunDialog::recordHistory(const QString &cmd)
+{
+    const QString c = cmd.trimmed();
+    if (c.isEmpty()) return;
+    QSettings s("Arento", "ArentoOS");
+    QStringList h = s.value("run/history").toStringList();
+    h.removeAll(c);
+    h.prepend(c);
+    while (h.size() > 20) h.removeLast();
+    s.setValue("run/history", h);
+}
+
+QStringList FluentRunDialog::history()
+{
+    return QSettings("Arento", "ArentoOS").value("run/history").toStringList();
+}
+
+void FluentRunDialog::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    Acrylic::paintMaterial(p, this, rect(), {Acrylic::Material::Acrylic, 12, m_dark, true, 1.0});
 }
 
 void LockScreen::showSignIn()
