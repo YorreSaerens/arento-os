@@ -37,6 +37,7 @@ class LiveCaptionsBar;
 class GlobalHotkeyManager;
 class SniHost;
 class SettingsDaemon;
+class IdleWatcher;
 class QToolButton;
 class QLabel;
 class QTimer;
@@ -185,6 +186,7 @@ private:
     QTimer *m_previewLiveTimer = nullptr;
     bool m_aeroPeekActive = false;
     LockScreen *m_lockScreen = nullptr;
+    IdleWatcher *m_idle = nullptr;
     SnapPreviewOverlay *m_snapPreview = nullptr;
     SnapBarOverlay *m_snapBar = nullptr;
     SnapAssistOverlay *m_snapAssist = nullptr;

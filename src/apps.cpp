@@ -8,6 +8,7 @@
 #include <QStackedWidget>
 #include <QListWidget>
 #include <QLabel>
+#include <QLocale>
 #include <QPushButton>
 #include <QLineEdit>
 #include <QCheckBox>
@@ -1263,7 +1264,7 @@ LockScreen::LockScreen(QWidget *parent)
     auto updClock = [this] {
         const QDateTime now = QDateTime::currentDateTime();
         m_bigTime->setText(now.toString("HH:mm"));
-        m_bigDate->setText(now.toString("dddd d MMMM"));
+        m_bigDate->setText(QLocale::system().toString(now.date(), "dddd d MMMM"));
     };
     connect(t, &QTimer::timeout, this, updClock);
     t->start(1000);
@@ -1580,6 +1581,12 @@ void LockScreen::rejectAttempt(const QString &message)
     } else {
         m_passEdit->setFocus();
     }
+}
+
+void LockScreen::unlockFromSession()
+{
+    if (m_engaged)
+        finishUnlock();
 }
 
 void LockScreen::finishUnlock()
