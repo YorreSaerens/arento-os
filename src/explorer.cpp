@@ -63,6 +63,13 @@
 #include <QCache>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QMimeData>
+#include <QDrag>
+#include <QDropEvent>
+#include <QTimer>
+#include <QFileDialog>
+#include <QHash>
+#include <functional>
 
 namespace {
 const QString kThisPcUri = QStringLiteral("thispc://");
@@ -76,6 +83,26 @@ bool isVirtualUri(const QString &p)
     return p == kThisPcUri || p == kGalleryUri || p == kNetworkUri
         || p.startsWith(kTagUriPrefix) || p == kGvfsConnectUri;
 }
+
+// Item views that start a real file drag (text/uri-list) instead of the model's default drag
+template <typename Base>
+class FileDragView : public Base
+{
+public:
+    using Base::Base;
+    std::function<void(QAbstractItemView *)> dragStarter;
+
+protected:
+    void startDrag(Qt::DropActions supportedActions) override
+    {
+        if (dragStarter)
+            dragStarter(this);
+        else
+            Base::startDrag(supportedActions);
+    }
+};
+using FileDragListView = FileDragView<QListView>;
+using FileDragTreeView = FileDragView<QTreeView>;
 
 QIcon colorDotIcon(const QColor &c)
 {
@@ -182,12 +209,12 @@ QString formatSize(qint64 bytes)
 
 QString trashFilesDir()
 {
-    return QDir::homePath() + "/.local/share/Trash/files";
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash/files";
 }
 
 QString trashInfoDir()
 {
-    return QDir::homePath() + "/.local/share/Trash/info";
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash/info";
 }
 } // namespace
 
@@ -195,8 +222,8 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     : QWidget(parent)
     , m_tabs(new QTabBar(this))
     , m_model(new QFileSystemModel(this))
-    , m_view(new QListView(this))
-    , m_treeView(new QTreeView(this))
+    , m_view(new FileDragListView(this))
+    , m_treeView(new FileDragTreeView(this))
     , m_thisPcPage(new QScrollArea(this))
     , m_galleryPage(new QScrollArea(this))
     , m_networkPage(new QScrollArea(this))
@@ -541,6 +568,11 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
 
     m_view->viewport()->installEventFilter(this);
     m_treeView->viewport()->installEventFilter(this);
+    static_cast<FileDragListView *>(m_view)->dragStarter = [this](QAbstractItemView *v) { startFileDrag(v); };
+    static_cast<FileDragTreeView *>(m_treeView)->dragStarter = [this](QAbstractItemView *v) { startFileDrag(v); };
+    m_places->setAcceptDrops(true);
+    m_places->viewport()->setAcceptDrops(true);
+    m_places->viewport()->installEventFilter(this);
 
     // 5. Left Navigation Sidebar (with right-click Unpin / Safe Eject)
     m_places->setMinimumWidth(185);
@@ -746,8 +778,15 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_paneSplitter = new QSplitter(Qt::Horizontal, centerWrap);
     m_paneSplitter->setHandleWidth(2);
     m_paneSplitter->addWidget(m_viewStack);
-    m_splitView = new QTreeView(m_paneSplitter);
+    auto *splitDragView = new FileDragTreeView(m_paneSplitter);
+    splitDragView->dragStarter = [this](QAbstractItemView *v) { startFileDrag(v); };
+    m_splitView = splitDragView;
     m_splitView->setModel(m_model);
+    m_splitView->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_splitView->setDragEnabled(true);
+    m_splitView->setAcceptDrops(true);
+    m_splitView->setDragDropMode(QAbstractItemView::DragDrop);
+    m_splitView->viewport()->installEventFilter(this);
     m_splitView->setItemsExpandable(false);
     m_splitView->setRootIsDecorated(false);
     m_splitView->setSortingEnabled(true);
@@ -936,6 +975,12 @@ void Explorer::setDarkTheme(bool dark)
 
 bool Explorer::eventFilter(QObject *watched, QEvent *event)
 {
+    if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove || event->type() == QEvent::Drop) {
+        const bool fileViewport = watched == m_view->viewport() || watched == m_treeView->viewport()
+            || (m_splitView && watched == m_splitView->viewport()) || watched == m_places->viewport();
+        if (fileViewport)
+            return handleFileDropEvent(watched, event);
+    }
     if (event->type() == QEvent::MouseButtonRelease) {
         auto *me = static_cast<QMouseEvent *>(event);
         if (me->button() == Qt::MiddleButton) {
@@ -2042,6 +2087,11 @@ void Explorer::showContextMenu(const QPoint &pos)
         const QString path = m_model->filePath(idx);
         const QFileInfo fi(path);
         const QString lower = path.toLower();
+        const QString trashCanonMenu = QFileInfo(trashFilesDir()).canonicalFilePath();
+        if (!trashCanonMenu.isEmpty() && QFileInfo(m_currentPath).canonicalFilePath() == trashCanonMenu) {
+            menu.addAction("Terugzetten", this, &Explorer::restoreFromTrash);
+            menu.addSeparator();
+        }
         menu.addAction("Openen", this, [this, idx] { openItem(idx); });
         if (fi.isDir()) {
             menu.addAction("Openen in nieuw tabblad", this, [this, path] { addTab(path); });
@@ -2067,6 +2117,8 @@ void Explorer::showContextMenu(const QPoint &pos)
         menu.addSeparator();
         menu.addAction("Knippen", this, [this] { copySelected(true); });
         menu.addAction("Kopiëren", this, [this] { copySelected(false); });
+        menu.addAction("Kopiëren naar map...", this, [this] { copyOrMoveSelectedTo(false); });
+        menu.addAction("Verplaatsen naar map...", this, [this] { copyOrMoveSelectedTo(true); });
         menu.addAction("Pad kopiëren", this, &Explorer::shareSelected);
         menu.addAction("Delen in de buurt (LocalSend)...", this, [this, path] {
             SettingsPro::NearbyShareDialog dlg({path}, m_dark, this);
@@ -2163,7 +2215,7 @@ void Explorer::showContextMenu(const QPoint &pos)
         menu.addAction("Eigenschappen", this, &Explorer::showProperties);
         menu.addSeparator();
     }
-    if (!m_clipPaths.isEmpty())
+    if (!clipboardFilePaths().isEmpty() && !isVirtualUri(m_currentPath))
         menu.addAction("Plakken", this, &Explorer::pasteClipboard);
     menu.addAction("Netwerk / Cloud verbinden (GVFS + Sleutelhanger)...", this, &Explorer::showGvfsConnectDialog);
     if (!m_undoStack.isEmpty())
@@ -2219,6 +2271,224 @@ void Explorer::copySelected(bool cut)
     m_clipCut = cut;
     for (const QModelIndex &i : selectedFileIndexes())
         m_clipPaths << m_model->filePath(i);
+    if (m_clipPaths.isEmpty())
+        return;
+
+    // Publish on the system clipboard so other apps / file managers / Explorer windows can paste
+    QList<QUrl> urls;
+    QByteArray gnome = cut ? "cut" : "copy";
+    for (const QString &p : m_clipPaths) {
+        const QUrl u = QUrl::fromLocalFile(p);
+        urls << u;
+        gnome += '\n' + u.toEncoded();
+    }
+    auto *mime = new QMimeData;
+    mime->setUrls(urls);
+    mime->setText(m_clipPaths.join('\n'));
+    mime->setData("x-special/gnome-copied-files", gnome);
+    mime->setData("application/x-kde-cutselection", cut ? "1" : "0");
+    QApplication::clipboard()->setMimeData(mime);
+    m_status->setText(QString("%1 item(s) %2").arg(m_clipPaths.size()).arg(cut ? "geknipt" : "gekopieerd"));
+}
+
+QStringList Explorer::clipboardFilePaths(bool *cut) const
+{
+    if (cut) *cut = m_clipCut;
+    const QMimeData *md = QApplication::clipboard()->mimeData();
+    if (md && md->hasUrls()) {
+        QStringList paths;
+        for (const QUrl &u : md->urls())
+            if (u.isLocalFile()) paths << QDir::cleanPath(u.toLocalFile());
+        if (!paths.isEmpty()) {
+            if (cut) {
+                *cut = false;
+                if (md->hasFormat("x-special/gnome-copied-files"))
+                    *cut = md->data("x-special/gnome-copied-files").startsWith("cut");
+                else if (md->hasFormat("application/x-kde-cutselection"))
+                    *cut = md->data("application/x-kde-cutselection").trimmed() == "1";
+            }
+            return paths;
+        }
+    }
+    return m_clipPaths;
+}
+
+FileOpProgressDialog *Explorer::runFileOperation(const QStringList &sources, const QString &destDir, bool move)
+{
+    if (sources.isEmpty() || destDir.isEmpty() || isVirtualUri(destDir) || !QFileInfo(destDir).isDir())
+        return nullptr;
+
+    // Dropping / pasting onto the Prullenbak = move to trash (with .trashinfo)
+    const QString trashCanon = QFileInfo(trashFilesDir()).canonicalFilePath();
+    if (!trashCanon.isEmpty() && QFileInfo(destDir).canonicalFilePath() == trashCanon) {
+        UndoEntry u;
+        u.kind = UndoEntry::Trash;
+        for (const QString &p : sources) {
+            QString trashed;
+            if (QFile::moveToTrash(p, &trashed))
+                u.pairs.append({p, trashed});
+        }
+        if (!u.pairs.isEmpty()) {
+            m_undoStack.append(u);
+            m_redoStack.clear();
+        }
+        refreshView();
+        m_status->setText(QString("%1 item(s) naar de Prullenbak verplaatst").arg(u.pairs.size()));
+        return nullptr;
+    }
+
+    auto *dlg = new FileOpProgressDialog(sources, destDir, move, m_dark, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dlg, &FileOpProgressDialog::operationFinished, this, [this, dlg, move] {
+        const FileOpResult res = dlg->result();
+        if (move && !res.movedPairs.isEmpty()) {
+            UndoEntry u;
+            u.kind = UndoEntry::Move;
+            u.pairs = res.movedPairs;
+            m_undoStack.append(u);
+            m_redoStack.clear();
+        }
+        refreshView();
+        if (res.cancelled)
+            m_status->setText("Bestandsbewerking geannuleerd");
+        else if (!res.errors.isEmpty())
+            QMessageBox::warning(this, move ? "Verplaatsen" : "Kopiëren",
+                                 QString("%1 item(s) verwerkt, %2 fout(en):\n\n%3")
+                                     .arg(res.processedCount).arg(res.errors.size())
+                                     .arg(res.errors.mid(0, 8).join('\n')));
+        else
+            m_status->setText(QString("%1 item(s) %2%3").arg(res.processedCount)
+                                  .arg(move ? "verplaatst" : "gekopieerd")
+                                  .arg(res.skippedCount ? QString(", %1 overgeslagen").arg(res.skippedCount) : QString()));
+    });
+    dlg->start();
+    return dlg;
+}
+
+void Explorer::copyOrMoveSelectedTo(bool move)
+{
+    QStringList paths;
+    for (const QModelIndex &i : selectedFileIndexes())
+        paths << m_model->filePath(i);
+    if (paths.isEmpty()) return;
+    const QString dir = QFileDialog::getExistingDirectory(this, move ? "Verplaatsen naar map" : "Kopiëren naar map",
+                                                          currentDirPath());
+    if (!dir.isEmpty())
+        runFileOperation(paths, dir, move);
+}
+
+void Explorer::startFileDrag(QAbstractItemView *view)
+{
+    if (!view || !view->selectionModel() || view->model() != m_model) return;
+    QStringList paths;
+    QModelIndex first;
+    for (const QModelIndex &i : view->selectionModel()->selectedIndexes()) {
+        if (i.column() != 0) continue;
+        if (!first.isValid()) first = i;
+        paths << m_model->filePath(i);
+    }
+    if (paths.isEmpty()) return;
+
+    QList<QUrl> urls;
+    for (const QString &p : paths) urls << QUrl::fromLocalFile(p);
+    auto *mime = new QMimeData;
+    mime->setUrls(urls);                 // text/uri-list: Firefox, Thunderbird, desktop, other Explorers
+    mime->setText(paths.join('\n'));
+
+    QPixmap pm = m_model->fileIcon(first).pixmap(48, 48);
+    if (pm.isNull()) { pm = QPixmap(48, 48); pm.fill(Qt::transparent); }
+    if (paths.size() > 1) {
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRect badge(pm.width() - 22, 0, 22, 18);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#0067c0"));
+        p.drawRoundedRect(badge, 9, 9);
+        p.setPen(Qt::white);
+        QFont f = p.font(); f.setBold(true); f.setPixelSize(11); p.setFont(f);
+        p.drawText(badge, Qt::AlignCenter, QString::number(paths.size()));
+    }
+    auto *drag = new QDrag(view);
+    drag->setMimeData(mime);
+    drag->setPixmap(pm);
+    drag->setHotSpot(QPoint(pm.width() / 2, pm.height() / 2));
+    // Copy by default; Shift = move, Ctrl = copy (Qt maps the modifiers on the source side too)
+    drag->exec(Qt::CopyAction | Qt::MoveAction, Qt::CopyAction);
+}
+
+QString Explorer::dropTargetDir(QObject *viewport, const QPoint &pos) const
+{
+    if (viewport == m_places->viewport()) {
+        auto *it = m_places->itemAt(pos);
+        if (!it) return QString();
+        const QString p = it->data(Qt::UserRole).toString();
+        return (!p.isEmpty() && !isVirtualUri(p) && QFileInfo(p).isDir()) ? p : QString();
+    }
+    QAbstractItemView *view = nullptr;
+    if (viewport == m_view->viewport()) view = m_view;
+    else if (viewport == m_treeView->viewport()) view = m_treeView;
+    else if (m_splitView && viewport == m_splitView->viewport()) view = m_splitView;
+    if (!view) return QString();
+    const QModelIndex idx = view->indexAt(pos);
+    if (idx.isValid() && m_model->isDir(idx))
+        return m_model->filePath(idx);
+    if (view == m_splitView) {
+        const QString root = m_model->filePath(m_splitView->rootIndex());
+        return root.isEmpty() ? QString() : root;
+    }
+    if (isVirtualUri(m_currentPath)) return QString();
+    return m_currentPath;
+}
+
+bool Explorer::handleFileDropEvent(QObject *viewport, QEvent *event)
+{
+    auto *de = static_cast<QDropEvent *>(event);
+    const QMimeData *md = de->mimeData();
+    QStringList paths;
+    if (md && md->hasUrls()) {
+        for (const QUrl &u : md->urls())
+            if (u.isLocalFile()) paths << QDir::cleanPath(u.toLocalFile());
+    }
+    if (paths.isEmpty()) {
+        de->ignore();
+        return true;
+    }
+
+    const QString target = QDir::cleanPath(dropTargetDir(viewport, de->position().toPoint()));
+    bool allowed = !target.isEmpty() && target != "." && QFileInfo(target).isDir();
+    if (allowed) {
+        bool allInTarget = true;
+        for (const QString &p : paths) {
+            if (p == target) { allowed = false; break; }           // onto itself
+            if (QFileInfo(p).absolutePath() != target) allInTarget = false;
+        }
+        if (allInTarget) allowed = false;                          // same folder: Windows does nothing
+    }
+
+    Qt::DropAction act = FileOps::dropActionForModifiers(de->modifiers());
+    if (!(de->possibleActions() & act))
+        act = (de->possibleActions() & Qt::CopyAction) ? Qt::CopyAction
+            : (de->possibleActions() & Qt::MoveAction) ? Qt::MoveAction : Qt::IgnoreAction;
+    if (act == Qt::IgnoreAction) allowed = false;
+
+    if (event->type() == QEvent::DragEnter) {
+        // Always accept the enter so we keep receiving DragMove (target changes per hovered folder)
+        de->setDropAction(act == Qt::IgnoreAction ? Qt::CopyAction : act);
+        de->accept();
+        return true;
+    }
+    if (!allowed) {
+        de->ignore();
+        return true;
+    }
+    de->setDropAction(act);
+    de->accept();
+    if (event->type() == QEvent::Drop) {
+        const bool move = (act == Qt::MoveAction);
+        // Defer: the drag source may still be inside QDrag::exec()
+        QTimer::singleShot(0, this, [this, paths, target, move] { runFileOperation(paths, target, move); });
+    }
+    return true;
 }
 
 void Explorer::shareSelected()
@@ -2236,23 +2506,18 @@ void Explorer::shareSelected()
 
 void Explorer::pasteClipboard()
 {
-    if (isVirtualUri(m_currentPath) || m_clipPaths.isEmpty()) return;
-    const QString dstDir = currentDirPath();
-    FileOpProgressDialog dlg(m_clipPaths, dstDir, m_clipCut, m_dark, this);
-    const FileOpResult res = dlg.runOperation();
-    if (m_clipCut && !res.movedPairs.isEmpty()) {
-        UndoEntry u;
-        u.kind = UndoEntry::Move;
-        u.pairs = res.movedPairs;
-        m_undoStack.append(u);
-        m_redoStack.clear();
-        m_clipPaths.clear();
+    if (isVirtualUri(m_currentPath)) return;
+    bool cut = false;
+    const QStringList paths = clipboardFilePaths(&cut);
+    if (paths.isEmpty()) return;
+    auto *dlg = runFileOperation(paths, currentDirPath(), cut);
+    if (dlg && cut) {
+        connect(dlg, &FileOpProgressDialog::operationFinished, this, [this] {
+            // A cut can only be pasted once (Windows behaviour)
+            m_clipPaths.clear();
+            QApplication::clipboard()->clear();
+        });
     }
-    refreshView();
-    if (res.cancelled)
-        m_status->setText("Bestandsbewerking geannuleerd");
-    else
-        m_status->setText(QString("%1 item(s) %2").arg(res.processedCount).arg(m_clipCut ? "verplaatst" : "gekopieerd"));
 }
 
 void Explorer::renameSelected()
@@ -2508,30 +2773,42 @@ void Explorer::restoreFromTrash()
 {
     const auto sel = selectedFileIndexes();
     if (sel.isEmpty()) return;
-    int restored = 0;
+    const QString filesDir = QDir::cleanPath(trashFilesDir());
+    const QString filesCanon = QFileInfo(filesDir).canonicalFilePath();
+    const QString trashDir = QFileInfo(filesDir).path(); // .../Trash
+    QList<QPair<QString, QString>> items;
+    QHash<QString, QString> infoForSrc;
     for (const auto &i : sel) {
-        const QString src = m_model->filePath(i);
-        const QString fname = QFileInfo(src).fileName();
-        QString target = QDir::homePath() + "/" + fname;
-        const QString infoFile = QDir(trashInfoDir()).filePath(fname + ".trashinfo");
+        const QString src = QDir::cleanPath(m_model->filePath(i));
+        const QFileInfo sfi(src);
+        // Only top-level entries of Trash/files carry a .trashinfo
+        if (QFileInfo(sfi.absolutePath()).canonicalFilePath() != filesCanon) continue;
+        const QString infoFile = QDir(trashInfoDir()).filePath(sfi.fileName() + ".trashinfo");
+        QString target;
         QFile f(infoFile);
-        if (f.open(QIODevice::ReadOnly)) {
-            const auto lines = QString::fromUtf8(f.readAll()).split('\n');
-            for (const QString &ln : lines) {
-                if (ln.startsWith("Path=")) {
-                    target = QUrl::fromPercentEncoding(ln.mid(5).trimmed().toUtf8());
-                    break;
-                }
-            }
-        }
+        if (f.open(QIODevice::ReadOnly))
+            target = FileOps::trashInfoOriginalPath(QString::fromUtf8(f.readAll()), trashDir);
+        if (target.isEmpty())
+            target = QDir(QDir::homePath()).filePath(sfi.fileName());
         QDir().mkpath(QFileInfo(target).absolutePath());
-        if (QFile::rename(src, target)) {
-            QFile::remove(infoFile);
-            ++restored;
-        }
+        items.append({src, target});
+        infoForSrc.insert(src, infoFile);
     }
-    refreshView();
-    m_status->setText(QString("%1 item(s) teruggezet").arg(restored));
+    if (items.isEmpty()) {
+        m_status->setText("Selecteer items in de Prullenbak om terug te zetten");
+        return;
+    }
+    auto *dlg = new FileOpProgressDialog(items, true, m_dark, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setOperationVerb("Terugzetten");
+    connect(dlg, &FileOpProgressDialog::operationFinished, this, [this, dlg, infoForSrc] {
+        const FileOpResult res = dlg->result();
+        for (const auto &pr : res.movedPairs)
+            QFile::remove(infoForSrc.value(QDir::cleanPath(pr.first)));
+        refreshView();
+        m_status->setText(QString("%1 item(s) teruggezet naar de oorspronkelijke locatie").arg(res.movedPairs.size()));
+    });
+    dlg->start();
 }
 
 void Explorer::rebuildGalleryPage()

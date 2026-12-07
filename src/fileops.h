@@ -3,51 +3,183 @@
 #include <QStringList>
 #include <QVector>
 
+#include <QPair>
+#include <QList>
+#include <QElapsedTimer>
+#include <atomic>
+#include <functional>
+
 class QLabel;
 class QProgressBar;
 class QPushButton;
+class QThread;
+class QTimer;
 class SpeedSparkline;
 
 struct FileOpResult {
     bool completed = false;
     bool cancelled = false;
     int processedCount = 0;
-    QList<QPair<QString, QString>> movedPairs; // (src, dst) for Ctrl+Z undo
+    int skippedCount = 0;
+    QList<QPair<QString, QString>> movedPairs; // (src, dst) for Ctrl+Z undo / Trash restore
+    QStringList createdPaths;                  // top-level destinations that were written
+    QStringList errors;
 };
 
+namespace FileOps {
+
+enum class ConflictChoice { Ask, Replace, Skip, KeepBoth };
+
+// Windows-style "Beide behouden" name: "naam.ext" -> "naam (2).ext", "naam (2).ext" -> "naam (3).ext".
+// Folders (isDir) never get their name split at a dot. `exists` defaults to the real filesystem.
+QString uniqueConflictName(const QString &dstPath, bool isDir = false,
+                           const std::function<bool(const QString &)> &exists = {});
+
+// Copy into the same folder: "naam.ext" -> "naam - Kopie.ext" (then " (2)" etc. when taken).
+QString copyNameInSameFolder(const QString &srcPath, bool isDir = false,
+                             const std::function<bool(const QString &)> &exists = {});
+
+// Drag & drop rule (Explorer): copy by default, Shift = move, Ctrl forces copy.
+Qt::DropAction dropActionForModifiers(Qt::KeyboardModifiers mods);
+
+// freedesktop.org Trash spec: original location from a .trashinfo file ("Path=" key,
+// percent-encoded; relative paths are relative to the directory containing the trash dir).
+QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &trashDir);
+
+// "ongeveer 1 minuut en 5 seconden"-style remaining-time label.
+QString formatRemainingTime(qint64 seconds);
+QString formatBytes(qint64 bytes);
+
+} // namespace FileOps
+
+// Background worker that performs the actual copy/move on a QThread (UI never blocks)
+class FileOpWorker : public QObject
+{
+    Q_OBJECT
+public:
+    using ConflictResolver = std::function<FileOps::ConflictChoice(const QString &src, const QString &dst, bool &applyToAll)>;
+
+    FileOpWorker(const QList<QPair<QString, QString>> &items, bool move);
+
+    void setConflictPolicy(FileOps::ConflictChoice c) { m_policy = c; }
+    // Resolver is invoked (blocking) in the thread of `context` (the GUI thread)
+    void setConflictResolver(QObject *context, ConflictResolver resolver)
+    {
+        m_resolverContext = context;
+        m_resolver = std::move(resolver);
+    }
+    FileOpResult result() const { return m_result; }
+
+    std::atomic<bool> paused{false};
+    std::atomic<bool> cancelled{false};
+
+public slots:
+    void run();
+
+signals:
+    void progress(qint64 bytesDone, qint64 bytesTotal, const QString &currentName, int filesDone, int filesTotal);
+    void finished();
+
+private:
+    bool processItem(const QString &src, QString &dst);
+    bool copyFile(const QString &src, const QString &dst);
+    FileOps::ConflictChoice askConflict(const QString &src, const QString &dst);
+    void scan(const QString &path, qint64 &bytes, int &files) const;
+    qint64 sizeOf(const QString &path, int *files = nullptr) const;
+    void reportProgress(bool force = false);
+    bool waitWhilePaused();
+
+    QList<QPair<QString, QString>> m_items;
+    bool m_move = false;
+    FileOps::ConflictChoice m_policy = FileOps::ConflictChoice::Ask;
+    QObject *m_resolverContext = nullptr;
+    ConflictResolver m_resolver;
+    FileOpResult m_result;
+    qint64 m_bytesDone = 0;
+    qint64 m_bytesTotal = 1;
+    int m_filesDone = 0;
+    int m_filesTotal = 0;
+    QString m_currentName;
+    QElapsedTimer m_emitTimer;
+};
+
+// Windows 11 "Bestanden vervangen of overslaan" dialog
+class FileConflictDialog : public QDialog
+{
+    Q_OBJECT
+public:
+    FileConflictDialog(const QString &src, const QString &dst, bool dark, QWidget *parent = nullptr);
+    FileOps::ConflictChoice choice() const { return m_choice; }
+    bool applyToAll() const;
+
+private:
+    FileOps::ConflictChoice m_choice = FileOps::ConflictChoice::Skip;
+    class QCheckBox *m_applyAll = nullptr;
+};
+
+// Windows 11 copy/move progress dialog: progress, current file, speed, remaining time,
+// Pause / Annuleren, per-file conflict handling. Work runs on a QThread.
 class FileOpProgressDialog : public QDialog
 {
     Q_OBJECT
 public:
-    enum ConflictChoice {
-        Ask,
-        Replace,
-        Skip,
-        KeepBoth
-    };
+    // Copy/move `sources` into `destDir` (keeps file names)
+    FileOpProgressDialog(const QStringList &sources, const QString &destDir,
+                         bool moveOp, bool dark, QWidget *parent = nullptr);
+    // Explicit (source, destination path) pairs, e.g. Prullenbak -> original location
+    FileOpProgressDialog(const QList<QPair<QString, QString>> &items,
+                         bool moveOp, bool dark, QWidget *parent = nullptr);
+    ~FileOpProgressDialog() override;
 
-    explicit FileOpProgressDialog(const QStringList &sources, const QString &destDir,
-                                  bool moveOp, bool dark, QWidget *parent = nullptr);
+    void setConflictPolicy(FileOps::ConflictChoice c) { m_policy = c; }
+    void setOperationVerb(const QString &verb) { m_verb = verb; }
+    void setShowDelayMs(int ms) { m_showDelayMs = ms; }
 
-    FileOpResult runOperation();
+    void start();               // asynchronous; emits operationFinished()
+    FileOpResult runOperation(); // convenience: start() + wait (events keep flowing)
+    FileOpResult result() const { return m_result; }
+    bool isRunning() const { return m_running; }
+
+signals:
+    void operationFinished();
+
+protected:
+    void reject() override;
+    void closeEvent(QCloseEvent *event) override;
 
 private:
-    bool copyFileChunked(const QString &src, const QString &dst, qint64 &bytesDone, qint64 totalBytes);
-    bool copyPathRecursive(const QString &src, const QString &dst, qint64 &bytesDone, qint64 totalBytes);
-    qint64 computeTotalBytes(const QStringList &paths) const;
-    QString resolveConflict(const QString &src, const QString &dst, bool &skipFile);
+    void buildUi();
+    void onProgress(qint64 done, qint64 total, const QString &name, int filesDone, int filesTotal);
+    void onWorkerFinished();
+    void togglePause();
+    void cancel();
+    FileOps::ConflictChoice askConflictOnGui(const QString &src, const QString &dst, bool &applyAll);
 
-    QStringList m_sources;
-    QString m_destDir;
+    QList<QPair<QString, QString>> m_items;
+    QString m_destLabel;
+    QString m_verb;
     bool m_move = false;
     bool m_dark = false;
-    bool m_paused = false;
-    bool m_cancelled = false;
-    ConflictChoice m_defaultConflict = Ask;
+    bool m_running = false;
+    bool m_finished = false;
+    bool m_destroying = false;
+    int m_showDelayMs = 400;
+    int m_daemonJob = 0;
+    FileOps::ConflictChoice m_policy = FileOps::ConflictChoice::Ask;
+    FileOpResult m_result;
+
+    QThread *m_thread = nullptr;
+    FileOpWorker *m_worker = nullptr;
+    QTimer *m_showTimer = nullptr;
+    QElapsedTimer m_clock;
+    QList<QPair<qint64, qint64>> m_samples; // (msecs, bytesDone) sliding window
+    qint64 m_lastSparkMs = 0;
 
     QLabel *m_titleLbl = nullptr;
     QLabel *m_fileLbl = nullptr;
     QLabel *m_speedLbl = nullptr;
+    QLabel *m_etaLbl = nullptr;
+    QLabel *m_itemsLbl = nullptr;
     QProgressBar *m_bar = nullptr;
     SpeedSparkline *m_spark = nullptr;
     QPushButton *m_pauseBtn = nullptr;

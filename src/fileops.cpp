@@ -18,6 +18,12 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QThread>
+#include <QTimer>
+#include <QEventLoop>
+#include <QCloseEvent>
+#include <QRegularExpression>
+#include <QLocale>
+#include <QUrl>
 
 class SpeedSparkline : public QWidget
 {
@@ -83,23 +89,526 @@ private:
     bool m_dark = false;
 };
 
+// ---------------------------------------------------------------------------
+// Pure helpers (unit-tested)
+// ---------------------------------------------------------------------------
+namespace FileOps {
+
+namespace {
+bool defaultExists(const QString &p)
+{
+    const QFileInfo fi(p);
+    return fi.exists() || fi.isSymLink();
+}
+
+void splitName(const QString &name, bool isDir, QString &base, QString &ext)
+{
+    const int dot = name.lastIndexOf('.');
+    if (isDir || dot <= 0) { // ".bashrc" or no extension
+        base = name;
+        ext.clear();
+    } else {
+        base = name.left(dot);
+        ext = name.mid(dot);
+    }
+}
+} // namespace
+
+QString uniqueConflictName(const QString &dstPath, bool isDir,
+                           const std::function<bool(const QString &)> &exists)
+{
+    const auto ex = exists ? exists : std::function<bool(const QString &)>(defaultExists);
+    const QFileInfo fi(dstPath);
+    const QString dir = fi.path();
+    QString base, ext;
+    splitName(fi.fileName(), isDir, base, ext);
+
+    int n = 2;
+    static const QRegularExpression numbered(QStringLiteral("^(.*) \\((\\d+)\\)$"));
+    const auto m = numbered.match(base);
+    if (m.hasMatch() && !m.captured(1).isEmpty()) {
+        base = m.captured(1);
+        n = qMax(2, m.captured(2).toInt() + 1);
+    }
+    for (;; ++n) {
+        const QString candidate = QDir(dir).filePath(QStringLiteral("%1 (%2)%3").arg(base).arg(n).arg(ext));
+        if (!ex(candidate))
+            return candidate;
+    }
+}
+
+QString copyNameInSameFolder(const QString &srcPath, bool isDir,
+                             const std::function<bool(const QString &)> &exists)
+{
+    const auto ex = exists ? exists : std::function<bool(const QString &)>(defaultExists);
+    const QFileInfo fi(srcPath);
+    QString base, ext;
+    splitName(fi.fileName(), isDir, base, ext);
+    const QString candidate = QDir(fi.path()).filePath(base + QStringLiteral(" - Kopie") + ext);
+    if (!ex(candidate))
+        return candidate;
+    return uniqueConflictName(candidate, isDir, ex);
+}
+
+Qt::DropAction dropActionForModifiers(Qt::KeyboardModifiers mods)
+{
+    if (mods & Qt::ControlModifier)
+        return Qt::CopyAction;
+    if (mods & Qt::ShiftModifier)
+        return Qt::MoveAction;
+    return Qt::CopyAction;
+}
+
+QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &trashDir)
+{
+    bool inGroup = false;
+    const QStringList lines = trashInfoContent.split('\n');
+    for (QString ln : lines) {
+        ln = ln.trimmed();
+        if (ln.startsWith('[')) {
+            inGroup = (ln == QLatin1String("[Trash Info]"));
+            continue;
+        }
+        if (!inGroup || !ln.startsWith(QLatin1String("Path=")))
+            continue;
+        const QString value = QUrl::fromPercentEncoding(ln.mid(5).trimmed().toUtf8());
+        if (value.isEmpty())
+            return QString();
+        if (QDir::isAbsolutePath(value))
+            return QDir::cleanPath(value);
+        // Relative: relative to the directory in which the trash directory resides ($topdir)
+        const QString topDir = QFileInfo(QDir::cleanPath(trashDir)).path();
+        return QDir::cleanPath(QDir(topDir).filePath(value));
+    }
+    return QString();
+}
+
+QString formatRemainingTime(qint64 seconds)
+{
+    if (seconds < 0)
+        return QStringLiteral("Berekenen...");
+    if (seconds < 5)
+        return QStringLiteral("Een paar seconden");
+    if (seconds < 60)
+        return QStringLiteral("Ongeveer %1 seconden").arg(seconds);
+    if (seconds < 3600) {
+        const qint64 m = seconds / 60, s = seconds % 60;
+        return QStringLiteral("Ongeveer %1 %2 en %3 seconden")
+            .arg(m).arg(m == 1 ? QStringLiteral("minuut") : QStringLiteral("minuten")).arg(s);
+    }
+    const qint64 h = seconds / 3600, m = (seconds % 3600) / 60;
+    return QStringLiteral("Ongeveer %1 uur en %2 %3")
+        .arg(h).arg(m).arg(m == 1 ? QStringLiteral("minuut") : QStringLiteral("minuten"));
+}
+
+QString formatBytes(qint64 bytes)
+{
+    if (bytes < 1024)
+        return QStringLiteral("%1 bytes").arg(bytes);
+    const QLocale nl(QLocale::Dutch, QLocale::Netherlands);
+    if (bytes < 1024 * 1024)
+        return nl.toString(bytes / 1024.0, 'f', 1) + QStringLiteral(" kB");
+    if (bytes < 1024LL * 1024 * 1024)
+        return nl.toString(bytes / (1024.0 * 1024.0), 'f', 1) + QStringLiteral(" MB");
+    return nl.toString(bytes / (1024.0 * 1024.0 * 1024.0), 'f', 2) + QStringLiteral(" GB");
+}
+
+} // namespace FileOps
+
+// ---------------------------------------------------------------------------
+// FileOpWorker (runs on its own QThread)
+// ---------------------------------------------------------------------------
+FileOpWorker::FileOpWorker(const QList<QPair<QString, QString>> &items, bool move)
+    : m_items(items)
+    , m_move(move)
+{
+}
+
+void FileOpWorker::scan(const QString &path, qint64 &bytes, int &files) const
+{
+    const QFileInfo fi(path);
+    if (fi.isDir() && !fi.isSymLink()) {
+        const auto entries = QDir(path).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+        for (const auto &e : entries) {
+            if (cancelled) return;
+            scan(e.absoluteFilePath(), bytes, files);
+        }
+    } else {
+        bytes += fi.isSymLink() ? 0 : qMax<qint64>(0, fi.size());
+        ++files;
+    }
+}
+
+qint64 FileOpWorker::sizeOf(const QString &path, int *files) const
+{
+    qint64 b = 0;
+    int f = 0;
+    scan(path, b, f);
+    if (files) *files = f;
+    return b;
+}
+
+void FileOpWorker::reportProgress(bool force)
+{
+    if (!force && m_emitTimer.isValid() && m_emitTimer.elapsed() < 100)
+        return;
+    m_emitTimer.restart();
+    emit progress(m_bytesDone, m_bytesTotal, m_currentName, m_filesDone, m_filesTotal);
+}
+
+bool FileOpWorker::waitWhilePaused()
+{
+    while (paused && !cancelled)
+        QThread::msleep(40);
+    return !cancelled;
+}
+
+FileOps::ConflictChoice FileOpWorker::askConflict(const QString &src, const QString &dst)
+{
+    using FileOps::ConflictChoice;
+    if (m_policy != ConflictChoice::Ask)
+        return m_policy;
+    if (!m_resolver || !m_resolverContext)
+        return ConflictChoice::Skip;
+    ConflictChoice c = ConflictChoice::Skip;
+    bool all = false;
+    reportProgress(true);
+    QMetaObject::invokeMethod(m_resolverContext, [&] { c = m_resolver(src, dst, all); },
+                              Qt::BlockingQueuedConnection);
+    if (all && c != ConflictChoice::Ask)
+        m_policy = c;
+    return c;
+}
+
+bool FileOpWorker::copyFile(const QString &src, const QString &dst)
+{
+    const QFileInfo sfi(src);
+    m_currentName = sfi.fileName();
+    reportProgress();
+
+    if (sfi.isSymLink()) {
+        const bool ok = QFile::link(sfi.symLinkTarget(), dst);
+        if (!ok) m_result.errors << QStringLiteral("Snelkoppeling kon niet worden gemaakt: %1").arg(dst);
+        ++m_filesDone;
+        return ok;
+    }
+    if (!sfi.isFile()) {
+        m_result.errors << QStringLiteral("Speciaal bestand overgeslagen: %1").arg(src);
+        ++m_filesDone;
+        return false;
+    }
+
+    QFile in(src);
+    QFile out(dst);
+    if (!in.open(QIODevice::ReadOnly)) {
+        m_result.errors << QStringLiteral("Kan %1 niet lezen: %2").arg(src, in.errorString());
+        return false;
+    }
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        m_result.errors << QStringLiteral("Kan %1 niet schrijven: %2").arg(dst, out.errorString());
+        return false;
+    }
+
+    constexpr qint64 kChunk = 1024 * 1024;
+    QByteArray buf;
+    buf.resize(kChunk);
+    bool ok = true;
+    for (;;) {
+        if (!waitWhilePaused()) { ok = false; break; }
+        const qint64 rd = in.read(buf.data(), kChunk);
+        if (rd < 0) {
+            m_result.errors << QStringLiteral("Leesfout in %1").arg(src);
+            ok = false;
+            break;
+        }
+        if (rd == 0) break;
+        if (out.write(buf.constData(), rd) != rd) {
+            m_result.errors << QStringLiteral("Schrijffout in %1: %2").arg(dst, out.errorString());
+            ok = false;
+            break;
+        }
+        m_bytesDone += rd;
+        reportProgress();
+    }
+    if (ok && !out.flush()) {
+        m_result.errors << QStringLiteral("Schrijffout in %1").arg(dst);
+        ok = false;
+    }
+    if (ok) {
+        out.setPermissions(in.permissions());
+        out.setFileTime(sfi.lastModified(), QFileDevice::FileModificationTime);
+    }
+    out.close();
+    if (!ok)
+        QFile::remove(dst); // never leave half-written files behind
+    else
+        ++m_filesDone;
+    return ok;
+}
+
+// Returns true when `src` has been completely copied/moved to `dst`.
+// `dst` is updated with the final path (e.g. after "Beide behouden").
+bool FileOpWorker::processItem(const QString &src, QString &dst)
+{
+    using FileOps::ConflictChoice;
+    if (cancelled) return false;
+
+    const QFileInfo sfi(src);
+    if (!sfi.exists() && !sfi.isSymLink()) {
+        m_result.errors << QStringLiteral("Niet gevonden: %1").arg(src);
+        return false;
+    }
+    const bool srcIsDir = sfi.isDir() && !sfi.isSymLink();
+    const QFileInfo dfi(dst);
+    bool mergeIntoExistingDir = false;
+
+    if (dfi.exists() || dfi.isSymLink()) {
+        if (srcIsDir && dfi.isDir() && !dfi.isSymLink()) {
+            // Windows merges folders and asks per conflicting file inside
+            mergeIntoExistingDir = true;
+        } else {
+            const ConflictChoice c = askConflict(src, dst);
+            if (cancelled) return false;
+            if (c == ConflictChoice::Skip || c == ConflictChoice::Ask) {
+                int files = 0;
+                m_bytesDone += sizeOf(src, &files);
+                m_filesDone += files;
+                ++m_result.skippedCount;
+                reportProgress();
+                return false;
+            }
+            if (c == ConflictChoice::KeepBoth) {
+                dst = FileOps::uniqueConflictName(dst, srcIsDir);
+            } else { // Replace
+                const bool removed = (dfi.isDir() && !dfi.isSymLink()) ? QDir(dst).removeRecursively()
+                                                                       : QFile::remove(dst);
+                if (!removed) {
+                    m_result.errors << QStringLiteral("Kan %1 niet vervangen").arg(dst);
+                    return false;
+                }
+            }
+        }
+    }
+
+    m_currentName = sfi.fileName();
+
+    if (m_move && !mergeIntoExistingDir) {
+        // Fast path: same filesystem rename (no data copy)
+        int files = 0;
+        const qint64 bytes = sizeOf(src, &files);
+        if (QDir().rename(src, dst)) {
+            m_bytesDone += bytes;
+            m_filesDone += files;
+            reportProgress();
+            return true;
+        }
+    }
+
+    if (srcIsDir) {
+        if (!QDir().mkpath(dst)) {
+            m_result.errors << QStringLiteral("Kan map %1 niet maken").arg(dst);
+            return false;
+        }
+        bool all = true;
+        const auto entries = QDir(src).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+        for (const auto &e : entries) {
+            if (cancelled) return false;
+            QString childDst = QDir(dst).filePath(e.fileName());
+            all = processItem(e.absoluteFilePath(), childDst) && all;
+        }
+        if (all && !cancelled) {
+            QFile::setPermissions(dst, QFile::permissions(src));
+            if (m_move && !QDir().rmdir(src))
+                QDir(src).removeRecursively();
+        }
+        return all && !cancelled;
+    }
+
+    if (!copyFile(src, dst))
+        return false;
+    if (m_move && !QFile::remove(src))
+        m_result.errors << QStringLiteral("Bron kon niet worden verwijderd: %1").arg(src);
+    return true;
+}
+
+void FileOpWorker::run()
+{
+    m_emitTimer.start();
+    m_currentName = QStringLiteral("Berekenen...");
+    reportProgress(true);
+
+    qint64 total = 0;
+    int files = 0;
+    for (const auto &it : m_items)
+        scan(it.first, total, files);
+    m_bytesTotal = qMax<qint64>(1, total);
+    m_filesTotal = files;
+    reportProgress(true);
+
+    for (const auto &it : m_items) {
+        if (cancelled) break;
+        const QString src = QDir::cleanPath(it.first);
+        QString dst = QDir::cleanPath(it.second);
+        const QFileInfo fi(src);
+
+        // Never copy/move a folder into itself or one of its subfolders
+        const QString srcCanon = fi.canonicalFilePath();
+        const QString dstParentCanon = QFileInfo(QFileInfo(dst).path()).canonicalFilePath();
+        if (fi.isDir() && !fi.isSymLink() && !srcCanon.isEmpty() && !dstParentCanon.isEmpty()
+            && (dstParentCanon == srcCanon || dstParentCanon.startsWith(srcCanon + '/'))) {
+            m_result.errors << QStringLiteral("De doelmap is een submap van de bronmap: %1").arg(fi.fileName());
+            continue;
+        }
+        if (dst == src) {
+            if (m_move) continue; // moving onto itself: no-op
+            dst = FileOps::copyNameInSameFolder(src, fi.isDir() && !fi.isSymLink());
+        }
+        if (processItem(src, dst)) {
+            ++m_result.processedCount;
+            m_result.createdPaths << dst;
+            if (m_move)
+                m_result.movedPairs.append({src, dst});
+        }
+    }
+
+    m_result.cancelled = cancelled;
+    m_result.completed = !cancelled;
+    m_currentName.clear();
+    reportProgress(true);
+    emit finished();
+}
+
+// ---------------------------------------------------------------------------
+// FileConflictDialog
+// ---------------------------------------------------------------------------
+FileConflictDialog::FileConflictDialog(const QString &src, const QString &dst, bool dark, QWidget *parent)
+    : QDialog(parent)
+{
+    using FileOps::ConflictChoice;
+    setWindowTitle(QStringLiteral("Bestanden vervangen of overslaan"));
+    setModal(true);
+    setMinimumWidth(460);
+    setStyleSheet(dark
+        ? "QDialog { background: #1e1e22; color: #f3f3f3; } QLabel { color: #f3f3f3; background: transparent; }"
+          "QCheckBox { color: #f3f3f3; }"
+          "QPushButton { text-align: left; background: #2b2b30; color: #f3f3f3; border: 1px solid #3c3c44; border-radius: 6px; padding: 10px 14px; }"
+          "QPushButton:hover { background: #34343c; border-color: #4cc2ff; }"
+        : "QDialog { background: #ffffff; color: #1a1a1a; } QLabel { color: #1a1a1a; background: transparent; }"
+          "QPushButton { text-align: left; background: #f9f9fb; color: #1a1a1a; border: 1px solid #d8d8dc; border-radius: 6px; padding: 10px 14px; }"
+          "QPushButton:hover { background: #eef4fb; border-color: #0067c0; }");
+
+    const QFileInfo sfi(src), dfi(dst);
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(20, 18, 20, 18);
+    vl->setSpacing(10);
+
+    auto *hdr = new QLabel(QStringLiteral("<span style='font-size:15px;'>Er bestaat al een %1 met de naam <b>%2</b> in de doelmap</span>")
+                               .arg(dfi.isDir() ? QStringLiteral("map") : QStringLiteral("bestand"),
+                                    dfi.fileName().toHtmlEscaped()), this);
+    hdr->setWordWrap(true);
+    vl->addWidget(hdr);
+
+    auto describe = [](const QFileInfo &fi) {
+        return QStringLiteral("%1 • gewijzigd %2")
+            .arg(fi.isDir() ? QStringLiteral("map") : FileOps::formatBytes(fi.size()),
+                 fi.lastModified().toString(QStringLiteral("dd-MM-yyyy HH:mm")));
+    };
+    auto *cmp = new QLabel(QStringLiteral("<span style='font-size:11px;'>Bron (%1): %2<br>Doel (%3): %4</span>")
+                               .arg(sfi.absolutePath().toHtmlEscaped(), describe(sfi),
+                                    dfi.absolutePath().toHtmlEscaped(), describe(dfi)), this);
+    cmp->setWordWrap(true);
+    cmp->setStyleSheet("padding: 8px; background: rgba(128,128,128,26); border-radius: 6px;");
+    vl->addWidget(cmp);
+
+    const QString keepName = QFileInfo(FileOps::uniqueConflictName(dst, sfi.isDir() && !sfi.isSymLink())).fileName();
+    auto *btnRep = new QPushButton(QStringLiteral("✔  Bestand vervangen\n      Het bestand in de doelmap vervangen"), this);
+    auto *btnSkip = new QPushButton(QStringLiteral("↷  Overslaan\n      Dit bestand niet kopiëren"), this);
+    auto *btnBoth = new QPushButton(QStringLiteral("⧉  Beide behouden\n      Het nieuwe bestand krijgt de naam \"%1\"").arg(keepName), this);
+    btnRep->setObjectName("conflictReplace");
+    btnSkip->setObjectName("conflictSkip");
+    btnBoth->setObjectName("conflictKeepBoth");
+    vl->addWidget(btnRep);
+    vl->addWidget(btnSkip);
+    vl->addWidget(btnBoth);
+
+    m_applyAll = new QCheckBox(QStringLiteral("Voor alle volgende conflicten"), this);
+    vl->addWidget(m_applyAll);
+
+    auto *row = new QHBoxLayout;
+    row->addStretch();
+    auto *cancelBtn = new QPushButton(QStringLiteral("Annuleren"), this);
+    cancelBtn->setStyleSheet("text-align: center; padding: 6px 18px;");
+    row->addWidget(cancelBtn);
+    vl->addLayout(row);
+
+    connect(btnRep, &QPushButton::clicked, this, [this] { m_choice = FileOps::ConflictChoice::Replace; accept(); });
+    connect(btnSkip, &QPushButton::clicked, this, [this] { m_choice = FileOps::ConflictChoice::Skip; accept(); });
+    connect(btnBoth, &QPushButton::clicked, this, [this] { m_choice = FileOps::ConflictChoice::KeepBoth; accept(); });
+    connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
+}
+
+bool FileConflictDialog::applyToAll() const
+{
+    return m_applyAll && m_applyAll->isChecked();
+}
+
+// ---------------------------------------------------------------------------
+// FileOpProgressDialog
+// ---------------------------------------------------------------------------
 FileOpProgressDialog::FileOpProgressDialog(const QStringList &sources, const QString &destDir,
                                            bool moveOp, bool dark, QWidget *parent)
     : QDialog(parent)
-    , m_sources(sources)
-    , m_destDir(destDir)
     , m_move(moveOp)
     , m_dark(dark)
 {
-    setWindowTitle(moveOp ? "Bestanden verplaatsen" : "Bestanden kopiëren");
-    setFixedSize(440, 238);
-    setModal(true);
+    for (const QString &s : sources)
+        m_items.append({s, QDir(destDir).filePath(QFileInfo(QDir::cleanPath(s)).fileName())});
+    m_destLabel = QFileInfo(destDir).fileName().isEmpty() ? destDir : QFileInfo(destDir).fileName();
+    buildUi();
+}
 
-    setStyleSheet(dark
+FileOpProgressDialog::FileOpProgressDialog(const QList<QPair<QString, QString>> &items,
+                                           bool moveOp, bool dark, QWidget *parent)
+    : QDialog(parent)
+    , m_items(items)
+    , m_move(moveOp)
+    , m_dark(dark)
+{
+    if (!items.isEmpty()) {
+        const QString d = QFileInfo(items.first().second).path();
+        m_destLabel = QFileInfo(d).fileName().isEmpty() ? d : QFileInfo(d).fileName();
+    }
+    buildUi();
+}
+
+FileOpProgressDialog::~FileOpProgressDialog()
+{
+    m_destroying = true;
+    if (m_worker) {
+        m_worker->cancelled = true;
+        m_worker->paused = false;
+    }
+    if (m_thread) {
+        m_thread->quit();
+        // A worker may be blocked on a conflict question queued to us: answer it (Skip) so it can stop
+        while (!m_thread->wait(25))
+            QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
+    }
+    if (m_daemonJob)
+        FileOps::Daemon::instance().finishJob(m_daemonJob);
+}
+
+void FileOpProgressDialog::buildUi()
+{
+    setWindowTitle(m_move ? QStringLiteral("Bestanden verplaatsen") : QStringLiteral("Bestanden kopiëren"));
+    setMinimumWidth(470);
+    setModal(false);
+
+    setStyleSheet(m_dark
         ? "QDialog { background: #1e1e22; color: #f3f3f3; }"
           "QLabel { color: #f3f3f3; background: transparent; }"
           "QProgressBar { background: #2d2d34; border: none; border-radius: 5px; height: 10px; }"
-          "QProgressBar::chunk { background: #0078d4; border-radius: 5px; }"
+          "QProgressBar::chunk { background: #4cc2ff; border-radius: 5px; }"
           "QPushButton { background: #2d2d34; color: #f3f3f3; border: 1px solid #44444e; border-radius: 6px; padding: 6px 14px; font-size: 12px; }"
           "QPushButton:hover { background: #3b3b44; }"
         : "QDialog { background: #ffffff; color: #1a1a1a; }"
@@ -111,284 +620,215 @@ FileOpProgressDialog::FileOpProgressDialog(const QStringList &sources, const QSt
 
     auto *vl = new QVBoxLayout(this);
     vl->setContentsMargins(18, 16, 18, 16);
-    vl->setSpacing(10);
+    vl->setSpacing(8);
 
-    m_titleLbl = new QLabel(
-        QString("<b>%1 van %2 item(s) naar %3</b>")
-            .arg(moveOp ? "Verplaatsen" : "Kopiëren")
-            .arg(sources.size())
-            .arg(QFileInfo(destDir).fileName().isEmpty() ? destDir : QFileInfo(destDir).fileName()),
-        this);
-    m_fileLbl = new QLabel("Voorbereiden...", this);
-    m_fileLbl->setStyleSheet(dark ? "font-size: 11px; color: #a1a1aa;" : "font-size: 11px; color: #52525b;");
-    m_speedLbl = new QLabel("Snelheid: 0,0 MB/s  •  0%", this);
+    m_titleLbl = new QLabel(this);
+    m_titleLbl->setWordWrap(true);
+    m_fileLbl = new QLabel(QStringLiteral("Voorbereiden..."), this);
+    const QString muted = m_dark ? "color: #a1a1aa;" : "color: #52525b;";
+    m_fileLbl->setStyleSheet("font-size: 11px; " + muted);
+    m_speedLbl = new QLabel(QStringLiteral("Snelheid: —"), this);
     m_speedLbl->setStyleSheet("font-size: 12px; font-weight: bold;");
+    m_etaLbl = new QLabel(QStringLiteral("Resterende tijd: Berekenen..."), this);
+    m_etaLbl->setStyleSheet("font-size: 11px; " + muted);
+    m_itemsLbl = new QLabel(this);
+    m_itemsLbl->setStyleSheet("font-size: 11px; " + muted);
 
     m_bar = new QProgressBar(this);
-    m_bar->setRange(0, 100);
+    m_bar->setRange(0, 1000);
     m_bar->setTextVisible(false);
-
-    m_spark = new SpeedSparkline(dark, this);
+    m_spark = new SpeedSparkline(m_dark, this);
 
     auto *btnRow = new QHBoxLayout();
     btnRow->addStretch();
-    m_pauseBtn = new QPushButton("Pauzeren", this);
-    m_cancelBtn = new QPushButton("Annuleren", this);
-    connect(m_pauseBtn, &QPushButton::clicked, this, [this] {
-        m_paused = !m_paused;
-        m_pauseBtn->setText(m_paused ? "Hervatten" : "Pauzeren");
-    });
-    connect(m_cancelBtn, &QPushButton::clicked, this, [this] {
-        m_cancelled = true;
-    });
+    m_pauseBtn = new QPushButton(QStringLiteral("Pauzeren"), this);
+    m_cancelBtn = new QPushButton(QStringLiteral("Annuleren"), this);
+    m_pauseBtn->setAutoDefault(false);
+    m_cancelBtn->setAutoDefault(false);
+    connect(m_pauseBtn, &QPushButton::clicked, this, &FileOpProgressDialog::togglePause);
+    connect(m_cancelBtn, &QPushButton::clicked, this, &FileOpProgressDialog::cancel);
     btnRow->addWidget(m_pauseBtn);
     btnRow->addWidget(m_cancelBtn);
 
     vl->addWidget(m_titleLbl);
-    vl->addWidget(m_fileLbl);
-    vl->addWidget(m_speedLbl);
     vl->addWidget(m_bar);
+    vl->addWidget(m_speedLbl);
     vl->addWidget(m_spark);
+    vl->addWidget(m_fileLbl);
+    vl->addWidget(m_etaLbl);
+    vl->addWidget(m_itemsLbl);
     vl->addLayout(btnRow);
 }
 
-qint64 FileOpProgressDialog::computeTotalBytes(const QStringList &paths) const
+FileOps::ConflictChoice FileOpProgressDialog::askConflictOnGui(const QString &src, const QString &dst, bool &applyAll)
 {
-    qint64 total = 0;
-    for (const QString &p : paths) {
-        const QFileInfo fi(p);
-        if (fi.isDir() && !fi.isSymLink()) {
-            const auto entries = QDir(p).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
-            QStringList sub;
-            for (const auto &e : entries) sub << e.absoluteFilePath();
-            total += computeTotalBytes(sub);
-        } else {
-            total += qMax<qint64>(1, fi.size());
-        }
+    if (m_destroying)
+        return FileOps::ConflictChoice::Skip;
+    if (!isVisible() && !m_finished)
+        show();
+    FileConflictDialog dlg(src, dst, m_dark, this);
+    const int rc = dlg.exec();
+    m_samples.clear();
+    if (rc != QDialog::Accepted) { // "Annuleren" in conflict dialog cancels the whole operation
+        cancel();
+        applyAll = false;
+        return FileOps::ConflictChoice::Skip;
     }
-    return qMax<qint64>(1, total);
+    applyAll = dlg.applyToAll();
+    return dlg.choice();
 }
 
-QString FileOpProgressDialog::resolveConflict(const QString &src, const QString &dst, bool &skipFile)
+void FileOpProgressDialog::start()
 {
-    skipFile = false;
-    if (!QFileInfo::exists(dst))
-        return dst;
+    if (m_running || m_finished)
+        return;
+    m_running = true;
+    const QString verb = !m_verb.isEmpty() ? m_verb
+                        : (m_move ? QStringLiteral("Verplaatsen") : QStringLiteral("Kopiëren"));
+    m_titleLbl->setText(QStringLiteral("<b>%1 van %2 item(s) naar %3</b>")
+                            .arg(verb).arg(m_items.size()).arg(m_destLabel.toHtmlEscaped()));
+    m_daemonJob = FileOps::Daemon::instance().enqueueJob(QStringLiteral("%1 naar %2").arg(verb, m_destLabel));
 
-    ConflictChoice choice = m_defaultConflict;
-    if (choice == Ask) {
-        QDialog cdlg(this);
-        cdlg.setWindowTitle("Bestandsconflict");
-        cdlg.setFixedWidth(400);
-        auto *vl = new QVBoxLayout(&cdlg);
-        vl->setContentsMargins(18, 16, 18, 16);
-        vl->setSpacing(10);
-        auto *msg = new QLabel(
-            QString("<b>%1</b> bestaat al in de doelmap.<br>Wat wil je doen?")
-                .arg(QFileInfo(dst).fileName()), &cdlg);
-        msg->setWordWrap(true);
-        vl->addWidget(msg);
+    m_thread = new QThread(this);
+    m_worker = new FileOpWorker(m_items, m_move);
+    m_worker->setConflictPolicy(m_policy);
+    m_worker->setConflictResolver(this, [this](const QString &s, const QString &d, bool &all) {
+        return askConflictOnGui(s, d, all);
+    });
+    m_worker->moveToThread(m_thread);
+    connect(m_thread, &QThread::started, m_worker, &FileOpWorker::run);
+    connect(m_worker, &FileOpWorker::progress, this, &FileOpProgressDialog::onProgress, Qt::QueuedConnection);
+    connect(m_worker, &FileOpWorker::finished, this, &FileOpProgressDialog::onWorkerFinished, Qt::QueuedConnection);
+    connect(m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
 
-        auto *applyAll = new QCheckBox("Dit toepassen op alle volgende conflicten", &cdlg);
-        vl->addWidget(applyAll);
+    // Like Windows: only pop up the progress window when the operation takes a moment
+    m_showTimer = new QTimer(this);
+    m_showTimer->setSingleShot(true);
+    connect(m_showTimer, &QTimer::timeout, this, [this] {
+        if (!m_finished) show();
+    });
+    m_showTimer->start(m_showDelayMs);
 
-        auto *btnRep = new QPushButton("Bestand in doelmap vervangen", &cdlg);
-        auto *btnSkip = new QPushButton("Dit bestand overslaan", &cdlg);
-        auto *btnBoth = new QPushButton("Beide bestanden behouden (hernoemen)", &cdlg);
-        auto *btnCmp = new QPushButton("Bestanden vergelijken (grootte & datum)", &cdlg);
-        auto *cmpLbl = new QLabel(&cdlg);
-        cmpLbl->setWordWrap(true);
-        cmpLbl->setStyleSheet("font-size: 11px; color: #71717a; padding: 6px; background: rgba(128,128,128,22); border-radius: 6px;");
-        cmpLbl->hide();
-        connect(btnCmp, &QPushButton::clicked, &cdlg, [cmpLbl, src, dst] {
-            const QFileInfo sfi(src), dfi(dst);
-            cmpLbl->setText(QString("Bron: %1 KB • %2\nDoel: %3 KB • %4")
-                .arg(qMax<qint64>(1, sfi.size() / 1024))
-                .arg(sfi.lastModified().toString("dd-MM-yyyy HH:mm"))
-                .arg(qMax<qint64>(1, dfi.size() / 1024))
-                .arg(dfi.lastModified().toString("dd-MM-yyyy HH:mm")));
-            cmpLbl->show();
-        });
-        vl->addWidget(btnRep);
-        vl->addWidget(btnSkip);
-        vl->addWidget(btnBoth);
-        vl->addWidget(btnCmp);
-        vl->addWidget(cmpLbl);
-
-        ConflictChoice picked = Skip;
-        connect(btnRep, &QPushButton::clicked, &cdlg, [&] { picked = Replace; cdlg.accept(); });
-        connect(btnSkip, &QPushButton::clicked, &cdlg, [&] { picked = Skip; cdlg.accept(); });
-        connect(btnBoth, &QPushButton::clicked, &cdlg, [&] { picked = KeepBoth; cdlg.accept(); });
-        cdlg.exec();
-
-        choice = picked;
-        if (applyAll->isChecked())
-            m_defaultConflict = choice;
-    }
-
-    if (choice == Skip) {
-        skipFile = true;
-        return dst;
-    }
-    if (choice == Replace) {
-        if (QFileInfo(dst).isDir()) QDir(dst).removeRecursively();
-        else QFile::remove(dst);
-        return dst;
-    }
-    // KeepBoth: generate unique name
-    const QFileInfo fi(dst);
-    const QString base = fi.completeBaseName();
-    const QString ext = fi.suffix().isEmpty() ? QString() : "." + fi.suffix();
-    int n = 2;
-    QString candidate;
-    do {
-        candidate = QDir(fi.absolutePath()).filePath(QString("%1 (%2)%3").arg(base).arg(n++).arg(ext));
-    } while (QFileInfo::exists(candidate) && candidate != src);
-    return candidate;
-}
-
-bool FileOpProgressDialog::copyFileChunked(const QString &src, const QString &dst,
-                                           qint64 &bytesDone, qint64 totalBytes)
-{
-    QFile in(src);
-    QFile out(dst);
-    if (!in.open(QIODevice::ReadOnly) || !out.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        return false;
-
-    QElapsedTimer timer;
-    timer.start();
-    qint64 windowBytes = 0;
-    constexpr qint64 kChunk = 256 * 1024;
-    QByteArray buf;
-    buf.resize(kChunk);
-
-    while (!in.atEnd()) {
-        while (m_paused && !m_cancelled) {
-            QApplication::processEvents();
-            QThread::msleep(30);
-        }
-        if (m_cancelled) {
-            out.close();
-            QFile::remove(dst);
-            return false;
-        }
-        const qint64 rd = in.read(buf.data(), kChunk);
-        if (rd < 0) {
-            out.close();
-            QFile::remove(dst);
-            return false;
-        }
-        if (rd == 0) break;
-        if (out.write(buf.constData(), rd) != rd) {
-            out.close();
-            QFile::remove(dst);
-            return false;
-        }
-        bytesDone += rd;
-        windowBytes += rd;
-
-        const qint64 elapsedMs = timer.elapsed();
-        if (elapsedMs >= 60 || in.atEnd()) {
-            const double mbps = (windowBytes / (1024.0 * 1024.0)) / qMax(0.01, elapsedMs / 1000.0);
-            const int pct = qBound(0, int((bytesDone * 100) / qMax<qint64>(1, totalBytes)), 100);
-            m_bar->setValue(pct);
-            m_speedLbl->setText(QString("Snelheid: %1 MB/s  •  %2%").arg(mbps, 0, 'f', 1).arg(pct));
-            m_spark->pushSample(mbps);
-            timer.restart();
-            windowBytes = 0;
-            QApplication::processEvents();
-        }
-    }
-    if (in.error() != QFileDevice::NoError || !out.flush() || out.error() != QFileDevice::NoError) {
-        out.close();
-        QFile::remove(dst);
-        return false;
-    }
-    out.close();
-    return out.error() == QFileDevice::NoError;
-}
-
-bool FileOpProgressDialog::copyPathRecursive(const QString &src, const QString &dst,
-                                             qint64 &bytesDone, qint64 totalBytes)
-{
-    const QFileInfo fi(src);
-    m_fileLbl->setText(fi.fileName());
-    QApplication::processEvents();
-
-    if (fi.isDir() && !fi.isSymLink()) {
-        QDir().mkpath(dst);
-        const auto entries = QDir(src).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
-        bool ok = true;
-        for (const auto &e : entries) {
-            if (m_cancelled) return false;
-            ok = copyPathRecursive(e.absoluteFilePath(), QDir(dst).filePath(e.fileName()), bytesDone, totalBytes) && ok;
-        }
-        return ok;
-    }
-    return copyFileChunked(src, dst, bytesDone, totalBytes);
+    m_clock.start();
+    m_thread->start();
 }
 
 FileOpResult FileOpProgressDialog::runOperation()
 {
-    FileOpResult res;
-    const qint64 totalBytes = computeTotalBytes(m_sources);
-    qint64 bytesDone = 0;
+    QEventLoop loop;
+    connect(this, &FileOpProgressDialog::operationFinished, &loop, &QEventLoop::quit);
+    start();
+    if (!m_finished)
+        loop.exec();
+    return m_result;
+}
 
-    // Show dialog for multi-file or larger operations (> 512 KB)
-    const bool showUi = (totalBytes > 512 * 1024 || m_sources.size() > 3);
-    if (showUi) {
-        show();
-        QApplication::processEvents();
+void FileOpProgressDialog::onProgress(qint64 done, qint64 total, const QString &name, int filesDone, int filesTotal)
+{
+    if (m_finished) return;
+    const qint64 now = m_clock.elapsed();
+    const int permille = int(qBound<qint64>(0, (done * 1000) / qMax<qint64>(1, total), 1000));
+    m_bar->setValue(permille);
+    setWindowTitle(QStringLiteral("%1% voltooid").arg(permille / 10));
+
+    if (!name.isEmpty())
+        m_fileLbl->setText(QStringLiteral("Naam: %1").arg(name));
+    m_itemsLbl->setText(QStringLiteral("Resterende items: %1 (%2)")
+                            .arg(qMax(0, filesTotal - filesDone))
+                            .arg(FileOps::formatBytes(qMax<qint64>(0, total - done))));
+
+    if (m_worker && m_worker->paused) {
+        m_samples.clear();
+        m_etaLbl->setText(QStringLiteral("Resterende tijd: Gepauzeerd"));
+        return;
     }
 
-    for (const QString &src : m_sources) {
-        if (m_cancelled) break;
-        const QFileInfo fi(src);
-        QString dst = QDir(m_destDir).filePath(fi.fileName());
-
-        // Prevent moving/copying a directory into itself or any of its descendants
-        const QString srcCanon = fi.canonicalFilePath();
-        const QString destDirCanon = QFileInfo(m_destDir).canonicalFilePath();
-        if (fi.isDir() && !srcCanon.isEmpty() && !destDirCanon.isEmpty()
-            && (destDirCanon == srcCanon || destDirCanon.startsWith(srcCanon + "/"))) {
-            continue;
-        }
-        if (dst == src) {
-            if (m_move) continue; // Moving onto exact same path is a safe no-op
-            // Copying into same directory -> auto "Kopie van ..."
-            dst = QDir(m_destDir).filePath("Kopie van " + fi.fileName());
-        }
-        bool skip = false;
-        if (QFileInfo::exists(dst)) {
-            dst = resolveConflict(src, dst, skip);
-            if (skip) continue;
-        }
-
-        bool ok = false;
-        if (m_move) {
-            // Try fast same-filesystem rename first; fall back to chunked copy + remove
-            if (QFile::rename(src, dst)) {
-                ok = true;
-                bytesDone += qMax<qint64>(1, fi.size());
-                m_bar->setValue(qBound(0, int((bytesDone * 100) / totalBytes), 100));
-            } else {
-                ok = copyPathRecursive(src, dst, bytesDone, totalBytes);
-                if (ok) {
-                    if (fi.isDir()) QDir(src).removeRecursively();
-                    else QFile::remove(src);
-                }
-            }
-            if (ok) res.movedPairs.append({src, dst});
-        } else {
-            ok = copyPathRecursive(src, dst, bytesDone, totalBytes);
-        }
-        if (ok) ++res.processedCount;
+    m_samples.append({now, done});
+    while (m_samples.size() > 2 && now - m_samples.first().first > 3000)
+        m_samples.removeFirst();
+    double bytesPerSec = 0.0;
+    if (m_samples.size() >= 2) {
+        const qint64 dt = m_samples.last().first - m_samples.first().first;
+        const qint64 db = m_samples.last().second - m_samples.first().second;
+        if (dt > 150)
+            bytesPerSec = db * 1000.0 / dt;
     }
+    const double mbps = bytesPerSec / (1024.0 * 1024.0);
+    m_speedLbl->setText(QStringLiteral("Snelheid: %1/s").arg(FileOps::formatBytes(qint64(bytesPerSec))));
+    if (bytesPerSec > 1.0)
+        m_etaLbl->setText(QStringLiteral("Resterende tijd: %1")
+                              .arg(FileOps::formatRemainingTime(qint64((total - done) / bytesPerSec))));
+    else
+        m_etaLbl->setText(QStringLiteral("Resterende tijd: Berekenen..."));
 
-    res.cancelled = m_cancelled;
-    res.completed = !m_cancelled;
-    close();
-    return res;
+    if (now - m_lastSparkMs >= 250) {
+        m_spark->pushSample(mbps);
+        m_lastSparkMs = now;
+    }
+    if (m_daemonJob)
+        FileOps::Daemon::instance().updateJob(m_daemonJob, permille / 10, mbps);
+}
+
+void FileOpProgressDialog::onWorkerFinished()
+{
+    if (m_finished) return;
+    m_finished = true;
+    m_running = false;
+    if (m_showTimer) m_showTimer->stop();
+    if (m_worker)
+        m_result = m_worker->result();
+    if (m_daemonJob) {
+        FileOps::Daemon::instance().finishJob(m_daemonJob);
+        m_daemonJob = 0;
+    }
+    m_thread->quit();
+    m_thread->wait();
+    m_worker = nullptr; // deleted via QThread::finished -> deleteLater
+    emit operationFinished();
+    hide();
+    if (testAttribute(Qt::WA_DeleteOnClose))
+        deleteLater();
+}
+
+void FileOpProgressDialog::togglePause()
+{
+    if (!m_worker) return;
+    const bool p = !m_worker->paused;
+    m_worker->paused = p;
+    m_pauseBtn->setText(p ? QStringLiteral("Hervatten") : QStringLiteral("Pauzeren"));
+    m_samples.clear();
+    if (p) m_etaLbl->setText(QStringLiteral("Resterende tijd: Gepauzeerd"));
+    if (m_daemonJob)
+        FileOps::Daemon::instance().setJobPaused(m_daemonJob, p);
+}
+
+void FileOpProgressDialog::cancel()
+{
+    if (!m_worker) return;
+    m_worker->cancelled = true;
+    m_worker->paused = false;
+    m_cancelBtn->setEnabled(false);
+    m_pauseBtn->setEnabled(false);
+    m_fileLbl->setText(QStringLiteral("Annuleren..."));
+}
+
+void FileOpProgressDialog::reject()
+{
+    if (m_running) {
+        cancel(); // Esc / close button = Annuleren, the dialog closes when the worker stops
+        return;
+    }
+    QDialog::reject();
+}
+
+void FileOpProgressDialog::closeEvent(QCloseEvent *event)
+{
+    if (m_running) {
+        cancel();
+        event->ignore();
+        return;
+    }
+    QDialog::closeEvent(event);
 }
 
 namespace FileOps {
