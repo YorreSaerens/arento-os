@@ -1,5 +1,6 @@
 #include "explorer.h"
 #include "explorerextras.h"
+#include "settingspro.h"
 #include "sysbackends.h"
 #include "pluginapi.h"
 #include <QListWidget>
@@ -2060,6 +2061,10 @@ void Explorer::showContextMenu(const QPoint &pos)
         menu.addAction("Knippen", this, [this] { copySelected(true); });
         menu.addAction("Kopiëren", this, [this] { copySelected(false); });
         menu.addAction("Pad kopiëren", this, &Explorer::shareSelected);
+        menu.addAction("Delen in de buurt (LocalSend)...", this, [this, path] {
+            SettingsPro::NearbyShareDialog dlg({path}, m_dark, this);
+            dlg.exec();
+        });
         menu.addAction("Naam wijzigen", this, &Explorer::renameSelected);
         menu.addAction("Verwijderen", this, &Explorer::deleteSelected);
         if (lower.endsWith(".zip") || lower.endsWith(".tar") || lower.endsWith(".tar.gz")

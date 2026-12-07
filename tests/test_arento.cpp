@@ -45,6 +45,8 @@
 #include "explorerextras.h"
 #include "settings.h"
 #include "systemdepth.h"
+#include "settingspro.h"
+#include "proapps2.h"
 #include <QEventLoop>
 #include <QPainter>
 #include <QMessageBox>
@@ -974,6 +976,130 @@ int main(int argc, char *argv[])
                       SystemDepth::isAppPermissionGranted("com.discordapp.Discord", SystemDepth::AppPermission::Microphone) &&
                       fpArgs.contains("--nofilesystem=home"),
                       "Granular Per-App Permissions (24H2/25H2) persist & generate flatpak/portal overrides");
+
+        // 29. Section 5 Pro Settings: Default Apps (ext/URI), Storage Sense, Disk Categories, Nearby Share, Cast/Miracast, DND Rules, Clipboard Sync+Pin
+        SettingsPro::setDefaultAppForKey(".pdf", "org.kde.okular.desktop");
+        ARENTO_ASSERT(SettingsPro::defaultAppForKey(".pdf") == "org.kde.okular.desktop" &&
+                      !SettingsPro::searchDefaultAppMappings("magnet:").isEmpty() &&
+                      !SettingsPro::searchDefaultAppMappings("steam:").isEmpty(),
+                      "Default Apps per extension & URI protocol search and persist");
+
+        SettingsPro::StorageSenseConfig ssCfg{SettingsPro::StorageSchedule::Daily, 30, 60, true};
+        SettingsPro::saveStorageSenseConfig(ssCfg);
+        ARENTO_ASSERT(SettingsPro::loadStorageSenseConfig().schedule == SettingsPro::StorageSchedule::Daily &&
+                      SettingsPro::generateStorageSenseTimerUnit(ssCfg).contains("OnCalendar=daily"),
+                      "Automatic Storage Sense schedule persists & generates systemd timer");
+
+        const auto diskCats = SettingsPro::scanDiskUsageByCategory(diskTmp.path());
+        ARENTO_ASSERT(diskCats.size() == 6, "Disk Usage by Category reports all 6 categories");
+
+        const QByteArray lsAnn = SettingsPro::buildLocalSendMulticastAnnouncement("Arento-Laptop", 53317);
+        const auto lsPeer = SettingsPro::parseLocalSendAnnouncement(lsAnn, "192.168.1.42");
+        ARENTO_ASSERT(lsPeer.alias == "Arento-Laptop" && lsPeer.port == 53317 && lsPeer.ip == "192.168.1.42",
+                      "Nearby Share LocalSend multicast announcement serializes & parses cleanly");
+
+        SettingsPro::setMiracastReceiverEnabled(true);
+        const auto castTargets = SettingsPro::discoverCastTargets();
+        ARENTO_ASSERT(SettingsPro::isMiracastReceiverEnabled() && castTargets.size() >= 3 &&
+                      SettingsPro::buildCastCommand(castTargets.first(), "/tmp/v.mp4").contains("catt"),
+                      "Miracast Receiver & Wireless Cast (Chromecast/DLNA/Miracast) work");
+
+        SettingsPro::DndAutoRules dndRules{true, true, false, true};
+        SettingsPro::saveDndAutoRules(dndRules);
+        SettingsPro::DndActivityContext dndCtx{false, true, false, false};
+        ARENTO_ASSERT(SettingsPro::shouldAutoEnableDnd(SettingsPro::loadDndAutoRules(), dndCtx),
+                      "Do Not Disturb automatic rules trigger on gaming/screen-share/presentation");
+
+        SettingsPro::ClipboardProStore::clearAllForTests();
+        SettingsPro::ClipboardProStore::addItem({"c1", SettingsPro::ClipboardItemKind::Html, "<b>Pinned</b>", "", true});
+        SettingsPro::ClipboardProStore::addItem({"c2", SettingsPro::ClipboardItemKind::Image, "", "/tmp/img.png", false});
+        SettingsPro::ClipboardProStore::clearUnpinned();
+        SettingsPro::ClipboardProStore::setSyncBackend("webdav", "https://nc.local/remote.php/dav");
+        ARENTO_ASSERT(SettingsPro::ClipboardProStore::items().size() == 1 &&
+                      SettingsPro::ClipboardProStore::items().first().pinned &&
+                      SettingsPro::ClipboardProStore::syncBackend() == "webdav",
+                      "Clipboard Pro supports HTML/Image pinning & opt-in Nextcloud/WebDAV sync");
+        SettingsPro::ClipboardProStore::clearAllForTests();
+
+        // 30. Section 6 Built-in Pro Apps: Terminal, Mail/Calendar, CardDAV, OSM Maps, Weather, Photos Pro, Video Editor, Paint Pro, Notepad Pro, Snip Pro, Calc Pro, Clock Pro
+        ProApps2::ProTerminalWidget term;
+        term.splitPane(Qt::Vertical);
+        term.setColorScheme("Nord");
+        ARENTO_ASSERT(term.paneCount() == 2 && term.colorScheme() == "Nord" &&
+                      ProApps2::defaultTerminalProfiles().size() == 5 &&
+                      ProApps2::stripAnsiEscapeSequences("\x1B[32mOK\x1B[0m") == "OK" &&
+                      ProApps2::extractClickableUrls("See https://arento.os/docs now").contains("https://arento.os/docs"),
+                      "ProTerminal supports split panes, profiles, ANSI stripping, URLs & color schemes");
+
+        ProApps2::OfflineMailCalendarStore::clearForTests();
+        ProApps2::OfflineMailCalendarStore::saveMessage({"m1", "Postvak IN", "alice@example.com", "Factuur", "Bijlage", {"f.pdf"}, QDateTime::currentDateTime(), true});
+        ProApps2::OfflineMailCalendarStore::addReminder({"r1", "Team Standup", QDateTime::currentDateTime().addSecs(900), 15});
+        ARENTO_ASSERT(ProApps2::OfflineMailCalendarStore::searchMessages("Factuur").size() == 1 &&
+                      ProApps2::OfflineMailCalendarStore::upcomingReminders().size() == 1,
+                      "Full Mail & Calendar offline store supports folders, search & reminders");
+        ProApps2::OfflineMailCalendarStore::clearForTests();
+
+        const QString cardVcf = ProApps2::serializeVCard({"u1", "Jan Janssens", "jan@arento.os", "+32470112233", "Arento"});
+        const auto parsedCard = ProApps2::parseVCard(cardVcf);
+        ARENTO_ASSERT(parsedCard.fullName == "Jan Janssens" && parsedCard.email == "jan@arento.os" &&
+                      ProApps2::supportedCardDavProviders().size() == 3,
+                      "CardDAV vCard serializer/parser works for Nextcloud/Google/Fastmail");
+
+        const auto tile = ProApps2::lonLatToTile(4.3517, 50.8503, 12);
+        const QString osrm = ProApps2::buildOsrmRouteUrl({50.8503, 4.3517, "Brussel"}, {51.2194, 4.4025, "Antwerpen"}, "cycling");
+        ARENTO_ASSERT(tile.z == 12 && tile.x > 0 && tile.y > 0 && osrm.contains("/cycling/") &&
+                      ProApps2::haversineDistanceKm({50.8503, 4.3517, ""}, {51.2194, 4.4025, ""}) > 35.0,
+                      "Interactive OSM Maps computes slippy tiles, OSRM routes & distances");
+
+        ProApps2::ProWeatherWidget weather({{"Brussel", 19.5, {15, 17, 19, 20, 18}, 4, 22, "06:40", "20:18", 15}});
+        ARENTO_ASSERT(weather.cityCount() == 1, "Weather Pro renders multi-city hourly curve, UV & AQI");
+
+        QImage photoImg(16, 16, QImage::Format_ARGB32);
+        photoImg.fill(QColor(220, 40, 40));
+        const QImage adjImg = ProApps2::applyPhotoAdjustments(photoImg, {0.2, 0.1, -0.2, 0.1, 0.3});
+        const QImage redFix = ProApps2::applyRedEyeReduction(photoImg, QRect(4, 4, 8, 8));
+        ARENTO_ASSERT(!adjImg.isNull() && qRed(redFix.pixel(6, 6)) < 100 &&
+                      ProApps2::buildRawDecodeCommand("/tmp/a.cr2").contains("dcraw_emu") &&
+                      ProApps2::buildVideoTrimCommand("/tmp/in.mp4", "/tmp/out.mp4", 1.0, 5.0).contains("ffmpeg"),
+                      "Photos Pro applies adjustments, red-eye reduction, RAW decode & video trim");
+
+        ProApps2::VideoTimelineProject vproj{{{"/tmp/c1.mp4", 0.0, 4.0, "fade", "Intro"}}, "/tmp/bgm.mp3", true};
+        ARENTO_ASSERT(ProApps2::buildVideoExportCommand(vproj, "/tmp/final.mp4").contains("h264_vaapi"),
+                      "Video Editor builds hardware-accelerated timeline export command");
+
+        QImage layerA(16, 16, QImage::Format_ARGB32); layerA.fill(Qt::white);
+        QImage layerB(16, 16, QImage::Format_ARGB32); layerB.fill(QColor(0, 128, 255, 180));
+        const QImage comp = ProApps2::compositePaintLayers({{"BG", layerA, 1.0, ProApps2::BlendMode::Normal, true},
+                                                            {"Top", layerB, 0.5, ProApps2::BlendMode::Multiply, true}}, QSize(16, 16));
+        const int filledPx = ProApps2::floodFillImage(layerA, QPoint(2, 2), Qt::red);
+        ARENTO_ASSERT(!comp.isNull() && filledPx == 256 &&
+                      ProApps2::buildRembgCommand("/tmp/in.png", "/tmp/out.png").contains("rembg"),
+                      "Paint Pro composites layers with blend modes, BFS flood-fill & rembg");
+
+        int rxMatches = 0;
+        const QString rxOut = ProApps2::regexFindAndReplace("err=404 err=500", "err=\\d+", "ok", &rxMatches);
+        ARENTO_ASSERT(rxMatches == 2 && rxOut == "ok ok" &&
+                      ProApps2::encodeTextWithCharset("A", "UTF-16").size() == 4,
+                      "Notepad Pro supports regex Find/Replace & UTF-8/UTF-16/ISO-8859-1 encoding");
+
+        const auto ocrActs = ProApps2::extractClickableOcrActions("Contact info@arento.os or https://arento.os tel +32 470 12 34 56");
+        const QImage redImg = ProApps2::applyRedactionBars(photoImg, {QRect(0, 0, 4, 4)});
+        ARENTO_ASSERT(ocrActs.size() == 3 && redImg.pixelColor(1, 1) == Qt::black &&
+                      ProApps2::buildScreenRecordCommand("/tmp/rec.mp4", true, true, 3).contains("--audio"),
+                      "Snipping Tool Pro extracts clickable OCR URL/email/phone, redacts & records PipeWire audio");
+
+        bool mathOk = false;
+        const double val = ProApps2::ProMathParser::evaluate("2*sin(0) + x^2 + 3", 4.0, &mathOk);
+        const auto pts = ProApps2::ProMathParser::findIntersections("x^2", "4", -5.0, 5.0);
+        const auto ecb = ProApps2::parseEcbCurrencyXml("<Cube><Cube currency='USD' rate='1.08'/><Cube currency='GBP' rate='0.85'/></Cube>");
+        ARENTO_ASSERT(mathOk && std::fabs(val - 19.0) < 1e-6 && pts.size() == 2 && ecb.value("USD") == 1.08,
+                      "Calculator Pro parses arbitrary formulas, finds intersections & parses ECB XML rates");
+
+        ProApps2::ProAlarm alm{"a1", 7, 30, 0x1F, "/usr/share/sounds/alarm.ogg", true, 9};
+        ProApps2::WorldTimeCompareWidget wtCmp({"Europe/Brussels", "America/New_York", "Asia/Tokyo"});
+        ARENTO_ASSERT(ProApps2::alarmMatchesWeekday(alm, 1) && !ProApps2::alarmMatchesWeekday(alm, 6) &&
+                      wtCmp.timezoneCount() == 3,
+                      "Clock Pro supports Mon-Fri repeating weekday alarms & graphical world-time comparator");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

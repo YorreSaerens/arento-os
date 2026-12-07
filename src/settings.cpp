@@ -1,5 +1,6 @@
 #include "settings.h"
 #include "systemdepth.h"
+#include "settingspro.h"
 #include "sysbackends.h"
 #include "displaybackend.h"
 #include "soundeffects.h"
@@ -1011,13 +1012,64 @@ QWidget *SettingsApp::createSystemPage()
         vl->addStretch();
         pushSubpage("Activering", sub);
     }));
-    layout->addWidget(makeNavRow("clipboard", "Klembord", "Knip- en kopieergeschiedenis (Win + V)", page, [this] {
+    layout->addWidget(makeNavRow("clipboard", "Klembord", "Knip- en kopieergeschiedenis (Win + V), afbeeldingen/HTML vastmaken & opt-in cloud-sync", page, [this] {
         auto *sub = new QWidget;
         auto *vl = new QVBoxLayout(sub);
         vl->setContentsMargins(0, 4, 0, 0);
-        vl->addWidget(makeToggleRow("", "Klembordgeschiedenis", "Meerdere items opslaan en openen met Win + V", true, m_dark, sub));
+        vl->setSpacing(8);
+        vl->addWidget(makeToggleRow("", "Klembordgeschiedenis (incl. afbeeldingen & HTML vastmaken)", "Meerdere items opslaan en openen met Win + V", true, m_dark, sub));
+        const QStringList backends = {"Uit (alleen lokaal)", "Nextcloud / WebDAV (opt-in)", "KDE Connect (LAN)"};
+        const QString curB = SettingsPro::ClipboardProStore::syncBackend();
+        const int bIdx = curB == "webdav" ? 1 : (curB == "kdeconnect" ? 2 : 0);
+        vl->addWidget(makeComboRow("globe", "Klembordgeschiedenis-sync", "Synchroniseer klembord opt-in via eigen Nextcloud/WebDAV of KDE Connect",
+            backends, bIdx, m_dark, sub, [](const QString &v) {
+                const QString b = v.contains("WebDAV") ? "webdav" : (v.contains("KDE") ? "kdeconnect" : "off");
+                SettingsPro::ClipboardProStore::setSyncBackend(b, SettingsPro::ClipboardProStore::syncEndpointUrl());
+            }));
         vl->addStretch();
         pushSubpage("Klembord", sub);
+    }));
+    layout->addWidget(makeNavRow("share", "Delen in de buurt (Nearby Share)", "Bestanden lokaal delen via het LocalSend-protocol op LAN", page, [this] {
+        SettingsPro::NearbyShareDialog dlg({}, m_dark, this);
+        dlg.exec();
+    }));
+    layout->addWidget(makeNavRow("display", "Projecteren & Draadloos casten", "Miracast-ontvanger + casten naar Chromecast, DLNA & Miracast TV", page, [this] {
+        auto *sub = new QWidget;
+        auto *vl = new QVBoxLayout(sub);
+        vl->setContentsMargins(0, 4, 0, 0);
+        vl->setSpacing(8);
+        vl->addWidget(makeToggleRow("display", "Projecteren naar deze pc (Miracast-ontvanger)",
+            "Laat telefoons en laptops draadloos projecteren op dit scherm",
+            SettingsPro::isMiracastReceiverEnabled(), m_dark, sub, [](bool on) {
+                SettingsPro::setMiracastReceiverEnabled(on);
+            }));
+        vl->addWidget(makeSectionLabel("Beschikbare ontvangers (Chromecast / DLNA / Miracast)", sub));
+        for (const auto &t : SettingsPro::discoverCastTargets()) {
+            vl->addWidget(makeInfoCard(t.name, QString("%1  •  %2").arg(t.protocol, t.address), sub));
+        }
+        vl->addStretch();
+        pushSubpage("Projecteren & Casten", sub);
+    }));
+    layout->addWidget(makeNavRow("night", "Niet storen — automatische regels", "Automatisch inschakelen bij schermdelen, gamen, fullscreen video of presentaties", page, [this] {
+        auto *sub = new QWidget;
+        auto *vl = new QVBoxLayout(sub);
+        vl->setContentsMargins(0, 4, 0, 0);
+        vl->setSpacing(8);
+        auto rules = SettingsPro::loadDndAutoRules();
+        vl->addWidget(makeToggleRow("display", "Bij schermdelen", "Automatisch Niet storen zodra je je scherm deelt", rules.onScreenShare, m_dark, sub, [](bool on) {
+            auto r = SettingsPro::loadDndAutoRules(); r.onScreenShare = on; SettingsPro::saveDndAutoRules(r);
+        }));
+        vl->addWidget(makeToggleRow("game", "Tijdens gamen", "Automatisch Niet storen bij fullscreen games / Game Mode", rules.onGaming, m_dark, sub, [](bool on) {
+            auto r = SettingsPro::loadDndAutoRules(); r.onGaming = on; SettingsPro::saveDndAutoRules(r);
+        }));
+        vl->addWidget(makeToggleRow("video", "Bij fullscreen video", "Automatisch Niet storen bij films of YouTube fullscreen", rules.onFullscreenVideo, m_dark, sub, [](bool on) {
+            auto r = SettingsPro::loadDndAutoRules(); r.onFullscreenVideo = on; SettingsPro::saveDndAutoRules(r);
+        }));
+        vl->addWidget(makeToggleRow("display", "Tijdens presentaties", "Automatisch Niet storen bij een tweede scherm/projector", rules.onPresentation, m_dark, sub, [](bool on) {
+            auto r = SettingsPro::loadDndAutoRules(); r.onPresentation = on; SettingsPro::saveDndAutoRules(r);
+        }));
+        vl->addStretch();
+        pushSubpage("Niet storen — regels", sub);
     }));
     layout->addWidget(makeNavRow("info", "Info", "Apparaatspecificaties, naam van uw pc wijzigen, Arento OS-specificaties", page,
         [this] { pushSubpage("Info", createAboutSubpage()); }));
@@ -1710,6 +1762,28 @@ QWidget *SettingsApp::createStorageSubpage()
     scl->addWidget(senseLbl);
     scl->addWidget(cleanBtn, 0, Qt::AlignLeft);
     vl->addWidget(senseCard);
+
+    // Automatic Storage Sense Schedule (Daily/Weekly/Monthly: Trash >30d, Downloads >60d, old kernels)
+    const auto ssCfg = SettingsPro::loadStorageSenseConfig();
+    vl->addWidget(makeComboRow("storage", "Automatisch Opslaggevoel-schema",
+        "Ruimt automatisch Prullenbak (>30d), Downloads (>60d) en oude kernels op",
+        {"Uit", "Elke dag", "Elke week", "Elke maand"}, static_cast<int>(ssCfg.schedule), m_dark, page, [](const QString &v) {
+            auto c = SettingsPro::loadStorageSenseConfig();
+            c.schedule = v.contains("dag") ? SettingsPro::StorageSchedule::Daily
+                       : v.contains("week") ? SettingsPro::StorageSchedule::Weekly
+                       : v.contains("maand") ? SettingsPro::StorageSchedule::Monthly
+                       : SettingsPro::StorageSchedule::Off;
+            SettingsPro::saveStorageSenseConfig(c);
+        }));
+
+    // Disk Usage by Category (Apps, Documenten, Afbeeldingen, Video's, Tijdelijke bestanden, Systeem)
+    vl->addWidget(makeSectionLabel("Schijfgebruik per categorie", page));
+    const auto cats = SettingsPro::scanDiskUsageByCategory();
+    vl->addWidget(new SettingsPro::DiskCategoryBarWidget(cats, page));
+    for (const auto &c : cats) {
+        const double mb = c.bytes / (1024.0 * 1024.0);
+        vl->addWidget(makeInfoCard(c.name, QString("%1 MB").arg(mb, 0, 'f', 1), page));
+    }
     vl->addStretch();
     return page;
 }
@@ -2354,18 +2428,48 @@ QWidget *SettingsApp::createDefaultAppsSubpage()
     auto *page = new QWidget;
     auto *vl = new QVBoxLayout(page);
     vl->setContentsMargins(0, 4, 0, 0);
-    vl->setSpacing(6);
+    vl->setSpacing(8);
 
-    const bool hasZen = !runQuickCmd("flatpak", {"info", "app.zen_browser.zen"}, 800).isEmpty()
-                     || !QStandardPaths::findExecutable("zen-browser").isEmpty();
-    vl->addWidget(makeInfoCard("Webbrowser (HTTP / HTTPS)", hasZen ? "Zen Browser (Open Source — MPL 2.0)" : "Firefox ESR", page));
-    const bool hasOnlyOffice = !runQuickCmd("flatpak", {"info", "org.onlyoffice.desktopeditors"}, 800).isEmpty()
-                            || !QStandardPaths::findExecutable("onlyoffice-desktopeditors").isEmpty();
-    vl->addWidget(makeInfoCard("Documenten (.docx, .xlsx, .pptx)", hasOnlyOffice ? "ONLYOFFICE Desktop (Open Source — AGPLv3)" : "LibreOffice", page));
-    vl->addWidget(makeInfoCard("Afbeeldingen (.png, .jpg, .webp)", "Arento Foto's", page));
-    vl->addWidget(makeInfoCard("Bestandsbeheer", "Arento Verkenner", page));
-    vl->addWidget(makeInfoCard("Windows-programma's (.exe, .msi)", "Wine 8.0", page));
-    vl->addWidget(makeInfoCard("Terminal", "XFCE Terminal", page));
+    auto *search = new QLineEdit(page);
+    search->setPlaceholderText("Zoek bestandsextensie of URI-protocol (bijv. .pdf, .png, .mp4, https:, mailto:, magnet:, steam:)...");
+    vl->addWidget(search);
+
+    auto *listBox = new QWidget(page);
+    auto *ll = new QVBoxLayout(listBox);
+    ll->setContentsMargins(0, 0, 0, 0);
+    ll->setSpacing(6);
+    vl->addWidget(listBox);
+
+    auto rebuild = [this, search, listBox, ll]() {
+        while (QLayoutItem *it = ll->takeAt(0)) {
+            if (it->widget()) it->widget()->deleteLater();
+            delete it;
+        }
+        const auto rows = SettingsPro::searchDefaultAppMappings(search->text());
+        for (const auto &m : rows) {
+            auto *card = new QWidget(listBox);
+            card->setObjectName("card");
+            auto *rl = new QHBoxLayout(card);
+            rl->setContentsMargins(14, 10, 14, 10);
+            rl->addWidget(new QLabel(QString("<b>%1</b> — %2<br><span style='color:#71717a;font-size:11px;'>%3</span>")
+                .arg(m.key.toHtmlEscaped(), m.description.toHtmlEscaped(), m.desktopId.toHtmlEscaped()), card), 1);
+            auto *chgBtn = new QPushButton("Wijzigen...", card);
+            chgBtn->setObjectName("secondaryBtn");
+            connect(chgBtn, &QPushButton::clicked, this, [this, key = m.key, cur = m.desktopId, search] {
+                bool ok = false;
+                const QString next = QInputDialog::getText(this, "Standaard-app voor " + key,
+                    "Desktop-ID of app-naam:", QLineEdit::Normal, cur, &ok);
+                if (ok && !next.trimmed().isEmpty()) {
+                    SettingsPro::setDefaultAppForKey(key, next.trimmed());
+                    emit search->textChanged(search->text());
+                }
+            });
+            rl->addWidget(chgBtn);
+            ll->addWidget(card);
+        }
+    };
+    connect(search, &QLineEdit::textChanged, page, [rebuild](const QString &) { rebuild(); });
+    rebuild();
     vl->addStretch();
     return page;
 }

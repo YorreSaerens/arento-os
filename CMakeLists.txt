@@ -31,6 +31,10 @@ add_library(arento_core STATIC
     src/settings.h
     src/systemdepth.cpp
     src/systemdepth.h
+    src/settingspro.cpp
+    src/settingspro.h
+    src/proapps2.cpp
+    src/proapps2.h
     src/icons.cpp
     src/icons.h
     src/popups.cpp
