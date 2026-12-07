@@ -107,7 +107,7 @@ int fuzzAllParsers(const QByteArray &rawInput)
     (void)ProApps2::parseEcbCurrencyXml(rawInput);
     bool mathOk = false;
     (void)ProApps2::ProMathParser::evaluate(text.left(64), 1.5, &mathOk);
-    (void)EventViewerApp::parseJournalNdjson(text);
+    (void)EventViewerApp::parseJournalJsonLines(text);
     return rawInput.size();
 }
 
