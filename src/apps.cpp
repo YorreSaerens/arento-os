@@ -1,6 +1,9 @@
 #include "apps.h"
 #include "icons.h"
 #include "accessibility.h"
+#include "printhelper.h"
+#include <QShortcut>
+#include <QKeySequence>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -76,6 +79,7 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     filterCombo->addItems({"Origineel", "Zwart-wit", "Sepia", "Helderder", "Hoog contrast"});
     filterCombo->setFixedWidth(115);
     auto *btnSaveAs = makeBtn("Opslaan als...", "Bewerkte afbeelding opslaan");
+    auto *btnPrint = makeBtn("Afdrukken…", "Afbeelding afdrukken, passend op de pagina (Ctrl+P; Ctrl+Shift+P: voorbeeld)");
     auto *btnWp = makeBtn("Als achtergrond", "Instellen als bureaubladachtergrond");
     btnWp->setObjectName("primaryBtn");
 
@@ -114,6 +118,15 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
         if (!out.isEmpty() && buildProcessedPixmap().save(out))
             m_infoLabel->setText("Opgeslagen: " + out);
     });
+    connect(btnPrint, &QPushButton::clicked, this, [this] { printImage(false); });
+    {
+        auto *scPrint = new QShortcut(QKeySequence::Print, this);
+        scPrint->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(scPrint, &QShortcut::activated, this, [this] { printImage(false); });
+        auto *scPreview = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), this);
+        scPreview->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(scPreview, &QShortcut::activated, this, [this] { printImage(true); });
+    }
     connect(btnWp, &QPushButton::clicked, this, [this] {
         if (!m_currentPath.isEmpty()) {
             QSettings cfg("Arento", "ArentoOS");
@@ -134,6 +147,7 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     bl->addWidget(btnCrop11);
     bl->addWidget(filterCombo);
     bl->addWidget(btnSaveAs);
+    bl->addWidget(btnPrint);
     bl->addStretch();
     bl->addWidget(btnWp);
 
@@ -152,9 +166,21 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     vl->addWidget(m_scroll, 1);
     vl->addWidget(m_infoLabel);
 
+    setFocusPolicy(Qt::StrongFocus);
     setDarkTheme(false);
     if (!initialPath.isEmpty())
         openImage(initialPath);
+}
+
+void PhotoViewer::printImage(bool preview)
+{
+    if (m_origPixmap.isNull()) {
+        m_infoLabel->setText("Geen afbeelding om af te drukken.");
+        return;
+    }
+    const QString name = QFileInfo(m_currentPath).fileName();
+    if (ArentoPrint::printImage(this, buildProcessedPixmap().toImage(), name, preview) && !preview)
+        m_infoLabel->setText("Afgedrukt: " + name);
 }
 
 void PhotoViewer::setDarkTheme(bool dark)
@@ -359,14 +385,19 @@ public:
         return true;
     }
 
-    bool saveImage(const QString &path) const
+    QImage flattened() const
     {
         QImage flat = m_bgLayer.copy();
         if (m_fgVisible) {
             QPainter p(&flat);
             p.drawImage(0, 0, m_fgLayer);
         }
-        return flat.save(path);
+        return flat;
+    }
+
+    bool saveImage(const QString &path) const
+    {
+        return flattened().save(path);
     }
 
 protected:
@@ -498,6 +529,8 @@ PaintApp::PaintApp(QWidget *parent)
 
     auto *btnOpen = makeBtn("Openen");
     auto *btnSave = makeBtn("Opslaan");
+    auto *btnPrint = makeBtn("Afdrukken…");
+    btnPrint->setToolTip("Canvas afdrukken (Ctrl+P; Ctrl+Shift+P: afdrukvoorbeeld)");
     auto *btnUndo = makeBtn("\u21B6 Ongedaan");
     auto *btnClear = makeBtn("Wissen");
     auto *btnBrush = makeBtn("Penseel");
@@ -515,8 +548,17 @@ PaintApp::PaintApp(QWidget *parent)
 
     connect(btnOpen, &QPushButton::clicked, this, [this] {
         const QString p = QFileDialog::getOpenFileName(this, "Afbeelding openen", QDir::homePath(), "Afbeeldingen (*.png *.jpg *.bmp)");
-        if (!p.isEmpty()) m_canvas->loadImage(p);
+        if (!p.isEmpty()) openImage(p);
     });
+    connect(btnPrint, &QPushButton::clicked, this, [this] { printCanvas(false); });
+    {
+        auto *scPrint = new QShortcut(QKeySequence::Print, this);
+        scPrint->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(scPrint, &QShortcut::activated, this, [this] { printCanvas(false); });
+        auto *scPreview = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), this);
+        scPreview->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(scPreview, &QShortcut::activated, this, [this] { printCanvas(true); });
+    }
     connect(btnSave, &QPushButton::clicked, this, [this] {
         const QString p = QFileDialog::getSaveFileName(this, "Afbeelding opslaan",
             QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/tekening.png", "PNG (*.png);;JPEG (*.jpg)");
@@ -550,6 +592,7 @@ PaintApp::PaintApp(QWidget *parent)
 
     rl->addWidget(btnOpen);
     rl->addWidget(btnSave);
+    rl->addWidget(btnPrint);
     rl->addWidget(btnUndo);
     rl->addWidget(btnClear);
     rl->addSpacing(6);
@@ -597,7 +640,25 @@ PaintApp::PaintApp(QWidget *parent)
     vl->addWidget(ribbon);
     vl->addWidget(sc, 1);
     vl->addWidget(m_status);
+    setFocusPolicy(Qt::StrongFocus);
     setDarkTheme(false);
+}
+
+bool PaintApp::openImage(const QString &path)
+{
+    if (!m_canvas->loadImage(path))
+        return false;
+    m_currentPath = path;
+    setWindowTitle(QFileInfo(path).fileName() + " — Paint");
+    m_status->setText("Geopend: " + path);
+    return true;
+}
+
+void PaintApp::printCanvas(bool preview)
+{
+    const QString name = m_currentPath.isEmpty() ? QStringLiteral("Tekening") : QFileInfo(m_currentPath).fileName();
+    if (ArentoPrint::printImage(this, m_canvas->flattened(), name, preview) && !preview)
+        m_status->setText("Afgedrukt: " + name);
 }
 
 void PaintApp::setDarkTheme(bool dark)

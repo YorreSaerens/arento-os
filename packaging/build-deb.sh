@@ -42,6 +42,11 @@ install -m 644 "${REPO_DIR}/iso/grub/theme.txt" "${PKG_ROOT}/usr/local/share/are
 install -m 644 "${REPO_DIR}/packaging/org.arento.policy" "${PKG_ROOT}/usr/share/polkit-1/actions/org.arento.policy"
 install -m 644 "${REPO_DIR}/session/arento-shell.service" "${PKG_ROOT}/usr/lib/systemd/user/arento-shell.service"
 install -m 644 "${REPO_DIR}/session/lightdm-gtk-greeter.conf" "${PKG_ROOT}/etc/lightdm/lightdm-gtk-greeter.conf"
+# Bestandsassociaties: .desktop-entries voor ingebouwde apps (xdg-open) + standaard mimeapps.list
+for f in "${REPO_DIR}"/session/applications/*.desktop; do
+    install -D -m 644 "$f" "${PKG_ROOT}/usr/share/applications/$(basename "$f")"
+done
+install -D -m 644 "${REPO_DIR}/session/arento-mimeapps.list" "${PKG_ROOT}/etc/xdg/arento-mimeapps.list"
 
 cat <<EOF > "${PKG_ROOT}/DEBIAN/control"
 Package: arento-os
@@ -50,7 +55,7 @@ Section: x11
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: Yorre Saerens <yorre@arento-os.org>
-Depends: libqt6widgets6, libqt6dbus6, libqt6svg6, libx11-6, openbox, picom, xdotool, wmctrl
+Depends: libqt6widgets6, libqt6dbus6, libqt6svg6, libqt6printsupport6, libx11-6, openbox, picom, xdotool, wmctrl
 Recommends: flatpak, wine, timeshift, fwupd, pipewire, network-manage
 Homepage: https://github.com/YorreSaerens/arento-os
 Description: Arento OS Desktop Environment (Windows 11-inspired open-source shell)
