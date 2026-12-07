@@ -9,13 +9,19 @@ fi
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 WORK_DIR="${REPO_DIR}/iso-work"
+# shellcheck source=packaging/deps.sh
+. "${REPO_DIR}/packaging/deps.sh"
+
+# Everything copied into the image must be world-readable (a 700
+# /etc/xdg/arento hid picom.conf and the Openbox rc.xml from the user session).
+umask 022
 
 echo "=== 1/4 Installing build tools (live-build, cmake, qt6) ==="
 apt-get update
-apt-get install -y live-build build-essential cmake qt6-base-dev libqt6svg6 libx11-dev
+apt-get install -y live-build build-essential cmake pkg-config qt6-base-dev libx11-dev libgl-dev
 
 echo "=== 2/4 Building Arento OS binary ==="
-cmake -S "${REPO_DIR}" -B "${REPO_DIR}/build-iso-bin"
+cmake -S "${REPO_DIR}" -B "${REPO_DIR}/build-iso-bin" -DCMAKE_BUILD_TYPE=Release
 cmake --build "${REPO_DIR}/build-iso-bin" -j"$(nproc)"
 
 echo "=== 3/4 Configuring Debian live-build ==="
@@ -33,13 +39,15 @@ lb config \
     --iso-volume "ARENTO_OS" \
     --bootappend-live "boot=live components quiet splash loglevel=3 rd.udev.log_priority=3 vt.global_cursor_default=0 locales=nl_NL.UTF-8 keyboard-layouts=be"
 
-# Package list for the live ISO
+# Package list for the live ISO:
+#  1. live system / installer / hardware support (ISO only)
+#  2. Arento Depends + Recommends from packaging/deps.sh (same as the .deb)
+#  3. a selection of the .deb Suggests that the live image ships by default
 mkdir -p config/package-lists
 cat <<'EOF' > config/package-lists/arento.list.chroot
 xorg
 lightdm
-openbox
-picom
+lightdm-gtk-greeter
 plymouth
 plymouth-themes
 shim-signed
@@ -51,54 +59,27 @@ btrfs-progs
 cryptsetup
 calamares
 calamares-settings-debian
-xfce4-terminal
 firefox-esr
-dbus-x11
-network-manager
 network-manager-openvpn
 wireguard-tools
-qrencode
-freerdp2-x11
-x11vnc
-bluez
-pipewire
-pipewire-audio
-wireplumber
-pulseaudio-utils
 cups
 cups-browsed
 sane-utils
-brightnessctl
 firmware-linux-free
-timeshift
-rsync
-fwupd
-x11-xserver-utils
-xdotool
-wmctrl
 systemd-resolved
-orca
-at-spi2-core
 espeak-ng
-flatpak
-kdeconnect
-wine
-gamemode
-mangohud
-winetricks
 mesa-vulkan-drivers
-vulkan-tools
-curl
-unzip
-zip
-libqt6widgets6
-libqt6dbus6
-libqt6svg6
 adwaita-icon-theme
 EOF
+{
+    arento_pkg_names "${ARENTO_DEPENDS[@]}"
+    arento_pkg_names "${ARENTO_RECOMMENDS[@]}"
+    # Suggests shipped on the live ISO
+    printf '%s\n' wine winetricks mangohud vulkan-tools kdeconnect x11vnc freerdp2-x11 orca
+} >> config/package-lists/arento.list.chroot
 
-# Include Arento binary, wallpaper, session, and LightDM auto-login
-mkdir -p config/includes.chroot/usr/local/bin \
+# Include Arento binary, wallpaper, session and LightDM defaults
+install -d -m 755 config/includes.chroot/usr/local/bin \
          config/includes.chroot/usr/local/share/arento \
          config/includes.chroot/usr/share/xsessions \
          config/includes.chroot/etc/lightdm/lightdm.conf.d
@@ -107,21 +88,30 @@ install -m 755 "${REPO_DIR}/build-iso-bin/arento" config/includes.chroot/usr/loc
 install -m 644 "${REPO_DIR}/assets/wallpaper.jpg" config/includes.chroot/usr/local/share/arento/wallpaper.jpg
 install -m 755 "${REPO_DIR}/session/arento-session" config/includes.chroot/usr/local/bin/arento-session
 install -m 644 "${REPO_DIR}/session/arento.desktop" config/includes.chroot/usr/share/xsessions/arento.desktop
-mkdir -p config/includes.chroot/etc/xdg/arento \
+install -m 644 "${REPO_DIR}/assets/arento-logo.svg" config/includes.chroot/usr/local/share/arento/arento-logo.svg
+install -d -m 755 config/includes.chroot/etc/xdg/arento \
+         config/includes.chroot/etc/xdg/arento/openbox \
          config/includes.chroot/usr/share/themes/Arento-Dark/openbox-3 \
          config/includes.chroot/usr/share/themes/Arento-Light/openbox-3
 install -m 644 "${REPO_DIR}/session/picom.conf" config/includes.chroot/etc/xdg/arento/picom.conf
+install -m 644 "${REPO_DIR}/session/openbox-rc.xml" config/includes.chroot/etc/xdg/arento/openbox/rc.xml
+# File associations for the built-in apps (Kladblok, Foto's, Paint, Mediaspeler)
+install -d -m 755 config/includes.chroot/usr/share/applications
+for f in "${REPO_DIR}"/session/applications/*.desktop; do
+    install -m 644 "$f" "config/includes.chroot/usr/share/applications/$(basename "$f")"
+done
+install -m 644 "${REPO_DIR}/session/arento-mimeapps.list" config/includes.chroot/etc/xdg/arento-mimeapps.list
 install -m 644 "${REPO_DIR}/session/themerc" config/includes.chroot/usr/share/themes/Arento-Dark/openbox-3/themerc
 install -m 644 "${REPO_DIR}/session/themerc-light" config/includes.chroot/usr/share/themes/Arento-Light/openbox-3/themerc
-mkdir -p config/includes.chroot/usr/share/polkit-1/actions \
+install -d -m 755 config/includes.chroot/usr/share/polkit-1/actions \
          config/includes.chroot/usr/lib/systemd/user \
-         config/includes.chroot/etc/lightdm
+         config/includes.chroot/usr/share/lightdm/lightdm-gtk-greeter.conf.d
 install -m 644 "${REPO_DIR}/packaging/org.arento.policy" config/includes.chroot/usr/share/polkit-1/actions/org.arento.policy
 install -m 644 "${REPO_DIR}/session/arento-shell.service" config/includes.chroot/usr/lib/systemd/user/arento-shell.service
-install -m 644 "${REPO_DIR}/session/lightdm-gtk-greeter.conf" config/includes.chroot/etc/lightdm/lightdm-gtk-greeter.conf
+install -m 644 "${REPO_DIR}/session/lightdm-gtk-greeter.conf" config/includes.chroot/usr/share/lightdm/lightdm-gtk-greeter.conf.d/50-arento.conf
 
 # Include Plymouth splash, GRUB2 theme, and Calamares Arento branding
-mkdir -p config/includes.chroot/usr/local/share/arento/boot/plymouth \
+install -d -m 755 config/includes.chroot/usr/local/share/arento/boot/plymouth \
          config/includes.chroot/usr/local/share/arento/boot/grub \
          config/includes.chroot/etc/calamares/branding/arento \
          config/includes.chroot/etc/calamares/modules \
@@ -132,6 +122,8 @@ install -m 644 "${REPO_DIR}/iso/plymouth/arento.script" config/includes.chroot/u
 install -m 644 "${REPO_DIR}/iso/grub/theme.txt" config/includes.chroot/usr/local/share/arento/boot/grub/theme.txt
 install -m 644 "${REPO_DIR}/iso/calamares/settings.conf" config/includes.chroot/etc/calamares/settings.conf
 install -m 644 "${REPO_DIR}/iso/calamares/modules/partition.conf" config/includes.chroot/etc/calamares/modules/partition.conf
+install -m 644 "${REPO_DIR}/iso/calamares/modules/users.conf" config/includes.chroot/etc/calamares/modules/users.conf
+install -m 644 "${REPO_DIR}/iso/calamares/modules/displaymanager.conf" config/includes.chroot/etc/calamares/modules/displaymanager.conf
 install -m 644 "${REPO_DIR}/iso/calamares/branding/arento/branding.desc" config/includes.chroot/etc/calamares/branding/arento/branding.desc
 install -m 644 "${REPO_DIR}/iso/calamares/branding/arento/show.qml" config/includes.chroot/etc/calamares/branding/arento/show.qml
 install -m 644 "${REPO_DIR}/assets/arento-logo.svg" config/includes.chroot/etc/calamares/branding/arento/arento-logo.svg
@@ -144,18 +136,47 @@ EOF
 chmod +x config/hooks/normal/0100-arento-boot.hook.chroot
 
 # Trigger OOBE wizard automatically on first boot of freshly installed systems
-mkdir -p config/includes.chroot/etc/skel/.config/Arento
+install -d -m 755 config/includes.chroot/etc/skel/.config/Arento
 cat <<'EOF' > config/includes.chroot/etc/skel/.config/Arento/ArentoOS.conf
 [oobe]
 completed=false
 EOF
 
+# Default session only. NO autologin here: includes.chroot ends up in the
+# squashfs that Calamares copies to the installed system, so an autologin line
+# here would log every installed machine in without a password. Autologin on
+# the installed system is opt-in via the Calamares users page (users.conf,
+# doAutologin: false).
 cat <<'EOF' > config/includes.chroot/etc/lightdm/lightdm.conf.d/50-arento.conf
 [Seat:*]
-autologin-user=user
-autologin-user-timeout=0
 user-session=arento
+greeter-session=lightdm-gtk-greeter
 EOF
+
+# Live session only: live-config runs /lib/live/config/* when booting the live
+# medium (boot=live). This writes the autologin drop-in into the live overlay,
+# which is never copied to the installed system. On an installed system the
+# script is inert (live-config does not run without boot=live).
+install -d -m 755 config/includes.chroot/lib/live/config
+cat <<'EOF' > config/includes.chroot/lib/live/config/1170-arento-live-autologin
+#!/bin/sh
+# Arento OS: autologin the live user into the Arento session (live ISO only).
+grep -qw "boot=live" /proc/cmdline 2>/dev/null || exit 0
+LIVE_USER="user"
+for arg in $(cat /proc/cmdline); do
+    case "$arg" in
+        live-config.username=*|username=*) LIVE_USER="${arg#*=}" ;;
+    esac
+done
+mkdir -p /etc/lightdm/lightdm.conf.d
+cat > /etc/lightdm/lightdm.conf.d/60-arento-live-autologin.conf <<CONF
+[Seat:*]
+autologin-user=${LIVE_USER}
+autologin-user-timeout=0
+autologin-session=arento
+CONF
+EOF
+chmod 755 config/includes.chroot/lib/live/config/1170-arento-live-autologin
 
 echo "=== 4/4 Building bootable ISO (this takes 10-20 minutes) ==="
 lb build

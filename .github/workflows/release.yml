@@ -15,6 +15,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install Qt6, X11 and packaging tools
         run: |
@@ -35,10 +37,13 @@ jobs:
         env:
           SOURCE_DATE_EPOCH: "1767225600"
         run: |
-          VER="${GITHUB_REF_NAME#v}"
-          if [ -z "$VER" ] || [ "$VER" = "main" ]; then VER="24.2.0"; fi
+          VER=""
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then VER="${GITHUB_REF_NAME#v}"; fi
           chmod +x packaging/build-deb.sh
-          BUILD_DIR="${PWD}/build" ./packaging/build-deb.sh "$VER" amd64
+          # Empty VER: build-deb.sh derives it from CMakeLists.txt / git describe
+          BUILD_DIR="${PWD}/build" ./packaging/build-deb.sh "$VER" amd64 | tee build-deb.log
+          DEB_PATH="$(sed -n 's/^DEB=//p' build-deb.log | tail -n1)"
+          VER="$(basename "${DEB_PATH}" | sed -E 's/^arento-os_(.*)_amd64\.deb$/\1/')"
           sha256sum "arento-os_${VER}_amd64.deb" > "arento-os_${VER}_amd64.deb.sha256"
           cat > "arento-os_${VER}_sbom.spdx.json" <<EOF
           {

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version label (e.g. 24.2.0)"
+        description: "Release version label (e.g. 0.20.1); empty = git describe"
         required: false
-        default: "24.2.0"
+        default: ""
 
 permissions:
   contents: write
@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Free disk space for Debian live-build ISO
         run: |
@@ -37,7 +39,10 @@ jobs:
           chmod +x iso/build-iso.sh iso/qemu-boot-test.sh
           docker run --privileged --rm -v "${PWD}:/work" -w /work debian:bookworm \
             bash -c "apt-get update && apt-get install -y live-build && ./iso/build-iso.sh"
-          VER="${{ github.event.inputs.version || github.ref_name }}"
+          VER="${{ github.event.inputs.version }}"
+          if [ -z "$VER" ]; then
+            if [ "${GITHUB_REF_TYPE}" = "tag" ]; then VER="${GITHUB_REF_NAME}"; else VER="$(git describe --tags --always)"; fi
+          fi
           VER="${VER#v}"
           # iso/build-iso.sh writes the finished image to the repository root
           ISO_SRC="arento-os-amd64.iso"

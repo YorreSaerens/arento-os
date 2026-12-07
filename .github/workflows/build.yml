@@ -12,6 +12,17 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Lint session & packaging shell scripts
+        run: |
+          for f in session/arento-session packaging/build-deb.sh packaging/deps.sh install.sh iso/build-iso.sh; do
+            bash -n "$f"
+          done
+          shellcheck -x -S warning session/arento-session packaging/build-deb.sh install.sh iso/build-iso.sh
+          python3 -c "import xml.dom.minidom,sys; xml.dom.minidom.parse('session/openbox-rc.xml')"
+          if grep -qE 'key="(W-|A-Tab|A-S-Tab|A-F4)' session/openbox-rc.xml; then echo 'openbox-rc.xml binds a key that the Arento shell handles (W-*, A-Tab, A-S-Tab, A-F4)'; exit 1; fi
 
       - name: Install Qt6, X11, Wayland, cppcheck and packaging tools
         run: |
@@ -37,8 +48,12 @@ jobs:
       - name: Build OTA .deb package
         run: |
           chmod +x packaging/build-deb.sh
-          BUILD_DIR="${PWD}/build" ./packaging/build-deb.sh 24.2.0 amd64
-          dpkg-deb --info arento-os_24.2.0_amd64.deb
+          # Version is derived from CMakeLists.txt project(VERSION) / git describe
+          BUILD_DIR="${PWD}/build" ./packaging/build-deb.sh "" amd64 | tee build-deb.log
+          DEB="$(sed -n 's/^DEB=//p' build-deb.log | tail -n1)"
+          dpkg-deb --info "${DEB}"
+          dpkg-deb --contents "${DEB}" | grep -E 'etc/xdg/arento/(picom.conf|openbox/rc.xml)'
+          dpkg-deb --field "${DEB}" Depends | grep -q libqt6opengl6
 
   sanitizers:
     runs-on: ubuntu-latest
