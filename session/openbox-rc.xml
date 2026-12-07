@@ -9,7 +9,7 @@
      of that user copy when switching between light and dark.
 
      IMPORTANT: this file intentionally contains NO Super (W-) keybindings and no
-     media/brightness keys. Arento grabs those itself (Win+E Explorer, Win+L lock,
+     media/brightness keys, and no Alt+Tab / Alt+Shift+Tab / Alt+F4. Arento grabs those itself (Win+E Explorer, Win+L lock,
      Win+arrows snap, Win+Tab Task View, ...). Openbox's stock rc.xml binds e.g.
      W-e to `kfmclient`, which steals Win+E and shows a "kfmclient" error. -->
 <openbox_config xmlns="http://openbox.org/3.4/rc" xmlns:xi="http://www.w3.org/2001/XInclude">
@@ -108,35 +108,15 @@
   </dock>
   <keyboard>
     <chainQuitKey>C-g</chainQuitKey>
-    <!-- Close window (Windows: Alt+F4) -->
-    <keybind key="A-F4">
-      <action name="Close"/>
-    </keybind>
     <!-- Window menu (Windows: Alt+Space) -->
     <keybind key="A-space">
       <action name="ShowMenu">
         <menu>client-menu</menu>
       </action>
     </keybind>
-    <!-- Switch windows -->
-    <keybind key="A-Tab">
-      <action name="NextWindow">
-        <finalactions>
-          <action name="Focus"/>
-          <action name="Raise"/>
-          <action name="Unshade"/>
-        </finalactions>
-      </action>
-    </keybind>
-    <keybind key="A-S-Tab">
-      <action name="PreviousWindow">
-        <finalactions>
-          <action name="Focus"/>
-          <action name="Raise"/>
-          <action name="Unshade"/>
-        </finalactions>
-      </action>
-    </keybind>
+    <!-- Alt+Tab, Alt+Shift+Tab and Alt+F4 are handled by the Arento shell
+         itself (its own window switcher includes built-in windows), so they
+         are intentionally not bound here. -->
     <!-- Keyboard move / resize (Windows: Alt+Space then M/S) -->
     <keybind key="A-F7">
       <action name="Move"/>

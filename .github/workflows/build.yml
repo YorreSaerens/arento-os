@@ -22,7 +22,7 @@ jobs:
           done
           shellcheck -x -S warning session/arento-session packaging/build-deb.sh install.sh iso/build-iso.sh
           python3 -c "import xml.dom.minidom,sys; xml.dom.minidom.parse('session/openbox-rc.xml')"
-          if grep -qE 'key="W-' session/openbox-rc.xml; then echo 'Super keybind in openbox-rc.xml'; exit 1; fi
+          if grep -qE 'key="(W-|A-Tab|A-S-Tab|A-F4)' session/openbox-rc.xml; then echo 'openbox-rc.xml binds a key that the Arento shell handles (W-*, A-Tab, A-S-Tab, A-F4)'; exit 1; fi
 
       - name: Install Qt6, X11, Wayland, cppcheck and packaging tools
         run: |
