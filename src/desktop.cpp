@@ -26,6 +26,7 @@
 #include "globalhotkeys.h"
 #include "snihost.h"
 #include "settingsdaemon.h"
+#include "shellipc.h"
 #include "displaybackend.h"
 #include "fluentchrome.h"
 #include "gestures.h"
@@ -538,6 +539,12 @@ Desktop::Desktop(QWidget *parent)
     m_settingsDaemon->registerService();
     connect(m_settingsDaemon, &SettingsDaemon::ThemeChanged, this, &Desktop::applyGlobalTheme);
     connect(m_settingsDaemon, &SettingsDaemon::TaskbarAlignmentChanged, m_taskbar, &Taskbar::setCentered);
+
+    // org.arento.Shell: `arento --app=notepad|photos|paint|mediaplayer <bestand>` (xdg-open)
+    // stuurt het verzoek door naar deze draaiende shell.
+    auto *shellIpc = new ShellIpc(this);
+    shellIpc->registerService();
+    connect(shellIpc, &ShellIpc::openAppRequested, this, &Desktop::openAppWithFiles);
 
     m_globalHotkeys = new GlobalHotkeyManager(this);
     m_globalHotkeys->registerDefaults();
@@ -1174,6 +1181,31 @@ void Desktop::openMediaPlayer(const QString &path)
     auto *mp = new MediaPlayerApp(path);
     mp->setDarkTheme(m_dark);
     openWindow("mediaplayer", "Mediaspeler", mp, QSize(860, 540));
+}
+
+void Desktop::openAppWithFiles(const QString &appId, const QStringList &files)
+{
+    if (appId == "notepad") {
+        auto *np = new NotepadAppV2;
+        np->setDarkTheme(m_dark);
+        for (const QString &f : files)
+            np->openFile(f);
+        openWindow("notepad", "Kladblok", np, QSize(840, 560));
+    } else if (appId == "photos") {
+        openPhotoViewer(files.value(0));
+    } else if (appId == "paint") {
+        auto *pa = new PaintApp;
+        pa->setDarkTheme(m_dark);
+        if (!files.isEmpty())
+            pa->openImage(files.first());
+        openWindow("paint", "Paint", pa, QSize(980, 640));
+    } else if (appId == "mediaplayer") {
+        auto *mp = new MediaPlayerApp(files.value(0));
+        mp->setDarkTheme(m_dark);
+        for (int i = 1; i < files.size(); ++i)
+            mp->openMediaFile(files.at(i));
+        openWindow("mediaplayer", "Mediaspeler", mp, QSize(860, 540));
+    }
 }
 
 void Desktop::openServicesManager()

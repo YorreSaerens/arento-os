@@ -23,6 +23,7 @@ public:
     explicit PhotoViewer(const QString &initialPath = QString(), QWidget *parent = nullptr);
     void openImage(const QString &path);
     void setDarkTheme(bool dark);
+    void printImage(bool preview);
 
     static QImage applyFilter(const QImage &src, int filterIdx);
     static QImage cropAspect(const QImage &src, double aspectRatio);
@@ -53,10 +54,13 @@ class PaintApp : public QWidget
 public:
     explicit PaintApp(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
+    bool openImage(const QString &path);
+    void printCanvas(bool preview);
 
 private:
     PaintCanvas *m_canvas = nullptr;
     QLabel *m_status = nullptr;
+    QString m_currentPath;
 };
 
 class ClockApp : public QWidget

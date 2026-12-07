@@ -57,6 +57,10 @@
 #include "aienterprise.h"
 #include "uxoobe.h"
 #include "qualityguard.h"
+#include "printhelper.h"
+#include "shellipc.h"
+#include "winapps.h"
+#include <QFile>
 #include <QKeyEvent>
 #include <QEventLoop>
 #include <QPainter>
@@ -1381,6 +1385,53 @@ int main(int argc, char *argv[])
         const int a11yWired = A11yI18n::ensureAccessibleTree(&proUiCheck);
         ARENTO_ASSERT(a11yWired >= 0 && !proUiCheck.grab().isNull(),
                       "SettingsApp renders all newly wired Pro UI hubs cleanly in dark & light themes");
+    }
+
+    // 42. Afdrukken (PrintSupport) & bestandsassociaties (--app=<id> <bestand>)
+    {
+        const QRect fitWide = ArentoPrint::fitRect(QSize(2000, 1000), QSize(1000, 1000));
+        const QRect fitTall = ArentoPrint::fitRect(QSize(100, 400), QSize(1000, 1000));
+        ARENTO_ASSERT(fitWide == QRect(0, 250, 1000, 500) && fitTall == QRect(375, 0, 250, 1000)
+                      && ArentoPrint::fitRect(QSize(), QSize(10, 10)).isNull(),
+                      "ArentoPrint::fitRect centreert en schaalt afbeeldingen passend op de pagina");
+
+        ARENTO_ASSERT(ShellIpc::isFileApp("notepad") && ShellIpc::isFileApp("photos")
+                      && ShellIpc::isFileApp("paint") && ShellIpc::isFileApp("mediaplayer")
+                      && !ShellIpc::isFileApp("explorer") && !ShellIpc::isFileApp(QString()),
+                      "ShellIpc::isFileApp herkent enkel apps met bestandsargumenten");
+
+        const QStringList norm = ShellIpc::normalizeFileArgs(
+            {"file:///tmp/a%20b.txt", "rel/x.png", "/abs/../abs/y.jpg", "https://example.org/s.mp3", ""}, "/home/u");
+        ARENTO_ASSERT(norm == QStringList({"/tmp/a b.txt", "/home/u/rel/x.png", "/abs/y.jpg", "https://example.org/s.mp3"}),
+                      "ShellIpc::normalizeFileArgs zet file://-URI's en relatieve paden om");
+
+        ShellIpc ipc;
+        QString gotApp;
+        QStringList gotFiles;
+        QObject::connect(&ipc, &ShellIpc::openAppRequested, [&](const QString &a, const QStringList &f) { gotApp = a; gotFiles = f; });
+        const bool okOpen = ipc.OpenApp("Notepad", {"/tmp/x.txt", "relative.txt"});
+        const bool badOpen = ipc.OpenApp("explorer", {"/tmp"});
+        ARENTO_ASSERT(okOpen && !badOpen && gotApp == "notepad" && gotFiles == QStringList({"/tmp/x.txt"}),
+                      "ShellIpc::OpenApp valideert app-id en accepteert enkel absolute paden");
+
+        QTemporaryDir printDir;
+        const QString txtPath = printDir.path() + "/notitie.txt";
+        {
+            QFile f(txtPath);
+            if (f.open(QIODevice::WriteOnly))
+                f.write("Hallo printer\n");
+        }
+        NotepadAppV2 np;
+        np.openFile(txtPath);
+        const QString imgPath = printDir.path() + "/foto.png";
+        QImage tiny(32, 16, QImage::Format_RGB32);
+        tiny.fill(Qt::red);
+        tiny.save(imgPath);
+        PaintApp pa;
+        PhotoViewer pv(imgPath);
+        ARENTO_ASSERT(pa.openImage(imgPath) && !pa.openImage(printDir.path() + "/bestaat-niet.png")
+                      && pa.windowTitle().contains("foto.png") && pv.windowTitle().contains("foto.png"),
+                      "Kladblok, Paint en Foto's openen bestanden uit de commandoregel");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

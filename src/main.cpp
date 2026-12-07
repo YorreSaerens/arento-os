@@ -8,6 +8,7 @@
 #include <QLocale>
 #include <QProcess>
 #include <QStandardPaths>
+#include <QDir>
 #include <iostream>
 #include "desktop.h"
 #include "explorer.h"
@@ -23,6 +24,10 @@
 #include "theme.h"
 #include "displaybackend.h"
 #include "fluentchrome.h"
+#include "apps.h"
+#include "winapps.h"
+#include "shellipc.h"
+#include <unistd.h>
 
 static int runCliSubcommand(int argc, char *argv[])
 {
@@ -105,9 +110,46 @@ int main(int argc, char *argv[])
         }
     }
 
+    // Bestandsargumenten voor --app=notepad|photos|paint|mediaplayer (xdg-open / %F).
+    QStringList fileArgs;
+    bool forceStandalone = false;
+    if (ShellIpc::isFileApp(standaloneApp)) {
+        bool endOfOptions = false;
+        QStringList raw;
+        for (int i = 1; i < argc; ++i) {
+            const QString arg = QString::fromLocal8Bit(argv[i]);
+            if (!endOfOptions && arg == "--") { endOfOptions = true; continue; }
+            if (!endOfOptions && arg == "--standalone") { forceStandalone = true; continue; }
+            if (!endOfOptions && arg.startsWith("-")) continue;
+            raw << arg;
+        }
+        fileArgs = ShellIpc::normalizeFileArgs(raw, QDir::currentPath());
+        // Draait de shell al (zelfde sessie)? Dan opent die het bestand in een eigen venster
+        // en starten we geen tweede proces. Nooit doorsturen als root (pkexec).
+        if (!forceStandalone && ::geteuid() != 0
+            && ShellIpc::forwardToRunningShell(standaloneApp, fileArgs))
+            return 0;
+    }
+
     if (!standaloneApp.isEmpty()) {
         QWidget *w = nullptr;
-        if (standaloneApp == "explorer") {
+        if (standaloneApp == "notepad") {
+            auto *np = new NotepadAppV2;
+            np->setDarkTheme(darkInit);
+            for (const QString &f : fileArgs)
+                np->openFile(f);
+            w = np;
+        } else if (standaloneApp == "photos") {
+            auto *pv = new PhotoViewer(fileArgs.value(0));
+            pv->setDarkTheme(darkInit);
+            w = pv;
+        } else if (standaloneApp == "paint") {
+            auto *pa = new PaintApp;
+            pa->setDarkTheme(darkInit);
+            if (!fileArgs.isEmpty())
+                pa->openImage(fileArgs.first());
+            w = pa;
+        } else if (standaloneApp == "explorer") {
             auto *ex = new Explorer;
             ex->setDarkTheme(darkInit);
             w = ex;
@@ -144,8 +186,10 @@ int main(int argc, char *argv[])
             ai->setDarkTheme(darkInit);
             w = ai;
         } else if (standaloneApp == "mediaplayer") {
-            auto *mp = new MediaPlayerApp;
+            auto *mp = new MediaPlayerApp(fileArgs.value(0));
             mp->setDarkTheme(darkInit);
+            for (int i = 1; i < fileArgs.size(); ++i)
+                mp->openMediaFile(fileArgs.at(i));
             w = mp;
         } else if (standaloneApp == "services") {
             auto *sv = new ServicesApp;

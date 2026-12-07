@@ -105,6 +105,7 @@ private:
     void openDeviceManager();
     void openAiAssistant();
     void openMediaPlayer(const QString &path = QString());
+    void openAppWithFiles(const QString &appId, const QStringList &files);
     void openServicesManager();
     void openRdpClient();
     void openPhoneLink();

@@ -1,5 +1,8 @@
 #include "winapps.h"
 #include "icons.h"
+#include "printhelper.h"
+#include <QShortcut>
+#include <QKeySequence>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -363,14 +366,17 @@ NotepadAppV2::NotepadAppV2(QWidget *parent)
     auto *btnOpen = new QPushButton("Openen", bar);
     auto *btnSave = new QPushButton("Opslaan", bar);
     auto *btnFind = new QPushButton("Zoeken (Ctrl+F)", bar);
+    auto *btnPrint = new QPushButton("Afdrukken… (Ctrl+P)", bar);
+    btnPrint->setToolTip("Huidig tabblad afdrukken (Ctrl+Shift+P: afdrukvoorbeeld)");
     auto *btnMd = new QPushButton("Markdown-voorbeeld", bar);
     btnMd->setCheckable(true);
-    for (auto *b : {btnNew, btnOpen, btnSave, btnFind, btnMd})
+    for (auto *b : {btnNew, btnOpen, btnSave, btnFind, btnPrint, btnMd})
         b->setFocusPolicy(Qt::NoFocus);
     hl->addWidget(btnNew);
     hl->addWidget(btnOpen);
     hl->addWidget(btnSave);
     hl->addWidget(btnFind);
+    hl->addWidget(btnPrint);
     hl->addStretch();
     hl->addWidget(btnMd);
 
@@ -427,6 +433,13 @@ NotepadAppV2::NotepadAppV2(QWidget *parent)
         if (m_findBar->isVisible()) m_findEdit->setFocus();
     });
     connect(btnCloseFind, &QPushButton::clicked, m_findBar, &QWidget::hide);
+    connect(btnPrint, &QPushButton::clicked, this, [this] { printCurrentTab(false); });
+    auto *scPrint = new QShortcut(QKeySequence::Print, this);
+    scPrint->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(scPrint, &QShortcut::activated, this, [this] { printCurrentTab(false); });
+    auto *scPreview = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), this);
+    scPreview->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(scPreview, &QShortcut::activated, this, [this] { printCurrentTab(true); });
     connect(btnMd, &QPushButton::toggled, this, [this](bool on) {
         m_mdPreview = on;
         toggleMarkdownPreview();
@@ -514,6 +527,18 @@ void NotepadAppV2::saveCurrentTab(bool saveAs)
         m_status->setText(QString("Opgeslagen (%1, UTF-8): %2").arg(m_useCrlf ? "CRLF" : "LF", path));
     }
     saveSession();
+}
+
+void NotepadAppV2::printCurrentTab(bool preview)
+{
+    auto *sp = qobject_cast<QSplitter *>(m_tabs->currentWidget());
+    if (!sp) return;
+    auto *ed = qobject_cast<QPlainTextEdit *>(sp->widget(0));
+    if (!ed) return;
+    const QString title = m_tabs->tabText(m_tabs->currentIndex());
+    ed->ensurePolished();
+    if (ArentoPrint::printText(this, ed->toPlainText(), ed->font(), title, preview) && !preview)
+        m_status->setText("Afgedrukt: " + title);
 }
 
 void NotepadAppV2::saveSession()

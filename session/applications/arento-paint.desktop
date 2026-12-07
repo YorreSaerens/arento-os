@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Paint
+GenericName=Tekenprogramma
+GenericName[en]=Painting Program
+Comment=Tekenen en afbeeldingen bewerken
+Comment[en]=Draw and edit images
+Exec=/usr/local/bin/arento --app=paint %F
+Icon=applications-graphics
+Terminal=false
+NoDisplay=false
+StartupNotify=true
+Categories=Graphics;2DGraphics;RasterGraphics;
+Keywords=paint;mspaint;tekenen;draw;
+MimeType=image/png;image/jpeg;image/bmp;image/x-bmp;
