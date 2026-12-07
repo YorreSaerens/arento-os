@@ -373,7 +373,7 @@ QWidget *makeToggleRow(const QString &iconKey, const QString &title, const QStri
 // Grey out a toggle that cannot work on this system and explain why (instead of a fake switch)
 QWidget *disableToggleRow(QWidget *row, const QString &why)
 {
-    if (auto *sw = row->findChild<WinToggleSwitch *>())
+    for (auto *sw : row->findChildren<QAbstractButton *>())
         sw->setEnabled(false);
     row->setToolTip(why);
     for (auto *lbl : row->findChildren<QLabel *>())
@@ -2943,10 +2943,8 @@ QWidget *SettingsApp::createSignInOptionsSubpage()
     connect(setPinBtn, &QPushButton::clicked, this, [this, stLbl] {
         bool ok = false;
         const QString pin = QInputDialog::getText(this, "Pincode instellen",
-            "Kies een pincode (min. 4 tekens) voor het Arento-vergrendelingsscherm (Win + L).
-"
-            "Deze pincode geldt niet voor het aanmeldscherm (GDM3/LightDM) of sudo.
-"
+            "Kies een pincode (min. 4 tekens) voor het Arento-vergrendelingsscherm (Win + L).\n"
+            "Deze pincode geldt niet voor het aanmeldscherm (GDM3/LightDM) of sudo.\n"
             "Ze wordt alleen als gezouten hash opgeslagen, nooit als leesbare tekst.",
             QLineEdit::Password, "", &ok);
         if (ok && pin.size() < 4) {
