@@ -24,6 +24,10 @@
 #include "displaybackend.h"
 #include "fluentchrome.h"
 
+#ifndef ARENTO_VERSION
+#define ARENTO_VERSION "0.0.0-dev"
+#endif
+
 static int runCliSubcommand(int argc, char *argv[])
 {
     if (argc < 2) return -1;

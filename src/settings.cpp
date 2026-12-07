@@ -67,6 +67,15 @@
 #include <QDesktopServices>
 #include <QUrl>
 #include <algorithm>
+#include <memory>
+
+#ifndef ARENTO_VERSION
+#define ARENTO_VERSION "0.0.0-dev"
+#endif
+
+// Sticky keys via XKB (implemented at the end of this file to keep X11 macros away from Qt headers)
+static bool x11StickyKeysEnabled();
+static bool x11SetStickyKeys(bool on);
 
 namespace {
 class WinNavDelegate : public QStyledItemDelegate
@@ -359,6 +368,158 @@ QWidget *makeToggleRow(const QString &iconKey, const QString &title, const QStri
     hl->addSpacing(6);
     hl->addWidget(sw);
     return card;
+}
+
+// Grey out a toggle that cannot work on this system and explain why (instead of a fake switch)
+QWidget *disableToggleRow(QWidget *row, const QString &why)
+{
+    if (auto *sw = row->findChild<WinToggleSwitch *>())
+        sw->setEnabled(false);
+    row->setToolTip(why);
+    for (auto *lbl : row->findChildren<QLabel *>())
+        lbl->setToolTip(why);
+    return row;
+}
+
+// Real "Arento Update" status: counts APT + Flatpak updates asynchronously ("Controleren…" first)
+void startUpdateStatusCheck(QLabel *lbl)
+{
+    lbl->setText("<b>Arento Update</b><br><span style='color:#71717a;'>Controleren…</span>");
+    struct State { int pending = 2; int apt = -1; int flatpak = -1; };
+    auto st = std::make_shared<State>();
+    QPointer<QLabel> guard(lbl);
+    auto finish = [guard, st] {
+        if (--st->pending > 0 || !guard)
+            return;
+        if (st->apt < 0 && st->flatpak < 0) {
+            guard->setText("<b>Arento Update</b><br><span style='color:#71717a;'>Status onbekend</span>");
+            guard->setToolTip("Geen pakketbeheerder (APT/Flatpak) gevonden om updates te controleren.");
+            return;
+        }
+        const int total = qMax(0, st->apt) + qMax(0, st->flatpak);
+        QSettings("Arento", "ArentoOS").setValue("update/lastCheck", QDateTime::currentDateTime().toString("dd-MM-yyyy HH:mm"));
+        if (total == 0)
+            guard->setText("<b>Arento Update</b><br><span style='color:#16a34a;'>Up-to-date</span>");
+        else
+            guard->setText(QString("<b>Arento Update</b><br><span style='color:#d97706;'>%1 update(s) beschikbaar</span>").arg(total));
+        guard->setToolTip(QString("APT: %1 • Flatpak: %2")
+            .arg(st->apt < 0 ? QString("n.v.t.") : QString::number(st->apt),
+                 st->flatpak < 0 ? QString("n.v.t.") : QString::number(st->flatpak)));
+    };
+    AsyncProc::run("apt", {"list", "--upgradable"}, lbl, [st, finish](int code, const QString &out, const QString &) {
+        if (code == 0) {
+            int cnt = 0;
+            for (const QString &line : out.split('\n', Qt::SkipEmptyParts))
+                if (line.contains("[upgradable")) ++cnt;
+            st->apt = cnt;
+        }
+        finish();
+    });
+    AsyncProc::run("flatpak", {"remote-ls", "--updates", "--columns=application"}, lbl, [st, finish](int code, const QString &out, const QString &) {
+        if (code == 0)
+            st->flatpak = int(out.split('\n', Qt::SkipEmptyParts).size());
+        finish();
+    });
+}
+
+// picom arguments; fade animations follow the "Visuele effecten" switch (ui/animations)
+QStringList picomArgs()
+{
+    QStringList args = {"--config", "/etc/xdg/arento/picom.conf", "--backend", "xrender", "-b"};
+    if (!QSettings("Arento", "ArentoOS").value("ui/animations", true).toBool())
+        args << "--no-fading-openclose" << "--no-fading-destroyed-argb";
+    return args;
+}
+
+void applyVisualEffects(bool on)
+{
+    QSettings("Arento", "ArentoOS").setValue("ui/animations", on);
+    for (auto eff : {Qt::UI_AnimateMenu, Qt::UI_FadeMenu, Qt::UI_AnimateCombo, Qt::UI_AnimateTooltip, Qt::UI_FadeTooltip, Qt::UI_AnimateToolBox})
+        QApplication::setEffectEnabled(eff, on);
+    // Restart a running picom so window fade animations follow the new setting
+    if (QSettings("Arento", "ArentoOS").value("theme/transparency", true).toBool())
+        QProcess::startDetached("/bin/sh", {"-c", "pgrep -x picom >/dev/null || exit 0; pkill -x picom; sleep 0.5; exec picom " + picomArgs().join(' ')});
+}
+
+// Mono audio: PulseAudio/PipeWire remap-sink with 1 channel on top of the current default sink
+void setMonoAudio(bool on)
+{
+    QSettings("Arento", "ArentoOS").setValue("accessibility/monoAudio", on);
+    if (on) {
+        QProcess::startDetached("/bin/sh", {"-c",
+            "pactl list short modules | grep -q 'sink_name=arento_mono' && exit 0; "
+            "m=$(pactl get-default-sink); [ -n \"$m\" ] || exit 1; "
+            "pactl load-module module-remap-sink sink_name=arento_mono master=\"$m\" channels=1 channel_map=mono "
+            "sink_properties=device.description=Arento-Mono-audio && pactl set-default-sink arento_mono"});
+    } else {
+        QProcess::startDetached("/bin/sh", {"-c",
+            "for id in $(pactl list short modules | awk '/sink_name=arento_mono/ {print $1}'); do pactl unload-module \"$id\"; done"});
+    }
+}
+
+// Show/hide a taskbar tray icon live (Taskbar names them trayNetIcon / trayVolIcon)
+void applyTrayIconVisibility(const QString &objectName, bool on)
+{
+    for (QWidget *w : QApplication::allWidgets())
+        if (w->objectName() == objectName)
+            w->setVisible(on);
+}
+
+// Hardware video decoding for the mpv-based video playback (~/.config/mpv/mpv.conf hwdec=)
+QString mpvConfPath() { return QDir::homePath() + "/.config/mpv/mpv.conf"; }
+
+bool mpvHwdecEnabled()
+{
+    QFile f(mpvConfPath());
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return false;
+    bool on = false;
+    for (const QString &raw : QString::fromUtf8(f.readAll()).split('\n')) {
+        const QString line = raw.trimmed();
+        if (line.startsWith("hwdec="))
+            on = line.mid(6).trimmed() != "no";
+    }
+    return on;
+}
+
+void setMpvHwdec(bool on)
+{
+    QStringList lines;
+    QFile in(mpvConfPath());
+    if (in.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        for (const QString &raw : QString::fromUtf8(in.readAll()).split('\n'))
+            if (!raw.trimmed().startsWith("hwdec="))
+                lines << raw;
+        in.close();
+    }
+    while (!lines.isEmpty() && lines.last().trimmed().isEmpty())
+        lines.removeLast();
+    lines << QString("hwdec=%1").arg(on ? "auto-safe" : "no") << QString();
+    QDir().mkpath(QFileInfo(mpvConfPath()).absolutePath());
+    QSaveFile out(mpvConfPath());
+    if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        out.write(lines.join('\n').toUtf8());
+        out.commit();
+    }
+    QSettings("Arento", "ArentoOS").setValue("video/hwDecode", on);
+}
+
+// Firefox as default web browser (xdg-settings); remembers the previous browser to restore it
+QString firefoxDesktopId()
+{
+    for (const QString &id : {QStringLiteral("firefox.desktop"), QStringLiteral("firefox-esr.desktop"), QStringLiteral("org.mozilla.firefox.desktop")})
+        if (!QStandardPaths::locate(QStandardPaths::ApplicationsLocation, id).isEmpty())
+            return id;
+    return {};
+}
+
+QString currentDefaultBrowser()
+{
+    QProcess p;
+    p.start("xdg-settings", {"get", "default-web-browser"});
+    if (!p.waitForFinished(1500) || p.exitCode() != 0)
+        return {};
+    return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
 }
 
 QWidget *makeComboRow(const QString &iconKey, const QString &title, const QString &sub,
@@ -792,7 +953,7 @@ QWidget *SettingsApp::createHomePage()
     auto *pcCol = new QVBoxLayout();
     pcCol->setSpacing(2);
     auto *pcNameLbl = new QLabel(QString("<b style='font-size:15px;'>%1</b>").arg(QSysInfo::machineHostName()), page);
-    auto *pcSubLbl = new QLabel("<span style='color:#71717a;'>Arento OS v0.9-alpha • Gratis geactiveerd</span>", page);
+    auto *pcSubLbl = new QLabel("<span style='color:#71717a;'>Arento OS v" ARENTO_VERSION " • Gratis geactiveerd</span>", page);
     auto *renameBtn = new QPushButton("Naam wijzigen", page);
     renameBtn->setFocusPolicy(Qt::NoFocus);
     renameBtn->setCursor(Qt::PointingHandCursor);
@@ -812,7 +973,8 @@ QWidget *SettingsApp::createHomePage()
     pcCol->addWidget(renameBtn);
 
     auto *wifiInfo = new QLabel("<b>Netwerk</b><br><span style='color:#16a34a;'>Verbonden</span>", page);
-    auto *updInfo = new QLabel("<b>Arento Update</b><br><span style='color:#71717a;'>Up-to-date</span>", page);
+    auto *updInfo = new QLabel(page);
+    startUpdateStatusCheck(updInfo);
     topRow->addWidget(thumb);
     topRow->addLayout(pcCol, 2);
     topRow->addWidget(wifiInfo, 1);
@@ -903,9 +1065,10 @@ QWidget *SettingsApp::createSystemPage()
     thumb->setStyleSheet("background: #0b5cad; border: 3px solid #1a1a1a; border-radius: 6px;");
     if (QFile::exists("/usr/local/share/arento/wallpaper.jpg"))
         thumb->setPixmap(QPixmap("/usr/local/share/arento/wallpaper.jpg").scaled(106, 62, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation));
-    auto *pcLbl = new QLabel(QString("<b style='font-size:15px;'>%1</b><br><span style='color:#71717a;'>Arento OS v0.9-alpha • %2</span>")
+    auto *pcLbl = new QLabel(QString("<b style='font-size:15px;'>%1</b><br><span style='color:#71717a;'>Arento OS v" ARENTO_VERSION " • %2</span>")
                                  .arg(QSysInfo::machineHostName(), readTotalRam()), page);
-    auto *updLbl = new QLabel("<b>Arento Update</b><br><span style='color:#16a34a;'>Up-to-date</span>", page);
+    auto *updLbl = new QLabel(page);
+    startUpdateStatusCheck(updLbl);
     sysHdr->addWidget(thumb);
     sysHdr->addWidget(pcLbl, 2);
     sysHdr->addWidget(updLbl, 1);
@@ -1009,8 +1172,14 @@ QWidget *SettingsApp::createSystemPage()
         auto *sub = new QWidget;
         auto *vl = new QVBoxLayout(sub);
         vl->setContentsMargins(0, 4, 0, 0);
-        vl->addWidget(makeToggleRow("", "Vensters uitlijnen (Snap Layouts)", "Toon snap-indelingen bij zweven over maximaliseren en slepen naar schermranden", true, m_dark, sub));
-        vl->addWidget(makeToggleRow("", "Virtuele bureaubladen", "Meerdere bureaubladen beheren via Taakweergave (Win+Tab)", true, m_dark, sub));
+        vl->addWidget(makeToggleRow("", "Vensters uitlijnen (Snap Layouts)", "Toon snap-indelingen bij zweven over maximaliseren en slepen naar schermranden",
+            QSettings("Arento", "ArentoOS").value("multitasking/snapLayouts", true).toBool(), m_dark, sub, [](bool on) {
+                QSettings("Arento", "ArentoOS").setValue("multitasking/snapLayouts", on);
+            }));
+        vl->addWidget(makeToggleRow("", "Virtuele bureaubladen", "Meerdere bureaubladen beheren via Taakweergave (Win+Tab)",
+            QSettings("Arento", "ArentoOS").value("multitasking/virtualDesktops", true).toBool(), m_dark, sub, [](bool on) {
+                QSettings("Arento", "ArentoOS").setValue("multitasking/virtualDesktops", on);
+            }));
         vl->addStretch();
         pushSubpage("Multitasking", sub);
     }));
@@ -1028,7 +1197,10 @@ QWidget *SettingsApp::createSystemPage()
         auto *vl = new QVBoxLayout(sub);
         vl->setContentsMargins(0, 4, 0, 0);
         vl->setSpacing(8);
-        vl->addWidget(makeToggleRow("", "Klembordgeschiedenis (incl. afbeeldingen & HTML vastmaken)", "Meerdere items opslaan en openen met Win + V", true, m_dark, sub));
+        vl->addWidget(makeToggleRow("", "Klembordgeschiedenis (incl. afbeeldingen & HTML vastmaken)", "Meerdere items opslaan en openen met Win + V",
+            QSettings("Arento", "ArentoOS").value("clipboard/historyEnabled", true).toBool(), m_dark, sub, [](bool on) {
+                QSettings("Arento", "ArentoOS").setValue("clipboard/historyEnabled", on);
+            }));
         const QStringList backends = {"Uit (alleen lokaal)", "Nextcloud / WebDAV (opt-in)", "KDE Connect (LAN)"};
         const QString curB = SettingsPro::ClipboardProStore::syncBackend();
         const int bIdx = curB == "webdav" ? 1 : (curB == "kdeconnect" ? 2 : 0);
@@ -1205,7 +1377,7 @@ QWidget *SettingsApp::createDisplaySubpage()
     vl->addWidget(makeSectionLabel("Kleur en helderheid", page));
     vl->addWidget(makeNavRow("night", "Nachtlamp", "Warmere kleuren gebruiken om u te helpen slapen", page,
         [this] { pushSubpage("Nachtlamp", createNightLightSubpage()); }));
-    vl->addWidget(makeToggleRow("hdr", "HDR", "HDR-video en games weergeven op compatibele schermen", false, m_dark, page));
+    vl->addWidget(makeInfoCard("HDR", "HDR wordt niet ondersteund op X11", page));
 
     vl->addWidget(makeSectionLabel("Schaal en indeling", page));
     const QStringList scales = {"100% (aanbevolen)", "125%", "150%", "175%", "200%"};
@@ -1852,7 +2024,7 @@ QWidget *SettingsApp::createAboutSubpage()
     vl->addWidget(makeInfoCard("Systeemtype", QString("%1 (%2 kernen)").arg(QSysInfo::currentCpuArchitecture()).arg(QThread::idealThreadCount()), page));
 
     vl->addWidget(makeSectionLabel("Arento OS-specificaties", page));
-    vl->addWidget(makeInfoCard("Editie", "Arento OS v0.10.0 (Debian 12 Linux)", page));
+    vl->addWidget(makeInfoCard("Editie", QString("Arento OS v%1 (%2)").arg(QStringLiteral(ARENTO_VERSION), QSysInfo::prettyProductName()), page));
     vl->addWidget(makeInfoCard("Kernel", QString("%1 %2").arg(QSysInfo::kernelType(), QSysInfo::kernelVersion()), page));
     vl->addWidget(makeInfoCard("Weergavesessie", DisplayBackend::sessionSummary(), page));
     vl->addWidget(makeInfoCard("Auteur & Licentie", "Yorre Saerens — GNU GPLv3", page));
@@ -2339,7 +2511,7 @@ QWidget *SettingsApp::createColorsSubpage()
     vl->addWidget(makeToggleRow("hdr", "Transparantie-effecten", "Vensterschaduwen en fade-animaties (picom compositor)",
         QSettings("Arento", "ArentoOS").value("theme/transparency", true).toBool(), m_dark, page, [](bool on) {
             QSettings("Arento", "ArentoOS").setValue("theme/transparency", on);
-            if (on) QProcess::startDetached("picom", {"--config", "/etc/xdg/arento/picom.conf", "--backend", "xrender", "-b"});
+            if (on) QProcess::startDetached("picom", picomArgs());
             else QProcess::startDetached("pkill", {"-x", "picom"});
         }));
     vl->addWidget(makeComboRow("hdr", "Compositor-Mica & Mica Alt", "Live bureaublad-sampling met GPU-shader & automatische vervlakking bij focusverlies",
@@ -2421,9 +2593,16 @@ QWidget *SettingsApp::createTaskbarSubpage()
         }));
 
     auto *trayExp = new WinExpanderCard("apps", "Andere systeemvakpictogrammen", "Kies welke systeemvakpictogrammen op de taakbalk worden weergegeven", m_dark, false, page);
-    trayExp->addChild(makeToggleRow("", "Netwerk & Wi-Fi", "", true, m_dark, trayExp));
-    trayExp->addChild(makeToggleRow("", "Volume & Geluid", "", true, m_dark, trayExp));
-    trayExp->addChild(makeToggleRow("", "Arento Update-status", "", true, m_dark, trayExp));
+    trayExp->addChild(makeToggleRow("", "Netwerk & Wi-Fi", "", tbCfg.value("tray/showNetwork", true).toBool(), m_dark, trayExp, [](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("tray/showNetwork", on);
+        applyTrayIconVisibility("trayNetIcon", on);
+    }));
+    trayExp->addChild(makeToggleRow("", "Volume & Geluid", "", tbCfg.value("tray/showVolume", true).toBool(), m_dark, trayExp, [](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("tray/showVolume", on);
+        applyTrayIconVisibility("trayVolIcon", on);
+    }));
+    trayExp->addChild(disableToggleRow(makeToggleRow("", "Arento Update-status", "", false, m_dark, trayExp),
+        "De taakbalk heeft nog geen apart update-pictogram; updates worden gemeld via meldingen en Instellingen > Arento Update."));
     vl->addWidget(trayExp);
 
     const bool isCentered = QSettings("Arento", "ArentoOS").value("taskbar/centered", true).toBool();
@@ -2485,8 +2664,12 @@ QWidget *SettingsApp::createAppsPage()
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
-        sl->addWidget(makeToggleRow("image", "Foto's", "Achtergrond instellen en afbeeldingen bekijken", true, m_dark, sub));
-        sl->addWidget(makeToggleRow("palette", "Paint", "Afbeeldingen bewerken met Paint", true, m_dark, sub));
+        sl->addWidget(makeToggleRow("image", "Foto's", "Afbeeldingen uit Verkenner openen in Foto's (uit: standaard systeemviewer)",
+            QSettings("Arento", "ArentoOS").value("apps/photosOpensImages", true).toBool(), m_dark, sub, [](bool on) {
+                QSettings("Arento", "ArentoOS").setValue("apps/photosOpensImages", on);
+            }));
+        sl->addWidget(disableToggleRow(makeToggleRow("palette", "Paint", "Afbeeldingen bewerken met Paint", false, m_dark, sub),
+            "Nog niet beschikbaar: Paint kan nog geen bestanden openen vanuit Verkenner. Open Paint via Start."));
         sl->addStretch();
         pushSubpage("Acties", sub);
     }));
@@ -2494,8 +2677,25 @@ QWidget *SettingsApp::createAppsPage()
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
-        sl->addWidget(makeToggleRow("globe", "Firefox Browser", "Webkoppelingen openen", true, m_dark, sub));
-        sl->addWidget(makeToggleRow("apps", "Arento Store", "Pakketkoppelingen openen", true, m_dark, sub));
+        const QString ffId = firefoxDesktopId();
+        auto *ffRow = makeToggleRow("globe", "Firefox Browser", "Webkoppelingen openen (standaardbrowser via xdg-settings)",
+            !ffId.isEmpty() && currentDefaultBrowser() == ffId, m_dark, sub, [ffId](bool on) {
+                QSettings cfg("Arento", "ArentoOS");
+                if (on) {
+                    const QString prev = currentDefaultBrowser();
+                    if (!prev.isEmpty() && prev != ffId) cfg.setValue("apps/previousWebBrowser", prev);
+                    QProcess::startDetached("xdg-settings", {"set", "default-web-browser", ffId});
+                } else {
+                    const QString prev = cfg.value("apps/previousWebBrowser").toString();
+                    if (!prev.isEmpty())
+                        QProcess::startDetached("xdg-settings", {"set", "default-web-browser", prev});
+                }
+            });
+        if (ffId.isEmpty())
+            disableToggleRow(ffRow, "Firefox is niet geïnstalleerd (geen firefox.desktop gevonden).");
+        sl->addWidget(ffRow);
+        sl->addWidget(disableToggleRow(makeToggleRow("apps", "Arento Store", "Pakketkoppelingen openen", false, m_dark, sub),
+            "Nog niet beschikbaar: Arento Store kan nog niet als handler voor pakketkoppelingen (appstream:/apt:) worden geregistreerd."));
         sl->addStretch();
         pushSubpage("Apps voor websites", sub);
     }));
@@ -2503,7 +2703,8 @@ QWidget *SettingsApp::createAppsPage()
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
-        sl->addWidget(makeToggleRow("video", "Video automatisch optimaliseren", "Hardware-versnelling gebruiken indien beschikbaar", true, m_dark, sub));
+        sl->addWidget(makeToggleRow("video", "Video automatisch optimaliseren", "Hardware-videodecodering gebruiken indien beschikbaar (mpv: hwdec=auto-safe)",
+            mpvHwdecEnabled(), m_dark, sub, [](bool on) { setMpvHwdec(on); }));
         sl->addStretch();
         pushSubpage("Video afspelen", sub);
     }));
@@ -2722,7 +2923,17 @@ QWidget *SettingsApp::createSignInOptionsSubpage()
     pinCard->setObjectName("card");
     auto *pl = new QHBoxLayout(pinCard);
     pl->setContentsMargins(16, 12, 16, 12);
-    const bool hasPin = !QSettings("Arento", "ArentoOS").value("security/pin").toString().isEmpty();
+    {
+        // Migrate a legacy plain-text PIN to a salted, iterated SHA-256 hash (security/pinHash)
+        QSettings cfg("Arento", "ArentoOS");
+        const QString legacyPin = cfg.value("security/pin").toString();
+        if (!legacyPin.isEmpty()) {
+            if (!Security::hasPinConfigured())
+                Security::setPin(legacyPin);
+            cfg.remove("security/pin");
+        }
+    }
+    const bool hasPin = Security::hasPinConfigured();
     auto *stLbl = new QLabel(QString("<b>Pincode (Vergrendelingsscherm Win + L)</b><br><span style='color:#71717a;font-size:11px;'>%1</span>")
         .arg(hasPin ? "Pincode is ingesteld" : "Geen pincode ingesteld (direct ontgrendelen)"), pinCard);
     auto *setPinBtn = new QPushButton("Pincode instellen", pinCard);
@@ -2731,13 +2942,25 @@ QWidget *SettingsApp::createSignInOptionsSubpage()
     clrPinBtn->setObjectName("secondaryBtn");
     connect(setPinBtn, &QPushButton::clicked, this, [this, stLbl] {
         bool ok = false;
-        const QString pin = QInputDialog::getText(this, "Pincode instellen", "Kies een pincode voor Win+L:", QLineEdit::Password, "", &ok);
+        const QString pin = QInputDialog::getText(this, "Pincode instellen",
+            "Kies een pincode (min. 4 tekens) voor het Arento-vergrendelingsscherm (Win + L).
+"
+            "Deze pincode geldt niet voor het aanmeldscherm (GDM3/LightDM) of sudo.
+"
+            "Ze wordt alleen als gezouten hash opgeslagen, nooit als leesbare tekst.",
+            QLineEdit::Password, "", &ok);
+        if (ok && pin.size() < 4) {
+            QMessageBox::warning(this, "Pincode instellen", "De pincode moet minstens 4 tekens lang zijn.");
+            return;
+        }
         if (ok && !pin.isEmpty()) {
-            QSettings("Arento", "ArentoOS").setValue("security/pin", pin);
+            Security::setPin(pin);
+            QSettings("Arento", "ArentoOS").remove("security/pin");
             stLbl->setText("<b>Pincode (Vergrendelingsscherm Win + L)</b><br><span style='color:#16a34a;font-size:11px;'>Pincode is ingesteld</span>");
         }
     });
     connect(clrPinBtn, &QPushButton::clicked, this, [stLbl] {
+        Security::clearPin();
         QSettings("Arento", "ArentoOS").remove("security/pin");
         stLbl->setText("<b>Pincode (Vergrendelingsscherm Win + L)</b><br><span style='color:#71717a;font-size:11px;'>Geen pincode ingesteld</span>");
     });
@@ -2771,13 +2994,17 @@ QWidget *SettingsApp::createSignInOptionsSubpage()
     paml->setContentsMargins(16, 12, 16, 12);
     const bool tpmOk = SystemDepth::hasTpm2Device();
     auto *pamLbl = new QLabel(QString("<b>Systeem-PIN via PAM (GDM3 / LightDM / sudo)</b><br>"
-        "<span style='color:#71717a;font-size:11px;'>pam_exec met brute-force-vertraging • TPM2-binding: %1</span>")
-        .arg(tpmOk ? "TPM2 gedetecteerd (/dev/tpmrm0)" : "Software-fallback (SHA-256)"), pamCard);
+        "<span style='color:#71717a;font-size:11px;'>Nog niet beschikbaar: de PAM-module (arento-pam-pin) wordt nog niet meegeleverd. "
+        "Uw Arento-pincode beveiligt alleen het vergrendelingsscherm (Win + L). • TPM2: %1</span>")
+        .arg(tpmOk ? "gedetecteerd (/dev/tpmrm0)" : "niet gedetecteerd"), pamCard);
+    pamLbl->setWordWrap(true);
     auto *pamBtn = new QPushButton("PAM-PIN activeren...", pamCard);
     pamBtn->setObjectName("actionBtn");
+    pamBtn->setEnabled(false);
+    pamBtn->setToolTip("Vereist de PAM-helper /usr/local/bin/arento-pam-pin, die nog niet in Arento OS zit.");
     connect(pamBtn, &QPushButton::clicked, this, [this, tpmOk] {
         bool ok = false;
-        const QString pin = QInputDialog::getText(this, "Systeem-PIN (PAM)", "Kies een PIN (min. 4 tekens) voor GDM3, LightDM en sudo:", QLineEdit::Password, "", &ok);
+        const QString pin = QInputDialog::getText(this, "Systeem-PIN (PAM)", "Kies een PIN (min. 4 tekens). Deze werkt pas voor GDM3, LightDM en sudo nadat de PAM-regel hieronder handmatig is toegevoegd:", QLineEdit::Password, "", &ok);
         if (!ok || pin.size() < 4) return;
         const QString user = qEnvironmentVariable("USER", "user");
         SystemDepth::setUserPin(user, pin, tpmOk);
@@ -3079,7 +3306,8 @@ QWidget *SettingsApp::createAccessibilityPage()
     vl->addWidget(makeSectionLabel("Zichtvermogen", page));
     vl->addWidget(makeNavRow("font", "Tekstgrootte", "Tekstgrootte aanpassen in Arento OS en apps (100% - 150%)", page,
         [this] { pushSubpage("Tekstgrootte", createTextSizeSubpage()); }));
-    vl->addWidget(makeToggleRow("hdr", "Visuele effecten", "Schuifbalken, transparantie, animaties", true, m_dark, page));
+    vl->addWidget(makeToggleRow("hdr", "Visuele effecten", "Animaties in Arento en vensterfades (picom)",
+        QSettings("Arento", "ArentoOS").value("ui/animations", true).toBool(), m_dark, page, [](bool on) { applyVisualEffects(on); }));
     vl->addWidget(makeToggleRow("scale", "Vergrootglas (Win + '+' / '-')", "Woorden en afbeeldingen op het scherm vergroten", false, m_dark, page, [this](bool on) {
         static MagnifierOverlay *s_mag = nullptr;
         if (!s_mag) s_mag = new MagnifierOverlay(window());
@@ -3103,14 +3331,19 @@ QWidget *SettingsApp::createAccessibilityPage()
         if (on && !s_osk->isVisible()) s_osk->toggleOpen(QGuiApplication::primaryScreen()->geometry().size());
         else if (!on && s_osk->isVisible()) s_osk->hide();
     }));
-    vl->addWidget(makeToggleRow("sound", "Mono-audio", "Linker- en rechterkanaal samenvoegen", false, m_dark, page));
+    vl->addWidget(makeToggleRow("sound", "Mono-audio", "Linker- en rechterkanaal samenvoegen",
+        QSettings("Arento", "ArentoOS").value("accessibility/monoAudio", false).toBool(), m_dark, page, [](bool on) { setMonoAudio(on); }));
     vl->addWidget(makeToggleRow("captions", "Liveondertitels (Win + Ctrl + L)", "Spraak in realtime ondertitelen", false, m_dark, page, [this](bool on) {
         static LiveCaptionsBar *s_cap = nullptr;
         if (!s_cap) s_cap = new LiveCaptionsBar(window());
         if (on && !s_cap->isVisible()) s_cap->toggleOpen(QGuiApplication::primaryScreen()->geometry().size());
         else if (!on && s_cap->isVisible()) s_cap->hide();
     }));
-    vl->addWidget(makeToggleRow("keyboard", "Plaktoetsen", "Toetscombinaties één voor één indrukken", false, m_dark, page));
+    vl->addWidget(makeToggleRow("keyboard", "Plaktoetsen", "Toetscombinaties één voor één indrukken",
+        x11StickyKeysEnabled(), m_dark, page, [](bool on) {
+            QSettings("Arento", "ArentoOS").setValue("accessibility/stickyKeys", on);
+            x11SetStickyKeys(on);
+        }));
     vl->addWidget(makeToggleRow("mouse", "Muisaanwijzer-indicator (24H2 — Ctrl)",
         "Toon een pulserende cirkel rond de cursor wanneer u op Ctrl drukt",
         A11yI18n::isMousePointerLocatorEnabled(), m_dark, page, [](bool on) {
@@ -3216,8 +3449,16 @@ QWidget *SettingsApp::createPrivacyPage()
     fwl->addWidget(fwBtn);
     vl->addWidget(fwCard);
 
-    vl->addWidget(makeToggleRow("location", "Locatietoegang", "Apps toestaan uw locatie te gebruiken", false, m_dark, page));
-    vl->addWidget(makeToggleRow("camera", "Camera", "Apps toegang geven tot de camera", true, m_dark, page));
+    vl->addWidget(makeToggleRow("location", "Locatietoegang",
+        "Apps toestaan uw locatie te gebruiken via GeoClue (Arento zelf gebruikt geen locatie: Weer gebruikt de stad die u invoert)",
+        QSettings("Arento", "ArentoOS").value("privacy/location", false).toBool(), m_dark, page, [](bool on) {
+            QSettings("Arento", "ArentoOS").setValue("privacy/location", on);
+            QProcess::startDetached("gsettings", {"set", "org.gnome.system.location", "enabled", on ? "true" : "false"});
+        }));
+    vl->addWidget(makeToggleRow("camera", "Camera", "De Camera-app toegang geven tot de webcam",
+        QSettings("Arento", "ArentoOS").value("privacy/camera", true).toBool(), m_dark, page, [](bool on) {
+            QSettings("Arento", "ArentoOS").setValue("privacy/camera", on);
+        }));
     vl->addWidget(makeToggleRow("mic", "Microfoon", "Standaard microfoon dempen / activeren (via pactl)",
         QSettings("Arento", "ArentoOS").value("privacy/mic", true).toBool(), m_dark, page, [](bool on) {
             QSettings("Arento", "ArentoOS").setValue("privacy/mic", on);
@@ -3818,4 +4059,37 @@ QWidget *SettingsApp::createLockScreenSubpage()
     vl->addLayout(btnRow);
     vl->addStretch();
     return page;
+}
+
+// ============================================================================
+// Sticky keys (Plaktoetsen) via the XKB extension. Kept at the very end of the
+// file so the X11 macros (None, Bool, Status, Success...) cannot clash with Qt.
+// ============================================================================
+#include <X11/XKBlib.h>
+
+static bool x11StickyKeysEnabled()
+{
+    Display *dpy = XOpenDisplay(nullptr);
+    if (!dpy)
+        return QSettings("Arento", "ArentoOS").value("accessibility/stickyKeys", false).toBool();
+    bool on = false;
+    XkbDescPtr desc = XkbGetMap(dpy, 0, XkbUseCoreKbd);
+    if (desc) {
+        if (XkbGetControls(dpy, XkbAllControlsMask, desc) == Success && desc->ctrls)
+            on = (desc->ctrls->enabled_ctrls & XkbStickyKeysMask) != 0;
+        XkbFreeKeyboard(desc, 0, True);
+    }
+    XCloseDisplay(dpy);
+    return on;
+}
+
+static bool x11SetStickyKeys(bool on)
+{
+    Display *dpy = XOpenDisplay(nullptr);
+    if (!dpy)
+        return false;
+    const bool ok = XkbChangeEnabledControls(dpy, XkbUseCoreKbd, XkbStickyKeysMask, on ? XkbStickyKeysMask : 0);
+    XFlush(dpy);
+    XCloseDisplay(dpy);
+    return ok;
 }

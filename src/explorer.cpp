@@ -2019,7 +2019,7 @@ void Explorer::openItem(const QModelIndex &index)
     static const QStringList docExts = {"docx", "doc", "xlsx", "xls", "pptx", "ppt", "odt", "ods", "odp"};
     if (ext == "exe" || ext == "msi")
         Gaming::launchWindowsBinary(path, this);
-    else if (imgExts.contains(ext))
+    else if (imgExts.contains(ext) && QSettings("Arento", "ArentoOS").value("apps/photosOpensImages", true).toBool())
         emit openImageRequested(path);
     else if (docExts.contains(ext)) {
         QProcess chk;

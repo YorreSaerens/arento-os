@@ -1,6 +1,7 @@
 #include "apps.h"
 #include "icons.h"
 #include "accessibility.h"
+#include "security.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -1426,8 +1427,18 @@ void LockScreen::showSignIn()
 
 void LockScreen::tryUnlock()
 {
-    const QString savedPin = QSettings("Arento", "ArentoOS").value("security/pin").toString();
-    if (!savedPin.isEmpty() && m_passEdit->text() != savedPin) {
+    // PIN is stored as a salted hash (security/pinHash); a legacy plain-text PIN is verified once and migrated
+    QSettings pinCfg("Arento", "ArentoOS");
+    const QString legacyPin = pinCfg.value("security/pin").toString();
+    bool pinOk = true;
+    if (Security::hasPinConfigured()) {
+        pinOk = Security::verifyPin(m_passEdit->text());
+    } else if (!legacyPin.isEmpty()) {
+        pinOk = (m_passEdit->text() == legacyPin);
+        if (pinOk) Security::setPin(legacyPin);
+    }
+    if (pinOk && !legacyPin.isEmpty()) pinCfg.remove("security/pin");
+    if (!pinOk) {
         m_errLbl->setText("Onjuiste pincode. Probeer het opnieuw.");
         m_passEdit->clear();
         return;
