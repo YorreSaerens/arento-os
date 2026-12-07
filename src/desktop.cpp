@@ -76,6 +76,7 @@
 #include <QFileDialog>
 #include <QTextStream>
 #include <QTimer>
+#include <QStyle>
 #include <functional>
 
 namespace {
@@ -315,6 +316,17 @@ Desktop::Desktop(QWidget *parent)
 
     m_x11 = new X11WindowTracker(this);
     connect(m_x11, &X11WindowTracker::windowsChanged, this, [this](const QList<ExternalWindow> &wins, unsigned long activeXid) {
+        // Keep the Alt+Tab MRU list in sync with external activations and closed windows
+        for (int i = m_focusHistory.size() - 1; i >= 0; --i) {
+            if (!m_focusHistory[i].startsWith("x:")) continue;
+            const unsigned long hx = m_focusHistory[i].mid(2).toULong();
+            bool alive = false;
+            for (const auto &ew : wins) { if (ew.xid == hx) { alive = true; break; } }
+            if (!alive) m_focusHistory.removeAt(i);
+        }
+        for (const auto &ew : wins) {
+            if (ew.xid == activeXid && !ew.minimized) { touchFocusHistory(QString("x:%1").arg(activeXid)); break; }
+        }
         m_taskbar->setExternalWindows(wins, activeXid);
         for (auto *tb : m_secondaryTaskbars)
             tb->setExternalWindows(wins, activeXid);
@@ -537,6 +549,7 @@ Desktop::Desktop(QWidget *parent)
 
     m_globalHotkeys = new GlobalHotkeyManager(this);
     m_globalHotkeys->registerDefaults();
+    m_globalHotkeys->registerWindowSwitchKeys();
     connect(m_globalHotkeys, &GlobalHotkeyManager::hotkeyTriggered, this, [this](int act) {
         switch (act) {
         case GlobalHotkeyManager::ActExplorer:     openExplorerAt(); break;
@@ -610,6 +623,9 @@ Desktop::Desktop(QWidget *parent)
         case GlobalHotkeyManager::ActTaskView:
             showTaskView();
             break;
+        case GlobalHotkeyManager::ActAltTab:      stepAltTab(+1); break;
+        case GlobalHotkeyManager::ActAltShiftTab: stepAltTab(-1); break;
+        case GlobalHotkeyManager::ActAltF4:       closeActiveWindow(); break;
         default: break;
         }
     });
@@ -628,6 +644,9 @@ Desktop::Desktop(QWidget *parent)
     connect(qGuiApp, &QGuiApplication::screenRemoved, this, [updateScreenBounds](QScreen *) { updateScreenBounds(); });
     if (auto *scr = QGuiApplication::primaryScreen())
         connect(scr, &QScreen::geometryChanged, this, [updateScreenBounds](const QRect &) { updateScreenBounds(); });
+
+    // Reserve the taskbar area in the WM work area once the native Desktop window exists
+    QTimer::singleShot(0, this, &Desktop::applyTaskbarStrut);
 
     // Auto-launch First-Boot OOBE Wizard on freshly installed ISO systems
     if (!QSettings("Arento", "ArentoOS").value("oobe/completed", true).toBool()) {
@@ -1606,7 +1625,23 @@ void Desktop::placeChildren()
                               height() - h - m_calendarPopup->height() - 10);
     for (auto *win : m_windows)
         win->updateWorkArea(workArea);
+    applyTaskbarStrut();
     raiseOverlays();
+}
+
+void Desktop::applyTaskbarStrut()
+{
+    // On X11 the taskbar is a child of this full-screen Desktop window, so the strut is set on the
+    // Desktop top-level itself: Openbox then shrinks _NET_WORKAREA and maximized apps stop at the taskbar.
+    if (!DisplayBackend::isX11() || m_taskbar->isWindow() || !windowHandle() || !isVisible())
+        return;
+    const int zone = m_taskbar->autoHide() ? 0 : m_taskbar->height();
+    const QString key = QString("%1:%2:%3x%4").arg(winId()).arg(zone).arg(width()).arg(height());
+    if (key == m_lastStrutKey)
+        return;
+    if (DisplayBackend::setX11Strut(this, DisplayBackend::AnchorBottom | DisplayBackend::AnchorLeft
+                                              | DisplayBackend::AnchorRight, zone))
+        m_lastStrutKey = key;
 }
 
 void Desktop::raiseOverlays()
@@ -1669,7 +1704,7 @@ void Desktop::hidePopups()
     if (m_quickSettings) m_quickSettings->hide();
     if (m_calendarPopup) m_calendarPopup->hide();
     if (m_vdeskBar) m_vdeskBar->hide();
-    if (m_altTabOverlay) m_altTabOverlay->hide();
+    if (m_altTabOverlay && m_altTabOverlay->isVisible()) cancelAltTab();
     if (m_snapAssist) m_snapAssist->hide();
     hideAppPreview();
     Acrylic::invalidateLiveRegion();
@@ -1738,6 +1773,10 @@ void Desktop::activateWindow(int id)
     if (!target)
         return;
     hidePopups();
+    if (m_activeWindowId != id) {
+        if (auto *prev = m_windows.value(m_activeWindowId, nullptr))
+            prev->rememberFocus();
+    }
     if (!target->isVisible()) {
         const QRect tbRect = m_taskbar->iconRectForApp(m_windowAppIds.value(id));
         target->animateRestoreFrom(tbRect);
@@ -1750,11 +1789,64 @@ void Desktop::activateWindow(int id)
     m_taskbar->setActiveWindow(id);
     for (auto *tb : m_secondaryTaskbars) tb->setActiveWindow(id);
     raiseOverlays();
+    touchFocusHistory(QString("i:%1").arg(id));
+    bringBuiltinWindowToFront(id);
+    target->focusContent();
+    // Re-apply after the restore/open animation has shown the widget tree
+    QTimer::singleShot(0, target, [this, target, id] {
+        if (m_activeWindowId == id && target->isVisible() && !target->isAncestorOf(QApplication::focusWidget()))
+            target->focusContent();
+    });
+}
+
+void Desktop::bringBuiltinWindowToFront(int id)
+{
+    auto *target = m_windows.value(id, nullptr);
+    if (!target)
+        return;
+    // Built-in windows live inside the Desktop (bottom-most) X11 window. To make them really come to
+    // the front, give the Desktop keyboard focus and minimize external windows that would cover it.
+    if (m_x11 && DisplayBackend::isX11()) {
+        const QRect globalRect(mapToGlobal(target->pos()), target->size());
+        for (const auto &ew : m_x11->windows()) {
+            if (!ew.minimized && ew.geometry.isValid() && ew.geometry.intersects(globalRect))
+                m_x11->minimizeWindow(ew.xid);
+        }
+    }
+    if (!isActiveWindow())
+        QWidget::activateWindow();
+}
+
+void Desktop::touchFocusHistory(const QString &key)
+{
+    m_focusHistory.removeAll(key);
+    m_focusHistory.prepend(key);
+    while (m_focusHistory.size() > 64)
+        m_focusHistory.removeLast();
+}
+
+void Desktop::closeActiveWindow()
+{
+    // External app active -> graceful _NET_CLOSE_WINDOW via the WM (same as Openbox's own Alt+F4)
+    if (m_x11) {
+        const unsigned long ax = m_x11->activeWindowXid();
+        for (const auto &ew : m_x11->windows()) {
+            if (ew.xid == ax && !ew.minimized) {
+                m_x11->closeWindow(ax);
+                return;
+            }
+        }
+    }
+    if (auto *win = m_windows.value(m_activeWindowId, nullptr)) {
+        if (win->isVisible())
+            closeWindow(m_activeWindowId);
+    }
 }
 
 void Desktop::minimizeWindow(int id)
 {
     if (auto *win = m_windows.value(id, nullptr)) {
+        win->rememberFocus();
         const QRect tbRect = m_taskbar->iconRectForApp(m_windowAppIds.value(id));
         win->animateMinimizeTo(tbRect);
         win->setActive(false);
@@ -1788,7 +1880,17 @@ void Desktop::closeWindow(int id)
             m_taskbar->setActiveWindow(-1);
             for (auto *tb : m_secondaryTaskbars) tb->setActiveWindow(-1);
         }
+        const bool wasActive = (m_activeWindowId == -1);
+        m_focusHistory.removeAll(QString("i:%1").arg(id));
         win->animateClose([win] { win->deleteLater(); });
+        // Like Windows: focus moves to the next window in MRU order when that is a built-in one
+        if (wasActive && !m_focusHistory.isEmpty() && m_focusHistory.first().startsWith("i:")) {
+            const int next = m_focusHistory.first().mid(2).toInt();
+            if (auto *nw = m_windows.value(next, nullptr)) {
+                if (nw->isVisible())
+                    activateWindow(next);
+            }
+        }
     }
 }
 
@@ -2229,62 +2331,184 @@ void Desktop::switchVirtualDesktop(int desktopIndex)
 
 void Desktop::showAltTabOverlay()
 {
-    QList<int> ids;
-    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
-        if (m_windowDesktop.value(it.key(), 0) == m_currentDesktop)
-            ids << it.key();
-    }
-    if (ids.isEmpty())
-        return;
+    stepAltTab(+1);
+}
 
-    m_altTabIdx = (m_altTabIdx + 1) % ids.size();
+QStringList Desktop::buildSwitchList() const
+{
+    QStringList alive;
+    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+        if (m_windowDesktop.value(it.key(), 0) == m_currentDesktop || m_stickyAllDesktops.contains(it.key()))
+            alive << QString("i:%1").arg(it.key());
+    }
+    if (m_x11) {
+        for (const auto &ew : m_x11->windows())
+            alive << QString("x:%1").arg(ew.xid);
+    }
+    QStringList ordered;
+    // Currently focused window first, then most-recently-used order, then everything else
+    QString current;
+    if (m_x11) {
+        const unsigned long ax = m_x11->activeWindowXid();
+        for (const auto &ew : m_x11->windows()) {
+            if (ew.xid == ax && !ew.minimized) { current = QString("x:%1").arg(ax); break; }
+        }
+    }
+    if (current.isEmpty() && m_windows.contains(m_activeWindowId) && m_windows.value(m_activeWindowId)->isVisible())
+        current = QString("i:%1").arg(m_activeWindowId);
+    if (!current.isEmpty() && alive.contains(current))
+        ordered << current;
+    for (const QString &k : m_focusHistory) {
+        if (alive.contains(k) && !ordered.contains(k))
+            ordered << k;
+    }
+    for (const QString &k : alive) {
+        if (!ordered.contains(k))
+            ordered << k;
+    }
+    return ordered;
+}
+
+void Desktop::stepAltTab(int direction)
+{
+    if (m_altTabOverlay && m_altTabOverlay->isVisible() && !m_altTabKeys.isEmpty()) {
+        const int n = m_altTabKeys.size();
+        m_altTabIdx = ((m_altTabIdx + direction) % n + n) % n;
+        updateAltTabSelection();
+        return;
+    }
+    m_altTabKeys = buildSwitchList();
+    if (m_altTabKeys.isEmpty())
+        return;
+    const int n = m_altTabKeys.size();
+    m_altTabIdx = n > 1 ? (direction >= 0 ? 1 : n - 1) : 0;
+
     if (m_altTabOverlay) {
         m_altTabOverlay->deleteLater();
         m_altTabOverlay = nullptr;
     }
-    m_altTabOverlay = new QWidget(this);
-    m_altTabOverlay->setObjectName("altTab");
-    m_altTabOverlay->setStyleSheet(m_dark
-        ? "QWidget#altTab { background: rgba(30, 30, 34, 245); border: 1px solid #4a4a52; border-radius: 14px; }"
-          "QPushButton { background: #26262c; color: #f3f3f3; border: 2px solid transparent; border-radius: 8px; padding: 8px; font-size: 12px; }"
-          "QPushButton[sel='true'] { border-color: #60cdff; background: #1e3a5f; }"
-        : "QWidget#altTab { background: rgba(244, 244, 248, 248); border: 1px solid #d4d4d8; border-radius: 14px; }"
-          "QPushButton { background: #ffffff; color: #1a1a1a; border: 2px solid transparent; border-radius: 8px; padding: 8px; font-size: 12px; }"
-          "QPushButton[sel='true'] { border-color: #0067c0; background: #e5f1fb; }");
+    m_altTabCards.clear();
+    // Separate override-redirect top-level so it appears above external (X11) apps as well
+    m_altTabOverlay = new QWidget(this, Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
+                                            | Qt::X11BypassWindowManagerHint | Qt::WindowDoesNotAcceptFocus
+                                            | Qt::Tool);
+    m_altTabOverlay->setAttribute(Qt::WA_TranslucentBackground);
+    m_altTabOverlay->setAttribute(Qt::WA_ShowWithoutActivating);
+    auto *outer = new QVBoxLayout(m_altTabOverlay);
+    outer->setContentsMargins(0, 0, 0, 0);
+    auto *frame = new QWidget(m_altTabOverlay);
+    frame->setObjectName("altTab");
+    frame->setAttribute(Qt::WA_StyledBackground, true);
+    frame->setStyleSheet(m_dark
+        ? "QWidget#altTab { background: rgba(32, 32, 36, 242); border: 1px solid #4a4a52; border-radius: 12px; }"
+          "QPushButton { background: transparent; color: #f3f3f3; border: 2px solid transparent; border-radius: 8px; padding: 6px; font-size: 12px; text-align: left; }"
+          "QPushButton:hover { background: rgba(255, 255, 255, 18); }"
+          "QPushButton[sel='true'] { border-color: #ffffff; background: rgba(255, 255, 255, 22); }"
+          "QLabel { color: #f3f3f3; background: transparent; }"
+        : "QWidget#altTab { background: rgba(243, 243, 243, 245); border: 1px solid #d4d4d8; border-radius: 12px; }"
+          "QPushButton { background: transparent; color: #1a1a1a; border: 2px solid transparent; border-radius: 8px; padding: 6px; font-size: 12px; text-align: left; }"
+          "QPushButton:hover { background: rgba(0, 0, 0, 12); }"
+          "QPushButton[sel='true'] { border-color: #1a1a1a; background: rgba(0, 0, 0, 10); }"
+          "QLabel { color: #1a1a1a; background: transparent; }");
+    outer->addWidget(frame);
+    auto *grid = new QGridLayout(frame);
+    grid->setContentsMargins(14, 14, 14, 14);
+    grid->setSpacing(8);
+    const int cols = qMin(n, 6);
 
-    auto *hl = new QHBoxLayout(m_altTabOverlay);
-    hl->setContentsMargins(18, 16, 18, 16);
-    hl->setSpacing(14);
-    for (int i = 0; i < ids.size(); ++i) {
-        const int wid = ids[i];
-        auto *win = m_windows.value(wid);
-        auto *card = new QPushButton(m_altTabOverlay);
+    for (int i = 0; i < n; ++i) {
+        const QString key = m_altTabKeys.at(i);
+        QString title;
+        QPixmap thumb;
+        if (key.startsWith("i:")) {
+            auto *win = m_windows.value(key.mid(2).toInt(), nullptr);
+            if (!win) continue;
+            title = win->title();
+            thumb = win->grab();
+        } else {
+            const unsigned long xid = key.mid(2).toULong();
+            for (const auto &ew : m_x11->windows()) {
+                if (ew.xid == xid) { title = ew.title; break; }
+            }
+            thumb = m_x11->captureWindowThumbnail(xid, QSize(200, 120));
+        }
+        auto *card = new QPushButton(frame);
+        card->setFocusPolicy(Qt::NoFocus);
         card->setProperty("sel", i == m_altTabIdx);
-        card->setFixedSize(210, 156);
+        card->setFixedSize(220, 160);
         auto *cl = new QVBoxLayout(card);
-        cl->setContentsMargins(6, 6, 6, 6);
-        auto *ttl = new QLabel(win->title(), card);
-        ttl->setStyleSheet("font-weight: bold; font-size: 11px;");
+        cl->setContentsMargins(8, 6, 8, 8);
+        cl->setSpacing(6);
+        auto *ttl = new QLabel(card);
+        ttl->setText(ttl->fontMetrics().elidedText(title, Qt::ElideRight, 196));
+        ttl->setStyleSheet("font-size: 12px;");
         ttl->setAttribute(Qt::WA_TransparentForMouseEvents);
-        auto *thumb = new QLabel(card);
-        thumb->setAlignment(Qt::AlignCenter);
-        thumb->setPixmap(win->grab().scaled(190, 112, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        thumb->setAttribute(Qt::WA_TransparentForMouseEvents);
+        auto *thumbLbl = new QLabel(card);
+        thumbLbl->setAlignment(Qt::AlignCenter);
+        if (!thumb.isNull())
+            thumbLbl->setPixmap(thumb.scaled(200, 112, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        thumbLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
         cl->addWidget(ttl);
-        cl->addWidget(thumb, 1);
-        connect(card, &QPushButton::clicked, this, [this, wid] {
-            if (m_altTabOverlay) m_altTabOverlay->hide();
-            activateWindow(wid);
+        cl->addWidget(thumbLbl, 1);
+        connect(card, &QPushButton::clicked, this, [this, i] {
+            m_altTabIdx = i;
+            commitAltTab();
         });
-        hl->addWidget(card);
+        grid->addWidget(card, i / cols, i % cols);
+        m_altTabCards << card;
     }
     m_altTabOverlay->adjustSize();
-    m_altTabOverlay->move((width() - m_altTabOverlay->width()) / 2, (height() - m_altTabOverlay->height()) / 2);
+    const QRect screenRect = QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry() : geometry();
+    m_altTabOverlay->move(screenRect.center() - QPoint(m_altTabOverlay->width() / 2, m_altTabOverlay->height() / 2));
     m_altTabOverlay->show();
     m_altTabOverlay->raise();
-    activateWindow(ids[m_altTabIdx]);
-    m_altTabOverlay->show();
-    m_altTabOverlay->raise();
+
+    // Commit when Alt is released (works while an external app owns keyboard focus too)
+    if (!m_altTabPoll) {
+        m_altTabPoll = new QTimer(this);
+        m_altTabPoll->setInterval(40);
+        connect(m_altTabPoll, &QTimer::timeout, this, [this] {
+            if (!(QGuiApplication::queryKeyboardModifiers() & Qt::AltModifier))
+                commitAltTab();
+        });
+    }
+    m_altTabPoll->start();
+}
+
+void Desktop::updateAltTabSelection()
+{
+    for (int i = 0; i < m_altTabCards.size(); ++i) {
+        QWidget *card = m_altTabCards.at(i);
+        card->setProperty("sel", i == m_altTabIdx);
+        card->style()->unpolish(card);
+        card->style()->polish(card);
+        card->update();
+    }
+}
+
+void Desktop::cancelAltTab()
+{
+    if (m_altTabPoll) m_altTabPoll->stop();
+    m_altTabCards.clear();
+    m_altTabKeys.clear();
+    if (m_altTabOverlay) {
+        m_altTabOverlay->hide();
+        m_altTabOverlay->deleteLater();
+        m_altTabOverlay = nullptr;
+    }
+}
+
+void Desktop::commitAltTab()
+{
+    const QString key = (m_altTabIdx >= 0 && m_altTabIdx < m_altTabKeys.size()) ? m_altTabKeys.at(m_altTabIdx) : QString();
+    cancelAltTab();
+    if (key.startsWith("i:")) {
+        activateWindow(key.mid(2).toInt());
+    } else if (key.startsWith("x:") && m_x11) {
+        const unsigned long xid = key.mid(2).toULong();
+        m_x11->activateWindow(xid);
+        touchFocusHistory(key);
+    }
 }
 
 void Desktop::showAppPreview(const QString &appId, const QPoint &globalTopCenter)
@@ -2963,7 +3187,9 @@ bool Desktop::eventFilter(QObject *watched, QEvent *event)
         const auto mods = ke->modifiers();
         const bool isGlobalShortcut =
             (mods & Qt::MetaModifier)
-            || ((mods & Qt::AltModifier) && (ke->key() == Qt::Key_Tab || ke->key() == Qt::Key_F4))
+            || ((mods & Qt::AltModifier) && (ke->key() == Qt::Key_Tab || ke->key() == Qt::Key_Backtab
+                                             || ke->key() == Qt::Key_F4))
+            || (ke->key() == Qt::Key_Escape && m_altTabOverlay && m_altTabOverlay->isVisible())
             || ((mods & (Qt::ControlModifier | Qt::ShiftModifier)) == (Qt::ControlModifier | Qt::ShiftModifier)
                 && ke->key() == Qt::Key_Escape);
         if (isGlobalShortcut) {
@@ -3024,10 +3250,12 @@ void Desktop::keyPressEvent(QKeyEvent *e)
             else if (m_x11 && m_x11->activeWindowXid() != 0)
                 m_x11->snapWindow(m_x11->activeWindowXid(), workArea);
         }
-    } else if ((mods & Qt::AltModifier) && e->key() == Qt::Key_Tab) {
-        showAltTabOverlay();
-    } else if ((mods & Qt::AltModifier) && e->key() == Qt::Key_F4 && m_windows.contains(m_activeWindowId)) {
-        closeWindow(m_activeWindowId);
+    } else if ((mods & Qt::AltModifier) && (e->key() == Qt::Key_Tab || e->key() == Qt::Key_Backtab)) {
+        stepAltTab((e->key() == Qt::Key_Backtab || (mods & Qt::ShiftModifier)) ? -1 : +1);
+    } else if ((mods & Qt::AltModifier) && e->key() == Qt::Key_F4) {
+        closeActiveWindow();
+    } else if (e->key() == Qt::Key_Escape && m_altTabOverlay && m_altTabOverlay->isVisible()) {
+        cancelAltTab();
     } else if (e->key() == Qt::Key_Meta || e->key() == Qt::Key_Super_L) {
         toggleStartMenu();
     } else if (e->key() == Qt::Key_VolumeUp && m_osd) {

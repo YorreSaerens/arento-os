@@ -1,12 +1,23 @@
 #include "globalhotkeys.h"
 #include <QGuiApplication>
 #include <QSocketNotifier>
+#include <QDir>
+#include <QFile>
+#include <QSaveFile>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QTimer>
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
 #include <X11/XF86keysym.h>
 
-static int x11IgnoreBadAccess(Display *, XErrorEvent *)
+static bool g_grabFailed = false;
+
+static int x11IgnoreBadAccess(Display *, XErrorEvent *ev)
 {
+    if (ev && ev->error_code == BadAccess)
+        g_grabFailed = true;
     return 0;
 }
 
@@ -47,7 +58,12 @@ bool GlobalHotkeyManager::registerHotkey(int actionId, unsigned int keysym, unsi
         return false;
 
     Window root = DefaultRootWindow(dpy);
+    for (const auto &g : m_grabs) {
+        if (g.keycode == static_cast<unsigned int>(kc) && g.mods == modifiers)
+            return true; // already grabbed successfully
+    }
     auto prevHandler = XSetErrorHandler(x11IgnoreBadAccess);
+    g_grabFailed = false;
 
     // Grab across all NumLock (Mod2Mask) and CapsLock (LockMask) combinations
     const unsigned int lockMasks[4] = {0, LockMask, Mod2Mask, LockMask | Mod2Mask};
@@ -56,8 +72,90 @@ bool GlobalHotkeyManager::registerHotkey(int actionId, unsigned int keysym, unsi
     }
     XSync(dpy, False);
     XSetErrorHandler(prevHandler);
+    if (g_grabFailed) {
+        // Another client (usually the WM) owns this combination; undo partial grabs so a retry can succeed
+        for (unsigned int lm : lockMasks)
+            XUngrabKey(dpy, kc, modifiers | lm, root);
+        XSync(dpy, False);
+        g_grabFailed = false;
+        return false;
+    }
 
     m_grabs.append({static_cast<unsigned int>(kc), modifiers, actionId});
+    return true;
+}
+
+void GlobalHotkeyManager::registerWindowSwitchKeys()
+{
+    if (!m_display)
+        return;
+    const bool ok = registerHotkey(ActAltTab, XK_Tab, Mod1Mask)
+                  & registerHotkey(ActAltShiftTab, XK_Tab, Mod1Mask | ShiftMask)
+                  & registerHotkey(ActAltF4, XK_F4, Mod1Mask);
+    if (ok)
+        return;
+    // Openbox still owns the keys: strip them from its rc.xml, reconfigure, then retry once
+    if (releaseOpenboxWindowKeybinds()) {
+        QTimer::singleShot(1500, this, [this] {
+            registerHotkey(ActAltTab, XK_Tab, Mod1Mask);
+            registerHotkey(ActAltShiftTab, XK_Tab, Mod1Mask | ShiftMask);
+            registerHotkey(ActAltF4, XK_F4, Mod1Mask);
+        });
+    }
+}
+
+QString GlobalHotkeyManager::stripOpenboxKeybinds(const QString &rcXml, const QStringList &keys, bool *changed)
+{
+    QString out = rcXml;
+    bool any = false;
+    for (const QString &key : keys) {
+        const QString k = QRegularExpression::escape(key);
+        const QRegularExpression block(
+            QStringLiteral(R"([ \t]*<keybind\s+key="%1"\s*(?:/>|>.*?</keybind>)[ \t]*\n?)").arg(k),
+            QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+        const QString before = out;
+        out.remove(block);
+        if (out != before)
+            any = true;
+    }
+    if (changed)
+        *changed = any;
+    return out;
+}
+
+bool GlobalHotkeyManager::releaseOpenboxWindowKeybinds()
+{
+    // Only touch the WM config inside a real Arento X11 session running Openbox
+    if (QGuiApplication::platformName() != "xcb")
+        return false;
+    if (!qEnvironmentVariable("XDG_CURRENT_DESKTOP").contains("Arento", Qt::CaseInsensitive))
+        return false;
+    if (QStandardPaths::findExecutable("openbox").isEmpty())
+        return false;
+
+    const QString cfgDir = QDir::homePath() + "/.config/openbox";
+    const QString userRc = cfgDir + "/rc.xml";
+    QString xml;
+    QFile in(QFile::exists(userRc) ? userRc : QStringLiteral("/etc/xdg/openbox/rc.xml"));
+    if (!in.open(QIODevice::ReadOnly | QIODevice::Text))
+        return false;
+    xml = QString::fromUtf8(in.readAll());
+    in.close();
+
+    bool changed = false;
+    const QString patched = stripOpenboxKeybinds(
+        xml, {QStringLiteral("A-Tab"), QStringLiteral("A-S-Tab"), QStringLiteral("A-F4"), QStringLiteral("W-e")}, &changed);
+    if (!changed)
+        return false;
+
+    QDir().mkpath(cfgDir);
+    QSaveFile out(userRc);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Text))
+        return false;
+    out.write(patched.toUtf8());
+    if (!out.commit())
+        return false;
+    QProcess::startDetached(QStringLiteral("openbox"), {QStringLiteral("--reconfigure")});
     return true;
 }
 

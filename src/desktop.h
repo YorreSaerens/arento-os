@@ -77,6 +77,16 @@ private:
     void saveCurrentMonitorLayout();
     void restoreMonitorLayoutForCurrentTopology();
     void showAltTabOverlay();
+    // Unified Alt+Tab switcher (built-in + external X11 windows, MRU order, commit on Alt release)
+    void stepAltTab(int direction);
+    void commitAltTab();
+    void cancelAltTab();
+    void updateAltTabSelection();
+    QStringList buildSwitchList() const;
+    void touchFocusHistory(const QString &key);
+    void closeActiveWindow();
+    void bringBuiltinWindowToFront(int id);
+    void applyTaskbarStrut();
     void showAppPreview(const QString &appId, const QPoint &globalTopCenter);
     void hideAppPreview();
     void beginAeroPeek(int targetWinId);
@@ -180,6 +190,11 @@ private:
     QWidget *m_vdeskBar = nullptr;
     QWidget *m_altTabOverlay = nullptr;
     int m_altTabIdx = 0;
+    QStringList m_altTabKeys;               // "i:<winId>" or "x:<xid>"
+    QList<QWidget *> m_altTabCards;
+    QTimer *m_altTabPoll = nullptr;
+    QStringList m_focusHistory;             // MRU, most recent first
+    QString m_lastStrutKey;
     QWidget *m_previewPopup = nullptr;
     QTimer *m_previewHideTimer = nullptr;
     QTimer *m_previewLiveTimer = nullptr;

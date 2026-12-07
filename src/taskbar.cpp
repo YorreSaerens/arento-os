@@ -12,6 +12,7 @@
 #include <QTimer>
 #include <QMenu>
 #include <QDateTime>
+#include <QLocale>
 #include <QPainter>
 #include <QDir>
 #include <QFile>
@@ -65,6 +66,39 @@ static QIcon resolveExternalAppIcon(const QString &wmClass)
         }
     }
     return WinIcons::thisPc(26);
+}
+
+static QIcon iconForInternalApp(const QString &appId, const QString &title)
+{
+    const int sz = 26;
+    if (appId == "settings" || appId == "taskmgr") return WinIcons::settings(sz);
+    if (appId == "explorer") return WinIcons::explorer(sz);
+    if (appId == "browser") return WinIcons::browser(sz);
+    if (appId == "terminal") return WinIcons::terminal(sz);
+    if (appId == "calculator") return WinIcons::calculator(sz);
+    if (appId == "notepad" || appId == "paint" || appId == "sticky") return WinIcons::notepad(sz);
+    if (appId == "store") return WinIcons::store(sz);
+    if (appId == "weather" || appId == "photos") return WinIcons::weather(sz);
+    if (appId == "disks" || appId == "devicemanager" || appId == "drivers") return WinIcons::thisPc(sz);
+    if (appId == "clock") return WinIcons::bell(sz, QColor("#0067c0"));
+    if (appId == "recorder" || appId == "mediaplayer") return WinIcons::volume(sz, QColor("#0067c0"));
+    // Generic Fluent-style letter tile
+    QPixmap pm(sz * 2, sz * 2);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor("#0067c0"));
+    p.drawRoundedRect(QRectF(4, 4, pm.width() - 8, pm.height() - 8), 10, 10);
+    QFont f;
+    f.setPixelSize(pm.height() / 2);
+    f.setBold(true);
+    p.setFont(f);
+    p.setPen(Qt::white);
+    const QString src = title.isEmpty() ? appId : title;
+    p.drawText(pm.rect(), Qt::AlignCenter, src.isEmpty() ? QStringLiteral("?") : src.left(1).toUpper());
+    p.end();
+    return QIcon(pm);
 }
 
 class TaskbarAppButton : public QPushButton
@@ -424,11 +458,19 @@ Taskbar::Taskbar(QWidget *parent)
         const QString tip = p.tip;
         m_pinnedOrder << appId;
         connect(btn, &QPushButton::clicked, this, [this, appId] {
+            QList<unsigned long> mapped;
             for (const auto &ew : m_externalWindows) {
-                if (ew.mappedAppId == appId) {
-                    emit externalWindowClicked(ew.xid);
-                    return;
-                }
+                if (ew.mappedAppId == appId)
+                    mapped << ew.xid;
+            }
+            if (!mapped.isEmpty()) {
+                // Several windows of one app: clicking the active one moves on to the next (Windows-like)
+                const int activeIdx = mapped.indexOf(m_activeExternalXid);
+                if (activeIdx >= 0 && mapped.size() > 1)
+                    emit externalWindowClicked(mapped.at((activeIdx + 1) % mapped.size()));
+                else
+                    emit externalWindowClicked(activeIdx >= 0 ? mapped.at(activeIdx) : mapped.first());
+                return;
             }
             int existingId = -1;
             for (auto it = m_windowAppId.cbegin(); it != m_windowAppId.cend(); ++it) {
@@ -758,19 +800,96 @@ void Taskbar::fetchLiveWeather()
                          "https://api.open-meteo.com/v1/forecast?latitude=51.05&longitude=3.72&current_weather=true"});
 }
 
-void Taskbar::addWindow(int id, const QString &appId, const QString &)
+void Taskbar::addWindow(int id, const QString &appId, const QString &title)
 {
     m_windowAppId.insert(id, appId);
+    m_windowTitles.insert(id, title);
+    if (!m_pinnedButtons.contains(appId))
+        ensureInternalAppButton(appId, title);
     refreshAppIndicators();
 }
 
 void Taskbar::removeWindow(int id)
 {
-    m_windowAppId.remove(id);
+    const QString appId = m_windowAppId.take(id);
     m_windowRects.remove(id);
+    m_windowTitles.remove(id);
     if (m_activeId == id)
         m_activeId = -1;
+    if (!appId.isEmpty() && !m_windowAppId.values().contains(appId)) {
+        if (auto *btn = m_internalAppButtons.take(appId)) {
+            m_internalAppOrder.removeAll(appId);
+            m_overflowedButtons.removeAll(btn);
+            m_centerLayout->removeWidget(btn);
+            btn->hide();
+            btn->deleteLater();
+            layoutItems();
+        }
+    }
     refreshAppIndicators();
+}
+
+int Taskbar::pickWindowForApp(const QString &appId) const
+{
+    int pick = -1;
+    for (auto it = m_windowAppId.cbegin(); it != m_windowAppId.cend(); ++it) {
+        if (it.value() != appId)
+            continue;
+        if (it.key() == m_activeId)
+            return it.key();
+        pick = it.key(); // most recently opened (highest id)
+    }
+    return pick;
+}
+
+void Taskbar::ensureInternalAppButton(const QString &appId, const QString &title)
+{
+    if (appId.isEmpty() || m_internalAppButtons.contains(appId))
+        return;
+    auto *btn = new TaskbarAppButton(appId, iconForInternalApp(appId, title), title, m_centerBox);
+    btn->setDark(m_dark);
+    btn->setLabelMode(m_combineMode == 1, title);
+    connect(btn, &QPushButton::clicked, this, [this, appId] {
+        const int wid = pickWindowForApp(appId);
+        if (wid != -1)
+            emit windowClicked(wid);
+    });
+    connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, appId](const QPoint &pos) {
+        QMenu m(this);
+        QList<int> ids;
+        for (auto it = m_windowAppId.cbegin(); it != m_windowAppId.cend(); ++it) {
+            if (it.value() == appId) ids << it.key();
+        }
+        for (int wid : ids)
+            m.addAction(m_windowTitles.value(wid, btn->toolTip()), this, [this, wid] { emit windowClicked(wid); });
+        m.addSeparator();
+        m.addAction(ids.size() > 1 ? QStringLiteral("Alle vensters sluiten") : QStringLiteral("Venster sluiten"),
+                    this, [this, ids] {
+                        for (int wid : ids) emit closeWindowRequested(wid);
+                    });
+        m.exec(btn->mapToGlobal(pos));
+    });
+    btn->onEnter = [this, btn, appId] {
+        emit appHovered(appId, btn->mapToGlobal(QPoint(btn->width() / 2, 0)));
+    };
+    btn->onLeave = [this] { emit appHoverLeft(); };
+    m_internalAppButtons.insert(appId, btn);
+    m_internalAppOrder << appId;
+    const int ovIdx = m_overflowBtn ? m_centerLayout->indexOf(m_overflowBtn) : -1;
+    // Built-in app buttons sit right after the pinned apps, before external app buttons
+    int insertAt = ovIdx;
+    for (auto *ext : m_dynamicExtButtons) {
+        const int idx = m_centerLayout->indexOf(ext);
+        if (idx >= 0 && (insertAt < 0 || idx < insertAt)) insertAt = idx;
+    }
+    if (insertAt >= 0) m_centerLayout->insertWidget(insertAt, btn);
+    else m_centerLayout->addWidget(btn);
+    layoutItems();
+}
+
+bool Taskbar::hasButtonForApp(const QString &appId) const
+{
+    return m_pinnedButtons.contains(appId) || m_internalAppButtons.contains(appId);
 }
 
 void Taskbar::setActiveWindow(int id)
@@ -779,8 +898,16 @@ void Taskbar::setActiveWindow(int id)
     refreshAppIndicators();
 }
 
-void Taskbar::updateWindowTitle(int, const QString &)
+void Taskbar::updateWindowTitle(int id, const QString &title)
 {
+    if (!m_windowAppId.contains(id))
+        return;
+    m_windowTitles.insert(id, title);
+    if (auto *btn = m_internalAppButtons.value(m_windowAppId.value(id), nullptr)) {
+        btn->setToolTip(title);
+        if (m_combineMode == 1)
+            btn->setLabelMode(true, title);
+    }
 }
 
 void Taskbar::updateWindowGeometry(int id, const QRect &globalRect)
@@ -899,6 +1026,7 @@ void Taskbar::setDarkTheme(bool dark)
     if (m_bellIcon) m_bellIcon->setPixmap(WinIcons::bell(16, ink).pixmap(16, 16));
     for (auto *b : m_pinnedButtons) b->setDark(dark);
     for (auto *b : m_dynamicExtButtons) b->setDark(dark);
+    for (auto *b : m_internalAppButtons) b->setDark(dark);
 }
 
 void Taskbar::setExternalWindows(const QList<ExternalWindow> &windows, unsigned long activeXid)
@@ -906,7 +1034,13 @@ void Taskbar::setExternalWindows(const QList<ExternalWindow> &windows, unsigned 
     m_allExternalWindows = windows;
     m_externalWindows = filterWindowsForScreen(
         windows, m_screenRect, m_multiMonitorMode == MultiMonitorMode::OnlyThisScreen);
-    m_activeExternalXid = activeXid;
+    // _NET_ACTIVE_WINDOW may point at the shell's own Desktop window (built-in app focused):
+    // only treat it as an external activation when it is a tracked client window.
+    bool activeIsClient = false;
+    for (const auto &ew : windows) {
+        if (ew.xid == activeXid) { activeIsClient = true; break; }
+    }
+    m_activeExternalXid = activeIsClient ? activeXid : 0;
 
     QList<unsigned long> aliveUnmapped;
     for (const auto &ew : m_externalWindows) {
@@ -975,6 +1109,14 @@ void Taskbar::refreshAppIndicators()
         it.value()->setAppState(isOpen, isActive);
     }
 
+    for (auto it = m_internalAppButtons.cbegin(); it != m_internalAppButtons.cend(); ++it) {
+        bool onScreen = false;
+        for (auto wit = m_windowAppId.cbegin(); wit != m_windowAppId.cend(); ++wit) {
+            if (wit.value() == it.key() && internalWindowOnScreen(wit.key())) { onScreen = true; break; }
+        }
+        it.value()->setAppState(onScreen, m_activeId != -1 && activeInternalApp == it.key() && m_activeExternalXid == 0);
+    }
+
     for (auto it = m_dynamicExtButtons.cbegin(); it != m_dynamicExtButtons.cend(); ++it) {
         bool isActive = (it.key() == m_activeExternalXid);
         for (const auto &ew : m_externalWindows) {
@@ -1004,6 +1146,9 @@ void Taskbar::layoutItems()
     QList<TaskbarAppButton *> allAppBtns;
     for (const QString &id : m_pinnedOrder) {
         if (auto *b = m_pinnedButtons.value(id, nullptr)) allAppBtns << b;
+    }
+    for (const QString &id : m_internalAppOrder) {
+        if (auto *b = m_internalAppButtons.value(id, nullptr)) allAppBtns << b;
     }
     for (auto *b : m_dynamicExtButtons) allAppBtns << b;
 
@@ -1205,6 +1350,8 @@ void Taskbar::setCombineMode(int mode)
         it.value()->setLabelMode(showLabels, it.value()->toolTip());
     for (auto it = m_dynamicExtButtons.cbegin(); it != m_dynamicExtButtons.cend(); ++it)
         it.value()->setLabelMode(showLabels, it.value()->toolTip());
+    for (auto it = m_internalAppButtons.cbegin(); it != m_internalAppButtons.cend(); ++it)
+        it.value()->setLabelMode(showLabels, it.value()->toolTip());
     layoutItems();
 }
 
@@ -1262,7 +1409,9 @@ void Taskbar::toggleMicMute()
 
 QRect Taskbar::iconRectForApp(const QString &appId) const
 {
-    if (auto *btn = m_pinnedButtons.value(appId, nullptr)) {
+    auto *btn = m_pinnedButtons.value(appId, nullptr);
+    if (!btn) btn = m_internalAppButtons.value(appId, nullptr);
+    if (btn && btn->isVisible()) {
         const QPoint topLeft = parentWidget()
                                    ? btn->mapTo(parentWidget(), QPoint(0, 0))
                                    : btn->mapToGlobal(QPoint(0, 0));
@@ -1366,9 +1515,20 @@ void Taskbar::onUnityLauncherUpdate(const QString &appUri, const QVariantMap &pr
     }
 }
 
+QString Taskbar::clockText(const QDateTime &now, bool showSeconds)
+{
+    // Time + date in the user's locale (nl_NL/nl_BE short date: 7-12-2026, like Windows)
+    const QLocale loc; // default locale == system locale (LANG) unless overridden
+    QString datePart = loc.toString(now.date(), QLocale::ShortFormat);
+    // Windows shows the day without leading zero in the taskbar (7-12-2026, not 07-12-2026)
+    if (datePart.startsWith(QLatin1Char('0')) && datePart.size() > 1 && !datePart.at(1).isLetter())
+        datePart.remove(0, 1);
+    const QString timePart = now.time().toString(showSeconds ? QStringLiteral("HH:mm:ss") : QStringLiteral("HH:mm"));
+    return timePart + QLatin1Char('\n') + datePart;
+}
+
 void Taskbar::updateClock()
 {
-    const QString fmt = m_showSeconds ? "HH:mm:ss\nd/MM/yyyy" : "HH:mm\nd/MM/yyyy";
-    m_clockLabel->setText(QDateTime::currentDateTime().toString(fmt));
+    m_clockLabel->setText(clockText(QDateTime::currentDateTime(), m_showSeconds));
     layoutItems();
 }
