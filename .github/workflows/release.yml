@@ -21,21 +21,40 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential cmake qt6-base-dev libqt6svg6 libx11-dev dpkg-dev
 
-      - name: Build Release binary & run tests
+      - name: Build Reproducible Release binary & run tests
         env:
           QT_QPA_PLATFORM: offscreen
+          SOURCE_DATE_EPOCH: "1767225600"
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS="-ffile-prefix-map=${PWD}=. -fdebug-prefix-map=${PWD}=."
           cmake --build build -j"$(nproc)"
           ctest --test-dir build --output-on-failure
 
-      - name: Package .deb
+      - name: Package .deb, SHA-256 & SPDX SBOM
+        env:
+          SOURCE_DATE_EPOCH: "1767225600"
         run: |
           VER="${GITHUB_REF_NAME#v}"
           if [ -z "$VER" ] || [ "$VER" = "main" ]; then VER="24.2.0"; fi
           chmod +x packaging/build-deb.sh
           BUILD_DIR="${PWD}/build" ./packaging/build-deb.sh "$VER" amd64
           sha256sum "arento-os_${VER}_amd64.deb" > "arento-os_${VER}_amd64.deb.sha256"
+          cat > "arento-os_${VER}_sbom.spdx.json" <<EOF
+          {
+            "spdxVersion": "SPDX-2.3",
+            "dataLicense": "CC0-1.0",
+            "SPDXID": "SPDXRef-DOCUMENT",
+            "name": "Arento OS ${VER}",
+            "documentNamespace": "https://arento-os.org/spdx/arento-os-${VER}",
+            "packages": [
+              {"name": "arento-os", "versionInfo": "${VER}", "licenseConcluded": "GPL-3.0-or-later"},
+              {"name": "qt6-base", "licenseConcluded": "LGPL-3.0-only"},
+              {"name": "wayland-client", "licenseConcluded": "MIT"},
+              {"name": "libx11", "licenseConcluded": "MIT"}
+            ]
+          }
+          EOF
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -45,3 +64,4 @@ jobs:
           files: |
             arento-os_*.deb
             arento-os_*.deb.sha256
+            arento-os_*_sbom.spdx.json

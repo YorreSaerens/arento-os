@@ -53,6 +53,8 @@ add_library(arento_core STATIC
     src/aienterprise.h
     src/uxoobe.cpp
     src/uxoobe.h
+    src/qualityguard.cpp
+    src/qualityguard.h
     src/icons.cpp
     src/icons.h
     src/popups.cpp
