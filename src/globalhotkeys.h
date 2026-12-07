@@ -42,7 +42,10 @@ public:
         ActSnapLeft,
         ActSnapRight,
         ActSnapUp,
-        ActTaskView
+        ActTaskView,
+        ActQuickSettings,
+        ActNotifications,
+        ActWidgets
     };
 
 signals:
