@@ -1,5 +1,6 @@
 #include "gaming.h"
 #include "acrylic.h"
+#include "popups.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -443,14 +444,16 @@ GameBarOverlay::GameBarOverlay(QWidget *parent)
     auto *saveReplayBtn = new QPushButton("Laatste 30s opslaan", capCard);
     connect(saveReplayBtn, &QPushButton::clicked, this, &GameBarOverlay::saveReplayClip);
 
-    auto *volLbl = new QLabel("Master volume: 80%", capCard);
+    auto *volLbl = new QLabel("Master volume", capCard);
     auto *volSl = new QSlider(Qt::Horizontal, capCard);
     volSl->setRange(0, 100);
-    volSl->setValue(80);
+    // Real default-sink volume (pactl / wpctl); disabled with a hint when neither exists
+    SystemVolume::bindSlider(volSl);
     connect(volSl, &QSlider::valueChanged, this, [volLbl](int v) {
         volLbl->setText(QString("Master volume: %1%").arg(v));
-        QProcess::startDetached("pactl", {"set-sink-volume", "@DEFAULT_SINK@", QString("%1%").arg(v)});
     });
+    if (SystemVolume::availableTool() == SystemVolume::Tool::None)
+        volLbl->setText("Master volume (installeer pulseaudio-utils)");
     cl2->addWidget(shotBtn);
     cl2->addWidget(m_recBtn);
     cl2->addWidget(m_replayBtn);

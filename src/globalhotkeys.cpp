@@ -90,6 +90,9 @@ void GlobalHotkeyManager::registerDefaults()
     registerHotkey(ActSnapRight,    XK_Right,  Super);
     registerHotkey(ActSnapUp,       XK_Up,     Super);
     registerHotkey(ActTaskView,     XK_Tab,    Super);
+    registerHotkey(ActQuickSettings, XK_a,     Super);
+    registerHotkey(ActNotifications, XK_n,     Super);
+    registerHotkey(ActWidgets,       XK_w,     Super);
 
     // Hardware volume & brightness keys
     registerHotkey(ActVolUp,        XF86XK_AudioRaiseVolume,  0);

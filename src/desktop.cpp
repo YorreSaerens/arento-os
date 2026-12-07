@@ -60,6 +60,8 @@
 #include <QGridLayout>
 #include <QScrollArea>
 #include <QMenu>
+#include <QPointer>
+#include <QCursor>
 #include <QDialog>
 #include <QListWidget>
 #include <QProcess>
@@ -383,6 +385,8 @@ Desktop::Desktop(QWidget *parent)
     });
     m_desktopHud = new DesktopSwitchHud(this);
     m_gameBar = new GameBarOverlay(this);
+    if (DisplayBackend::isX11())
+        PopupHost::makeFloating(m_gameBar, this, PopupHost::Options{false, false});
     m_osd = new OsdPopup(this);
     m_osd->setDarkTheme(m_dark);
     m_magnifier = new MagnifierOverlay(this);
@@ -561,7 +565,15 @@ Desktop::Desktop(QWidget *parent)
         case GlobalHotkeyManager::ActRun:          openRunDialog(); break;
         case GlobalHotkeyManager::ActClipboard:    showClipboardHistory(); break;
         case GlobalHotkeyManager::ActEmoji:        showEmojiPicker(); break;
-        case GlobalHotkeyManager::ActGameBar:      if (m_gameBar) m_gameBar->toggleVisible(size()); break;
+        case GlobalHotkeyManager::ActGameBar:
+            if (m_gameBar) {
+                m_gameBar->toggleVisible(size());
+                if (m_gameBar->isVisible()) PopupHost::present(m_gameBar);
+            }
+            break;
+        case GlobalHotkeyManager::ActQuickSettings: toggleQuickSettings(); break;
+        case GlobalHotkeyManager::ActNotifications: toggleCalendar(); break;
+        case GlobalHotkeyManager::ActWidgets:       toggleWidgets(); break;
         case GlobalHotkeyManager::ActSnip:         takeScreenshot(); break;
         case GlobalHotkeyManager::ActColorPicker:  openColorPicker(); break;
         case GlobalHotkeyManager::ActAlwaysOnTop:  toggleAlwaysOnTop(); break;
@@ -757,6 +769,15 @@ void Desktop::createTrayPopups()
     connect(m_calendarPopup, &NotificationCalendarPopup::unreadCountChanged, m_taskbar, &Taskbar::setNotificationCount);
     if (m_searchPopup)
         connect(m_searchPopup, &SearchPopup::openPathRequested, this, &Desktop::openExplorerAt);
+
+    // Real top-level always-on-top windows (above external apps, never transient
+    // for the DESKTOP-type window). See PopupHost in popups.h.
+    if (DisplayBackend::isX11()) {
+        for (QWidget *p : {static_cast<QWidget *>(m_searchPopup), static_cast<QWidget *>(m_widgetsPanel),
+                           static_cast<QWidget *>(m_chevronPopup), static_cast<QWidget *>(m_langPopup),
+                           static_cast<QWidget *>(m_quickSettings), static_cast<QWidget *>(m_calendarPopup)})
+            PopupHost::makeFloating(p, this);
+    }
 }
 
 void Desktop::applyGlobalTheme(bool dark)
@@ -1004,17 +1025,36 @@ void Desktop::openRunDialog()
     else QProcess::startDetached("/bin/sh", {"-c", cmd});
 }
 
+namespace {
+// Win+V / Win+. panels: non-modal, parentless, always-on-top (a modal dialog that is
+// transient for the DESKTOP-type window stays below it under Openbox).
+QRect floatingPanelRect(const QSize &sz, int taskbarH)
+{
+    QScreen *scr = QGuiApplication::screenAt(QCursor::pos());
+    if (!scr) scr = QGuiApplication::primaryScreen();
+    const QRect g = scr ? scr->geometry() : QRect(0, 0, 1280, 800);
+    return QRect(g.x() + (g.width() - sz.width()) / 2,
+                 g.y() + g.height() - taskbarH - sz.height() - 12, sz.width(), sz.height());
+}
+} // namespace
+
 void Desktop::showClipboardHistory()
 {
     if (!QSettings("Arento", "ArentoOS").value("clipboard/historyEnabled", true).toBool()) {
         showToast("Klembord", "Klembordgeschiedenis is uitgeschakeld. Schakel deze in via Instellingen > Systeem > Klembord.");
         return;
     }
-    ClipboardHistoryDialog dlg(m_clipHistory, m_dark, this);
-    connect(&dlg, &ClipboardHistoryDialog::entryChosen, this, [this](const QString &msg) {
+    static QPointer<ClipboardHistoryDialog> s_dlg;
+    if (s_dlg) { s_dlg->reject(); return; }
+    auto *dlg = new ClipboardHistoryDialog(m_clipHistory, m_dark, nullptr);
+    PopupHost::makeFloating(dlg, this, PopupHost::Options{false, true});
+    connect(dlg, &QDialog::finished, dlg, &QObject::deleteLater);
+    connect(dlg, &ClipboardHistoryDialog::entryChosen, this, [this](const QString &msg) {
         showToast("Klembord v2", msg);
     });
-    dlg.exec();
+    s_dlg = dlg;
+    dlg->setGeometry(floatingPanelRect(dlg->size(), m_taskbar->height()));
+    PopupHost::present(dlg);
 }
 
 void Desktop::openColorPicker()
@@ -1047,10 +1087,18 @@ void Desktop::toggleAlwaysOnTop()
 
 void Desktop::showEmojiPicker()
 {
-    EmojiPickerDialog dlg(m_dark, this);
-    if (dlg.exec() == QDialog::Accepted && !dlg.selectedText().isEmpty()) {
-        showToast("Gekopieerd (Win + .)", QString("%1 staat op je klembord (Ctrl+V om te plakken).").arg(dlg.selectedText()));
-    }
+    static QPointer<EmojiPickerDialog> s_dlg;
+    if (s_dlg) { s_dlg->reject(); return; }
+    auto *dlg = new EmojiPickerDialog(m_dark, nullptr);
+    PopupHost::makeFloating(dlg, this, PopupHost::Options{false, true});
+    connect(dlg, &QDialog::finished, dlg, &QObject::deleteLater);
+    connect(dlg, &QDialog::accepted, this, [this, dlg] {
+        if (!dlg->selectedText().isEmpty())
+            showToast("Gekopieerd (Win + .)", QString("%1 staat op je klembord (Ctrl+V om te plakken).").arg(dlg->selectedText()));
+    });
+    s_dlg = dlg;
+    dlg->setGeometry(floatingPanelRect(dlg->size(), m_taskbar->height()));
+    PopupHost::present(dlg);
 }
 
 void Desktop::takeScreenshot()
@@ -1062,9 +1110,16 @@ void Desktop::takeScreenshot()
         const QPixmap pm = scr->grabWindow(0);
         if (pm.isNull()) return;
         auto *ov = new SnipOverlay(pm, this);
-        ov->setGeometry(rect());
-        ov->show();
-        ov->raise();
+        if (DisplayBackend::isX11()) {
+            // Fullscreen top-level so it covers external (focused) apps too.
+            PopupHost::makeFloating(ov, this, PopupHost::Options{false, false});
+            ov->setGeometry(scr->geometry());
+            PopupHost::present(ov);
+        } else {
+            ov->setGeometry(rect());
+            ov->show();
+            ov->raise();
+        }
         ov->setFocus();
         connect(ov, &SnipOverlay::cancelled, ov, &QWidget::deleteLater);
         connect(ov, &SnipOverlay::regionCaptured, this, [this, ov](const QPixmap &cropped) {
@@ -1632,21 +1687,25 @@ void Desktop::placeChildren()
     }
     m_startMenu->move((width() - m_startMenu->width()) / 2,
                       height() - h - m_startMenu->height() - 10);
+    // Popups may be top-level windows (PopupHost): translate desktop-local to global coords.
+    auto placePopup = [this](QWidget *p, const QPoint &local) {
+        if (p) p->move(p->isWindow() ? mapToGlobal(local) : local);
+    };
     if (m_searchPopup)
-        m_searchPopup->move((width() - m_searchPopup->width()) / 2,
-                            height() - h - m_searchPopup->height() - 10);
+        placePopup(m_searchPopup, QPoint((width() - m_searchPopup->width()) / 2,
+                                         height() - h - m_searchPopup->height() - 10));
     if (m_widgetsPanel)
-        m_widgetsPanel->move(12, height() - h - m_widgetsPanel->height() - 10);
+        placePopup(m_widgetsPanel, QPoint(12, height() - h - m_widgetsPanel->height() - 10));
     if (m_chevronPopup)
-        m_chevronPopup->move(width() - 340, height() - h - m_chevronPopup->height() - 10);
+        placePopup(m_chevronPopup, QPoint(width() - 340, height() - h - m_chevronPopup->height() - 10));
     if (m_langPopup)
-        m_langPopup->move(width() - 310, height() - h - m_langPopup->height() - 10);
+        placePopup(m_langPopup, QPoint(width() - 310, height() - h - m_langPopup->height() - 10));
     if (m_quickSettings)
-        m_quickSettings->move(width() - m_quickSettings->width() - 12,
-                              height() - h - m_quickSettings->height() - 10);
+        placePopup(m_quickSettings, QPoint(width() - m_quickSettings->width() - 12,
+                                           height() - h - m_quickSettings->height() - 10));
     if (m_calendarPopup)
-        m_calendarPopup->move(width() - m_calendarPopup->width() - 12,
-                              height() - h - m_calendarPopup->height() - 10);
+        placePopup(m_calendarPopup, QPoint(width() - m_calendarPopup->width() - 12,
+                                           height() - h - m_calendarPopup->height() - 10));
     for (auto *win : m_windows)
         win->updateWorkArea(workArea);
     raiseOverlays();
@@ -1858,6 +1917,12 @@ void Desktop::resizeEvent(QResizeEvent *e)
 void Desktop::animatePopupShow(QWidget *popup)
 {
     if (!popup) return;
+    if (popup->isWindow()) {
+        // Top-level popup: no slide (moving a managed window is janky), just present it.
+        Acrylic::captureLiveRegion(this, QRect(mapFromGlobal(popup->pos()), popup->size()));
+        PopupHost::present(popup);
+        return;
+    }
     const QPoint target = popup->pos();
     // Capture live desktop + open windows behind the popup's final resting rectangle for real Acrylic blur
     Acrylic::captureLiveRegion(this, QRect(target, popup->size()));
@@ -1885,7 +1950,7 @@ void Desktop::toggleStartMenu()
 
 void Desktop::toggleSearchPopup()
 {
-    const bool showNow = !m_searchPopup->isVisible();
+    const bool showNow = !m_searchPopup->isVisible() && !PopupHost::consumeRecentAutoHide(m_searchPopup);
     hidePopups();
     if (showNow) {
         placeChildren();
@@ -1897,7 +1962,7 @@ void Desktop::toggleSearchPopup()
 
 void Desktop::toggleWidgets()
 {
-    const bool showNow = !m_widgetsPanel->isVisible();
+    const bool showNow = !m_widgetsPanel->isVisible() && !PopupHost::consumeRecentAutoHide(m_widgetsPanel);
     hidePopups();
     if (showNow) {
         placeChildren();
@@ -2589,23 +2654,23 @@ void Desktop::toggleShowDesktop()
 
 void Desktop::toggleChevronPopup()
 {
-    const bool showNow = !m_chevronPopup->isVisible();
+    const bool showNow = !m_chevronPopup->isVisible() && !PopupHost::consumeRecentAutoHide(m_chevronPopup);
     hidePopups();
-    m_chevronPopup->setVisible(showNow);
+    if (showNow) { placeChildren(); PopupHost::present(m_chevronPopup); }
     raiseOverlays();
 }
 
 void Desktop::toggleLangPopup()
 {
-    const bool showNow = !m_langPopup->isVisible();
+    const bool showNow = !m_langPopup->isVisible() && !PopupHost::consumeRecentAutoHide(m_langPopup);
     hidePopups();
-    m_langPopup->setVisible(showNow);
+    if (showNow) { placeChildren(); PopupHost::present(m_langPopup); }
     raiseOverlays();
 }
 
 void Desktop::toggleQuickSettings()
 {
-    const bool showNow = !m_quickSettings->isVisible();
+    const bool showNow = !m_quickSettings->isVisible() && !PopupHost::consumeRecentAutoHide(m_quickSettings);
     hidePopups();
     if (showNow) {
         m_quickSettings->resetToMain();
@@ -2617,7 +2682,7 @@ void Desktop::toggleQuickSettings()
 
 void Desktop::toggleCalendar()
 {
-    const bool showNow = !m_calendarPopup->isVisible();
+    const bool showNow = !m_calendarPopup->isVisible() && !PopupHost::consumeRecentAutoHide(m_calendarPopup);
     hidePopups();
     if (showNow) {
         placeChildren();
@@ -2965,7 +3030,11 @@ void Desktop::mouseReleaseEvent(QMouseEvent *e)
 
 void Desktop::contextMenuEvent(QContextMenuEvent *e)
 {
-    QMenu menu(this);
+    // Heap menu shown with popup() after the press has been fully processed (Openbox
+    // handles the press on the DESKTOP-type window first); no nested exec() loop.
+    auto *menuPtr = new QMenu(this);
+    menuPtr->setAttribute(Qt::WA_DeleteOnClose);
+    QMenu &menu = *menuPtr;
     menu.setStyleSheet(m_dark
         ? "QMenu { background: #262626; color: #f3f3f3; border: 1px solid #404040; border-radius: 8px; padding: 4px; }"
           "QMenu::item { padding: 8px 20px; border-radius: 4px; }"
@@ -2976,15 +3045,24 @@ void Desktop::contextMenuEvent(QContextMenuEvent *e)
 
     menu.addAction("Vernieuwen", this, [this] { rebuildDesktopIcons(); update(); });
     menu.addAction("Nieuwe map", this, [this] {
-        bool ok = false;
-        const QString name = QInputDialog::getText(this, "Nieuwe map", "Naam:",
-                                                   QLineEdit::Normal, "Nieuwe map", &ok);
-        if (ok && !name.isEmpty()) {
+        // Non-modal, parentless input (a modal dialog transient for the desktop window stays hidden)
+        auto *dlg = new QInputDialog(nullptr);
+        dlg->setWindowTitle("Nieuwe map");
+        dlg->setLabelText("Naam:");
+        dlg->setTextValue("Nieuwe map");
+        PopupHost::makeFloating(dlg, this, PopupHost::Options{false, false});
+        dlg->setWindowFlags(Qt::Tool | Qt::WindowStaysOnTopHint);
+        connect(dlg, &QDialog::finished, dlg, &QObject::deleteLater);
+        connect(dlg, &QInputDialog::textValueSelected, this, [this](const QString &name) {
+            if (name.trimmed().isEmpty()) return;
             const QString desk = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
             QDir().mkpath(desk);
-            QDir(desk).mkdir(name);
+            QDir(desk).mkdir(name.trimmed());
             rebuildDesktopIcons();
-        }
+        });
+        dlg->adjustSize();
+        dlg->move(mapToGlobal(QPoint((width() - dlg->width()) / 2, (height() - dlg->height()) / 3)));
+        PopupHost::present(dlg);
     });
     menu.addAction("Knipprogramma (Schermafbeelding)", this, &Desktop::takeScreenshot);
     menu.addAction("Uitvoeren... (Win + R)", this, &Desktop::openRunDialog);
@@ -2997,7 +3075,14 @@ void Desktop::contextMenuEvent(QContextMenuEvent *e)
     menu.addAction("Eerste configuratie (OOBE)", this, &Desktop::openOobeWizard);
     menu.addSeparator();
     menu.addAction("Persoonlijke instellingen", this, &Desktop::openSettings);
-    menu.exec(e->globalPos());
+    const QPoint at = e->globalPos();
+    e->accept();
+    QPointer<QMenu> guard(menuPtr);
+    QTimer::singleShot(0, this, [guard, at] {
+        if (!guard) return;
+        guard->popup(at);
+        guard->raise();
+    });
 }
 
 bool Desktop::eventFilter(QObject *watched, QEvent *event)
@@ -3052,7 +3137,11 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         else if (e->key() == Qt::Key_V) showClipboardHistory();
         else if (e->key() == Qt::Key_W) toggleWidgets();
         else if (e->key() == Qt::Key_N) toggleCalendar();
-        else if (e->key() == Qt::Key_G && m_gameBar) m_gameBar->toggleVisible(size());
+        else if (e->key() == Qt::Key_A) toggleQuickSettings();
+        else if (e->key() == Qt::Key_G && m_gameBar) {
+            m_gameBar->toggleVisible(size());
+            if (m_gameBar->isVisible()) PopupHost::present(m_gameBar);
+        }
         else if (e->key() == Qt::Key_Period) showEmojiPicker();
         else if ((e->key() == Qt::Key_Plus || e->key() == Qt::Key_Equal) && m_magnifier) m_magnifier->zoomIn();
         else if (e->key() == Qt::Key_Minus && m_magnifier) m_magnifier->zoomOut();
