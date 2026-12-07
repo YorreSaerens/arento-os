@@ -39,8 +39,15 @@ jobs:
             bash -c "apt-get update && apt-get install -y live-build && ./iso/build-iso.sh"
           VER="${{ github.event.inputs.version || github.ref_name }}"
           VER="${VER#v}"
-          ISO_SRC="$(ls iso-work/*.iso | head -n1)"
+          # iso/build-iso.sh writes the finished image to the repository root
+          ISO_SRC="arento-os-amd64.iso"
+          if [ ! -f "${ISO_SRC}" ]; then
+            echo "::error::Expected ISO not found at ${ISO_SRC}"
+            ls -la . iso-work 2>/dev/null || true
+            exit 1
+          fi
           ISO_OUT="arento-os-${VER}-amd64.iso"
+          sudo chown "$(id -u):$(id -g)" "${ISO_SRC}"
           mv "${ISO_SRC}" "${ISO_OUT}"
           sha256sum "${ISO_OUT}" > "${ISO_OUT}.sha256"
           echo "ISO_OUT=${ISO_OUT}" >> "$GITHUB_ENV"
