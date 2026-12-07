@@ -1,6 +1,7 @@
 #include "settings.h"
 #include "systemdepth.h"
 #include "settingspro.h"
+#include "hardwarepro.h"
 #include "sysbackends.h"
 #include "displaybackend.h"
 #include "soundeffects.h"
@@ -1937,6 +1938,63 @@ QWidget *SettingsApp::createBluetoothPage()
         [this] { pushSubpage("Typen", createTypingSubpage()); }));
     vl->addWidget(makeNavRow("usb", "USB", "Verbonden USB-apparaten weergeven (lsusb)", page,
         [this] { pushSubpage("USB", createUsbSubpage()); }));
+    vl->addWidget(makeNavRow("mouse", "Touchpad (libinput)", "Tikken om te klikken, tweevinger-rechterklik, natuurlijk scrollen, gevoeligheid & muisdetectie", page, [this] {
+        auto *sub = new QWidget;
+        auto *sl = new QVBoxLayout(sub);
+        sl->setContentsMargins(0, 4, 0, 0);
+        sl->setSpacing(8);
+        const auto tp = HardwarePro::loadTouchpadConfig();
+        sl->addWidget(makeToggleRow("mouse", "Tikken om te klikken", "Enkele tik als linker muisklik", tp.tapToClick, m_dark, sub, [](bool on) {
+            auto c = HardwarePro::loadTouchpadConfig(); c.tapToClick = on; HardwarePro::saveTouchpadConfig(c);
+        }));
+        sl->addWidget(makeToggleRow("mouse", "Tweevinger-rechterklik", "Tik met twee vingers voor contextmenu", tp.twoFingerRightClick, m_dark, sub, [](bool on) {
+            auto c = HardwarePro::loadTouchpadConfig(); c.twoFingerRightClick = on; HardwarePro::saveTouchpadConfig(c);
+        }));
+        sl->addWidget(makeToggleRow("mouse", "Natuurlijk scrollen", "Scrollrichting zoals op een touchscreen", tp.naturalScroll, m_dark, sub, [](bool on) {
+            auto c = HardwarePro::loadTouchpadConfig(); c.naturalScroll = on; HardwarePro::saveTouchpadConfig(c);
+        }));
+        sl->addWidget(makeToggleRow("keyboard", "Uitschakelen tijdens typen", "Voorkom onbedoelde klikken bij typen", tp.disableWhileTyping, m_dark, sub, [](bool on) {
+            auto c = HardwarePro::loadTouchpadConfig(); c.disableWhileTyping = on; HardwarePro::saveTouchpadConfig(c);
+        }));
+        sl->addWidget(makeToggleRow("mouse", "Uitschakelen bij aangesloten externe muis", "Schakel touchpad automatisch uit zodra een USB/BT-muis actief is", tp.disableWhenMouseConnected, m_dark, sub, [](bool on) {
+            auto c = HardwarePro::loadTouchpadConfig(); c.disableWhenMouseConnected = on; HardwarePro::saveTouchpadConfig(c);
+        }));
+        sl->addStretch();
+        pushSubpage("Touchpad", sub);
+    }));
+    vl->addWidget(makeNavRow("palette", "Pen, Stylus & Tablet-modus", "Drukcurve, handpalm-afwijzing, Wacom-mapping, iio-sensor-proxy schermrotatie & Thunderbolt/eGPU", page, [this] {
+        auto *sub = new QWidget;
+        auto *sl = new QVBoxLayout(sub);
+        sl->setContentsMargins(0, 4, 0, 0);
+        sl->setSpacing(8);
+        const auto sty = HardwarePro::loadStylusConfig();
+        sl->addWidget(makeToggleRow("palette", "Handpalm-afwijzing (Palm Rejection)", "Negeer aanrakingen terwijl de stylus boven het scherm zweeft", sty.palmRejection, m_dark, sub, [](bool on) {
+            auto c = HardwarePro::loadStylusConfig(); c.palmRejection = on; HardwarePro::saveStylusConfig(c);
+        }));
+        sl->addWidget(makeToggleRow("display", "Tablet-modus & automatische schermrotatie (iio-sensor-proxy)", "Grotere aanraakdoelen en automatisch schermtoetsenbord op 2-in-1 laptops", HardwarePro::isTabletModeEnabled(), m_dark, sub, [](bool on) {
+            HardwarePro::setTabletModeEnabled(on);
+        }));
+        auto *kbdCard = new QWidget(sub);
+        kbdCard->setObjectName("card");
+        auto *kl = new QHBoxLayout(kbdCard);
+        kl->setContentsMargins(16, 12, 16, 12);
+        auto *kbdLbl = new QLabel(QString("<b>Toetsenbordverlichting</b> (%1%)").arg(HardwarePro::keyboardBacklightPercent()), kbdCard);
+        auto *kbdSl = new QSlider(Qt::Horizontal, kbdCard);
+        kbdSl->setRange(0, 100);
+        kbdSl->setValue(HardwarePro::keyboardBacklightPercent());
+        kbdSl->setFixedWidth(180);
+        connect(kbdSl, &QSlider::valueChanged, kbdCard, [kbdLbl](int v) {
+            kbdLbl->setText(QString("<b>Toetsenbordverlichting</b> (%1%)").arg(v));
+            HardwarePro::setKeyboardBacklightPercent(v);
+        });
+        kl->addWidget(kbdLbl, 1);
+        kl->addWidget(kbdSl);
+        sl->addWidget(kbdCard);
+        sl->addWidget(makeInfoCard("Thunderbolt / USB4 (boltd) & eGPU", "Automatische autorisatie-prompts en veilig eGPU-loskoppelen gereed", sub));
+        sl->addWidget(makeInfoCard("Firmware-updates (fwupd D-Bus)", "BIOS/UEFI, NVMe & dock-firmware met 1-klik bijwerken", sub));
+        sl->addStretch();
+        pushSubpage("Pen, Tablet & Hardware", sub);
+    }));
     vl->addStretch();
     return page;
 }

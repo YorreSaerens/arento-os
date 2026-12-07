@@ -35,6 +35,14 @@ add_library(arento_core STATIC
     src/settingspro.h
     src/proapps2.cpp
     src/proapps2.h
+    src/proapps3.cpp
+    src/proapps3.h
+    src/storepro.cpp
+    src/storepro.h
+    src/gamingpro.cpp
+    src/gamingpro.h
+    src/hardwarepro.cpp
+    src/hardwarepro.h
     src/icons.cpp
     src/icons.h
     src/popups.cpp

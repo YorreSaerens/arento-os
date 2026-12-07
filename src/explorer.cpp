@@ -1,6 +1,7 @@
 #include "explorer.h"
 #include "explorerextras.h"
 #include "settingspro.h"
+#include "hardwarepro.h"
 #include "sysbackends.h"
 #include "pluginapi.h"
 #include <QListWidget>
@@ -2056,6 +2057,12 @@ void Explorer::showContextMenu(const QPoint &pos)
             });
         } else {
             menu.addAction("Openen met...", this, [this, path] { showOpenWithDialog(path); });
+            if (fi.isExecutable() || lower.endsWith(".appimage") || lower.endsWith(".exe")) {
+                menu.addAction("Uitvoeren met krachtige GPU (dGPU / PRIME)", this, [this, path] {
+                    HardwarePro::launchWithDedicatedGpu(path);
+                    m_status->setText("Gestart met dedicated GPU: " + QFileInfo(path).fileName());
+                });
+            }
         }
         menu.addSeparator();
         menu.addAction("Knippen", this, [this] { copySelected(true); });
