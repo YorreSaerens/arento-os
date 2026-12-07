@@ -727,7 +727,7 @@ void FileOpProgressDialog::onProgress(qint64 done, qint64 total, const QString &
 {
     if (m_finished) return;
     const qint64 now = m_clock.elapsed();
-    const int permille = int(qBound<qint64>(0, (done * 1000) / qMax<qint64>(1, total), 1000));
+    const int permille = int(qBound(qint64(0), (done * 1000) / qMax<qint64>(1, total), qint64(1000)));
     m_bar->setValue(permille);
     setWindowTitle(QStringLiteral("%1% voltooid").arg(permille / 10));
 
