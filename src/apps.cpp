@@ -29,6 +29,12 @@
 #include <QStandardPaths>
 #include <QSettings>
 #include <QProcess>
+#include <QFile>
+#include <QDateTime>
+#include <QWindow>
+#include <pwd.h>
+#include <unistd.h>
+#include <QProcess>
 #include <QDateTime>
 #include <QTimeZone>
 #include <QTransform>
@@ -1100,6 +1106,11 @@ void StoreApp::rebuildCards()
 LockScreen::LockScreen(QWidget *parent)
     : QWidget(parent)
 {
+    // A top-level window (even when it has a parent) so it can cover external
+    // X11 apps too, not just the shell's own child widgets. The bypass hint
+    // makes it override-redirect on X11, so Openbox cannot restack it.
+    setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
+                   | Qt::X11BypassWindowManagerHint);
     setFocusPolicy(Qt::StrongFocus);
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
@@ -1257,6 +1268,61 @@ LockScreen::LockScreen(QWidget *parent)
     connect(t, &QTimer::timeout, this, updClock);
     t->start(1000);
     updClock();
+}
+
+QString LockScreen::lockStatePath()
+{
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (dir.isEmpty())
+        dir = QDir::tempPath();
+    return dir + "/arento-locked";
+}
+
+bool LockScreen::lockStatePending()
+{
+    return QFileInfo::exists(lockStatePath());
+}
+
+void LockScreen::engage(const QRect &geometry)
+{
+    // Persist the locked state first: if the shell crashes or is killed while
+    // locked, the session watchdog restarts it and Desktop re-locks at startup.
+    QFile marker(lockStatePath());
+    if (marker.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        marker.write(QByteArray::number(QDateTime::currentSecsSinceEpoch()));
+        marker.close();
+    }
+
+    m_engaged = true;
+    setGeometry(geometry);
+    resetToClock();
+    show();
+    keepOnTop();
+
+    if (!m_guardTimer) {
+        m_guardTimer = new QTimer(this);
+        m_guardTimer->setInterval(500);
+        connect(m_guardTimer, &QTimer::timeout, this, &LockScreen::keepOnTop);
+    }
+    m_guardTimer->start();
+}
+
+void LockScreen::keepOnTop()
+{
+    if (!m_engaged)
+        return;
+    if (!isVisible())
+        show();
+    raise();
+    activateWindow();
+    // Retry the grabs every tick: they fail while another client (a menu, a
+    // drag) still holds a grab, and Openbox/global hotkeys must not see keys.
+    if (QWindow *w = windowHandle()) {
+        w->setKeyboardGrabEnabled(true);
+        w->setMouseGrabEnabled(true);
+    }
+    if (m_inLogin && !m_passEdit->hasFocus())
+        m_passEdit->setFocus();
 }
 
 void LockScreen::setWallpaper(const QPixmap &wp, const QString &bgHex)
@@ -1420,18 +1486,114 @@ void LockScreen::showSignIn()
     m_inLogin = true;
     m_clockLayer->hide();
     m_loginLayer->show();
+    m_passEdit->clear();
     update();
     m_passEdit->setFocus();
 }
 
+static QString findUnixChkpwd()
+{
+    for (const char *p : {"/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd", "/usr/bin/unix_chkpwd"}) {
+        if (QFileInfo(QString::fromLatin1(p)).isExecutable())
+            return QString::fromLatin1(p);
+    }
+    return QString();
+}
+
 void LockScreen::tryUnlock()
 {
+    if (m_checking)
+        return;
+
+    const QString entered = m_passEdit->text();
     const QString savedPin = QSettings("Arento", "ArentoOS").value("security/pin").toString();
-    if (!savedPin.isEmpty() && m_passEdit->text() != savedPin) {
-        m_errLbl->setText("Onjuiste pincode. Probeer het opnieuw.");
-        m_passEdit->clear();
+    if (!savedPin.isEmpty()) {
+        if (entered == savedPin)
+            finishUnlock();
+        else
+            rejectAttempt("Onjuiste pincode. Probeer het opnieuw.");
         return;
     }
+
+    // No PIN: check the account password. unix_chkpwd is the setuid helper
+    // from Linux-PAM that verifies the calling user's own password, so the
+    // shell never needs to read /etc/shadow.
+    if (entered.isEmpty()) {
+        rejectAttempt("Voer je wachtwoord in.");
+        return;
+    }
+    const QString helper = findUnixChkpwd();
+    if (helper.isEmpty()) {
+        rejectAttempt("Wachtwoordcontrole niet beschikbaar (unix_chkpwd ontbreekt).");
+        return;
+    }
+    const struct passwd *pw = getpwuid(getuid());
+    if (!pw) {
+        rejectAttempt("Gebruiker niet gevonden.");
+        return;
+    }
+
+    m_checking = true;
+    m_passEdit->setEnabled(false);
+    m_errLbl->setText("Bezig met controleren...");
+
+    auto *proc = new QProcess(this);
+    connect(proc, &QProcess::finished, this, [this, proc](int code, QProcess::ExitStatus st) {
+        proc->deleteLater();
+        m_checking = false;
+        m_passEdit->setEnabled(true);
+        if (st == QProcess::NormalExit && code == 0)
+            finishUnlock();
+        else
+            rejectAttempt("Onjuist wachtwoord. Probeer het opnieuw.");
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
+        if (err != QProcess::FailedToStart)
+            return;
+        proc->deleteLater();
+        m_checking = false;
+        m_passEdit->setEnabled(true);
+        rejectAttempt("Wachtwoordcontrole kon niet starten.");
+    });
+    proc->start(helper, {QString::fromLocal8Bit(pw->pw_name), "nonull"});
+    QByteArray secret = entered.toUtf8();
+    secret.append('\0');
+    proc->write(secret);
+    secret.fill('\0');
+    proc->closeWriteChannel();
+}
+
+void LockScreen::rejectAttempt(const QString &message)
+{
+    m_passEdit->clear();
+    ++m_failedAttempts;
+    m_errLbl->setText(message);
+    // Slow down guessing: after 3 failures wait 2 s, 4 s, ... up to 30 s.
+    if (m_failedAttempts >= 3) {
+        const int waitMs = qMin(30000, 2000 * (m_failedAttempts - 2));
+        m_passEdit->setEnabled(false);
+        m_errLbl->setText(message + QString(" Wacht %1 seconden.").arg(waitMs / 1000));
+        QTimer::singleShot(waitMs, this, [this] {
+            m_passEdit->setEnabled(true);
+            m_passEdit->setFocus();
+        });
+    } else {
+        m_passEdit->setFocus();
+    }
+}
+
+void LockScreen::finishUnlock()
+{
+    m_failedAttempts = 0;
+    m_engaged = false;
+    if (m_guardTimer)
+        m_guardTimer->stop();
+    if (QWindow *w = windowHandle()) {
+        w->setKeyboardGrabEnabled(false);
+        w->setMouseGrabEnabled(false);
+    }
+    QFile::remove(lockStatePath());
+    m_passEdit->clear();
     hide();
     emit unlocked();
 }
@@ -1474,7 +1636,9 @@ void LockScreen::keyPressEvent(QKeyEvent *e)
         resetToClock();
         return;
     }
-    QWidget::keyPressEvent(e);
+    // Swallow everything else (Alt+F4 included): only the password field and
+    // the buttons may react while the screen is locked.
+    e->accept();
 }
 
 // ============================================================================

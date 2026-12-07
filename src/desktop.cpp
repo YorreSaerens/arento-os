@@ -338,6 +338,10 @@ Desktop::Desktop(QWidget *parent)
     connect(m_lockScreen, &LockScreen::unlocked, this, [this] {
         showToast("Welkom terug", "Arento OS is ontgrendeld.");
     });
+    // The shell was restarted (crash, kill, watchdog) while the session was
+    // locked: lock again before anything else can be used.
+    if (LockScreen::lockStatePending())
+        QTimer::singleShot(0, this, &Desktop::lockScreen);
 
     // Snap Layouts Top Bar, Preview, Snap Assist & Virtual Desktop HUD
     m_snapPreview = new SnapPreviewOverlay(this);
@@ -538,6 +542,9 @@ Desktop::Desktop(QWidget *parent)
     m_globalHotkeys = new GlobalHotkeyManager(this);
     m_globalHotkeys->registerDefaults();
     connect(m_globalHotkeys, &GlobalHotkeyManager::hotkeyTriggered, this, [this](int act) {
+        // No shortcuts (screenshot, run, game bar, ...) while the screen is locked.
+        if (m_lockScreen && m_lockScreen->isEngaged())
+            return;
         switch (act) {
         case GlobalHotkeyManager::ActExplorer:     openExplorerAt(); break;
         case GlobalHotkeyManager::ActSettings:     openSettings(); break;
@@ -936,10 +943,8 @@ void Desktop::lockScreen()
     if (!m_lockScreen) return;
     hidePopups();
     m_lockScreen->setWallpaper(m_wallpaper, m_bgColor);
-    m_lockScreen->setGeometry(rect());
-    m_lockScreen->resetToClock();
-    m_lockScreen->show();
-    m_lockScreen->raise();
+    QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen();
+    m_lockScreen->engage(scr ? scr->virtualGeometry() : geometry());
 }
 
 void Desktop::openRunDialog()
@@ -1653,8 +1658,9 @@ void Desktop::raiseOverlays()
         m_gameBar->raise();
     if (m_osd && m_osd->isVisible())
         m_osd->raise();
-    if (m_lockScreen && m_lockScreen->isVisible()) {
-        m_lockScreen->setGeometry(rect());
+    if (m_lockScreen && m_lockScreen->isEngaged()) {
+        if (QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen())
+            m_lockScreen->setGeometry(scr->virtualGeometry());
         m_lockScreen->raise();
     }
 }
