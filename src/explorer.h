@@ -6,6 +6,8 @@
 class QFileSystemModel;
 class QListView;
 class QTreeView;
+class QTreeWidget;
+class QSplitter;
 class QStackedWidget;
 class QScrollArea;
 class QLineEdit;
@@ -39,9 +41,23 @@ public:
     void setItemCheckboxesEnabled(bool enabled);
     bool itemCheckboxesEnabled() const { return m_itemCheckboxes; }
     void setSearchSizeFilterMb(int minMb);
+    int searchSizeFilterMb() const { return m_searchMinMb; }
+    void setSearchModifiedDays(int maxDays);
+    int searchModifiedDays() const { return m_searchMaxDays; }
     void setSearchIncludeSubfolders(bool include);
+    bool searchIncludeSubfolders() const { return m_searchSubfolders; }
     void openDiskTreemap(const QString &dirPath = QString());
+    bool createFolder(const QString &name);
+    void undoLastAction();
     void redoLastAction();
+    int groupedHeaderCount() const;
+    int sidebarItemCount() const;
+    void saveColumnWidthsForFolder(const QString &folder);
+    void restoreColumnWidthsForFolder(const QString &folder);
+    void setExtraColumnVisible(const QString &colKey, bool visible);
+    bool isExtraColumnVisible(const QString &colKey) const;
+    void navigateToPath(const QString &path) { navigate(path, true); }
+    QString currentPath() const { return m_currentPath; }
 
 signals:
     void openImageRequested(const QString &path);
@@ -87,8 +103,12 @@ private:
     void showOpenWithDialog(const QString &path);
     void togglePinFolder(const QString &path);
     void ejectExternalDrive(const QString &mountPoint);
-    void undoLastAction();
     void runContentSearch();
+    void showGvfsConnectDialog();
+    void showCustomizeContextMenuDialog();
+    void showDetailsColumnMenu(const QPoint &pos);
+    void rebuildGroupedView();
+    void rebuildTagView(const QString &tag);
     void emptyTrash();
     void restoreFromTrash();
     void setViewMode(int mode);
@@ -148,10 +168,17 @@ private:
     QList<UndoEntry> m_undoStack;
     QList<UndoEntry> m_redoStack;
     QStringList m_closedTabPaths;
+    QSplitter *m_paneSplitter = nullptr;
+    QWidget *m_filterChipsBar = nullptr;
+    QTreeWidget *m_groupedTree = nullptr;
+    QPushButton *m_splitBtn = nullptr;
+    QPushButton *m_checkboxBtn = nullptr;
     QTreeView *m_splitView = nullptr;
     bool m_splitViewVisible = false;
     GroupByMode m_groupByMode = GroupByMode::None;
     bool m_itemCheckboxes = false;
     int m_searchMinMb = 0;
+    int m_searchMaxDays = 0;
     bool m_searchSubfolders = true;
+    bool m_restoringColumns = false;
 };
