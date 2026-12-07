@@ -19,9 +19,16 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QEnterEvent>
+#include <QMouseEvent>
+#include <QWheelEvent>
+#include <QDrag>
 #include <QDragEnterEvent>
+#include <QDragLeaveEvent>
 #include <QDropEvent>
 #include <QMimeData>
+#include <QPropertyAnimation>
+#include <QRegularExpression>
+#include <QFontMetrics>
 #include <QUrl>
 #include <QContextMenuEvent>
 #include <QSettings>
@@ -63,8 +70,10 @@ static QIcon resolveExternalAppIcon(const QString &wmClass)
 class TaskbarAppButton : public QPushButton
 {
 public:
-    explicit TaskbarAppButton(const QIcon &icon, const QString &tooltip, QWidget *parent = nullptr)
+    explicit TaskbarAppButton(const QString &appId, const QIcon &icon, const QString &tooltip, QWidget *parent = nullptr)
         : QPushButton(parent)
+        , m_appId(appId)
+        , m_label(tooltip)
     {
         setIcon(icon);
         setIconSize(QSize(26, 26));
@@ -75,12 +84,45 @@ public:
         setAttribute(Qt::WA_Hover, true);
         setAcceptDrops(true);
         setContextMenuPolicy(Qt::CustomContextMenu);
+
+        m_dragRaiseTimer = new QTimer(this);
+        m_dragRaiseTimer->setSingleShot(true);
+        m_dragRaiseTimer->setInterval(500);
+        connect(m_dragRaiseTimer, &QTimer::timeout, this, [this] {
+            if (onDragHoverRaise) onDragHoverRaise();
+        });
         applyStyle();
     }
 
-    void setProgress(int pct)
+    QString appId() const { return m_appId; }
+
+    void setProgress(int pct, Taskbar::ProgressState state = Taskbar::ProgressState::Normal)
     {
         m_progress = qBound(0, pct, 100);
+        m_progressState = state;
+        update();
+    }
+
+    void setBadge(int count, const QColor &color = QColor("#dc2626"))
+    {
+        m_badgeCount = qMax(0, count);
+        m_badgeColor = color;
+        update();
+    }
+
+    void setLabelMode(bool showLabel, const QString &title = QString())
+    {
+        m_showLabel = showLabel;
+        if (!title.isEmpty()) m_label = title;
+        if (m_showLabel) {
+            setFixedSize(156, 38);
+            const QString elided = QFontMetrics(font()).elidedText(m_label, Qt::ElideRight, 108);
+            setText("  " + elided);
+        } else {
+            setFixedSize(42, 42);
+            setText(QString());
+        }
+        applyStyle();
         update();
     }
 
@@ -113,21 +155,87 @@ public:
     std::function<void()> onEnter;
     std::function<void()> onLeave;
     std::function<void(const QString &)> onFileDropped;
+    std::function<void()> onDragHoverRaise;
+    std::function<void(const QString &)> onReorderedFrom;
+    std::function<void(bool)> onNewInstance; // bool asAdmin
 
 protected:
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        if (e->button() == Qt::MiddleButton) {
+            if (onNewInstance) onNewInstance(false);
+            e->accept();
+            return;
+        }
+        if (e->button() == Qt::LeftButton) {
+            const auto mods = e->modifiers();
+            if ((mods & Qt::ControlModifier) && (mods & Qt::ShiftModifier)) {
+                if (onNewInstance) onNewInstance(true);
+                e->accept();
+                return;
+            }
+            if (mods & Qt::ShiftModifier) {
+                if (onNewInstance) onNewInstance(false);
+                e->accept();
+                return;
+            }
+            m_dragStartPos = e->pos();
+        }
+        QPushButton::mousePressEvent(e);
+    }
+
+    void mouseMoveEvent(QMouseEvent *e) override
+    {
+        if ((e->buttons() & Qt::LeftButton) && !m_appId.isEmpty() &&
+            (e->pos() - m_dragStartPos).manhattanLength() >= 10) {
+            auto *drag = new QDrag(this);
+            auto *mime = new QMimeData;
+            mime->setData("application/x-arento-tb-reorder", m_appId.toUtf8());
+            drag->setMimeData(mime);
+            drag->setPixmap(grab());
+            drag->exec(Qt::MoveAction);
+            return;
+        }
+        QPushButton::mouseMoveEvent(e);
+    }
+
     void dragEnterEvent(QDragEnterEvent *e) override
     {
-        if (e->mimeData() && e->mimeData()->hasUrls())
+        if (!e->mimeData()) return;
+        if (e->mimeData()->hasFormat("application/x-arento-tb-reorder")) {
             e->acceptProposedAction();
+            return;
+        }
+        if (e->mimeData()->hasUrls()) {
+            m_dragRaiseTimer->start(); // Bring window to foreground after 500ms hover
+            e->acceptProposedAction();
+        }
     }
+
+    void dragLeaveEvent(QDragLeaveEvent *e) override
+    {
+        m_dragRaiseTimer->stop();
+        QPushButton::dragLeaveEvent(e);
+    }
+
     void dropEvent(QDropEvent *e) override
     {
-        if (e->mimeData() && e->mimeData()->hasUrls() && onFileDropped) {
+        m_dragRaiseTimer->stop();
+        if (!e->mimeData()) return;
+        if (e->mimeData()->hasFormat("application/x-arento-tb-reorder") && onReorderedFrom) {
+            const QString fromId = QString::fromUtf8(e->mimeData()->data("application/x-arento-tb-reorder"));
+            if (!fromId.isEmpty() && fromId != m_appId)
+                onReorderedFrom(fromId);
+            e->acceptProposedAction();
+            return;
+        }
+        if (e->mimeData()->hasUrls() && onFileDropped) {
             const QString p = e->mimeData()->urls().first().toLocalFile();
             if (!p.isEmpty()) onFileDropped(p);
             e->acceptProposedAction();
         }
     }
+
     void enterEvent(QEnterEvent *e) override
     {
         if (onEnter) onEnter();
@@ -144,53 +252,85 @@ protected:
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
         p.setPen(Qt::NoPen);
+
+        // 1. Colored 3-state progress bar (Green = Normal, Yellow = Paused, Red = Error)
         if (m_progress > 0 && m_progress < 100) {
-            p.setBrush(QColor(22, 163, 74, 52));
+            QColor fillCol(22, 163, 74, 52), barCol("#16a34a");
+            if (m_progressState == Taskbar::ProgressState::Paused) {
+                fillCol = QColor(234, 179, 8, 56);
+                barCol = QColor("#eab308");
+            } else if (m_progressState == Taskbar::ProgressState::Error) {
+                fillCol = QColor(220, 38, 38, 60);
+                barCol = QColor("#dc2626");
+            }
+            p.setBrush(fillCol);
             p.drawRoundedRect(QRectF(2, 2, (width() - 4) * (m_progress / 100.0), height() - 4), 5, 5);
-            p.setBrush(QColor("#16a34a"));
+            p.setBrush(barCol);
             p.drawRoundedRect(QRectF(4, height() - 4, (width() - 8) * (m_progress / 100.0), 3), 1.5, 1.5);
-            return;
-        }
-        if (m_attention) {
+        } else if (m_attention) {
             p.setBrush(QColor(245, 158, 11, 56));
             p.drawRoundedRect(QRectF(2, 2, width() - 4, height() - 4), 6, 6);
             p.setBrush(QColor("#ea580c"));
             p.drawRoundedRect(QRectF((width() - 18.0) / 2.0, height() - 4.0, 18.0, 3.0), 1.5, 1.5);
-            return;
+        } else if (m_open) {
+            const qreal pillW = m_active ? 16.0 : 6.0;
+            const qreal pillH = 3.0;
+            const qreal x = (width() - pillW) / 2.0;
+            const qreal y = height() - 4.0;
+            p.setBrush(m_active ? (m_dark ? QColor("#60cdff") : QColor("#0067c0")) : QColor("#71717a"));
+            p.drawRoundedRect(QRectF(x, y, pillW, pillH), 1.5, 1.5);
         }
-        if (!m_open)
-            return;
-        const qreal pillW = m_active ? 16.0 : 6.0;
-        const qreal pillH = 3.0;
-        const qreal x = (width() - pillW) / 2.0;
-        const qreal y = height() - 4.0;
-        p.setBrush(m_active ? (m_dark ? QColor("#60cdff") : QColor("#0067c0")) : QColor("#71717a"));
-        p.drawRoundedRect(QRectF(x, y, pillW, pillH), 1.5, 1.5);
+
+        // 2. Unread notification counter badge (red/blue pill with exact digit)
+        if (m_badgeCount > 0) {
+            const QString txt = m_badgeCount > 99 ? QStringLiteral("99+") : QString::number(m_badgeCount);
+            const int bw = txt.size() >= 3 ? 22 : (txt.size() == 2 ? 18 : 15);
+            const QRect br(width() - bw - 2, 2, bw, 15);
+            p.setBrush(m_badgeColor);
+            p.setPen(QPen(m_dark ? QColor("#18181b") : QColor("#ffffff"), 1));
+            p.drawRoundedRect(br, 7.5, 7.5);
+            p.setPen(Qt::white);
+            QFont bf = font();
+            bf.setPixelSize(9);
+            bf.setBold(true);
+            p.setFont(bf);
+            p.drawText(br, Qt::AlignCenter, txt);
+        }
     }
 
 private:
     void applyStyle()
     {
+        const QString align = m_showLabel ? "text-align: left; padding: 0 10px; font-size: 12px;" : "";
+        const QString fg = m_dark ? "color: #f3f3f3;" : "color: #1a1a1a;";
         if (m_dark) {
             setStyleSheet(m_active
-                ? "QPushButton { background: rgba(255, 255, 255, 28); border: 1px solid rgba(255, 255, 255, 36); border-radius: 6px; }"
-                  "QPushButton:hover { background: rgba(255, 255, 255, 40); }"
-                : "QPushButton { background: transparent; border: none; border-radius: 6px; }"
-                  "QPushButton:hover { background: rgba(255, 255, 255, 20); }");
+                ? QString("QPushButton { %1 %2 background: rgba(255, 255, 255, 28); border: 1px solid rgba(255, 255, 255, 36); border-radius: 6px; }"
+                          "QPushButton:hover { background: rgba(255, 255, 255, 40); }").arg(fg, align)
+                : QString("QPushButton { %1 %2 background: transparent; border: none; border-radius: 6px; }"
+                          "QPushButton:hover { background: rgba(255, 255, 255, 20); }").arg(fg, align));
         } else {
             setStyleSheet(m_active
-                ? "QPushButton { background: rgba(255, 255, 255, 210); border: 1px solid rgba(0, 0, 0, 16); border-radius: 6px; }"
-                  "QPushButton:hover { background: rgba(255, 255, 255, 240); }"
-                : "QPushButton { background: transparent; border: none; border-radius: 6px; }"
-                  "QPushButton:hover { background: rgba(0, 0, 0, 14); }");
+                ? QString("QPushButton { %1 %2 background: rgba(255, 255, 255, 210); border: 1px solid rgba(0, 0, 0, 16); border-radius: 6px; }"
+                          "QPushButton:hover { background: rgba(255, 255, 255, 240); }").arg(fg, align)
+                : QString("QPushButton { %1 %2 background: transparent; border: none; border-radius: 6px; }"
+                          "QPushButton:hover { background: rgba(0, 0, 0, 14); }").arg(fg, align));
         }
     }
 
+    QString m_appId;
+    QString m_label;
+    bool m_showLabel = false;
     bool m_open = false;
     bool m_active = false;
     bool m_dark = false;
     bool m_attention = false;
     int m_progress = 0;
+    Taskbar::ProgressState m_progressState = Taskbar::ProgressState::Normal;
+    int m_badgeCount = 0;
+    QColor m_badgeColor = QColor("#dc2626");
+    QPoint m_dragStartPos;
+    QTimer *m_dragRaiseTimer = nullptr;
 };
 
 namespace {
@@ -279,9 +419,10 @@ Taskbar::Taskbar(QWidget *parent)
         {"settings", "Instellingen", WinIcons::settings(28)},
     };
     for (const auto &p : pinned) {
-        auto *btn = new TaskbarAppButton(p.icon, p.tip, m_centerBox);
+        auto *btn = new TaskbarAppButton(p.id, p.icon, p.tip, m_centerBox);
         const QString appId = p.id;
         const QString tip = p.tip;
+        m_pinnedOrder << appId;
         connect(btn, &QPushButton::clicked, this, [this, appId] {
             for (const auto &ew : m_externalWindows) {
                 if (ew.mappedAppId == appId) {
@@ -358,26 +499,48 @@ Taskbar::Taskbar(QWidget *parent)
         btn->onFileDropped = [this, appId](const QString &filePath) {
             emit fileDroppedOnApp(appId, filePath);
         };
+        btn->onDragHoverRaise = [this, appId] {
+            emit dragHoverRaiseRequested(appId);
+        };
+        btn->onReorderedFrom = [this, appId](const QString &fromId) {
+            reorderPinnedApp(fromId, appId);
+        };
+        btn->onNewInstance = [this, appId](bool asAdmin) {
+            emit launchNewInstanceRequested(appId, asAdmin);
+        };
         m_centerLayout->addWidget(btn);
     }
 
-    // 3. Far Right: Chevron, NLD/BEP, Unified Quick Settings pill, Unified Clock+Bell pill, Show Desktop sliver
+    // Overflow (...) button shown automatically when open apps exceed taskbar width
+    m_overflowBtn = new QPushButton("\u2026", m_centerBox);
+    m_overflowBtn->setObjectName("iconBtn");
+    m_overflowBtn->setFixedSize(36, 38);
+    m_overflowBtn->setToolTip("Meer open apps (Taakbalk-overloop)");
+    m_overflowBtn->setFocusPolicy(Qt::NoFocus);
+    m_overflowBtn->hide();
+    connect(m_overflowBtn, &QPushButton::clicked, this, &Taskbar::showOverflowMenu);
+    m_centerLayout->addWidget(m_overflowBtn);
+
+    // 3. Far Right: Chevron (accepts dropped tray icons), NLD/BEP, Unified Quick Settings pill (scroll wheel = volume!), Clock+Bell, Show Desktop
     m_chevronBtn->setObjectName("iconBtn");
     m_chevronBtn->setIcon(WinIcons::chevronUp(14));
     m_chevronBtn->setIconSize(QSize(14, 14));
     m_chevronBtn->setFixedSize(28, 38);
-    m_chevronBtn->setToolTip("Verborgen pictogrammen weergeven");
+    m_chevronBtn->setToolTip("Verborgen pictogrammen weergeven (sleep pictogram hierheen om te verbergen)");
     m_chevronBtn->setFocusPolicy(Qt::NoFocus);
+    m_chevronBtn->setAcceptDrops(true);
+    m_chevronBtn->installEventFilter(this);
 
     m_langBtn->setObjectName("langBtn");
     m_langBtn->setFixedSize(36, 38);
     m_langBtn->setToolTip("Toetsenbordindeling");
     m_langBtn->setFocusPolicy(Qt::NoFocus);
 
-    // Unified Quick Settings pill (Wi-Fi + Volume + Battery)
+    // Unified Quick Settings pill (Wi-Fi + Volume + Battery) — mouse wheel directly adjusts volume!
     m_qsPill->setObjectName("winPill");
     m_qsPill->setFocusPolicy(Qt::NoFocus);
     m_qsPill->setFixedSize(84, 38);
+    m_qsPill->installEventFilter(this);
     auto *qsl = new QHBoxLayout(m_qsPill);
     qsl->setContentsMargins(8, 0, 8, 0);
     qsl->setSpacing(8);
@@ -423,17 +586,48 @@ Taskbar::Taskbar(QWidget *parent)
     trayLayout->setContentsMargins(0, 0, 0, 0);
     trayLayout->setSpacing(2);
 
-    // Privacy indicator dots (Orange = Mic active, Green = Camera active)
-    m_micDot = new QLabel(m_trayBox);
-    m_micDot->setFixedSize(10, 10);
-    m_micDot->setToolTip("Privacy-indicator: Microfoon is actief in gebruik");
-    m_micDot->setStyleSheet("background: #f97316; border-radius: 5px;");
+    // 1-click Microphone Mute button during video calls (Teams / Zoom / Discord)
+    m_micMuteBtn = new QPushButton("\xF0\x9F\x8E\xA4", m_trayBox);
+    m_micMuteBtn->setFixedSize(28, 28);
+    m_micMuteBtn->setFocusPolicy(Qt::NoFocus);
+    m_micMuteBtn->setToolTip("Microfoon dempen / dempen opheffen (1 klik tijdens gesprek)");
+    m_micMuteBtn->setStyleSheet("QPushButton { background: rgba(249,115,22,40); color: #f97316; border: 1px solid #f97316; border-radius: 6px; font-size: 12px; }");
+    connect(m_micMuteBtn, &QPushButton::clicked, this, &Taskbar::toggleMicMute);
+    m_micMuteBtn->hide();
+
+    // Clickable Privacy indicator buttons (Orange = Mic, Green = Camera, Blue = Location)
+    m_micDot = new QPushButton(m_trayBox);
+    m_micDot->setFixedSize(12, 12);
+    m_micDot->setFocusPolicy(Qt::NoFocus);
+    m_micDot->setCursor(Qt::PointingHandCursor);
+    m_micDot->setToolTip("Privacy: Microfoon actief — klik voor app-info & toegang intrekken");
+    m_micDot->setStyleSheet("QPushButton { background: #f97316; border: none; border-radius: 6px; }");
+    connect(m_micDot, &QPushButton::clicked, this, [this] {
+        showPrivacyFlyout("Microfoon", m_activeMicApp.isEmpty() ? "Actieve audio-app" : m_activeMicApp, m_micDot);
+    });
     m_micDot->hide();
-    m_camDot = new QLabel(m_trayBox);
-    m_camDot->setFixedSize(10, 10);
-    m_camDot->setToolTip("Privacy-indicator: Camera is actief in gebruik");
-    m_camDot->setStyleSheet("background: #22c55e; border-radius: 5px;");
+
+    m_camDot = new QPushButton(m_trayBox);
+    m_camDot->setFixedSize(12, 12);
+    m_camDot->setFocusPolicy(Qt::NoFocus);
+    m_camDot->setCursor(Qt::PointingHandCursor);
+    m_camDot->setToolTip("Privacy: Camera actief — klik voor app-info & toegang intrekken");
+    m_camDot->setStyleSheet("QPushButton { background: #22c55e; border: none; border-radius: 6px; }");
+    connect(m_camDot, &QPushButton::clicked, this, [this] {
+        showPrivacyFlyout("Camera", m_activeCamApp.isEmpty() ? "Actieve video-app" : m_activeCamApp, m_camDot);
+    });
     m_camDot->hide();
+
+    m_locDot = new QPushButton(m_trayBox);
+    m_locDot->setFixedSize(12, 12);
+    m_locDot->setFocusPolicy(Qt::NoFocus);
+    m_locDot->setCursor(Qt::PointingHandCursor);
+    m_locDot->setToolTip("Privacy: Locatie actief — klik voor app-info & toegang intrekken");
+    m_locDot->setStyleSheet("QPushButton { background: #3b82f6; border: none; border-radius: 6px; }");
+    connect(m_locDot, &QPushButton::clicked, this, [this] {
+        showPrivacyFlyout("Locatie", m_activeLocApp.isEmpty() ? "Kaarten / Locatieservice" : m_activeLocApp, m_locDot);
+    });
+    m_locDot->hide();
 
     m_sniBox = new QWidget(m_trayBox);
     auto *sniLayout = new QHBoxLayout(m_sniBox);
@@ -441,19 +635,24 @@ Taskbar::Taskbar(QWidget *parent)
     sniLayout->setSpacing(2);
 
     trayLayout->addWidget(m_sniBox);
+    trayLayout->addWidget(m_micMuteBtn);
     trayLayout->addWidget(m_micDot);
     trayLayout->addWidget(m_camDot);
+    trayLayout->addWidget(m_locDot);
     trayLayout->addWidget(m_chevronBtn);
 
     auto *privTimer = new QTimer(this);
     connect(privTimer, &QTimer::timeout, this, [this] {
-        // Non-blocking async mic & camera probe (never blocks the UI thread!)
-        AsyncProc::run("pactl", {"list", "short", "source-outputs"}, this, [this](int code, const QString &out, const QString &) {
-            const bool mic = (code == 0 && !out.isEmpty());
-            if (m_micDot->isVisible() != mic) {
-                m_micDot->setVisible(mic);
-                layoutItems();
+        // Non-blocking async mic & camera probe with exact app-name extraction
+        AsyncProc::run("pactl", {"list", "source-outputs"}, this, [this](int code, const QString &out, const QString &) {
+            const bool mic = (code == 0 && out.contains("Source Output #"));
+            QString appName;
+            if (mic) {
+                static const QRegularExpression re("application\\.name\\s*=\\s*\"([^\"]+)\"");
+                const auto m = re.match(out);
+                if (m.hasMatch()) appName = m.captured(1);
             }
+            setMicCallActive(mic, appName);
         });
         const auto devs = QDir("/dev").entryList({"video*"}, QDir::System);
         if (!devs.isEmpty()) {
@@ -461,6 +660,7 @@ Taskbar::Taskbar(QWidget *parent)
             for (const QString &d : devs) args << ("/dev/" + d);
             AsyncProc::run("fuser", args, this, [this](int code, const QString &, const QString &) {
                 const bool cam = (code == 0);
+                m_activeCamApp = cam ? QStringLiteral("Camera-app") : QString();
                 if (m_camDot->isVisible() != cam) {
                     m_camDot->setVisible(cam);
                     layoutItems();
@@ -492,7 +692,10 @@ Taskbar::Taskbar(QWidget *parent)
     m_showSeconds = tbCfg.value("taskbar/showSeconds", false).toBool();
     m_compact = tbCfg.value("taskbar/compact", false).toBool();
     m_autoHide = tbCfg.value("taskbar/autoHide", false).toBool();
+    m_combineMode = tbCfg.value("taskbar/combineMode", 0).toInt();
+    m_overflowSniServices = tbCfg.value("tray/overflowServices").toStringList();
     if (m_compact) setFixedHeight(40);
+    if (m_combineMode == 1) setCombineMode(1);
 
     // Subscribe to Unity LauncherEntry D-Bus updates (Firefox, Steam, Telegram, qBittorrent)
     QDBusConnection::sessionBus().connect(
@@ -711,16 +914,21 @@ void Taskbar::setExternalWindows(const QList<ExternalWindow> &windows, unsigned 
             continue;
         aliveUnmapped << ew.xid;
         if (!m_dynamicExtButtons.contains(ew.xid)) {
-            auto *btn = new TaskbarAppButton(resolveExternalAppIcon(ew.wmClass), ew.title, m_centerBox);
+            auto *btn = new TaskbarAppButton(QString("ext:%1").arg(ew.xid), resolveExternalAppIcon(ew.wmClass), ew.title, m_centerBox);
             btn->setDark(m_dark);
             btn->setAttention(ew.demandsAttention);
+            btn->setLabelMode(m_combineMode == 1, ew.title);
             const unsigned long xid = ew.xid;
             connect(btn, &QPushButton::clicked, this, [this, xid] { emit externalWindowClicked(xid); });
             m_dynamicExtButtons.insert(ew.xid, btn);
-            m_centerLayout->addWidget(btn);
+            const int ovIdx = m_overflowBtn ? m_centerLayout->indexOf(m_overflowBtn) : -1;
+            if (ovIdx >= 0) m_centerLayout->insertWidget(ovIdx, btn);
+            else m_centerLayout->addWidget(btn);
         } else {
             m_dynamicExtButtons[ew.xid]->setToolTip(ew.title);
             m_dynamicExtButtons[ew.xid]->setAttention(ew.demandsAttention);
+            if (m_combineMode == 1)
+                m_dynamicExtButtons[ew.xid]->setLabelMode(true, ew.title);
         }
     }
 
@@ -779,22 +987,110 @@ void Taskbar::refreshAppIndicators()
 
 void Taskbar::layoutItems()
 {
-    m_centerBox->adjustSize();
-    const int cw = m_centerBox->sizeHint().width();
-    const int ch = m_centerBox->sizeHint().height();
-
     m_trayBox->adjustSize();
     const int tw = m_trayBox->sizeHint().width();
     m_trayBox->setGeometry(width() - tw, 0, tw, height());
 
+    // Compute available width for center app icons and move excess apps into overflow (...) menu
+    const int leftReserved = (m_widgetsBtn && m_widgetsBtn->isVisible()) ? (m_widgetsBtn->width() + 24) : 16;
+    const int maxCenterW = qMax(200, width() - tw - leftReserved - 16);
+    m_overflowedButtons.clear();
+    if (m_overflowBtn) m_overflowBtn->hide();
+
+    int usedW = m_start->width() + 8;
+    if (m_search->isVisible()) usedW += m_search->width() + 6;
+    if (m_taskView->isVisible()) usedW += m_taskView->width() + 6;
+
+    QList<TaskbarAppButton *> allAppBtns;
+    for (const QString &id : m_pinnedOrder) {
+        if (auto *b = m_pinnedButtons.value(id, nullptr)) allAppBtns << b;
+    }
+    for (auto *b : m_dynamicExtButtons) allAppBtns << b;
+
+    for (auto *b : allAppBtns) {
+        const int bw = b->width() + 5;
+        if (usedW + bw + 40 > maxCenterW && width() > 300) {
+            b->hide();
+            m_overflowedButtons << b;
+        } else {
+            b->show();
+            usedW += bw;
+        }
+    }
+    if (m_overflowBtn)
+        m_overflowBtn->setVisible(!m_overflowedButtons.isEmpty());
+
+    m_centerBox->adjustSize();
+    const int cw = m_centerBox->sizeHint().width();
+    const int ch = m_centerBox->sizeHint().height();
+
     if (m_centered) {
         m_widgetsBtn->setGeometry(10, (height() - m_widgetsBtn->height()) / 2, m_widgetsBtn->width(), m_widgetsBtn->height());
-        m_centerBox->setGeometry((width() - cw) / 2, (height() - ch) / 2, cw, ch);
+        m_centerBox->setGeometry(qMax(leftReserved, (width() - cw) / 2), (height() - ch) / 2, cw, ch);
     } else {
         m_centerBox->setGeometry(10, (height() - ch) / 2, cw, ch);
         m_widgetsBtn->setGeometry(width() - tw - m_widgetsBtn->width() - 8, (height() - m_widgetsBtn->height()) / 2,
                                   m_widgetsBtn->width(), m_widgetsBtn->height());
     }
+}
+
+bool Taskbar::eventFilter(QObject *watched, QEvent *event)
+{
+    // Mouse wheel on Quick Settings / Volume pill directly adjusts system volume (+/-5%)
+    if (watched == m_qsPill && event->type() == QEvent::Wheel) {
+        auto *we = static_cast<QWheelEvent *>(event);
+        const int delta = (we->angleDelta().y() >= 0) ? 5 : -5;
+        QProcess::startDetached("pactl", {"set-sink-volume", "@DEFAULT_SINK@", delta > 0 ? "+5%" : "-5%"});
+        emit volumeWheelDelta(delta);
+        return true;
+    }
+    // Drag-and-drop SNI tray icons onto the overflow chevron (^) to hide them persistently
+    if (watched == m_chevronBtn) {
+        if (event->type() == QEvent::DragEnter) {
+            auto *de = static_cast<QDragEnterEvent *>(event);
+            if (de->mimeData() && de->mimeData()->hasFormat("application/x-arento-sni-service")) {
+                de->acceptProposedAction();
+                return true;
+            }
+        } else if (event->type() == QEvent::Drop) {
+            auto *de = static_cast<QDropEvent *>(event);
+            if (de->mimeData() && de->mimeData()->hasFormat("application/x-arento-sni-service")) {
+                const QString svc = QString::fromUtf8(de->mimeData()->data("application/x-arento-sni-service"));
+                setTrayItemOverflow(svc, true);
+                de->acceptProposedAction();
+                return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void Taskbar::showOverflowMenu()
+{
+    if (m_overflowedButtons.isEmpty() || !m_overflowBtn)
+        return;
+    QMenu menu(this);
+    for (auto *b : m_overflowedButtons) {
+        menu.addAction(b->icon(), b->toolTip(), b, &QPushButton::click);
+    }
+    menu.exec(m_overflowBtn->mapToGlobal(QPoint(0, -menu.sizeHint().height() - 6)));
+}
+
+void Taskbar::showPrivacyFlyout(const QString &resource, const QString &appName, QWidget *anchor)
+{
+    QMenu menu(this);
+    auto *hdr = menu.addAction(QString("%1 in gebruik door: %2").arg(resource, appName));
+    hdr->setEnabled(false);
+    menu.addSeparator();
+    menu.addAction(QString("Toegang intrekken voor %1").arg(appName), this, [this, resource, appName] {
+        if (resource == "Microfoon") {
+            QProcess::startDetached("pactl", {"set-source-mute", "@DEFAULT_SOURCE@", "1"});
+            m_micMuted = true;
+        }
+        emit privacyRevoked(resource, appName);
+    });
+    if (anchor)
+        menu.exec(anchor->mapToGlobal(QPoint(0, -menu.sizeHint().height() - 6)));
 }
 
 void Taskbar::resizeEvent(QResizeEvent *e)
@@ -825,6 +1121,28 @@ void Taskbar::setNotificationCount(int count)
 
 void Taskbar::setExternalTrayItems(const QList<SniTrayItem> &items)
 {
+    m_allSniItems = items;
+    rebuildSniTray();
+}
+
+void Taskbar::setTrayItemOverflow(const QString &service, bool inOverflow)
+{
+    if (service.isEmpty()) return;
+    if (inOverflow && !m_overflowSniServices.contains(service))
+        m_overflowSniServices << service;
+    else if (!inOverflow)
+        m_overflowSniServices.removeAll(service);
+    QSettings("Arento", "ArentoOS").setValue("tray/overflowServices", m_overflowSniServices);
+    rebuildSniTray();
+}
+
+bool Taskbar::isTrayItemOverflow(const QString &service) const
+{
+    return m_overflowSniServices.contains(service);
+}
+
+void Taskbar::rebuildSniTray()
+{
     if (!m_sniBox) return;
     auto *hl = qobject_cast<QHBoxLayout *>(m_sniBox->layout());
     if (!hl) return;
@@ -832,12 +1150,14 @@ void Taskbar::setExternalTrayItems(const QList<SniTrayItem> &items)
         delete it->widget();
         delete it;
     }
-    for (const SniTrayItem &item : items) {
+    for (const SniTrayItem &item : m_allSniItems) {
+        if (m_overflowSniServices.contains(item.service))
+            continue;
         auto *btn = new QPushButton(m_sniBox);
         btn->setObjectName("iconBtn");
         btn->setFixedSize(28, 32);
         btn->setFocusPolicy(Qt::NoFocus);
-        btn->setToolTip(item.title);
+        btn->setToolTip(item.title + "\n(Sleep naar ^ of rechtermuisklik om te verbergen)");
         QIcon ic = !item.iconName.isEmpty() ? QIcon::fromTheme(item.iconName) : QIcon();
         if (ic.isNull()) ic = WinIcons::fluentGlyph("app", 16);
         btn->setIcon(ic);
@@ -850,18 +1170,94 @@ void Taskbar::setExternalTrayItems(const QList<SniTrayItem> &items)
             emit sniItemActivated(svc, path, gp.x(), gp.y());
         });
         connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, svc, path](const QPoint &p) {
-            const QPoint gp = btn->mapToGlobal(p);
-            emit sniItemContextMenu(svc, path, gp.x(), gp.y());
+            QMenu m(btn);
+            m.addAction("Naar verborgen pictogrammen (^) verplaatsen", this, [this, svc] {
+                setTrayItemOverflow(svc, true);
+            });
+            m.addAction("App-contextmenu openen", this, [this, btn, svc, path, p] {
+                const QPoint gp = btn->mapToGlobal(p);
+                emit sniItemContextMenu(svc, path, gp.x(), gp.y());
+            });
+            m.exec(btn->mapToGlobal(p));
         });
         hl->addWidget(btn);
     }
     layoutItems();
 }
 
-void Taskbar::setAppProgress(const QString &appId, int percent)
+void Taskbar::setAppProgress(const QString &appId, int percent, ProgressState state)
 {
     if (auto *btn = m_pinnedButtons.value(appId, nullptr))
-        btn->setProgress(percent);
+        btn->setProgress(percent, state);
+}
+
+void Taskbar::setAppBadgeCount(const QString &appId, int count, const QColor &badgeColor)
+{
+    if (auto *btn = m_pinnedButtons.value(appId, nullptr))
+        btn->setBadge(count, badgeColor);
+}
+
+void Taskbar::setCombineMode(int mode)
+{
+    m_combineMode = (mode == 1) ? 1 : 0;
+    const bool showLabels = (m_combineMode == 1);
+    for (auto it = m_pinnedButtons.cbegin(); it != m_pinnedButtons.cend(); ++it)
+        it.value()->setLabelMode(showLabels, it.value()->toolTip());
+    for (auto it = m_dynamicExtButtons.cbegin(); it != m_dynamicExtButtons.cend(); ++it)
+        it.value()->setLabelMode(showLabels, it.value()->toolTip());
+    layoutItems();
+}
+
+bool Taskbar::reorderPinnedApp(const QString &fromAppId, const QString &toAppId)
+{
+    const int fromIdx = m_pinnedOrder.indexOf(fromAppId);
+    const int toIdx = m_pinnedOrder.indexOf(toAppId);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx == toIdx)
+        return false;
+
+    m_pinnedOrder.move(fromIdx, toIdx);
+    QSettings("Arento", "ArentoOS").setValue("taskbar/pinnedOrder", m_pinnedOrder);
+
+    // Reorder widgets inside m_centerLayout right after m_taskView with smooth slide animation
+    const int baseIdx = m_centerLayout->indexOf(m_taskView) + 1;
+    for (int i = 0; i < m_pinnedOrder.size(); ++i) {
+        if (auto *b = m_pinnedButtons.value(m_pinnedOrder[i], nullptr)) {
+            const QPoint oldPos = b->pos();
+            m_centerLayout->removeWidget(b);
+            m_centerLayout->insertWidget(baseIdx + i, b);
+            b->move(oldPos);
+        }
+    }
+    layoutItems();
+    if (auto *moved = m_pinnedButtons.value(fromAppId, nullptr)) {
+        auto *anim = new QPropertyAnimation(moved, "pos", moved);
+        anim->setDuration(140);
+        anim->setEasingCurve(QEasingCurve::OutCubic);
+        anim->setStartValue(moved->pos() + QPoint(fromIdx < toIdx ? -18 : 18, 0));
+        anim->setEndValue(moved->pos());
+        anim->start(QAbstractAnimation::DeleteWhenStopped);
+    }
+    return true;
+}
+
+void Taskbar::setMicCallActive(bool active, const QString &appName)
+{
+    m_activeMicApp = appName;
+    if (m_micDot) m_micDot->setVisible(active);
+    if (m_micMuteBtn) m_micMuteBtn->setVisible(active);
+    layoutItems();
+}
+
+void Taskbar::toggleMicMute()
+{
+    m_micMuted = !m_micMuted;
+    QProcess::startDetached("pactl", {"set-source-mute", "@DEFAULT_SOURCE@", m_micMuted ? "1" : "0"});
+    if (m_micMuteBtn) {
+        m_micMuteBtn->setText(m_micMuted ? "\xF0\x9F\x94\x87" : "\xF0\x9F\x8E\xA4");
+        m_micMuteBtn->setStyleSheet(m_micMuted
+            ? "QPushButton { background: rgba(220,38,38,55); color: #dc2626; border: 1px solid #dc2626; border-radius: 6px; font-size: 12px; }"
+            : "QPushButton { background: rgba(249,115,22,40); color: #f97316; border: 1px solid #f97316; border-radius: 6px; font-size: 12px; }");
+    }
 }
 
 QRect Taskbar::iconRectForApp(const QString &appId) const
@@ -955,11 +1351,19 @@ void Taskbar::onUnityLauncherUpdate(const QString &appUri, const QVariantMap &pr
     if (lc.contains("firefox") || lc.contains("zen") || lc.contains("chrom")) appId = "browser";
     else if (lc.contains("terminal")) appId = "terminal";
     else if (lc.contains("store")) appId = "store";
+    else if (lc.contains("explorer") || lc.contains("files")) appId = "explorer";
     if (appId.isEmpty()) return;
 
-    const bool visible = props.value("progress-visible", false).toBool();
-    const double prog = props.value("progress", 0.0).toDouble();
-    setAppProgress(appId, visible ? qRound(prog * 100.0) : 0);
+    if (props.contains("progress-visible")) {
+        const bool visible = props.value("progress-visible", false).toBool();
+        const double prog = props.value("progress", 0.0).toDouble();
+        setAppProgress(appId, visible ? qRound(prog * 100.0) : 0);
+    }
+    if (props.contains("count-visible")) {
+        const bool cVis = props.value("count-visible", false).toBool();
+        const int cnt = props.value("count", 0).toInt();
+        setAppBadgeCount(appId, cVis ? cnt : 0);
+    }
 }
 
 void Taskbar::updateClock()

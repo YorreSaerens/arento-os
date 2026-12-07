@@ -79,6 +79,8 @@ private:
     void showAltTabOverlay();
     void showAppPreview(const QString &appId, const QPoint &globalTopCenter);
     void hideAppPreview();
+    void beginAeroPeek(int targetWinId);
+    void endAeroPeek();
     void toggleShowDesktop();
     void hidePopups();
     void placeChildren();
@@ -180,6 +182,8 @@ private:
     int m_altTabIdx = 0;
     QWidget *m_previewPopup = nullptr;
     QTimer *m_previewHideTimer = nullptr;
+    QTimer *m_previewLiveTimer = nullptr;
+    bool m_aeroPeekActive = false;
     LockScreen *m_lockScreen = nullptr;
     SnapPreviewOverlay *m_snapPreview = nullptr;
     SnapBarOverlay *m_snapBar = nullptr;

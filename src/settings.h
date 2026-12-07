@@ -23,6 +23,7 @@ signals:
     void themeChanged(bool darkMode);
     void taskbarAlignmentChanged(bool centered);
     void taskbarItemsChanged(bool showSearch, bool showTaskView, bool showWidgets);
+    void taskbarCombineModeChanged(int mode);
     void taskbarMultiMonitorChanged(bool showOnAllMonitors, bool onlyThisScreen);
     void micaMaterialChanged(int materialMode);
     void lockRequested();

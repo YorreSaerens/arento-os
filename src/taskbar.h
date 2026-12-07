@@ -20,6 +20,12 @@ public:
         OnlyThisScreen = 1
     };
 
+    enum class ProgressState {
+        Normal = 0, // Green
+        Paused = 1, // Yellow / Amber
+        Error  = 2  // Red
+    };
+
     explicit Taskbar(QWidget *parent = nullptr);
 
     void addWindow(int id, const QString &appId, const QString &title);
@@ -41,8 +47,18 @@ public:
     void setCentered(bool centered);
     void setItemsVisible(bool showSearch, bool showTaskView, bool showWidgets);
     void setNotificationCount(int count);
-    void setAppProgress(const QString &appId, int percent);
+    void setAppProgress(const QString &appId, int percent, ProgressState state = ProgressState::Normal);
+    void setAppBadgeCount(const QString &appId, int count, const QColor &badgeColor = QColor("#dc2626"));
+    void setCombineMode(int mode); // 0 = Always combine (icons), 1 = Never combine (wide title pills)
+    int combineMode() const { return m_combineMode; }
+    bool reorderPinnedApp(const QString &fromAppId, const QString &toAppId);
+    QStringList pinnedOrder() const { return m_pinnedOrder; }
     void setExternalTrayItems(const QList<SniTrayItem> &items);
+    void setTrayItemOverflow(const QString &service, bool inOverflow);
+    bool isTrayItemOverflow(const QString &service) const;
+    void setMicCallActive(bool active, const QString &appName = QString());
+    bool isMicMuted() const { return m_micMuted; }
+    void toggleMicMute();
     void setShowSeconds(bool show);
     void setCompactMode(bool compact);
     void setAutoHide(bool autoHide);
@@ -69,6 +85,10 @@ signals:
     void appHoverLeft();
     void jumpActionRequested(const QString &appId, const QString &actionKey);
     void fileDroppedOnApp(const QString &appId, const QString &filePath);
+    void dragHoverRaiseRequested(const QString &appId);
+    void launchNewInstanceRequested(const QString &appId, bool asAdmin);
+    void volumeWheelDelta(int deltaPercent);
+    void privacyRevoked(const QString &resource, const QString &appName);
     void sniItemActivated(const QString &service, const QString &path, int x, int y);
     void sniItemContextMenu(const QString &service, const QString &path, int x, int y);
     void taskManagerRequested();
@@ -76,6 +96,7 @@ signals:
     void layoutHeightChanged();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void resizeEvent(QResizeEvent *e) override;
     void paintEvent(QPaintEvent *e) override;
     void contextMenuEvent(QContextMenuEvent *e) override;
@@ -91,24 +112,39 @@ private:
     void fetchLiveWeather();
     void layoutItems();
     void refreshAppIndicators();
+    void showOverflowMenu();
+    void showPrivacyFlyout(const QString &resource, const QString &appName, QWidget *anchor);
+    void rebuildSniTray();
 
     // Left: Widgets / Weather pill
     QPushButton *m_widgetsBtn;
     QLabel *m_weatherText = nullptr;
 
-    // Center: Start, Search, Task View, Pinned/Running App Icons
+    // Center: Start, Search, Task View, Pinned/Running App Icons, Overflow (...)
     QWidget *m_centerBox;
     QHBoxLayout *m_centerLayout;
     QPushButton *m_start;
     QPushButton *m_search;
     QPushButton *m_taskView;
+    QPushButton *m_overflowBtn = nullptr;
     QMap<QString, TaskbarAppButton *> m_pinnedButtons;
+    QStringList m_pinnedOrder;
+    QList<TaskbarAppButton *> m_overflowedButtons;
 
     // Right: Chevron, Language, Unified Quick Settings pill, Unified Clock+Bell pill, Show Desktop sliver
     QWidget *m_trayBox;
     QWidget *m_sniBox = nullptr;
-    QLabel *m_micDot = nullptr;
-    QLabel *m_camDot = nullptr;
+    QPushButton *m_micMuteBtn = nullptr;
+    QPushButton *m_micDot = nullptr;
+    QPushButton *m_camDot = nullptr;
+    QPushButton *m_locDot = nullptr;
+    QString m_activeMicApp;
+    QString m_activeCamApp;
+    QString m_activeLocApp;
+    bool m_micMuted = false;
+    QList<SniTrayItem> m_allSniItems;
+    QStringList m_overflowSniServices;
+    int m_combineMode = 0;
     QPushButton *m_chevronBtn;
     QPushButton *m_langBtn;
     QPushButton *m_qsPill;

@@ -259,6 +259,24 @@ void X11WindowTracker::toggleWindow(unsigned long xid)
     XFlush(d->display);
 }
 
+void X11WindowTracker::closeWindow(unsigned long xid) const
+{
+    if (!d->display || xid == 0)
+        return;
+    ScopedX11ErrorGuard guard(d->display);
+    Atom netClose = XInternAtom(d->display, "_NET_CLOSE_WINDOW", False);
+    XEvent ev;
+    std::memset(&ev, 0, sizeof(ev));
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = static_cast<Window>(xid);
+    ev.xclient.message_type = netClose;
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = CurrentTime;
+    ev.xclient.data.l[1] = 2; // pager / taskbar request
+    XSendEvent(d->display, d->root, False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    XFlush(d->display);
+}
+
 void X11WindowTracker::minimizeAll()
 {
     if (!d->display)

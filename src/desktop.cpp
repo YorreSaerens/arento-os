@@ -34,6 +34,10 @@
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QGraphicsOpacityEffect>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusInterface>
 #include <QPropertyAnimation>
 #include <QSaveFile>
 #include <QRegularExpression>
@@ -277,6 +281,29 @@ Desktop::Desktop(QWidget *parent)
         } else if (appId == "terminal") {
             QProcess::startDetached("x-terminal-emulator", {"--working-directory", fi.isDir() ? filePath : fi.absolutePath()});
         }
+    });
+    connect(m_taskbar, &Taskbar::dragHoverRaiseRequested, this, [this](const QString &appId) {
+        for (auto it = m_windowAppIds.cbegin(); it != m_windowAppIds.cend(); ++it) {
+            if (it.value() == appId && m_windows.contains(it.key())) {
+                activateWindow(it.key());
+                return;
+            }
+        }
+    });
+    connect(m_taskbar, &Taskbar::launchNewInstanceRequested, this, [this](const QString &appId, bool asAdmin) {
+        if (asAdmin) {
+            QProcess::startDetached("pkexec", {"/usr/local/bin/arento", "--app=" + appId});
+            showToast("Als beheerder uitvoeren", QString("%1 wordt gestart met beheerdersrechten (pkexec).").arg(appId));
+            return;
+        }
+        launchPinnedApp(appId);
+    });
+    connect(m_taskbar, &Taskbar::volumeWheelDelta, this, [this](int delta) {
+        m_osdVol = qBound(0, m_osdVol + delta, 100);
+        if (m_osd) m_osd->showLevel("\U0001F50A", "Volume", m_osdVol, size());
+    });
+    connect(m_taskbar, &Taskbar::privacyRevoked, this, [this](const QString &resource, const QString &appName) {
+        showToast("Privacy", QString("%1-toegang ingetrokken voor %2.").arg(resource, appName));
     });
 
     m_previewHideTimer = new QTimer(this);
@@ -701,6 +728,13 @@ void Desktop::createTrayPopups()
         hidePopups();
         openSettings();
     });
+    connect(m_quickSettings, &QuickSettingsPopup::liveCaptionsToggled, this, [this](bool) {
+        if (m_captions) m_captions->toggleOpen(size());
+    });
+    connect(m_quickSettings, &QuickSettingsPopup::screenShareRequested, this, [this] {
+        hidePopups();
+        openScreenCastPicker();
+    });
 
     m_calendarPopup = new NotificationCalendarPopup(this);
     m_calendarPopup->hide();
@@ -829,6 +863,10 @@ void Desktop::openSettings()
     connect(s, &SettingsApp::taskbarItemsChanged, this, [this](bool shSearch, bool shTv, bool shWid) {
         m_taskbar->setItemsVisible(shSearch, shTv, shWid);
         for (auto *tb : m_secondaryTaskbars) tb->setItemsVisible(shSearch, shTv, false);
+    });
+    connect(s, &SettingsApp::taskbarCombineModeChanged, this, [this](int mode) {
+        m_taskbar->setCombineMode(mode);
+        for (auto *tb : m_secondaryTaskbars) tb->setCombineMode(mode);
     });
     connect(s, &SettingsApp::taskbarMultiMonitorChanged, this, &Desktop::applyMultiMonitorSettings);
     connect(s, &SettingsApp::micaMaterialChanged, this, &Desktop::applyMicaMode);
@@ -2277,24 +2315,50 @@ void Desktop::showAppPreview(const QString &appId, const QPoint &globalTopCenter
     const int partnerId = (matchId != -1) ? m_snapGroups.value(matchId, -1) : -1;
     const bool hasGroup = (partnerId != -1 && m_windows.contains(partnerId));
 
+    // Detect active MPRIS2 media service for media apps (Spotify, Mediaspeler, VLC, Browser)
+    QString mprisService;
+    if (auto *iface = QDBusConnection::sessionBus().interface()) {
+        for (const QString &svc : iface->registeredServiceNames().value()) {
+            if (svc.startsWith("org.mpris.MediaPlayer2.")) {
+                if (appId == "mediaplayer" || appId == "browser" || svc.contains(appId, Qt::CaseInsensitive)
+                    || svc.contains("spotify", Qt::CaseInsensitive) || svc.contains("vlc", Qt::CaseInsensitive)
+                    || svc.contains("mpv", Qt::CaseInsensitive)) {
+                    mprisService = svc;
+                    break;
+                }
+            }
+        }
+    }
+    const bool showMediaControls = (!mprisService.isEmpty() || appId == "mediaplayer");
+
+    if (m_previewLiveTimer) {
+        m_previewLiveTimer->stop();
+        m_previewLiveTimer->deleteLater();
+        m_previewLiveTimer = nullptr;
+    }
     if (m_previewPopup) {
         m_previewPopup->deleteLater();
         m_previewPopup = nullptr;
     }
     m_previewPopup = new QWidget(this);
     m_previewPopup->setObjectName("previewCard");
-    m_previewPopup->setFixedSize(hasGroup ? 248 : 228, hasGroup ? 196 : 164);
+    int cardH = 164;
+    if (hasGroup) cardH += 32;
+    if (showMediaControls) cardH += 34;
+    m_previewPopup->setFixedSize(hasGroup ? 248 : 232, cardH);
     m_previewPopup->setStyleSheet(m_dark
         ? "QWidget#previewCard { background: rgba(34, 34, 38, 250); border: 1px solid #484850; border-radius: 10px; }"
           "QLabel { color: #f3f3f3; background: transparent; }"
           "QPushButton { background: transparent; border: none; color: #f3f3f3; border-radius: 4px; }"
-          "QPushButton:hover { background: #c42b1c; color: white; }"
+          "QPushButton:hover { background: rgba(255,255,255,28); }"
+          "QPushButton#closeThumbBtn:hover { background: #c42b1c; color: white; }"
           "QPushButton#groupBtn { background: rgba(0,103,192,45); color: #60cdff; border: 1px solid rgba(96,205,255,70); border-radius: 6px; padding: 4px 8px; font-size: 11px; }"
           "QPushButton#groupBtn:hover { background: #0067c0; color: white; }"
         : "QWidget#previewCard { background: rgba(248, 249, 251, 252); border: 1px solid #d4d4d8; border-radius: 10px; }"
           "QLabel { color: #1a1a1a; background: transparent; }"
           "QPushButton { background: transparent; border: none; color: #1a1a1a; border-radius: 4px; }"
-          "QPushButton:hover { background: #c42b1c; color: white; }"
+          "QPushButton:hover { background: rgba(0,0,0,16); }"
+          "QPushButton#closeThumbBtn:hover { background: #c42b1c; color: white; }"
           "QPushButton#groupBtn { background: #e5f1fb; color: #0067c0; border: 1px solid #bfdbfe; border-radius: 6px; padding: 4px 8px; font-size: 11px; }"
           "QPushButton#groupBtn:hover { background: #0067c0; color: white; }");
 
@@ -2307,24 +2371,36 @@ void Desktop::showAppPreview(const QString &appId, const QPoint &globalTopCenter
     auto *ttl = new QLabel(titleText, m_previewPopup);
     ttl->setStyleSheet("font-size: 11px; font-weight: bold;");
     hdr->addWidget(ttl, 1);
-    if (matchId != -1) {
-        auto *cls = new QPushButton("\u2715", m_previewPopup);
-        cls->setFixedSize(20, 20);
-        connect(cls, &QPushButton::clicked, this, [this, matchId] {
-            hideAppPreview();
-            closeWindow(matchId);
-        });
-        hdr->addWidget(cls);
-    }
+
+    // Close button works for BOTH internal WinWindows and external X11 apps
+    auto *cls = new QPushButton("\u2715", m_previewPopup);
+    cls->setObjectName("closeThumbBtn");
+    cls->setFixedSize(22, 22);
+    cls->setToolTip("Venster sluiten");
+    connect(cls, &QPushButton::clicked, this, [this, matchId, extXid] {
+        hideAppPreview();
+        if (matchId != -1) closeWindow(matchId);
+        else if (m_x11 && extXid != 0) m_x11->closeWindow(extXid);
+    });
+    hdr->addWidget(cls);
     vl->addLayout(hdr);
 
     auto *thumbBtn = new QPushButton(m_previewPopup);
     thumbBtn->setFlat(true);
-    QPixmap thumbPm = (matchId != -1)
-        ? m_windows.value(matchId)->grab().scaled(204, 114, Qt::KeepAspectRatio, Qt::SmoothTransformation)
-        : m_x11->captureWindowThumbnail(extXid, QSize(204, 114));
-    thumbBtn->setIcon(QIcon(thumbPm));
-    thumbBtn->setIconSize(QSize(204, 114));
+    thumbBtn->setAttribute(Qt::WA_Hover, true);
+    auto refreshThumb = [this, thumbBtn, matchId, extXid]() {
+        if (!thumbBtn) return;
+        QPixmap thumbPm;
+        if (matchId != -1 && m_windows.contains(matchId))
+            thumbPm = m_windows.value(matchId)->grab().scaled(208, 116, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        else if (m_x11 && extXid != 0)
+            thumbPm = m_x11->captureWindowThumbnail(extXid, QSize(208, 116));
+        if (!thumbPm.isNull()) {
+            thumbBtn->setIcon(QIcon(thumbPm));
+            thumbBtn->setIconSize(QSize(208, 116));
+        }
+    };
+    refreshThumb();
     thumbBtn->setStyleSheet("QPushButton { background: transparent; border: none; }");
     connect(thumbBtn, &QPushButton::clicked, this, [this, matchId, extXid] {
         hideAppPreview();
@@ -2332,6 +2408,47 @@ void Desktop::showAppPreview(const QString &appId, const QPoint &globalTopCenter
         else if (m_x11 && extXid != 0) m_x11->toggleWindow(extXid);
     });
     vl->addWidget(thumbBtn, 1);
+
+    // Live 8fps video-frame thumbnail refresh while hover preview is open
+    m_previewLiveTimer = new QTimer(m_previewPopup);
+    m_previewLiveTimer->setInterval(125);
+    connect(m_previewLiveTimer, &QTimer::timeout, m_previewPopup, refreshThumb);
+    m_previewLiveTimer->start();
+
+    // Activate Aero Peek while previewing an internal window
+    if (matchId != -1)
+        beginAeroPeek(matchId);
+
+    // Media transport buttons (Prev / Play-Pause / Next) directly inside thumbnail preview
+    if (showMediaControls) {
+        auto *mediaRow = new QHBoxLayout();
+        mediaRow->setSpacing(8);
+        mediaRow->addStretch();
+        auto sendMpris = [mprisService](const QString &method) {
+            if (!mprisService.isEmpty()) {
+                QDBusInterface player(mprisService, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player");
+                player.asyncCall(method);
+            }
+        };
+        auto *prevBtn = new QPushButton("\u23EE", m_previewPopup);
+        auto *playBtn = new QPushButton("\u23EF", m_previewPopup);
+        auto *nextBtn = new QPushButton("\u23ED", m_previewPopup);
+        for (auto *mb : {prevBtn, playBtn, nextBtn}) {
+            mb->setFixedSize(34, 26);
+            mb->setFocusPolicy(Qt::NoFocus);
+        }
+        prevBtn->setToolTip("Vorige");
+        playBtn->setToolTip("Afspelen / Pauzeren");
+        nextBtn->setToolTip("Volgende");
+        connect(prevBtn, &QPushButton::clicked, this, [sendMpris] { sendMpris("Previous"); });
+        connect(playBtn, &QPushButton::clicked, this, [sendMpris] { sendMpris("PlayPause"); });
+        connect(nextBtn, &QPushButton::clicked, this, [sendMpris] { sendMpris("Next"); });
+        mediaRow->addWidget(prevBtn);
+        mediaRow->addWidget(playBtn);
+        mediaRow->addWidget(nextBtn);
+        mediaRow->addStretch();
+        vl->addLayout(mediaRow);
+    }
 
     if (hasGroup) {
         auto *grpBtn = new QPushButton(
@@ -2355,8 +2472,44 @@ void Desktop::showAppPreview(const QString &appId, const QPoint &globalTopCenter
     m_previewPopup->raise();
 }
 
+void Desktop::beginAeroPeek(int targetWinId)
+{
+    m_aeroPeekActive = true;
+    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+        auto *w = it.value();
+        if (!w || !w->isVisible()) continue;
+        if (it.key() == targetWinId) {
+            if (qobject_cast<QGraphicsOpacityEffect *>(w->graphicsEffect()))
+                w->setGraphicsEffect(nullptr);
+            w->raise();
+        } else {
+            auto *eff = new QGraphicsOpacityEffect(w);
+            eff->setOpacity(0.14);
+            w->setGraphicsEffect(eff);
+        }
+    }
+    if (m_previewPopup) m_previewPopup->raise();
+    m_taskbar->raise();
+}
+
+void Desktop::endAeroPeek()
+{
+    if (!m_aeroPeekActive)
+        return;
+    m_aeroPeekActive = false;
+    for (auto *w : m_windows) {
+        if (!w) continue;
+        if (qobject_cast<QGraphicsOpacityEffect *>(w->graphicsEffect()))
+            w->setGraphicsEffect(nullptr);
+        w->setDarkTheme(m_dark); // restores elevation shadow cleanly
+    }
+}
+
 void Desktop::hideAppPreview()
 {
+    if (m_previewLiveTimer)
+        m_previewLiveTimer->stop();
+    endAeroPeek();
     if (m_previewPopup)
         m_previewPopup->hide();
 }

@@ -39,6 +39,7 @@
 #include "fluentchrome.h"
 #include "gestures.h"
 #include "screencast.h"
+#include "popups.h"
 #include <QEventLoop>
 #include <QPainter>
 #include <QMessageBox>
@@ -661,6 +662,44 @@ int main(int argc, char *argv[])
                       "ScreenShareBorderOverlay draws crimson-red border tracking shared window geometry");
         shareOv.stopSharing();
         ARENTO_ASSERT(!shareOv.isSharing(), "ScreenShareBorderOverlay stops cleanly");
+
+        // 24. Taskbar & Systray Micro-Interactions, Expanded Calendar/CalDAV & 24H2 Scrollable Quick Settings tests
+        Taskbar microTb;
+        microTb.resize(1280, 48);
+        const QStringList beforeOrder = microTb.pinnedOrder();
+        ARENTO_ASSERT(microTb.reorderPinnedApp("terminal", "explorer") &&
+                      microTb.pinnedOrder().first() == "terminal" &&
+                      microTb.pinnedOrder().size() == beforeOrder.size(),
+                      "Taskbar::reorderPinnedApp drags & persists pinned icon order");
+
+        microTb.setCombineMode(1);
+        ARENTO_ASSERT(microTb.combineMode() == 1, "Taskbar::setCombineMode(1) enables wide never-combine title pills");
+        microTb.setAppBadgeCount("browser", 14, QColor("#dc2626"));
+        microTb.setAppProgress("explorer", 65, Taskbar::ProgressState::Paused);
+        microTb.setAppProgress("store", 42, Taskbar::ProgressState::Error);
+
+        microTb.setTrayItemOverflow("org.test.Slack", true);
+        ARENTO_ASSERT(microTb.isTrayItemOverflow("org.test.Slack"), "Taskbar persists SNI tray item overflow state");
+        microTb.setTrayItemOverflow("org.test.Slack", false);
+        ARENTO_ASSERT(!microTb.isTrayItemOverflow("org.test.Slack"), "Taskbar pins SNI tray item back to main bar");
+
+        microTb.setMicCallActive(true, "Discord");
+        microTb.toggleMicMute();
+        ARENTO_ASSERT(microTb.isMicMuted(), "Taskbar 1-click mic mute toggles cleanly during calls");
+
+        NotificationCalendarPopup calPop;
+        calPop.addCalendarEvent("15:30", "Arento Standup");
+        ARENTO_ASSERT(calPop.todayEvents().contains("15:30 — Arento Standup") &&
+                      NotificationCalendarPopup::formatWorldClocks().contains("Tokio"),
+                      "NotificationCalendarPopup persists quick-added CalDAV events and formats world clocks");
+
+        QuickSettingsPopup qsPop;
+        const int origTiles = qsPop.visibleTileIds().size();
+        qsPop.setTileHidden("hotspot", true);
+        ARENTO_ASSERT(qsPop.visibleTileIds().size() == origTiles - 1 &&
+                      qsPop.moveTile("vpn", -1),
+                      "QuickSettingsPopup 24H2 supports hiding, adding & reordering tiles persistently");
+        qsPop.setTileHidden("hotspot", false);
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
