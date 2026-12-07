@@ -732,6 +732,32 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(sm.layoutMode() == StartMenu::LayoutMode::NoRecommendations,
                       "StartMenu switches layout mode (MorePins / Standard / MoreRecommendations / Hidden)");
 
+        // Start search reuses the unified search engine (calculator, app search, Enter = top result)
+        sm.setSearchText("25*48");
+        ARENTO_ASSERT(sm.isSearchActive() && sm.searchResultCount() >= 2 &&
+                      sm.searchResult(0).kind == UnifiedSearchHit::Instant && sm.searchResult(0).id == "1200",
+                      "Start search shows inline calculator 25*48 = 1200 as top result");
+        sm.setSearchText("kladb");
+        ARENTO_ASSERT(sm.searchResultCount() >= 1 && sm.searchResult(0).kind == UnifiedSearchHit::BuiltinApp &&
+                      sm.searchResult(0).id == "notepad",
+                      "Start search finds built-in apps (Kladblok) as best match");
+        sm.setSearchText("");
+        ARENTO_ASSERT(!sm.isSearchActive() && sm.searchResultCount() == 0, "Start search clears back to home page");
+        {
+            QString t, a;
+            ARENTO_ASSERT(AppIndex::evaluateInstantAnswer("(2+3)*4", t, a) && a == "20" &&
+                          AppIndex::evaluateInstantAnswer("100 usd in eur", t, a) && a.contains("EUR") &&
+                          !AppIndex::evaluateInstantAnswer("2024", t, a),
+                          "Unified instant answers: expressions, currency, no false positives on plain numbers");
+        }
+        ARENTO_ASSERT(!StartMenu::currentUserDisplayName().isEmpty() &&
+                      StartMenu::userInitial("jan de vries") == "J" && StartMenu::userInitial("") == "?",
+                      "Start shows the real account name and its initial");
+        ARENTO_ASSERT(GlobalHotkeyManager::superTapShouldToggle(true, false, false) &&
+                      !GlobalHotkeyManager::superTapShouldToggle(true, true, false) &&
+                      !GlobalHotkeyManager::superTapShouldToggle(false, false, false),
+                      "Win key alone toggles Start only on a clean tap");
+
         QTemporaryDir ftDir;
         {
             QFile f(ftDir.path() + "/rapport.md");

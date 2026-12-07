@@ -5,6 +5,16 @@
 #include "network.h"
 #include "appindex.h"
 #include "pluginapi.h"
+#include "asyncproc.h"
+#include <QDialog>
+#include <QDateTime>
+#include <QElapsedTimer>
+#include <QEvent>
+#include <QKeyEvent>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSignalBlocker>
 #include <QApplication>
 #include <QClipboard>
 #include <QVBoxLayout>
@@ -45,6 +55,207 @@
 #include <QDBusReply>
 #include <functional>
 #include <cmath>
+
+// ============================================================================
+// PopupHost — top-level always-on-top popups (see popups.h for the root cause)
+// ============================================================================
+namespace {
+class PopupAutoHideFilter : public QObject
+{
+public:
+    explicit PopupAutoHideFilter(QObject *parent) : QObject(parent) {}
+
+protected:
+    bool eventFilter(QObject *o, QEvent *e) override
+    {
+        auto *w = qobject_cast<QWidget *>(o);
+        if (!w || !w->property("_arento_autohide").toBool())
+            return false;
+        if (e->type() == QEvent::WindowDeactivate && w->isVisible()) {
+            // Ignore the activation flapping right after presenting and
+            // deactivations caused by our own QMenu popups.
+            const qint64 shownAt = w->property("_arento_shown_ms").toLongLong();
+            if (QDateTime::currentMSecsSinceEpoch() - shownAt < 400)
+                return false;
+            if (QApplication::activePopupWidget())
+                return false;
+            if (QWidget *aw = QApplication::activeWindow()) {
+                if (aw != w && w->isAncestorOf(aw))
+                    return false;
+            }
+            w->setProperty("_arento_autohide_ms", QDateTime::currentMSecsSinceEpoch());
+            closeWidget(w);
+        } else if (e->type() == QEvent::KeyPress) {
+            auto *ke = static_cast<QKeyEvent *>(e);
+            if (ke->key() == Qt::Key_Escape && ke->modifiers() == Qt::NoModifier && w->isVisible()) {
+                closeWidget(w);
+                return true;
+            }
+        }
+        return false;
+    }
+
+private:
+    static void closeWidget(QWidget *w)
+    {
+        if (auto *dlg = qobject_cast<QDialog *>(w))
+            dlg->reject();
+        else
+            w->hide();
+    }
+};
+} // namespace
+
+namespace PopupHost {
+
+void makeFloating(QWidget *w, QObject *owner)
+{
+    makeFloating(w, owner, Options{});
+}
+
+void makeFloating(QWidget *w, QObject *owner, const Options &opts)
+{
+    if (!w) return;
+    const bool wasVisible = w->isVisible();
+    // No Qt parent => no WM_TRANSIENT_FOR pointing at the DESKTOP-type window.
+    w->setParent(nullptr);
+    w->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
+                      | Qt::NoDropShadowWindowHint);
+    if (opts.translucent)
+        w->setAttribute(Qt::WA_TranslucentBackground, true);
+    w->setAttribute(Qt::WA_ShowWithoutActivating, false);
+    if (auto *dlg = qobject_cast<QDialog *>(w))
+        dlg->setModal(false);
+    w->setProperty("_arento_autohide", opts.autoHide);
+    w->setProperty("_arento_floating", true);
+    if (opts.autoHide) {
+        auto *f = new PopupAutoHideFilter(w);
+        w->installEventFilter(f);
+    }
+    if (owner && owner != w) {
+        QPointer<QWidget> guard(w);
+        QObject::connect(owner, &QObject::destroyed, w, [guard] {
+            if (guard) delete guard.data();
+        });
+    }
+    if (!wasVisible)
+        w->hide();
+}
+
+void present(QWidget *w)
+{
+    if (!w) return;
+    w->setProperty("_arento_shown_ms", QDateTime::currentMSecsSinceEpoch());
+    if (w->isWindow() && w->property("_arento_floating").toBool()) {
+        // Make sure the window is never stuck at a transparent opacity.
+        w->setWindowOpacity(1.0);
+    }
+    w->show();
+    w->raise();
+    if (w->isWindow())
+        w->activateWindow();
+}
+
+bool consumeRecentAutoHide(QWidget *w)
+{
+    if (!w) return false;
+    const qint64 t = w->property("_arento_autohide_ms").toLongLong();
+    if (t <= 0) return false;
+    w->setProperty("_arento_autohide_ms", QVariant());
+    return QDateTime::currentMSecsSinceEpoch() - t < 350;
+}
+
+} // namespace PopupHost
+
+// ============================================================================
+// SystemVolume — real default sink volume (pactl, wpctl fallback)
+// ============================================================================
+namespace SystemVolume {
+
+Tool availableTool()
+{
+    if (!QStandardPaths::findExecutable("pactl").isEmpty()) return Tool::Pactl;
+    if (!QStandardPaths::findExecutable("wpctl").isEmpty()) return Tool::Wpctl;
+    return Tool::None;
+}
+
+int parseVolumeOutput(const QString &out)
+{
+    // pactl: "Volume: front-left: 36044 /  55% / -15.58 dB, ..."
+    static const QRegularExpression pctRe("(\\d+)%");
+    const auto pm = pctRe.match(out);
+    if (pm.hasMatch())
+        return qBound(0, pm.captured(1).toInt(), 150);
+    // wpctl: "Volume: 0.55" (optionally " [MUTED]")
+    static const QRegularExpression wpRe("Volume:\\s*([0-9]+(?:\\.[0-9]+)?)");
+    const auto wm = wpRe.match(out);
+    if (wm.hasMatch())
+        return qBound(0, qRound(wm.captured(1).toDouble() * 100.0), 150);
+    return -1;
+}
+
+void query(QObject *context, std::function<void(int)> onDone)
+{
+    const Tool t = availableTool();
+    if (t == Tool::None) {
+        if (onDone) onDone(-1);
+        return;
+    }
+    const QString prog = (t == Tool::Pactl) ? "pactl" : "wpctl";
+    const QStringList args = (t == Tool::Pactl)
+        ? QStringList{"get-sink-volume", "@DEFAULT_SINK@"}
+        : QStringList{"get-volume", "@DEFAULT_AUDIO_SINK@"};
+    AsyncProc::run(prog, args, context, [onDone](int code, const QString &out, const QString &) {
+        if (onDone) onDone(code == 0 ? parseVolumeOutput(out) : -1);
+    });
+}
+
+void set(int percent)
+{
+    percent = qBound(0, percent, 150);
+    switch (availableTool()) {
+    case Tool::Pactl:
+        QProcess::startDetached("pactl", {"set-sink-volume", "@DEFAULT_SINK@", QString("%1%").arg(percent)});
+        break;
+    case Tool::Wpctl:
+        QProcess::startDetached("wpctl", {"set-volume", "@DEFAULT_AUDIO_SINK@",
+                                          QString::number(percent / 100.0, 'f', 2)});
+        break;
+    case Tool::None:
+        break;
+    }
+}
+
+void bindSlider(QSlider *slider)
+{
+    if (!slider) return;
+    if (availableTool() == Tool::None) {
+        slider->setEnabled(false);
+        slider->setToolTip("Installeer pulseaudio-utils");
+        return;
+    }
+    slider->setEnabled(false); // until the real value is known
+    slider->setToolTip("Volume wordt gelezen...");
+    QPointer<QSlider> guard(slider);
+    query(slider, [guard](int pct) {
+        if (!guard) return;
+        if (pct < 0) {
+            guard->setEnabled(false);
+            guard->setToolTip("Geen audioserver bereikbaar (pactl/wpctl gaf geen volume terug)");
+            return;
+        }
+        const QSignalBlocker block(guard);
+        guard->setValue(qMin(pct, guard->maximum()));
+        guard->setEnabled(true);
+        guard->setToolTip(QString("Volume: %1%").arg(pct));
+    });
+    QObject::connect(slider, &QSlider::valueChanged, slider, [slider](int v) {
+        SystemVolume::set(v);
+        slider->setToolTip(QString("Volume: %1%").arg(v));
+    });
+}
+
+} // namespace SystemVolume
 
 namespace {
 
@@ -246,7 +457,18 @@ void QuickSettingsPopup::resetToMain()
 {
     m_stack->setCurrentIndex(0);
     refreshMediaControls();
-    refreshSoundMixer();
+    // Re-read the real volume (async, never blocks showing the popup)
+    if (auto *vol = findChild<QSlider *>("qsVolumeSlider")) {
+        if (SystemVolume::availableTool() != SystemVolume::Tool::None) {
+            QPointer<QSlider> guard(vol);
+            SystemVolume::query(this, [guard](int pct) {
+                if (!guard || pct < 0) return;
+                const QSignalBlocker block(guard);
+                guard->setValue(qMin(pct, guard->maximum()));
+                guard->setEnabled(true);
+            });
+        }
+    }
 }
 
 QStringList QuickSettingsPopup::visibleTileIds() const
@@ -466,10 +688,9 @@ QWidget *QuickSettingsPopup::buildMainPage()
     bl->addLayout(brRow);
 
     volSlider->setRange(0, 100);
-    volSlider->setValue(55);
-    connect(volSlider, &QSlider::valueChanged, this, [](int v) {
-        QProcess::startDetached("pactl", {"set-sink-volume", "@DEFAULT_SINK@", QString("%1%").arg(v)});
-    });
+    volSlider->setAccessibleName("Volume");
+    volSlider->setObjectName("qsVolumeSlider");
+    SystemVolume::bindSlider(volSlider);
     auto *mixerBtn = new QPushButton(" \u203A", body);
     mixerBtn->setIcon(WinIcons::soundMixer(18));
     mixerBtn->setIconSize(QSize(18, 18));
@@ -478,7 +699,7 @@ QWidget *QuickSettingsPopup::buildMainPage()
     mixerBtn->setToolTip("Geluidsuitvoer kiezen (Win+Ctrl+V)");
     mixerBtn->setStyleSheet("QPushButton { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; font-size: 13px; }"
                             "QPushButton:hover { background: rgba(0,0,0,12); }");
-    connect(mixerBtn, &QPushButton::clicked, this, [this] { m_stack->setCurrentIndex(5); });
+    connect(mixerBtn, &QPushButton::clicked, this, [this] { refreshSoundMixer(); m_stack->setCurrentIndex(5); });
     volRow->addWidget(volIco);
     volRow->addWidget(volSlider, 1);
     volRow->addWidget(mixerBtn);
@@ -791,8 +1012,7 @@ QWidget *QuickSettingsPopup::buildSoundOutputSubpage()
     vl->addWidget(m_soundMixerBox);
     vl->addStretch();
     scroll->setWidget(body);
-
-    refreshSoundMixer();
+    // Filled lazily (refreshSoundMixer) when the page is opened — keeps startup non-blocking.
 
     auto *footer = new QWidget(page);
     footer->setObjectName("qsFooter");
@@ -1912,18 +2132,17 @@ TrayOverflowPopup::TrayOverflowPopup(QWidget *parent)
 // ============================================================================
 // 6. WidgetsPopup (Exact Windows 11 Light Mode — screenshots 17–19)
 // ============================================================================
+namespace {
+QString widgetsPopupStyle(bool dark);
+}
+
 WidgetsPopup::WidgetsPopup(QWidget *parent)
     : QWidget(parent)
 {
     setFixedSize(700, 560);
     setAttribute(Qt::WA_StyledBackground, true);
     setObjectName("widPop");
-    setStyleSheet(
-        "QWidget#widPop { background-color: rgba(240, 240, 244, 252); border: 1px solid rgba(0,0,0,26); border-radius: 14px; }"
-        "QWidget#rail { background-color: #e6e6eb; border-right: 1px solid #d4d4dc; border-top-left-radius: 14px; border-bottom-left-radius: 14px; }"
-        "QWidget#wCard { background-color: #ffffff; border: 1px solid #e2e2e8; border-radius: 10px; }"
-        "QLabel { color: #1a1a1a; background: transparent; }"
-        "QPlainTextEdit { background: #f8f8fa; color: #1a1a1a; border: 1px solid #d4d4dc; border-radius: 6px; padding: 6px; font-size: 12px; }");
+    setStyleSheet(widgetsPopupStyle(false));
 
     auto *hl = new QHBoxLayout(this);
     hl->setContentsMargins(0, 0, 0, 0);
@@ -1997,7 +2216,9 @@ WidgetsPopup::WidgetsPopup(QWidget *parent)
     auto *scroll = new QScrollArea(board);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setStyleSheet("QScrollArea { background: transparent; }");
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setStyleSheet("QScrollArea { background: transparent; border: none; }");
+    scroll->viewport()->setAutoFillBackground(false);
     m_boardGridHost = new QWidget(scroll);
     m_boardGridHost->setStyleSheet("background: transparent;");
     scroll->setWidget(m_boardGridHost);
@@ -2009,6 +2230,12 @@ WidgetsPopup::WidgetsPopup(QWidget *parent)
     connect(statTimer, &QTimer::timeout, this, &WidgetsPopup::refreshSystemStats);
     statTimer->start(2000);
     refreshSystemStats();
+
+    // Real weather: same open-meteo source as the taskbar weather pill
+    auto *weatherTimer = new QTimer(this);
+    connect(weatherTimer, &QTimer::timeout, this, &WidgetsPopup::fetchWeather);
+    weatherTimer->start(15 * 60 * 1000);
+    QTimer::singleShot(1500, this, &WidgetsPopup::fetchWeather);
 
     hl->addWidget(rail);
     hl->addWidget(board, 1);
@@ -2078,7 +2305,8 @@ QWidget *WidgetsPopup::buildWidgetCard(const QString &id, QWidget *parent)
     auto *optBtn = new QPushButton("\u22EF", card);
     optBtn->setFixedSize(24, 20);
     optBtn->setFocusPolicy(Qt::NoFocus);
-    optBtn->setStyleSheet("QPushButton { background: transparent; border: none; font-size: 13px; }");
+    optBtn->setStyleSheet("QPushButton { background: transparent; color: #71717a; border: none; font-size: 13px; padding: 0; }"
+                          "QPushButton:hover { background: rgba(128,128,128,40); border-radius: 4px; }");
     connect(optBtn, &QPushButton::clicked, this, [this, id, optBtn] {
         QMenu m(optBtn);
         m.addAction("Formaat: Klein", this, [this, id] { setWidgetSize(id, WidgetSize::Small); });
@@ -2095,22 +2323,37 @@ QWidget *WidgetsPopup::buildWidgetCard(const QString &id, QWidget *parent)
     hdr->addWidget(optBtn);
     vl->addLayout(hdr);
 
+    auto notConnected = [card](const QString &what) {
+        auto *nc = new QLabel(QString("<span style='color:#71717a;'>Niet verbonden — voeg een bron toe</span><br>"
+                                      "<span style='color:#a1a1aa;font-size:10px;'>%1</span>").arg(what), card);
+        nc->setWordWrap(true);
+        nc->setObjectName("widgetNotConnected");
+        return nc;
+    };
+
     if (id == "weather") {
         auto *wt = new QHBoxLayout;
         auto *wi = new QLabel(card);
         wi->setPixmap(WinIcons::weather(38).pixmap(38, 38));
-        auto *wtxt = new QLabel("<span style='font-size:20px;font-weight:bold;'>6°C</span>  <span style='color:#71717a;font-size:11px;'>Bewolkt • België</span>", card);
+        m_weatherNowLbl = new QLabel(card);
+        m_weatherNowLbl->setWordWrap(true);
         wt->addWidget(wi);
-        wt->addWidget(wtxt, 1);
+        wt->addWidget(m_weatherNowLbl, 1);
         vl->addLayout(wt);
-        vl->addWidget(new QLabel("zo 5°  •  ma 6°  •  di 8°  •  wo 10°  •  do 9°", card));
+        m_weatherFcLbl = new QLabel(card);
+        m_weatherFcLbl->setWordWrap(true);
+        m_weatherFcLbl->setStyleSheet("font-size: 11px;");
+        vl->addWidget(m_weatherFcLbl);
+        applyWeatherLabels();
     } else if (id == "stocks") {
-        vl->addWidget(new QLabel("BEL 20 <span style='color:#16a34a;font-weight:bold;'>+0,60%</span>  •  AEX <span style='color:#16a34a;font-weight:bold;'>+0,11%</span><br>"
-                                 "NASDAQ <span style='color:#16a34a;font-weight:bold;'>+0,84%</span>  •  BTC <span style='color:#dc2626;font-weight:bold;'>-0,42%</span>", card));
+        vl->addWidget(notConnected("Beurskoersen vereisen een externe databron (geen gratis bron zonder API-sleutel)."));
         auto *medRow = new QHBoxLayout;
-        auto *bPrev = new QPushButton("\u23EE", card); bPrev->setFixedSize(28, 24);
-        auto *bPlay = new QPushButton("\u23EF", card); bPlay->setFixedSize(30, 24);
-        auto *bNext = new QPushButton("\u23ED", card); bNext->setFixedSize(28, 24);
+        auto *bPrev = new QPushButton("\u23EE", card); bPrev->setFixedSize(30, 26);
+        auto *bPlay = new QPushButton("\u23EF", card); bPlay->setFixedSize(32, 26);
+        auto *bNext = new QPushButton("\u23ED", card); bNext->setFixedSize(30, 26);
+        bPrev->setToolTip("Vorige (playerctl)");
+        bPlay->setToolTip("Afspelen/pauzeren (playerctl)");
+        bNext->setToolTip("Volgende (playerctl)");
         connect(bPrev, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"previous"}); });
         connect(bPlay, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"play-pause"}); });
         connect(bNext, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"next"}); });
@@ -2121,7 +2364,8 @@ QWidget *WidgetsPopup::buildWidgetCard(const QString &id, QWidget *parent)
         m_cpuLbl->setStyleSheet("font-size: 13px; font-weight: bold; color: #0067c0;");
         m_ramLbl = new QLabel("Geheugen / GPU: meten...", card);
         m_ramLbl->setStyleSheet("font-size: 11px;");
-        m_graphLbl = new QLabel("\u2581\u2582\u2583\u2582\u2584\u2583\u2582\u2585", card);
+        m_graphLbl = new QLabel(cpuSparkline(), card);
+        m_graphLbl->setToolTip("CPU-gebruik (laatste 28 seconden, /proc/stat)");
         m_graphLbl->setStyleSheet("font-family: monospace; font-size: 15px; color: #0067c0;");
         vl->addWidget(m_cpuLbl);
         vl->addWidget(m_ramLbl);
@@ -2189,8 +2433,7 @@ QWidget *WidgetsPopup::buildWidgetCard(const QString &id, QWidget *parent)
         pr->addWidget(rstB);
         vl->addLayout(pr);
     } else if (id == "sports") {
-        vl->addWidget(new QLabel("Jupiler Pro League: Club Brugge 2 – 1 Anderlecht (FT)<br>"
-                                 "F1: Volgende race • Zondag 15:00", card));
+        vl->addWidget(notConnected("Sportuitslagen vereisen een externe databron."));
     } else if (id == "rss") {
         auto *rssRow = new QHBoxLayout;
         auto *rssEdit = new QLineEdit(m_rssUrl, card);
@@ -2200,7 +2443,9 @@ QWidget *WidgetsPopup::buildWidgetCard(const QString &id, QWidget *parent)
         rssRow->addWidget(rssEdit, 1);
         rssRow->addWidget(rssSave);
         vl->addLayout(rssRow);
-        vl->addWidget(new QLabel(QString("Actieve feed: <span style='color:#0067c0;'>%1</span>").arg(m_rssUrl.left(42)), card));
+        auto *feedLbl = new QLabel(QString("Actieve feed: <span style='color:#0067c0;'>%1</span>").arg(m_rssUrl.left(42).toHtmlEscaped()), card);
+        feedLbl->setWordWrap(true);
+        vl->addWidget(feedLbl);
     }
     vl->addStretch();
     return card;
@@ -2212,6 +2457,8 @@ void WidgetsPopup::rebuildBoard()
     m_cpuLbl = nullptr;
     m_ramLbl = nullptr;
     m_graphLbl = nullptr;
+    m_weatherNowLbl = nullptr;
+    m_weatherFcLbl = nullptr;
     m_pomoLbl = nullptr;
     if (m_boardGridHost->layout()) {
         QLayoutItem *it;
@@ -2237,6 +2484,8 @@ void WidgetsPopup::rebuildBoard()
             if (++col >= 2) { col = 0; ++row; }
         }
     }
+    grid->setColumnStretch(0, 1);
+    grid->setColumnStretch(1, 1);
     grid->setRowStretch(row + 1, 1);
 }
 
@@ -2366,12 +2615,8 @@ void WidgetsPopup::refreshSystemStats()
                 if (m_cpuLbl) m_cpuLbl->setText(QString("CPU-gebruik: %1%").arg(pct));
                 m_cpuHistory << pct;
                 while (m_cpuHistory.size() > 14) m_cpuHistory.removeFirst();
-                if (m_graphLbl) {
-                    static const QString bars = QString::fromUtf8("\u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588");
-                    QString spark;
-                    for (int v : m_cpuHistory) spark += bars[qBound(0, (v * 7) / 100, 7)];
-                    m_graphLbl->setText(spark);
-                }
+                if (m_graphLbl)
+                    m_graphLbl->setText(cpuSparkline());
             }
             m_prevIdle = idle;
             m_prevTotal = total;
@@ -2396,22 +2641,133 @@ void WidgetsPopup::refreshSystemStats()
     }
 }
 
-void WidgetsPopup::setDarkTheme(bool dark)
+namespace {
+QString widgetsPopupStyle(bool dark)
 {
-    m_dark = dark;
+    // Explicit colours for every interactive control: without them the platform
+    // palette (e.g. a dark Fusion palette) rendered buttons as black blocks.
     if (dark) {
-        setStyleSheet(
+        return QStringLiteral(
             "WidgetsPopup { background-color: transparent; border: none; border-radius: 12px; }"
             "QWidget#rail { background: #1e1e22; border-right: 1px solid #303036; border-top-left-radius: 12px; border-bottom-left-radius: 12px; }"
             "QWidget#wCard { background: #28282e; border: 1px solid #3a3a42; border-radius: 10px; }"
             "QLabel { color: #f3f3f3; background: transparent; }"
-            "QPlainTextEdit { background: #1e1e22; color: #f3f3f3; border: 1px solid #3a3a42; border-radius: 6px; padding: 6px; font-size: 12px; }");
-    } else {
-        setStyleSheet(
-            "WidgetsPopup { background-color: transparent; border: none; border-radius: 12px; }"
-            "QWidget#rail { background: #e8e8ee; border-right: 1px solid #d4d4dc; border-top-left-radius: 12px; border-bottom-left-radius: 12px; }"
-            "QWidget#wCard { background: #ffffff; border: 1px solid #e0e0e6; border-radius: 10px; }"
-            "QLabel { color: #1a1a1a; background: transparent; }"
-            "QPlainTextEdit { background: #f8f8fa; color: #1a1a1a; border: 1px solid #d4d4dc; border-radius: 6px; padding: 6px; font-size: 12px; }");
+            "QWidget#wCard QPushButton { background: #34343c; color: #f3f3f3; border: 1px solid #4a4a54; border-radius: 6px; padding: 3px 10px; font-size: 12px; }"
+            "QWidget#wCard QPushButton:hover { background: #40404a; }"
+            "QWidget#wCard QPushButton:pressed { background: #0067c0; color: #ffffff; }"
+            "QWidget#wCard QLineEdit { background: #1e1e22; color: #f3f3f3; border: 1px solid #4a4a54; border-radius: 6px; padding: 3px 6px; }"
+            "QWidget#wCard QCheckBox { color: #f3f3f3; background: transparent; }"
+            "QPlainTextEdit { background: #1e1e22; color: #f3f3f3; border: 1px solid #3a3a42; border-radius: 6px; padding: 6px; font-size: 12px; }"
+            "QScrollBar:vertical { background: transparent; width: 8px; }"
+            "QScrollBar::handle:vertical { background: #55555f; border-radius: 4px; min-height: 24px; }"
+            "QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }");
     }
+    return QStringLiteral(
+        "WidgetsPopup { background-color: transparent; border: none; border-radius: 12px; }"
+        "QWidget#rail { background: #e8e8ee; border-right: 1px solid #d4d4dc; border-top-left-radius: 12px; border-bottom-left-radius: 12px; }"
+        "QWidget#wCard { background: #ffffff; border: 1px solid #e0e0e6; border-radius: 10px; }"
+        "QLabel { color: #1a1a1a; background: transparent; }"
+        "QWidget#wCard QPushButton { background: #f4f4f6; color: #1a1a1a; border: 1px solid #d4d4dc; border-radius: 6px; padding: 3px 10px; font-size: 12px; }"
+        "QWidget#wCard QPushButton:hover { background: #e9e9ee; }"
+        "QWidget#wCard QPushButton:pressed { background: #0067c0; color: #ffffff; }"
+        "QWidget#wCard QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4dc; border-radius: 6px; padding: 3px 6px; }"
+        "QWidget#wCard QCheckBox { color: #1a1a1a; background: transparent; }"
+        "QPlainTextEdit { background: #f8f8fa; color: #1a1a1a; border: 1px solid #d4d4dc; border-radius: 6px; padding: 6px; font-size: 12px; }"
+        "QScrollBar:vertical { background: transparent; width: 8px; }"
+        "QScrollBar::handle:vertical { background: #c4c4cc; border-radius: 4px; min-height: 24px; }"
+        "QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }");
+}
+
+QString wmoCodeToDutchWidget(int code)
+{
+    if (code == 0) return "Zonnig";
+    if (code <= 2) return "Licht bewolkt";
+    if (code == 3) return "Bewolkt";
+    if (code <= 48) return "Mistig";
+    if (code <= 57) return "Motregen";
+    if (code <= 67) return "Regen";
+    if (code <= 77) return "Sneeuw";
+    if (code <= 82) return "Buien";
+    return "Onweer";
+}
+} // namespace
+
+void WidgetsPopup::setDarkTheme(bool dark)
+{
+    m_dark = dark;
+    setStyleSheet(widgetsPopupStyle(dark));
+    applyWeatherLabels();
+}
+
+QString WidgetsPopup::cpuSparkline() const
+{
+    if (m_cpuHistory.isEmpty())
+        return QStringLiteral("CPU-geschiedenis wordt verzameld...");
+    static const QString bars = QString::fromUtf8("\u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588");
+    QString spark;
+    for (int v : m_cpuHistory) spark += bars[qBound(0, (v * 7) / 100, 7)];
+    return spark;
+}
+
+void WidgetsPopup::applyWeatherLabels()
+{
+    const QString grey = m_dark ? "#a1a1aa" : "#71717a";
+    if (m_weatherNowLbl) {
+        m_weatherNowLbl->setText(m_weatherNow.isEmpty()
+            ? QString("<span style='color:%1;'>Weer wordt geladen...</span>").arg(grey)
+            : m_weatherNow);
+    }
+    if (m_weatherFcLbl)
+        m_weatherFcLbl->setText(m_weatherFc);
+}
+
+void WidgetsPopup::fetchWeather()
+{
+    // Same open-meteo source/location as the taskbar weather pill (no API key).
+    QSettings cfg("Arento", "ArentoOS");
+    const double lat = cfg.value("weather/latitude", 51.05).toDouble();
+    const double lon = cfg.value("weather/longitude", 3.72).toDouble();
+    const QString place = cfg.value("weather/place", "Gent").toString();
+    const QString url = QString("https://api.open-meteo.com/v1/forecast?latitude=%1&longitude=%2"
+                                "&current_weather=true&daily=weathercode,temperature_2m_max,temperature_2m_min"
+                                "&timezone=auto&forecast_days=5")
+                            .arg(lat, 0, 'f', 2).arg(lon, 0, 'f', 2);
+    if (QStandardPaths::findExecutable("curl").isEmpty()) {
+        m_weatherNow = "<span style='color:#71717a;'>Niet verbonden — installeer curl voor live weer</span>";
+        m_weatherFc.clear();
+        applyWeatherLabels();
+        return;
+    }
+    AsyncProc::run("curl", {"-s", "--max-time", "5", url}, this,
+                   [this, place](int code, const QString &out, const QString &) {
+        const QString grey = m_dark ? "#a1a1aa" : "#71717a";
+        const auto root = QJsonDocument::fromJson(out.toUtf8()).object();
+        const auto cur = root.value("current_weather").toObject();
+        if (code != 0 || !cur.contains("temperature")) {
+            if (m_weatherNow.isEmpty() || m_weatherNow.contains("geladen"))
+                m_weatherNow = QString("<span style='color:%1;'>Niet verbonden — weerdienst onbereikbaar</span>").arg(grey);
+            applyWeatherLabels();
+            return;
+        }
+        const int temp = qRound(cur.value("temperature").toDouble());
+        const QString desc = wmoCodeToDutchWidget(cur.value("weathercode").toInt());
+        m_weatherNow = QString("<span style='font-size:20px;font-weight:bold;'>%1°C</span>  "
+                               "<span style='color:%2;font-size:11px;'>%3 • %4</span>")
+                           .arg(temp).arg(grey, desc, place.toHtmlEscaped());
+        const auto daily = root.value("daily").toObject();
+        const QJsonArray days = daily.value("time").toArray();
+        const QJsonArray tmax = daily.value("temperature_2m_max").toArray();
+        const QJsonArray tmin = daily.value("temperature_2m_min").toArray();
+        QStringList parts;
+        const QLocale nl(QLocale::Dutch);
+        for (int i = 0; i < days.size() && i < tmax.size() && i < tmin.size() && i < 5; ++i) {
+            const QDate d = QDate::fromString(days.at(i).toString(), Qt::ISODate);
+            const QString dayName = d.isValid() ? nl.dayName(d.dayOfWeek(), QLocale::ShortFormat) : QString();
+            parts << QString("%1 %2°/%3°").arg(dayName)
+                         .arg(qRound(tmax.at(i).toDouble()))
+                         .arg(qRound(tmin.at(i).toDouble()));
+        }
+        m_weatherFc = parts.join("  •  ");
+        applyWeatherLabels();
+    });
 }

@@ -1,11 +1,58 @@
 #pragma once
 #include <QWidget>
+#include <functional>
 
 class QStackedWidget;
 class QLabel;
 class QTimer;
 class QLineEdit;
 class QPushButton;
+class QSlider;
+
+// ----------------------------------------------------------------------------
+// PopupHost: shell popups as real top-level X11 windows.
+//
+// Root cause of the "invisible popups" bug: the Desktop is a fullscreen
+// _NET_WM_WINDOW_TYPE_DESKTOP window (StaysOnBottom). Dialogs/menus that had
+// the Desktop as Qt parent became WM_TRANSIENT_FOR the desktop window and were
+// modal (exec()). Openbox raises the *parent* of a modal transient instead of
+// the dialog itself, so the dialog stayed at the very bottom of the stack,
+// underneath the fullscreen desktop window (mapped, listed by Openbox, but never
+// visible). Child-widget popups were drawn inside the desktop window, so they
+// were always below every external app window.
+//
+// makeFloating() detaches the widget from the Desktop (no transient-for the
+// desktop window), turns it into a frameless, always-on-top utility window and
+// optionally auto-hides it when it loses activation or Escape is pressed.
+// ----------------------------------------------------------------------------
+namespace PopupHost {
+struct Options {
+    bool translucent = true;   // WA_TranslucentBackground (rounded Acrylic popups)
+    bool autoHide = true;      // hide on WindowDeactivate / Escape
+};
+void makeFloating(QWidget *w, QObject *owner, const Options &opts);
+void makeFloating(QWidget *w, QObject *owner);
+// show + raise + activate (top-level aware)
+void present(QWidget *w);
+// true (once) when w was auto-hidden by deactivation in the last ~350 ms; used by
+// toggle buttons so a click on the opener does not immediately re-open the popup.
+bool consumeRecentAutoHide(QWidget *w);
+}
+
+// ----------------------------------------------------------------------------
+// SystemVolume: real default-sink volume via pactl, wpctl as fallback.
+// ----------------------------------------------------------------------------
+namespace SystemVolume {
+enum class Tool { None, Pactl, Wpctl };
+Tool availableTool();
+// Parses "pactl get-sink-volume" or "wpctl get-volume" output; returns -1 when unknown.
+int parseVolumeOutput(const QString &out);
+// Async query; callback gets percent (0..150) or -1 when unavailable.
+void query(QObject *context, std::function<void(int percent)> onDone);
+void set(int percent);
+// Binds a slider to the real volume: disables it with a tooltip when no tool exists.
+void bindSlider(QSlider *slider);
+}
 
 class QuickSettingsPopup : public QWidget
 {
@@ -191,6 +238,9 @@ protected:
 
 private:
     void refreshSystemStats();
+    void fetchWeather();
+    void applyWeatherLabels();
+    QString cpuSparkline() const;
     void rebuildBoard();
     QWidget *buildWidgetCard(const QString &id, QWidget *parent);
 
@@ -201,6 +251,10 @@ private:
     QLabel *m_cpuLbl = nullptr;
     QLabel *m_ramLbl = nullptr;
     QLabel *m_graphLbl = nullptr;
+    QLabel *m_weatherNowLbl = nullptr;
+    QLabel *m_weatherFcLbl = nullptr;
+    QString m_weatherNow;
+    QString m_weatherFc;
     QList<int> m_cpuHistory;
     qint64 m_prevIdle = 0;
     qint64 m_prevTotal = 0;
