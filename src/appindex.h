@@ -3,6 +3,7 @@
 #include <QStringList>
 #include <QList>
 #include <QIcon>
+#include <functional>
 
 struct DesktopAppEntry {
     QString name;
@@ -24,6 +25,25 @@ struct DesktopActionEntry {
     QString id;
     QString name;
     QString execCmd;
+};
+
+// One row of the unified search results model (shared by Start search and the taskbar search)
+struct UnifiedSearchHit {
+    enum Kind { Instant, BuiltinApp, InstalledApp, SystemAction, Plugin, FullTextFile, File, Web };
+    Kind kind = BuiltinApp;
+    QString title;
+    QString subtitle;
+    QString id;      // Instant: copy value, BuiltinApp: app id, SystemAction: action id, File: path, Web: url
+    QString detail;  // Longer preview text (snippet, path, description)
+    DesktopAppEntry app;               // InstalledApp only
+    std::function<void()> activate;    // Plugin only
+};
+
+struct BuiltinAppEntry {
+    QString id;
+    QString name;
+    QString category;
+    QString keywords;
 };
 
 namespace AppIndex {
@@ -61,5 +81,16 @@ QList<SystemActionEntry> matchSystemActions(const QString &query, int maxResults
 QString evaluateQuickMath(const QString &query);
 QString evaluateCurrency(const QString &query);
 QString lookupDictionary(const QString &query);
+
+// Built-in Arento apps (ids understood by Desktop::launchPinnedApp)
+QList<BuiltinAppEntry> builtinApps();
+
+// Instant answer card: currency, dictionary, unit conversion, then full arithmetic (25*48 = 1200)
+bool evaluateInstantAnswer(const QString &query, QString &outTitle, QString &outAnswer);
+
+// Unified search results model: best match first. Order: instant answer, built-in apps,
+// installed .desktop/Flatpak apps, system actions, plug-in providers, full-text hits,
+// indexed files and finally a web search row.
+QList<UnifiedSearchHit> unifiedSearch(const QString &query);
 
 } // namespace AppIndex

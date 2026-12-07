@@ -2,9 +2,13 @@
 #include <QWidget>
 #include <QList>
 #include <QStringList>
+#include "appindex.h"
 
 class QLineEdit;
 class QGridLayout;
+class QListWidget;
+class QLabel;
+class QPushButton;
 
 struct StartFolder {
     QString id;
@@ -35,15 +39,37 @@ public:
     void setLayoutMode(LayoutMode mode);
     LayoutMode layoutMode() const { return m_layoutMode; }
 
+    // Search API (unit-testable): runs the shared AppIndex::unifiedSearch engine
+    void setSearchText(const QString &text);
+    QString searchText() const;
+    int searchResultCount() const { return m_hits.size(); }
+    UnifiedSearchHit searchResult(int row) const { return m_hits.value(row); }
+    bool isSearchActive() const;
+
+    // Real account info (passwd GECOS full name before the first comma, fallback login name)
+    static QString currentUserDisplayName();
+    static QString userInitial(const QString &displayName);
+
 signals:
     void openAppRequested(const QString &appId);
     void openPathRequested(const QString &path);
     void shutdownRequested();
+    void systemActionRequested(const QString &actionId);
 
 protected:
     void paintEvent(QPaintEvent *e) override;
+    void showEvent(QShowEvent *e) override;
+    void hideEvent(QHideEvent *e) override;
+    void keyPressEvent(QKeyEvent *e) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    void updateSearch(const QString &text);
+    void updatePreview(int row);
+    void activateHit(int row);
+    void moveSelection(int delta);
+    void switchUser();
+
     void rebuildPinnedGrid();
     void openFolderDialog(const QString &folderId);
 
@@ -52,6 +78,17 @@ private:
     QWidget *m_phonePanel = nullptr;
     QWidget *m_pinnedHost = nullptr;
     QWidget *m_recSection = nullptr;
+    QWidget *m_homePage = nullptr;
+    QWidget *m_searchPage = nullptr;
+    QListWidget *m_resultsList = nullptr;
+    QLabel *m_prevIcon = nullptr;
+    QLabel *m_prevTitle = nullptr;
+    QLabel *m_prevKind = nullptr;
+    QLabel *m_prevDetail = nullptr;
+    QPushButton *m_prevOpenBtn = nullptr;
+    QPushButton *m_prevLocBtn = nullptr;
+    QLabel *m_noResults = nullptr;
+    QList<UnifiedSearchHit> m_hits;
     QStringList m_pinnedIds;
     QList<StartFolder> m_folders;
     LayoutMode m_layoutMode = LayoutMode::Standard;

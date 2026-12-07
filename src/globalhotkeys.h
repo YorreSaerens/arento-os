@@ -45,11 +45,23 @@ public:
         ActTaskView,
         ActQuickSettings,
         ActNotifications,
-        ActWidgets
+        ActWidgets,
+        ActStart          // Super pressed and released on its own (Windows: toggle Start)
     };
+
+    // Pure decision helper for the "Win key alone" gesture (unit-testable without X11):
+    // returns true when a Super release should toggle Start.
+    static bool superTapShouldToggle(bool superWasDown, bool otherKeyPressed, bool autoRepeat)
+    {
+        return superWasDown && !otherKeyPressed && !autoRepeat;
+    }
 
 signals:
     void hotkeyTriggered(int actionId);
+    // A Super+<key> combination that has no dedicated grab. While Super is held the
+    // keyboard is actively grabbed by us, so these are forwarded to the shell
+    // (qtKey = Qt::Key, qtModifiers = Qt::KeyboardModifiers incl. MetaModifier).
+    void superComboPressed(int qtKey, int qtModifiers);
 
 private:
     void processX11Events();
@@ -60,6 +72,9 @@ private:
         int actionId = 0;
     };
     QList<GrabEntry> m_grabs;
+    QList<unsigned int> m_superKeycodes;
+    bool m_superDown = false;
+    bool m_superUsed = false;
     void *m_display = nullptr; // Display*
     QSocketNotifier *m_notifier = nullptr;
 };

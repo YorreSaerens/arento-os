@@ -337,6 +337,7 @@ Desktop::Desktop(QWidget *parent)
     connect(m_startMenu, &StartMenu::shutdownRequested, qApp, &QApplication::quit);
     connect(m_startMenu, &StartMenu::openAppRequested, this, &Desktop::launchPinnedApp);
     connect(m_startMenu, &StartMenu::openPathRequested, this, &Desktop::openExplorerAt);
+    connect(m_startMenu, &StartMenu::systemActionRequested, this, &Desktop::runSystemAction);
 
     m_lockScreen = new LockScreen(this);
     m_lockScreen->hide();
@@ -559,6 +560,7 @@ Desktop::Desktop(QWidget *parent)
         if (m_lockScreen && m_lockScreen->isEngaged())
             return;
         switch (act) {
+        case GlobalHotkeyManager::ActStart:        toggleStartMenu(); break;
         case GlobalHotkeyManager::ActExplorer:     openExplorerAt(); break;
         case GlobalHotkeyManager::ActSettings:     openSettings(); break;
         case GlobalHotkeyManager::ActLock:         lockScreen(); break;
@@ -640,6 +642,12 @@ Desktop::Desktop(QWidget *parent)
             break;
         default: break;
         }
+    });
+
+    // While Super is held the keyboard is grabbed by the hotkey manager; replay other Win+<key> combos here
+    connect(m_globalHotkeys, &GlobalHotkeyManager::superComboPressed, this, [this](int key, int mods) {
+        QKeyEvent ev(QEvent::KeyPress, key, Qt::KeyboardModifiers(mods));
+        keyPressEvent(&ev);
     });
 
     // React dynamically to multi-monitor hotplug & resolution changes
@@ -3092,6 +3100,30 @@ bool Desktop::eventFilter(QObject *watched, QEvent *event)
         if (m_gestures->processEvent(event, size()))
             return true;
     }
+    // Win key alone (fallback when the X11 Super grab is unavailable): toggle Start on
+    // release, only if no other key was pressed while it was held. Never on key press,
+    // so a bare Meta press propagating up from e.g. Notepad can no longer open Start.
+    static bool metaTapArmed = false;
+    if (event->type() == QEvent::MouseButtonPress)
+        metaTapArmed = false;
+    if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease) {
+        auto *ke = static_cast<QKeyEvent *>(event);
+        const bool isMeta = ke->key() == Qt::Key_Meta || ke->key() == Qt::Key_Super_L || ke->key() == Qt::Key_Super_R;
+        if (event->type() == QEvent::KeyPress) {
+            if (isMeta) {
+                if (!ke->isAutoRepeat()) metaTapArmed = true;
+            } else {
+                metaTapArmed = false;
+            }
+        } else if (isMeta && !ke->isAutoRepeat()) {
+            const bool toggle = GlobalHotkeyManager::superTapShouldToggle(metaTapArmed, false, false);
+            metaTapArmed = false;
+            if (toggle) {
+                toggleStartMenu();
+                return true;
+            }
+        }
+    }
     if (event->type() == QEvent::KeyPress && watched != this) {
         auto *ke = static_cast<QKeyEvent *>(event);
         const auto mods = ke->modifiers();
@@ -3166,8 +3198,6 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         showAltTabOverlay();
     } else if ((mods & Qt::AltModifier) && e->key() == Qt::Key_F4 && m_windows.contains(m_activeWindowId)) {
         closeWindow(m_activeWindowId);
-    } else if (e->key() == Qt::Key_Meta || e->key() == Qt::Key_Super_L) {
-        toggleStartMenu();
     } else if (e->key() == Qt::Key_VolumeUp && m_osd) {
         m_osdVol = qMin(100, m_osdVol + 5);
         QProcess::startDetached("pactl", {"set-sink-volume", "@DEFAULT_SINK@", QString("%1%").arg(m_osdVol)});
