@@ -1,5 +1,8 @@
 #include "taskmanager.h"
 #include "icons.h"
+#include "winwindow.h"
+#include <QCoreApplication>
+#include <QPointer>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QListWidget>
@@ -118,29 +121,67 @@ private:
     QColor m_stroke = QColor("#0067c0");
 };
 
+// pid -> window title of every top-level X11 client (_NET_CLIENT_LIST + _NET_WM_PID).
+// Implemented at the bottom of this file so the Xlib macros don't leak into Qt code.
+static QHash<int, QString> readX11WindowPids();
+
 namespace {
+enum ProcCategory { CatApp = 0, CatBackground = 1, CatShell = 2 };
+
 struct ProcInfo {
     int pid = 0;
     QString name;
     QString state;
+    QString windowTitle;
     double memMb = 0.0;
     double cpuPct = 0.0;
     quint64 cpuTicks = 0;
+    int category = CatBackground;
     bool isApp = false;
 };
 
-bool isKnownGuiApp(const QString &name)
+// Arento shell / desktop-session plumbing: shown under "Arento-processen"
+// (the Windows-processen equivalent) instead of polluting the Apps group.
+bool isShellProcess(const QString &name)
 {
     const QString low = name.toLower();
-    static const char *guiHints[] = {
-        "arento", "firefox", "chrom", "brave", "opera", "code", "terminal",
-        "wine", "steam", "discord", "vlc", "gimp", "libreoffice", "gedit",
-        "mousepad", "thunar", "nautilus", "dolphin", "openbox"
+    static const char *exact[] = {
+        "openbox", "xorg", "x", "xwayland", "picom", "compton", "lightdm", "sddm", "gdm",
+        "dbus-daemon", "dbus-broker", "dbus-launch", "pipewire", "pipewire-pulse",
+        "wireplumber", "pulseaudio", "polkitd", "udisksd", "upowerd", "accounts-daemon",
+        "networkmanager", "wpa_supplicant", "bluetoothd", "rtkit-daemon", "colord",
+        "init", "agetty", "login", "cron", "rsyslogd", "avahi-daemon", "cupsd"
     };
-    for (const char *h : guiHints) {
-        if (low.contains(h)) return true;
-    }
+    for (const char *e : exact)
+        if (low == QLatin1String(e)) return true;
+    static const char *prefixes[] = {
+        "arento", "systemd", "xdg-", "at-spi", "ibus", "gvfs", "polkit", "gsd-",
+        "dconf", "evolution-", "gnome-keyring", "kworker", "xfconf", "xfsettingsd"
+    };
+    for (const char *pfx : prefixes)
+        if (low.startsWith(QLatin1String(pfx))) return true;
     return false;
+}
+
+// /proc/PID/comm (and status "Name:") is capped at 15 characters, which turns
+// e.g. "xdg-desktop-portal-gtk" into "xdg-desktop-por". Recover the full name
+// from the executable or argv[0] when the short name looks truncated.
+QString resolveProcName(int pid, const QString &comm)
+{
+    if (comm.size() < 15)
+        return comm;
+    const QString exe = QFileInfo(QFile::symLinkTarget(QString("/proc/%1/exe").arg(pid))).fileName();
+    if (!exe.isEmpty() && exe.startsWith(comm))
+        return exe;
+    QFile cf(QString("/proc/%1/cmdline").arg(pid));
+    if (cf.open(QIODevice::ReadOnly)) {
+        const QByteArray raw = cf.read(4096);
+        const QString arg0 = QString::fromLocal8Bit(raw.left(raw.indexOf('\0') < 0 ? raw.size() : raw.indexOf('\0')));
+        const QString base = QFileInfo(arg0.section(' ', 0, 0)).fileName();
+        if (!base.isEmpty() && base.startsWith(comm))
+            return base;
+    }
+    return comm;
 }
 
 quint64 readProcTicks(int pid)
@@ -158,8 +199,10 @@ quint64 readProcTicks(int pid)
     return 0;
 }
 
-QList<ProcInfo> readProcesses(const QHash<int, quint64> &prevTicks, quint64 totalCpuDelta, QHash<int, quint64> &outTicks)
+QList<ProcInfo> readProcesses(const QHash<int, quint64> &prevTicks, quint64 totalCpuDelta, QHash<int, quint64> &outTicks,
+                              const QHash<int, QString> &guiPids)
 {
+    const int selfPid = int(QCoreApplication::applicationPid());
     QList<ProcInfo> list;
     QDir procDir("/proc");
     for (const QString &entry : procDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
@@ -183,6 +226,7 @@ QList<ProcInfo> readProcesses(const QHash<int, quint64> &prevTicks, quint64 tota
         }
         if (info.name.isEmpty() || info.memMb <= 0.1)
             continue;
+        info.name = resolveProcName(pid, info.name);
 
         info.cpuTicks = readProcTicks(pid);
         outTicks.insert(pid, info.cpuTicks);
@@ -190,7 +234,13 @@ QList<ProcInfo> readProcesses(const QHash<int, quint64> &prevTicks, quint64 tota
             const quint64 dt = info.cpuTicks - prevTicks.value(pid);
             info.cpuPct = qBound(0.0, 100.0 * double(dt) / double(totalCpuDelta) * QThread::idealThreadCount(), 100.0);
         }
-        info.isApp = isKnownGuiApp(info.name);
+        if (pid == selfPid || isShellProcess(info.name)) {
+            info.category = CatShell;
+        } else if (guiPids.contains(pid)) {
+            info.category = CatApp;
+            info.windowTitle = guiPids.value(pid);
+        }
+        info.isApp = info.category == CatApp;
         list << info;
     }
     std::sort(list.begin(), list.end(), [](const ProcInfo &a, const ProcInfo &b) {
@@ -307,10 +357,10 @@ TaskManager::TaskManager(QWidget *parent)
     struct Tab { const char *name; QIcon ic; };
     const Tab tabs[] = {
         {"Processen",        WinIcons::taskView(18)},
-        {"Prestaties",       WinIcons::network(18, QColor("#0067c0"))},
+        {"Prestaties",       WinIcons::performance(18, QColor("#0067c0"))},
         {"App-geschiedenis", WinIcons::folder(18)},
         {"Opstart-apps",     WinIcons::settings(18)},
-        {"Gebruikers",       WinIcons::accessibility(18)},
+        {"Gebruikers",       WinIcons::userPerson(18, QColor("#0067c0"))},
         {"Details",          WinIcons::fileDoc(18)},
         {"Services",         WinIcons::terminal(18)},
     };
@@ -837,16 +887,30 @@ void TaskManager::refresh()
     pushHist(m_netHist, netPct);
 
     QHash<int, quint64> newTicks;
-    const auto allProcs = readProcesses(m_prevProcTicks, totalDelta, newTicks);
+    const auto allProcs = readProcesses(m_prevProcTicks, totalDelta, newTicks, readX11WindowPids());
     m_prevProcTicks = newTicks;
 
     const QString filter = m_search->text().trimmed().toLower();
-    QList<ProcInfo> appProcs, bgProcs;
+    QList<ProcInfo> appProcs, bgProcs, shellProcs;
     for (const auto &p : allProcs) {
-        if (!filter.isEmpty() && !p.name.toLower().contains(filter) && !QString::number(p.pid).contains(filter))
+        if (!filter.isEmpty() && !p.name.toLower().contains(filter) && !QString::number(p.pid).contains(filter)
+            && !p.windowTitle.toLower().contains(filter))
             continue;
-        if (p.isApp) appProcs << p;
+        if (p.category == CatApp) appProcs << p;
+        else if (p.category == CatShell) shellProcs << p;
         else bgProcs << p;
+    }
+
+    // Open built-in Arento windows (they all live inside the shell process).
+    struct BuiltinWin { QPointer<WinWindow> win; QString title; QString appId; };
+    QList<BuiltinWin> builtinWins;
+    if (QWidget *top = window()) {
+        for (WinWindow *w : top->findChildren<WinWindow *>()) {
+            const QString t = w->title();
+            if (!filter.isEmpty() && !t.toLower().contains(filter))
+                continue;
+            builtinWins.append({w, t, w->property("arentoAppId").toString()});
+        }
     }
 
     // Update Performance mini cards & sparklines
@@ -915,9 +979,13 @@ void TaskManager::refresh()
             QString("Geheugen (%1%)").arg(ramPct),
             "PID"
         });
+        const int appCount = builtinWins.size() + appProcs.size();
         const int maxApp = qMin(20, appProcs.size());
+        const int maxBuiltin = qMin(20, int(builtinWins.size()));
         const int maxBg = qMin(30, bgProcs.size());
-        const int rows = (maxApp > 0 ? maxApp + 1 : 0) + (maxBg > 0 ? maxBg + 1 : 0);
+        const int maxShell = qMin(30, shellProcs.size());
+        const int rows = (appCount > 0 ? maxBuiltin + maxApp + 1 : 0) + (maxBg > 0 ? maxBg + 1 : 0)
+                       + (maxShell > 0 ? maxShell + 1 : 0);
         m_procTable->setRowCount(rows);
         int row = 0;
 
@@ -937,8 +1005,24 @@ void TaskManager::refresh()
             ++row;
         };
 
+        auto addBuiltinRow = [&](const BuiltinWin &bw) {
+            auto *nameItem = new QTableWidgetItem(WinIcons::forAppId(bw.appId, 16), "  " + bw.title);
+            nameItem->setData(Qt::UserRole, bw.win ? bw.win->id() : -1);
+            nameItem->setToolTip(QString("%1 (ingebouwde Arento-app)").arg(bw.title));
+            m_procTable->setItem(row, 0, nameItem);
+            m_procTable->setItem(row, 1, new QTableWidgetItem(
+                (bw.win && bw.win->isVisible()) ? "Actief" : "Geminimaliseerd"));
+            m_procTable->setItem(row, 2, new QTableWidgetItem(""));
+            m_procTable->setItem(row, 3, new QTableWidgetItem(""));
+            m_procTable->setItem(row, 4, new QTableWidgetItem(""));
+            ++row;
+        };
+
         auto addProcRow = [&](const ProcInfo &p) {
-            m_procTable->setItem(row, 0, new QTableWidgetItem("  " + p.name));
+            auto *nameItem = new QTableWidgetItem("  " + p.name);
+            if (!p.windowTitle.isEmpty())
+                nameItem->setToolTip(p.windowTitle);
+            m_procTable->setItem(row, 0, nameItem);
             m_procTable->setItem(row, 1, new QTableWidgetItem(p.state.left(12)));
 
             auto *cpuItem = new QTableWidgetItem(QString("%1%").arg(p.cpuPct, 0, 'f', 1));
@@ -955,19 +1039,24 @@ void TaskManager::refresh()
             ++row;
         };
 
-        if (maxApp > 0) {
-            addGroupRow(QString("Apps (%1)").arg(appProcs.size()));
+        if (appCount > 0) {
+            addGroupRow(QString("Apps (%1)").arg(appCount));
+            for (int i = 0; i < maxBuiltin; ++i) addBuiltinRow(builtinWins[i]);
             for (int i = 0; i < maxApp; ++i) addProcRow(appProcs[i]);
         }
         if (maxBg > 0) {
             addGroupRow(QString("Achtergrondprocessen (%1)").arg(bgProcs.size()));
             for (int i = 0; i < maxBg; ++i) addProcRow(bgProcs[i]);
         }
+        if (maxShell > 0) {
+            addGroupRow(QString("Arento-processen (%1)").arg(shellProcs.size()));
+            for (int i = 0; i < maxShell; ++i) addProcRow(shellProcs[i]);
+        }
     }
 
     // Update Details table
     if (m_detailsTable) {
-        QList<ProcInfo> combined = appProcs + bgProcs;
+        QList<ProcInfo> combined = appProcs + bgProcs + shellProcs;
         const int n = qMin(45, combined.size());
         m_detailsTable->setRowCount(n);
         for (int i = 0; i < n; ++i) {
@@ -993,16 +1082,114 @@ void TaskManager::runNewTask()
 void TaskManager::endSelectedTask(QTableWidget *table)
 {
     if (!table || table->currentRow() < 0) return;
+    // Built-in Arento window row: close that window instead of killing the shell.
+    if (table == m_procTable) {
+        auto *nameItem = table->item(table->currentRow(), 0);
+        const QVariant winId = nameItem ? nameItem->data(Qt::UserRole) : QVariant();
+        if (winId.isValid()) {
+            if (QWidget *top = window()) {
+                for (WinWindow *w : top->findChildren<WinWindow *>()) {
+                    if (w->id() == winId.toInt()) {
+                        emit w->closeRequested(w->id());
+                        QTimer::singleShot(400, this, &TaskManager::refresh);
+                        break;
+                    }
+                }
+            }
+            return;
+        }
+    }
     const int pidCol = (table == m_procTable) ? 4 : 1;
     auto *pidItem = table->item(table->currentRow(), pidCol);
     if (!pidItem || pidItem->text().isEmpty()) return;
     const QString name = table->item(table->currentRow(), 0)->text().trimmed();
     const int pid = pidItem->text().toInt();
-    if (pid <= 0) return;
+    if (pid <= 0 || pid == int(QCoreApplication::applicationPid())) return;
     if (QMessageBox::question(this, "Taak beëindigen",
             QString("Weet je zeker dat je '%1' (PID %2) wilt afsluiten?").arg(name).arg(pid))
         == QMessageBox::Yes) {
         ::kill(pid, SIGTERM);
         QTimer::singleShot(400, this, &TaskManager::refresh);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Xlib helpers (kept last: Xlib defines macros such as None/Bool/Status).
+// ---------------------------------------------------------------------------
+#include <X11/Xlib.h>
+#include <X11/Xatom.h>
+
+namespace {
+int tmIgnoreX11Errors(Display *, XErrorEvent *) { return 0; }
+
+QString tmWindowTitle(Display *dpy, Window w, Atom netWmName, Atom utf8)
+{
+    Atom type = 0;
+    int fmt = 0;
+    unsigned long n = 0, after = 0;
+    unsigned char *prop = nullptr;
+    QString title;
+    if (XGetWindowProperty(dpy, w, netWmName, 0, 512, False, utf8, &type, &fmt, &n, &after, &prop) == Success && prop) {
+        title = QString::fromUtf8(reinterpret_cast<const char *>(prop), int(n));
+        XFree(prop);
+    }
+    if (title.isEmpty()) {
+        char *name = nullptr;
+        if (XFetchName(dpy, w, &name) && name) {
+            title = QString::fromLocal8Bit(name);
+            XFree(name);
+        }
+    }
+    return title;
+}
+} // namespace
+
+static QHash<int, QString> readX11WindowPids()
+{
+    QHash<int, QString> out;
+    static Display *dpy = nullptr;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        if (qEnvironmentVariableIsSet("DISPLAY"))
+            dpy = XOpenDisplay(nullptr);
+    }
+    if (!dpy)
+        return out;
+
+    XErrorHandler prev = XSetErrorHandler(tmIgnoreX11Errors);
+    const Window root = DefaultRootWindow(dpy);
+    const Atom clientList = XInternAtom(dpy, "_NET_CLIENT_LIST", False);
+    const Atom wmPid = XInternAtom(dpy, "_NET_WM_PID", False);
+    const Atom netWmName = XInternAtom(dpy, "_NET_WM_NAME", False);
+    const Atom utf8 = XInternAtom(dpy, "UTF8_STRING", False);
+
+    Atom type = 0;
+    int fmt = 0;
+    unsigned long count = 0, after = 0;
+    unsigned char *data = nullptr;
+    if (XGetWindowProperty(dpy, root, clientList, 0, 4096, False, XA_WINDOW, &type, &fmt, &count, &after, &data) == Success
+        && data && fmt == 32) {
+        const Window *wins = reinterpret_cast<const Window *>(data);
+        for (unsigned long i = 0; i < count; ++i) {
+            unsigned char *pidData = nullptr;
+            Atom pt = 0;
+            int pf = 0;
+            unsigned long pn = 0, pa = 0;
+            if (XGetWindowProperty(dpy, wins[i], wmPid, 0, 1, False, XA_CARDINAL, &pt, &pf, &pn, &pa, &pidData) == Success
+                && pidData) {
+                if (pn > 0 && pf == 32) {
+                    const int pid = int(*reinterpret_cast<const unsigned long *>(pidData));
+                    if (pid > 0 && !out.contains(pid))
+                        out.insert(pid, tmWindowTitle(dpy, wins[i], netWmName, utf8));
+                }
+                XFree(pidData);
+            }
+        }
+    }
+    if (data)
+        XFree(data);
+    XSync(dpy, False);
+    XSetErrorHandler(prev);
+    return out;
 }
