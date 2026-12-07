@@ -1,6 +1,7 @@
 #include "appindex.h"
 #include <cmath>
 #include "icons.h"
+#include "pluginapi.h"
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -466,6 +467,275 @@ QString lookupDictionary(const QString &query)
     if (kDict.contains(word))
         return QString("%1: %2").arg(word, kDict.value(word));
     return QString("%1: Open woordenboek op Wiktionary voor volledige definitie.").arg(word);
+}
+
+
+namespace {
+// Recursive-descent arithmetic parser (+ - * / x ^ and parentheses, comma decimals)
+struct InstantMathParser {
+    QString s;
+    int i = 0;
+    bool ok = true;
+    void skip() { while (i < s.size() && s[i].isSpace()) ++i; }
+    double parseExpr() {
+        double v = parseTerm();
+        for (;;) {
+            skip();
+            if (i < s.size() && s[i] == '+') { ++i; v += parseTerm(); }
+            else if (i < s.size() && s[i] == '-') { ++i; v -= parseTerm(); }
+            else return v;
+        }
+    }
+    double parseTerm() {
+        double v = parsePow();
+        for (;;) {
+            skip();
+            if (i < s.size() && (s[i] == '*' || s[i] == 'x' || s[i] == 'X' || s[i] == QChar(0x00D7))) { ++i; v *= parsePow(); }
+            else if (i < s.size() && (s[i] == '/' || s[i] == ':' || s[i] == QChar(0x00F7))) {
+                ++i;
+                const double d = parsePow();
+                if (d == 0.0) ok = false;
+                else v /= d;
+            } else return v;
+        }
+    }
+    double parsePow() {
+        const double b = parseFactor();
+        skip();
+        if (i < s.size() && s[i] == '^') { ++i; return std::pow(b, parsePow()); }
+        return b;
+    }
+    double parseFactor() {
+        skip();
+        if (i < s.size() && s[i] == '(') {
+            ++i;
+            const double v = parseExpr();
+            skip();
+            if (i < s.size() && s[i] == ')') ++i;
+            else ok = false;
+            return v;
+        }
+        if (i < s.size() && s[i] == '-') { ++i; return -parseFactor(); }
+        if (i < s.size() && s[i] == '+') { ++i; return parseFactor(); }
+        const int start = i;
+        while (i < s.size() && (s[i].isDigit() || s[i] == '.' || s[i] == ',')) ++i;
+        if (i == start) { ok = false; return 0; }
+        bool numOk = false;
+        const double val = s.mid(start, i - start).replace(',', '.').toDouble(&numOk);
+        if (!numOk) ok = false;
+        return val;
+    }
+};
+
+bool instantMath(const QString &q, QString &out)
+{
+    static const QRegularExpression reOp("[+\\-*/xX^:\\x00D7\\x00F7]");
+    static const QRegularExpression reDigit("\\d");
+    static const QRegularExpression reOnlyNumber("^\\s*-?\\d+(?:[.,]\\d+)?\\s*$");
+    if (!q.contains(reOp) || !q.contains(reDigit) || reOnlyNumber.match(q).hasMatch())
+        return false;
+    InstantMathParser mp{q.trimmed(), 0, true};
+    const double val = mp.parseExpr();
+    mp.skip();
+    if (!mp.ok || mp.i != mp.s.size() || !std::isfinite(val))
+        return false;
+    if (std::fabs(val - double(qRound64(val))) < 1e-9) {
+        out = QString::number(qRound64(val));
+    } else {
+        out = QString::number(val, 'f', 6);
+        while (out.endsWith('0')) out.chop(1);
+        if (out.endsWith('.')) out.chop(1);
+    }
+    return true;
+}
+
+bool instantUnits(const QString &q, QString &title, QString &out)
+{
+    static const QRegularExpression re("^\\s*(-?\\d+(?:[.,]\\d+)?)\\s*([a-zA-Z\\x00B0]+)\\s+(?:in|to|naar)\\s+([a-zA-Z\\x00B0]+)\\s*$",
+                                       QRegularExpression::CaseInsensitiveOption);
+    const auto m = re.match(q);
+    if (!m.hasMatch()) return false;
+    const double v = m.captured(1).replace(',', '.').toDouble();
+    const QString u1 = m.captured(2).toLower().remove(QChar(0x00B0));
+    const QString u2 = m.captured(3).toLower().remove(QChar(0x00B0));
+    auto fmt = [](double r, const QString &unit) { return QString("%1 %2").arg(QString::number(r, 'f', 2), unit); };
+    const QString deg = QString(QChar(0x00B0));
+    if (u1 == "km" && (u2 == "mi" || u2 == "miles")) { title = "Afstand"; out = fmt(v * 0.621371, "mijl"); return true; }
+    if ((u1 == "mi" || u1 == "miles") && u2 == "km") { title = "Afstand"; out = fmt(v * 1.60934, "km"); return true; }
+    if (u1 == "kg" && (u2 == "lb" || u2 == "lbs")) { title = "Gewicht"; out = fmt(v * 2.20462, "lbs"); return true; }
+    if ((u1 == "lb" || u1 == "lbs") && u2 == "kg") { title = "Gewicht"; out = fmt(v * 0.453592, "kg"); return true; }
+    if (u1 == "c" && u2 == "f") { title = "Temperatuur"; out = fmt(v * 9.0 / 5.0 + 32.0, deg + "F"); return true; }
+    if (u1 == "f" && u2 == "c") { title = "Temperatuur"; out = fmt((v - 32.0) * 5.0 / 9.0, deg + "C"); return true; }
+    if (u1 == "cm" && u2 == "in") { title = "Lengte"; out = fmt(v / 2.54, "inch"); return true; }
+    if (u1 == "in" && u2 == "cm") { title = "Lengte"; out = fmt(v * 2.54, "cm"); return true; }
+    if (u1 == "mb" && u2 == "gb") { title = "Opslag"; out = fmt(v / 1024.0, "GB"); return true; }
+    if (u1 == "gb" && u2 == "mb") { title = "Opslag"; out = fmt(v * 1024.0, "MB"); return true; }
+    return false;
+}
+} // namespace
+
+QList<BuiltinAppEntry> builtinApps()
+{
+    static const QList<BuiltinAppEntry> kApps = {
+        {"settings",      "Instellingen",            "Systeem", "settings configuratie control panel configuratiescherm"},
+        {"explorer",      "Verkenner",               "Systeem", "explorer bestanden files mappen"},
+        {"browser",       "Browser",                 "App",     "zen firefox internet web"},
+        {"terminal",      "Terminal",                "App",     "console shell bash cmd powershell"},
+        {"calculator",    "Rekenmachine",            "App",     "calculator calc rekenen"},
+        {"notepad",       "Kladblok",                "App",     "notepad tekst editor"},
+        {"taskmgr",       "Taakbeheer",              "Systeem", "task manager processen cpu"},
+        {"store",         "Arento Store",            "App",     "store winkel apps installeren"},
+        {"onlyoffice",    "ONLYOFFICE",              "App",     "office word excel powerpoint document"},
+        {"photos",        "Foto's",                  "App",     "photos fotos afbeeldingen images"},
+        {"paint",         "Paint",                   "App",     "paint tekenen draw"},
+        {"clock",         "Klok",                    "App",     "clock alarm timer wekker"},
+        {"snip",          "Knipprogramma",           "App",     "snipping tool screenshot schermafbeelding"},
+        {"sticky",        "Plaknotities",            "App",     "sticky notes notities"},
+        {"recorder",      "Geluidsrecorder",         "App",     "recorder audio opnemen"},
+        {"disks",         "Schijfbeheer",            "Systeem", "disks partities schijven"},
+        {"camera",        "Camera",                  "App",     "camera webcam"},
+        {"thispc",        "Deze pc",                 "Systeem", "this pc computer"},
+        {"trash",         "Prullenbak",              "Systeem", "trash recycle bin"},
+        {"drivers",       "Stuurprogramma's",        "Systeem", "drivers nvidia gpu"},
+        {"security",      "Arento Beveiliging",      "Systeem", "security firewall virus"},
+        {"ai",            "Arento AI (Lokaal)",      "App",     "copilot assistent ollama"},
+        {"mediaplayer",   "Mediaspeler",             "App",     "media player video muziek"},
+        {"weather",       "Weer",                    "App",     "weather"},
+        {"maps",          "Kaarten",                 "App",     "maps"},
+        {"contacts",      "Contacten",               "App",     "contacts adresboek"},
+        {"mail",          "Mail & Agenda",           "App",     "mail email outlook agenda"},
+        {"phonelink",     "Telefoonkoppeling",       "App",     "phone link telefoon"},
+        {"rdp",           "Extern bureaublad (RDP)", "App",     "remote desktop mstsc"},
+        {"eventviewer",   "Logboeken",               "Systeem", "event viewer logs"},
+        {"devicemanager", "Apparaatbeheer",          "Systeem", "device manager hardware"},
+        {"services",      "Services (systemd)",      "Systeem", "services diensten"},
+        {"crashes",       "Crash-rapportage",        "Systeem", "crash coredump"},
+        {"feedback",      "Feedback-hub",            "App",     "feedback"},
+        {"tips",          "Tips & Aan de slag",      "App",     "tips hulp help"},
+    };
+    return kApps;
+}
+
+bool evaluateInstantAnswer(const QString &query, QString &outTitle, QString &outAnswer)
+{
+    const QString q = query.trimmed();
+    if (q.isEmpty()) return false;
+    const QString cur = evaluateCurrency(q);
+    if (!cur.isEmpty()) { outTitle = "Valutakoers (inline)"; outAnswer = cur; return true; }
+    const QString dict = lookupDictionary(q);
+    if (!dict.isEmpty()) { outTitle = "Woordenboek"; outAnswer = dict; return true; }
+    QString unitTitle, ans;
+    if (instantUnits(q, unitTitle, ans)) { outTitle = unitTitle; outAnswer = ans; return true; }
+    if (instantMath(q, ans)) { outTitle = "Rekenmachine (inline)"; outAnswer = ans; return true; }
+    return false;
+}
+
+QList<UnifiedSearchHit> unifiedSearch(const QString &query)
+{
+    QList<UnifiedSearchHit> out;
+    const QString q = query.trimmed();
+    const QString ql = q.toLower();
+    if (q.isEmpty()) return out;
+
+    // 1. Instant answer (calculator / currency / units / dictionary)
+    QString iTitle, iAnswer;
+    if (evaluateInstantAnswer(q, iTitle, iAnswer)) {
+        UnifiedSearchHit h;
+        h.kind = UnifiedSearchHit::Instant;
+        h.title = iAnswer.contains(" = ") || iTitle == "Woordenboek" ? iAnswer : ("= " + iAnswer);
+        h.subtitle = iTitle + " \u2014 Enter om te kopi\u00EBren";
+        h.id = iAnswer.contains(" = ") ? iAnswer.section(" = ", 1) : iAnswer;
+        h.detail = q;
+        out << h;
+    }
+
+    // 2. Built-in apps (prefix matches rank above substring/keyword matches)
+    QList<UnifiedSearchHit> prefix, other;
+    QStringList builtinNames;
+    for (const auto &b : builtinApps()) {
+        const QString nl = b.name.toLower();
+        const bool isPrefix = nl.startsWith(ql) || nl.contains(" " + ql);
+        const bool match = isPrefix || nl.contains(ql) || (ql.size() >= 2 && b.keywords.contains(ql)) || b.id == ql;
+        if (!match) continue;
+        UnifiedSearchHit h;
+        h.kind = UnifiedSearchHit::BuiltinApp;
+        h.title = b.name;
+        h.subtitle = b.category;
+        h.id = b.id;
+        (isPrefix ? prefix : other) << h;
+        builtinNames << nl;
+    }
+    out << prefix << other;
+
+    if (ql.size() >= 2) {
+        // 3. Installed Linux / Flatpak .desktop apps
+        for (const auto &app : searchApps(q, 6)) {
+            if (builtinNames.contains(app.name.toLower())) continue;
+            UnifiedSearchHit h;
+            h.kind = UnifiedSearchHit::InstalledApp;
+            h.title = app.name;
+            h.subtitle = "App";
+            h.detail = app.comment.isEmpty() ? app.desktopFile : app.comment;
+            h.app = app;
+            out << h;
+        }
+
+        // 4. Natural Dutch/English system actions
+        for (const auto &a : matchSystemActions(q, 3)) {
+            UnifiedSearchHit h;
+            h.kind = UnifiedSearchHit::SystemAction;
+            h.title = a.title;
+            h.subtitle = "Instelling / actie";
+            h.detail = a.subtitle;
+            h.id = a.id;
+            out << h;
+        }
+
+        // 5. Plug-in search providers
+        for (const auto &pr : ArentoPlugin::Registry::instance().querySearch(q, 3)) {
+            UnifiedSearchHit h;
+            h.kind = UnifiedSearchHit::Plugin;
+            h.title = pr.title;
+            h.subtitle = "Plug-in";
+            h.detail = pr.subtitle;
+            h.id = pr.id;
+            h.activate = pr.onActivate;
+            out << h;
+        }
+
+        // 6. Full-text hits and indexed file names
+        QStringList seenPaths;
+        for (const auto &hit : searchFullText(q, 3)) {
+            const QFileInfo fi(hit.filePath);
+            UnifiedSearchHit h;
+            h.kind = UnifiedSearchHit::FullTextFile;
+            h.title = fi.fileName();
+            h.subtitle = "Document \u2014 " + fi.absolutePath();
+            h.detail = hit.snippet;
+            h.id = fi.absoluteFilePath();
+            seenPaths << h.id;
+            out << h;
+        }
+        for (const QString &fp : searchFiles(q, 5)) {
+            const QFileInfo fi(fp);
+            if (seenPaths.contains(fi.absoluteFilePath())) continue;
+            UnifiedSearchHit h;
+            h.kind = UnifiedSearchHit::File;
+            h.title = fi.fileName();
+            h.subtitle = (fi.isDir() ? "Map \u2014 " : "Bestand \u2014 ") + fi.absolutePath();
+            h.id = fi.absoluteFilePath();
+            out << h;
+        }
+    }
+
+    // 7. Web search row (always last)
+    UnifiedSearchHit web;
+    web.kind = UnifiedSearchHit::Web;
+    web.title = QString("Op internet zoeken naar \"%1\"").arg(q);
+    web.subtitle = "Webresultaten weergeven";
+    web.id = "https://duckduckgo.com/?q=" + QString::fromUtf8(QUrl::toPercentEncoding(q));
+    out << web;
+    return out;
 }
 
 } // namespace AppIndex

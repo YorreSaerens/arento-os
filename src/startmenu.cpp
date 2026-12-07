@@ -24,7 +24,19 @@
 #include <QMouseEvent>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QApplication>
+#include <QClipboard>
+#include <QKeyEvent>
+#include <QShowEvent>
+#include <QHideEvent>
+#include <QTimer>
+#include <QDateTime>
+#include <QStandardPaths>
+#include <QPainterPath>
+#include <QFile>
 #include <functional>
+#include <pwd.h>
+#include <unistd.h>
 
 namespace {
 struct StartAppMeta { const char *label; const char *id; };
@@ -82,6 +94,66 @@ QIcon buildFolderPreviewIcon(const QStringList &appIds)
         p.drawPixmap(4 + col * 15, 4 + row * 15, mini);
     }
     return QIcon(pm);
+}
+
+QIcon iconForHit(const UnifiedSearchHit &h, int sz)
+{
+    switch (h.kind) {
+    case UnifiedSearchHit::Instant:      return WinIcons::calculator(sz);
+    case UnifiedSearchHit::BuiltinApp:   return iconForStartApp(h.id, sz);
+    case UnifiedSearchHit::InstalledApp: return AppIndex::iconForApp(h.app, sz);
+    case UnifiedSearchHit::SystemAction: return WinIcons::settings(sz);
+    case UnifiedSearchHit::Plugin:       return WinIcons::fluentGlyph("app", sz);
+    case UnifiedSearchHit::FullTextFile: return WinIcons::fileDoc(sz);
+    case UnifiedSearchHit::File:         return QFileInfo(h.id).isDir() ? WinIcons::folder(sz) : WinIcons::fileDoc(sz);
+    case UnifiedSearchHit::Web:          return WinIcons::browser(sz);
+    }
+    return WinIcons::fluentGlyph("app", sz);
+}
+
+QString kindLabel(const UnifiedSearchHit &h)
+{
+    switch (h.kind) {
+    case UnifiedSearchHit::Instant:      return QStringLiteral("Direct antwoord");
+    case UnifiedSearchHit::BuiltinApp:   return QStringLiteral("App");
+    case UnifiedSearchHit::InstalledApp: return QStringLiteral("Ge\u00EFnstalleerde app");
+    case UnifiedSearchHit::SystemAction: return QStringLiteral("Instelling / systeemactie");
+    case UnifiedSearchHit::Plugin:       return QStringLiteral("Plug-in resultaat");
+    case UnifiedSearchHit::FullTextFile: return QStringLiteral("Document (inhoud)");
+    case UnifiedSearchHit::File:         return QFileInfo(h.id).isDir() ? QStringLiteral("Map") : QStringLiteral("Bestand");
+    case UnifiedSearchHit::Web:          return QStringLiteral("Zoeken op internet");
+    }
+    return QString();
+}
+
+// ~/.face (or AccountsService icon) rendered as a circular avatar
+QPixmap userFacePixmap(int size)
+{
+    QStringList candidates = {QDir::homePath() + "/.face", QDir::homePath() + "/.face.icon"};
+    if (passwd *pw = getpwuid(getuid()))
+        candidates << QString("/var/lib/AccountsService/icons/%1").arg(QString::fromLocal8Bit(pw->pw_name));
+    for (const QString &path : candidates) {
+        if (!QFile::exists(path)) continue;
+        QPixmap src(path);
+        if (src.isNull()) continue;
+        src = src.scaled(size, size, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+        QPixmap out(size, size);
+        out.fill(Qt::transparent);
+        QPainter p(&out);
+        p.setRenderHint(QPainter::Antialiasing);
+        QPainterPath clip;
+        clip.addEllipse(0, 0, size, size);
+        p.setClipPath(clip);
+        p.drawPixmap((size - src.width()) / 2, (size - src.height()) / 2, src);
+        return out;
+    }
+    return QPixmap();
+}
+
+bool hasExecutable(const QString &name)
+{
+    return !QStandardPaths::findExecutable(name).isEmpty()
+        || !QStandardPaths::findExecutable(name, {"/usr/sbin", "/sbin", "/usr/local/sbin"}).isEmpty();
 }
 
 class StartAppTile : public QToolButton
@@ -162,6 +234,13 @@ StartMenu::StartMenu(QWidget *parent)
     m_search->setParent(body);
     m_search->setPlaceholderText("Zoeken naar apps, instellingen en documenten");
     root->addWidget(m_search);
+    m_search->installEventFilter(this);
+
+    // Home page (Vastgemaakt / Aanbevolen / Alle) — swapped for the results page while searching
+    m_homePage = new QWidget(body);
+    auto *home = new QVBoxLayout(m_homePage);
+    home->setContentsMargins(0, 0, 0, 0);
+    home->setSpacing(12);
 
     // Vastgemaakt header + Startmenu Layout selector (Standaard / Meer vastgemaakte items / Meer aanbevelingen / Geen aanbevelingen)
     auto *pinHeader = new QHBoxLayout;
@@ -182,7 +261,7 @@ StartMenu::StartMenu(QWidget *parent)
     pinHeader->addWidget(pinnedLbl);
     pinHeader->addStretch();
     pinHeader->addWidget(layoutBtn);
-    root->addLayout(pinHeader);
+    home->addLayout(pinHeader);
 
     // Initialize pinned list & persisted layout mode
     for (const auto &a : kDefaultStartApps)
@@ -190,8 +269,8 @@ StartMenu::StartMenu(QWidget *parent)
     m_layoutMode = static_cast<LayoutMode>(
         QSettings("Arento", "ArentoOS").value("startmenu/layoutMode", 0).toInt());
 
-    m_pinnedHost = new QWidget(body);
-    root->addWidget(m_pinnedHost);
+    m_pinnedHost = new QWidget(m_homePage);
+    home->addWidget(m_pinnedHost);
     rebuildPinnedGrid();
 
     // Recent / Aanbevelingen container (can be resized or hidden via LayoutMode)
@@ -252,7 +331,7 @@ StartMenu::StartMenu(QWidget *parent)
     }
     recOuter->addLayout(recGrid);
     m_recSection->setVisible(m_layoutMode != LayoutMode::NoRecommendations);
-    root->addWidget(m_recSection);
+    home->addWidget(m_recSection);
 
     // Alle (Weergave: Categorie / A-Z) row
     auto *allHeader = new QHBoxLayout;
@@ -295,7 +374,7 @@ StartMenu::StartMenu(QWidget *parent)
     allHeader->addWidget(allLbl);
     allHeader->addStretch();
     allHeader->addWidget(catBtn);
-    root->addLayout(allHeader);
+    home->addLayout(allHeader);
 
     auto *catRow = new QHBoxLayout;
     catRow->setSpacing(10);
@@ -327,8 +406,88 @@ StartMenu::StartMenu(QWidget *parent)
         connect(card, &QPushButton::clicked, this, [this, app] { hide(); emit openAppRequested(app); });
         catRow->addWidget(card);
     }
-    root->addLayout(catRow);
-    root->addStretch();
+    home->addLayout(catRow);
+    home->addStretch();
+    root->addWidget(m_homePage, 1);
+
+    // ---- SEARCH RESULTS PAGE (same engine as the taskbar search: AppIndex::unifiedSearch) ----
+    m_searchPage = new QWidget(body);
+    auto *sRow = new QHBoxLayout(m_searchPage);
+    sRow->setContentsMargins(0, 0, 0, 0);
+    sRow->setSpacing(12);
+    auto *sLeft = new QVBoxLayout;
+    sLeft->setSpacing(6);
+    auto *bestLbl = new QLabel("<b>Resultaten</b>", m_searchPage);
+    bestLbl->setStyleSheet("font-size: 13px;");
+    sLeft->addWidget(bestLbl);
+    m_resultsList = new QListWidget(m_searchPage);
+    m_resultsList->setObjectName("startResults");
+    m_resultsList->setFocusPolicy(Qt::NoFocus);
+    m_resultsList->setIconSize(QSize(26, 26));
+    m_resultsList->setUniformItemSizes(true);
+    m_resultsList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_resultsList->setFrameShape(QFrame::NoFrame);
+    connect(m_resultsList, &QListWidget::currentRowChanged, this, &StartMenu::updatePreview);
+    connect(m_resultsList, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
+        activateHit(m_resultsList->row(it));
+    });
+    sLeft->addWidget(m_resultsList, 1);
+    m_noResults = new QLabel("Geen resultaten gevonden.", m_searchPage);
+    m_noResults->setStyleSheet("color: #71717a; font-size: 12px;");
+    m_noResults->hide();
+    sLeft->addWidget(m_noResults);
+    sRow->addLayout(sLeft, 1);
+
+    // "Snelle preview" for the selected result (Windows 11 right-hand details pane)
+    auto *preview = new QWidget(m_searchPage);
+    preview->setObjectName("startPreview");
+    preview->setAttribute(Qt::WA_StyledBackground, true);
+    preview->setFixedWidth(230);
+    auto *pvl = new QVBoxLayout(preview);
+    pvl->setContentsMargins(16, 20, 16, 16);
+    pvl->setSpacing(8);
+    m_prevIcon = new QLabel(preview);
+    m_prevIcon->setAlignment(Qt::AlignCenter);
+    m_prevIcon->setFixedHeight(56);
+    m_prevTitle = new QLabel(preview);
+    m_prevTitle->setAlignment(Qt::AlignCenter);
+    m_prevTitle->setWordWrap(true);
+    m_prevTitle->setStyleSheet("font-size: 15px; font-weight: bold;");
+    m_prevKind = new QLabel(preview);
+    m_prevKind->setAlignment(Qt::AlignCenter);
+    m_prevKind->setStyleSheet("color: #71717a; font-size: 11px;");
+    m_prevDetail = new QLabel(preview);
+    m_prevDetail->setWordWrap(true);
+    m_prevDetail->setAlignment(Qt::AlignCenter);
+    m_prevDetail->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_prevDetail->setStyleSheet("color: #52525b; font-size: 11px;");
+    m_prevOpenBtn = new QPushButton("Openen", preview);
+    m_prevOpenBtn->setObjectName("previewPrimary");
+    m_prevOpenBtn->setFocusPolicy(Qt::NoFocus);
+    connect(m_prevOpenBtn, &QPushButton::clicked, this, [this] {
+        activateHit(m_resultsList->currentRow() < 0 ? 0 : m_resultsList->currentRow());
+    });
+    m_prevLocBtn = new QPushButton("Bestandslocatie openen", preview);
+    m_prevLocBtn->setObjectName("pillSmall");
+    m_prevLocBtn->setFocusPolicy(Qt::NoFocus);
+    connect(m_prevLocBtn, &QPushButton::clicked, this, [this] {
+        const UnifiedSearchHit h = m_hits.value(m_resultsList->currentRow());
+        if (h.id.isEmpty()) return;
+        hide();
+        emit openPathRequested(QFileInfo(h.id).absolutePath());
+    });
+    pvl->addWidget(m_prevIcon);
+    pvl->addWidget(m_prevTitle);
+    pvl->addWidget(m_prevKind);
+    pvl->addSpacing(4);
+    pvl->addWidget(m_prevDetail);
+    pvl->addSpacing(6);
+    pvl->addWidget(m_prevOpenBtn);
+    pvl->addWidget(m_prevLocBtn);
+    pvl->addStretch();
+    sRow->addWidget(preview);
+    m_searchPage->hide();
+    root->addWidget(m_searchPage, 1);
 
     // Footer bar
     auto *footer = new QWidget(mainPanel);
@@ -337,14 +496,31 @@ StartMenu::StartMenu(QWidget *parent)
     auto *fl = new QHBoxLayout(footer);
     fl->setContentsMargins(24, 0, 24, 0);
 
-    auto *avatar = new QLabel("A", footer);
+    const QString userName = currentUserDisplayName();
+    auto *avatar = new QLabel(footer);
     avatar->setFixedSize(30, 30);
     avatar->setAlignment(Qt::AlignCenter);
-    avatar->setStyleSheet("background: #d4d4d8; color: #1a1a1a; border-radius: 15px; font-weight: bold; font-size: 13px;");
-    auto *userBtn = new QPushButton("Arento", footer);
+    const QPixmap face = userFacePixmap(30);
+    if (!face.isNull()) {
+        avatar->setPixmap(face);
+        avatar->setStyleSheet("background: transparent;");
+    } else {
+        avatar->setText(userInitial(userName));
+        avatar->setStyleSheet("background: #d4d4d8; color: #1a1a1a; border-radius: 15px; font-weight: bold; font-size: 13px;");
+    }
+    auto *userBtn = new QPushButton(userName, footer);
     userBtn->setObjectName("footerBtn");
     userBtn->setFocusPolicy(Qt::NoFocus);
-    connect(userBtn, &QPushButton::clicked, this, [this] { hide(); emit openAppRequested("settings"); });
+    userBtn->setToolTip(userName);
+    connect(userBtn, &QPushButton::clicked, this, [this, userBtn] {
+        QMenu m(this);
+        m.addAction("Accountinstellingen wijzigen", this, [this] { hide(); emit openAppRequested("settings"); });
+        m.addSeparator();
+        m.addAction("Vergrendelen", this, [this] { hide(); emit openAppRequested("lock"); });
+        m.addAction("Afmelden", this, [this] { hide(); emit shutdownRequested(); });
+        m.addAction("Gebruiker wisselen", this, [this] { switchUser(); });
+        m.exec(userBtn->mapToGlobal(QPoint(0, -m.sizeHint().height() - 4)));
+    });
 
     auto *power = new QPushButton("\u23FB", footer);
     power->setObjectName("footerBtn");
@@ -358,11 +534,24 @@ StartMenu::StartMenu(QWidget *parent)
         m.setStyleSheet("QMenu { background: #f8f8fa; color: #1a1a1a; border: 1px solid #d4d4d4; border-radius: 8px; padding: 4px; }"
                         "QMenu::item { padding: 8px 20px; border-radius: 4px; }"
                         "QMenu::item:selected { background: #e5e5e9; }");
-        m.addAction("Vergrendelen (Win + L)", this, [this] { emit openAppRequested("lock"); });
-        m.addAction("Afmelden", this, &StartMenu::shutdownRequested);
-        m.addAction("Opnieuw opstarten", [] { QProcess::startDetached("systemctl", {"reboot"}); });
-        m.addAction("Afsluiten", [] { QProcess::startDetached("systemctl", {"poweroff"}); });
-        m.exec(power->mapToGlobal(QPoint(-90, -112)));
+        m.addAction("Vergrendelen (Win + L)", this, [this] { hide(); emit openAppRequested("lock"); });
+        m.addAction("Gebruiker wisselen", this, [this] { switchUser(); });
+        m.addAction("Afmelden", this, [this] { hide(); emit shutdownRequested(); });
+        m.addSeparator();
+        m.addAction("Slaapstand", this, [this] {
+            hide();
+            QProcess::startDetached("systemctl", {"suspend"});
+        });
+        m.addAction("Opnieuw opstarten", this, [this] {
+            hide();
+            QProcess::startDetached("systemctl", {"reboot"});
+        });
+        m.addAction("Afsluiten", this, [this] {
+            hide();
+            QProcess::startDetached("systemctl", {"poweroff"});
+        });
+        const QSize hint = m.sizeHint();
+        m.exec(power->mapToGlobal(QPoint(power->width() - hint.width(), -hint.height() - 4)));
     });
 
     fl->addWidget(avatar);
@@ -433,12 +622,7 @@ StartMenu::StartMenu(QWidget *parent)
     shellRow->addWidget(mainPanel, 1);
     shellRow->addWidget(phonePanel);
 
-    connect(m_search, &QLineEdit::textChanged, this, [this](const QString &text) {
-        const QString q = text.trimmed().toLower();
-        if (!m_pinnedHost) return;
-        for (auto *b : m_pinnedHost->findChildren<QToolButton *>())
-            b->setVisible(q.isEmpty() || b->text().toLower().contains(q));
-    });
+    connect(m_search, &QLineEdit::textChanged, this, &StartMenu::updateSearch);
     setDarkTheme(false);
 }
 
@@ -459,7 +643,12 @@ void StartMenu::setDarkTheme(bool dark)
             "QWidget#catCard { background: #2b2b2f; border: 1px solid #3c3c42; border-radius: 8px; }"
             "QWidget#footerBar { background-color: #1c1c20; border-top: 1px solid #303036; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
             "QPushButton#footerBtn { color: #f3f3f3; background: transparent; border: none; border-radius: 6px; padding: 6px 10px; font-size: 13px; }"
-            "QPushButton#footerBtn:hover { background: rgba(255, 255, 255, 16); }");
+            "QPushButton#footerBtn:hover { background: rgba(255, 255, 255, 16); }"
+            "QListWidget#startResults { background: transparent; color: #f3f3f3; border: none; font-size: 12px; outline: 0; }"
+            "QListWidget#startResults::item { border-radius: 6px; padding: 4px 6px; }"
+            "QListWidget#startResults::item:selected { background: rgba(255, 255, 255, 22); color: #ffffff; }"
+            "QWidget#startPreview { background: rgba(255, 255, 255, 10); border: 1px solid #3c3c42; border-radius: 10px; }"
+            "QPushButton#previewPrimary { background: #60cdff; color: #000000; border: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: bold; }");
         m_phonePanel->setStyleSheet(
             "QWidget#phonePanel { background-color: transparent; border: none; border-radius: 12px; }"
             "QLabel { color: #f3f3f3; background: transparent; }"
@@ -477,7 +666,12 @@ void StartMenu::setDarkTheme(bool dark)
             "QWidget#catCard { background: #f7f7f9; border: 1px solid #e2e2e6; border-radius: 8px; }"
             "QWidget#footerBar { background-color: #e6e6ea; border-top: 1px solid #d6d6dc; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
             "QPushButton#footerBtn { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; padding: 6px 10px; font-size: 13px; }"
-            "QPushButton#footerBtn:hover { background: rgba(0, 0, 0, 12); }");
+            "QPushButton#footerBtn:hover { background: rgba(0, 0, 0, 12); }"
+            "QListWidget#startResults { background: transparent; color: #1a1a1a; border: none; font-size: 12px; outline: 0; }"
+            "QListWidget#startResults::item { border-radius: 6px; padding: 4px 6px; }"
+            "QListWidget#startResults::item:selected { background: rgba(0, 0, 0, 14); color: #1a1a1a; }"
+            "QWidget#startPreview { background: rgba(255, 255, 255, 140); border: 1px solid #e2e2e6; border-radius: 10px; }"
+            "QPushButton#previewPrimary { background: #0067c0; color: #ffffff; border: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: bold; }");
         m_phonePanel->setStyleSheet(
             "QWidget#phonePanel { background-color: transparent; border: none; border-radius: 12px; }"
             "QLabel { color: #1a1a1a; background: transparent; }"
@@ -489,7 +683,232 @@ void StartMenu::setDarkTheme(bool dark)
 void StartMenu::focusSearch()
 {
     m_search->clear();
-    m_search->setFocus();
+    if (QWidget *top = window())
+        top->activateWindow();
+    m_search->setFocus(Qt::PopupFocusReason);
+}
+
+void StartMenu::showEvent(QShowEvent *e)
+{
+    QWidget::showEvent(e);
+    // Windows 11: Start always opens clean with the caret in the search box, so typing
+    // right away searches. Re-apply after the event loop in case the WM activates late.
+    focusSearch();
+    QTimer::singleShot(0, this, [this] {
+        if (isVisible() && !m_search->hasFocus()) {
+            if (QWidget *top = window()) top->activateWindow();
+            m_search->setFocus(Qt::PopupFocusReason);
+        }
+    });
+}
+
+void StartMenu::hideEvent(QHideEvent *e)
+{
+    QWidget::hideEvent(e);
+    m_search->clear();
+}
+
+void StartMenu::keyPressEvent(QKeyEvent *e)
+{
+    // Any printable key typed while Start is open starts a search
+    if (e->key() == Qt::Key_Escape) {
+        hide();
+        return;
+    }
+    const QString txt = e->text();
+    if (!txt.isEmpty() && txt.at(0).isPrint() && !(e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+        m_search->setFocus(Qt::OtherFocusReason);
+        m_search->insert(txt);
+        return;
+    }
+    QWidget::keyPressEvent(e);
+}
+
+bool StartMenu::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_search && event->type() == QEvent::KeyPress) {
+        auto *ke = static_cast<QKeyEvent *>(event);
+        switch (ke->key()) {
+        case Qt::Key_Escape:
+            if (!m_search->text().isEmpty()) m_search->clear();
+            else hide();
+            return true;
+        case Qt::Key_Return:
+        case Qt::Key_Enter:
+            if (isSearchActive() && !m_hits.isEmpty()) {
+                activateHit(m_resultsList->currentRow() < 0 ? 0 : m_resultsList->currentRow());
+                return true;
+            }
+            break;
+        case Qt::Key_Down:
+            if (isSearchActive()) { moveSelection(1); return true; }
+            break;
+        case Qt::Key_Up:
+            if (isSearchActive()) { moveSelection(-1); return true; }
+            break;
+        default:
+            break;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void StartMenu::setSearchText(const QString &text)
+{
+    m_search->setText(text);
+}
+
+QString StartMenu::searchText() const
+{
+    return m_search->text();
+}
+
+bool StartMenu::isSearchActive() const
+{
+    return !m_search->text().trimmed().isEmpty();
+}
+
+void StartMenu::updateSearch(const QString &text)
+{
+    const QString q = text.trimmed();
+    const bool active = !q.isEmpty();
+    m_homePage->setVisible(!active);
+    m_searchPage->setVisible(active);
+
+    m_hits = active ? AppIndex::unifiedSearch(q) : QList<UnifiedSearchHit>{};
+    m_resultsList->blockSignals(true);
+    m_resultsList->clear();
+    for (const auto &h : m_hits) {
+        auto *it = new QListWidgetItem(iconForHit(h, 26), h.title + "\n" + h.subtitle, m_resultsList);
+        it->setSizeHint(QSize(0, 48));
+        it->setToolTip(h.detail.isEmpty() ? h.subtitle : h.detail);
+    }
+    m_resultsList->blockSignals(false);
+    // Only the web row means nothing local matched
+    const bool onlyWeb = m_hits.size() == 1 && m_hits.first().kind == UnifiedSearchHit::Web;
+    m_noResults->setVisible(active && onlyWeb);
+    if (!m_hits.isEmpty())
+        m_resultsList->setCurrentRow(0);
+    updatePreview(m_hits.isEmpty() ? -1 : 0);
+}
+
+void StartMenu::moveSelection(int delta)
+{
+    if (m_hits.isEmpty()) return;
+    int row = m_resultsList->currentRow() + delta;
+    row = qBound(0, row, int(m_hits.size()) - 1);
+    m_resultsList->setCurrentRow(row);
+}
+
+void StartMenu::updatePreview(int row)
+{
+    if (row < 0 || row >= m_hits.size()) {
+        m_prevIcon->clear();
+        m_prevTitle->setText("Snelle preview");
+        m_prevKind->clear();
+        m_prevDetail->setText("Typ om apps, instellingen, bestanden, berekeningen (25*48) of valuta (100 USD in EUR) te zoeken.");
+        m_prevOpenBtn->hide();
+        m_prevLocBtn->hide();
+        return;
+    }
+    const UnifiedSearchHit &h = m_hits.at(row);
+    m_prevIcon->setPixmap(iconForHit(h, 48).pixmap(48, 48));
+    m_prevTitle->setText(h.title.toHtmlEscaped());
+    m_prevKind->setText(kindLabel(h));
+    QString detail = h.detail;
+    if (h.kind == UnifiedSearchHit::File || h.kind == UnifiedSearchHit::FullTextFile) {
+        const QFileInfo fi(h.id);
+        detail = QString("%1\nGewijzigd: %2%3")
+            .arg(fi.absolutePath(), fi.lastModified().toString("dd-MM-yyyy HH:mm"),
+                 fi.isDir() ? QString() : QString("\nGrootte: %1 kB").arg(qMax<qint64>(1, fi.size() / 1024)));
+        if (!h.detail.isEmpty())
+            detail += "\n\n\u201C" + h.detail.left(160) + "\u201D";
+    } else if (detail.isEmpty()) {
+        detail = h.subtitle;
+    }
+    m_prevDetail->setText(detail);
+    QString openText = "Openen";
+    if (h.kind == UnifiedSearchHit::Instant) openText = "Kopi\u00EBren";
+    else if (h.kind == UnifiedSearchHit::SystemAction) openText = "Uitvoeren";
+    else if (h.kind == UnifiedSearchHit::Web) openText = "Openen in browser";
+    m_prevOpenBtn->setText(openText);
+    m_prevOpenBtn->show();
+    m_prevLocBtn->setVisible(h.kind == UnifiedSearchHit::File || h.kind == UnifiedSearchHit::FullTextFile);
+}
+
+void StartMenu::activateHit(int row)
+{
+    if (row < 0 || row >= m_hits.size()) return;
+    const UnifiedSearchHit h = m_hits.at(row);
+    hide();
+    switch (h.kind) {
+    case UnifiedSearchHit::Instant:
+        QApplication::clipboard()->setText(h.id);
+        break;
+    case UnifiedSearchHit::BuiltinApp:
+        emit openAppRequested(h.id);
+        break;
+    case UnifiedSearchHit::InstalledApp:
+        AppIndex::launchApp(h.app);
+        break;
+    case UnifiedSearchHit::SystemAction:
+        emit systemActionRequested(h.id);
+        break;
+    case UnifiedSearchHit::Plugin:
+        if (h.activate) h.activate();
+        break;
+    case UnifiedSearchHit::FullTextFile:
+    case UnifiedSearchHit::File:
+        if (QFileInfo(h.id).isDir()) emit openPathRequested(h.id);
+        else QProcess::startDetached("xdg-open", {h.id});
+        break;
+    case UnifiedSearchHit::Web:
+        QProcess::startDetached("xdg-open", {h.id});
+        break;
+    }
+}
+
+void StartMenu::switchUser()
+{
+    hide();
+    // 1. LightDM
+    if (hasExecutable("dm-tool") && QProcess::startDetached("dm-tool", {"switch-to-greeter"}))
+        return;
+    // 2. GDM (legacy helper, then D-Bus transient display)
+    if (hasExecutable("gdmflexiserver") && QProcess::startDetached("gdmflexiserver", {}))
+        return;
+    if (hasExecutable("gdbus") && (hasExecutable("gdm3") || hasExecutable("gdm"))) {
+        QProcess::startDetached("gdbus", {"call", "--system", "--dest", "org.gnome.DisplayManager",
+                                          "--object-path", "/org/gnome/DisplayManager/LocalDisplayFactory",
+                                          "--method", "org.gnome.DisplayManager.LocalDisplayFactory.CreateTransientDisplay"});
+        return;
+    }
+    // 3. Fallback: lock the session so another user can log in from the greeter
+    QProcess::startDetached("loginctl", {"lock-session"});
+    emit openAppRequested("lock");
+}
+
+QString StartMenu::currentUserDisplayName()
+{
+    if (passwd *pw = getpwuid(getuid())) {
+        const QString gecos = QString::fromLocal8Bit(pw->pw_gecos ? pw->pw_gecos : "");
+        const QString fullName = gecos.section(',', 0, 0).trimmed();
+        if (!fullName.isEmpty())
+            return fullName;
+        if (pw->pw_name && *pw->pw_name)
+            return QString::fromLocal8Bit(pw->pw_name);
+    }
+    const QString env = qEnvironmentVariable("USER");
+    return env.isEmpty() ? QStringLiteral("Gebruiker") : env;
+}
+
+QString StartMenu::userInitial(const QString &displayName)
+{
+    for (const QChar &c : displayName) {
+        if (c.isLetterOrNumber())
+            return QString(c).toUpper();
+    }
+    return QStringLiteral("?");
 }
 
 void StartMenu::paintEvent(QPaintEvent *)
