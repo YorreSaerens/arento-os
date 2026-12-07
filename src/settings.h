@@ -28,6 +28,9 @@ signals:
     void micaMaterialChanged(int materialMode);
     void lockRequested();
 
+protected:
+    void changeEvent(QEvent *event) override;
+
 private:
     struct NavEntry {
         QString title;
