@@ -725,6 +725,41 @@ bool updateExclusiveZone(QWidget *w, int exclusiveZone)
     return false;
 }
 
+bool setX11Strut(QWidget *topLevel, Anchors anchors, int exclusiveZone)
+{
+    if (!topLevel || !isX11() || !topLevel->isWindow() || !topLevel->windowHandle())
+        return false;
+    const Window xwin = static_cast<Window>(topLevel->winId());
+    if (!xwin)
+        return false;
+    Display *dpy = XOpenDisplay(nullptr);
+    if (!dpy)
+        return false;
+
+    QScreen *scr = topLevel->screen() ? topLevel->screen() : QGuiApplication::primaryScreen();
+    const qreal dpr = scr ? qMax<qreal>(1.0, scr->devicePixelRatio()) : 1.0;
+    const QRect logical = scr ? scr->geometry() : topLevel->geometry();
+    const QRect virtLogical = computeVirtualDesktopBounds();
+    // EWMH struts are in native device pixels
+    auto toNative = [dpr](const QRect &r) {
+        return QRect(qRound(r.x() * dpr), qRound(r.y() * dpr), qRound(r.width() * dpr), qRound(r.height() * dpr));
+    };
+    const QRect scrGeom = toNative(logical);
+    const QRect virtGeom = virtLogical.isValid() ? toNative(virtLogical) : scrGeom;
+    const int zone = exclusiveZone > 0 ? qRound(exclusiveZone * dpr) : 0;
+    const QVector<unsigned long> strutPartial = buildX11StrutPartial(scrGeom, virtGeom, anchors, zone);
+
+    Atom strutPartialAtom = XInternAtom(dpy, "_NET_WM_STRUT_PARTIAL", False);
+    XChangeProperty(dpy, xwin, strutPartialAtom, XA_CARDINAL, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char *>(strutPartial.constData()), 12);
+    Atom strutAtom = XInternAtom(dpy, "_NET_WM_STRUT", False);
+    XChangeProperty(dpy, xwin, strutAtom, XA_CARDINAL, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char *>(strutPartial.constData()), 4);
+    XFlush(dpy);
+    XCloseDisplay(dpy);
+    return true;
+}
+
 void configureWaylandLayerSurface(QWidget *w, LayerRole role)
 {
     LayerSurfaceConfig cfg;

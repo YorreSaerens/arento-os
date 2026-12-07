@@ -6,6 +6,7 @@
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <cstring>
+#include <unistd.h>
 
 struct X11WindowTracker::Impl
 {
@@ -21,6 +22,9 @@ struct X11WindowTracker::Impl
     Atom netWmWindowType = None;
     Atom typeDesktop = None;
     Atom typeDock = None;
+    Atom netWmStateSkipTaskbar = None;
+    Atom netWmPid = None;
+    QList<Atom> skipTypes; // toolbar/menu/utility/splash/notification/... never get a taskbar button
 };
 
 namespace {
@@ -115,6 +119,22 @@ bool hasAtom(Display *dpy, Window w, Atom propAtom, Atom targetAtom)
     return found;
 }
 
+long readWindowPid(Display *dpy, Window w, Atom netWmPid)
+{
+    Atom actualType = None;
+    int actualFormat = 0;
+    unsigned long nitems = 0, bytesAfter = 0;
+    unsigned char *prop = nullptr;
+    long pid = -1;
+    if (XGetWindowProperty(dpy, w, netWmPid, 0, 1, False, XA_CARDINAL,
+                           &actualType, &actualFormat, &nitems, &bytesAfter, &prop) == Success && prop) {
+        if (nitems >= 1 && actualFormat == 32)
+            pid = static_cast<long>(*reinterpret_cast<unsigned long *>(prop));
+        XFree(prop);
+    }
+    return pid;
+}
+
 QString mapClassToAppId(const QString &cls)
 {
     if (cls == "zen" || cls.startsWith("zen-") || cls.contains("zen-browser")
@@ -145,6 +165,13 @@ X11WindowTracker::X11WindowTracker(QObject *parent)
     d->netWmWindowType = XInternAtom(d->display, "_NET_WM_WINDOW_TYPE", False);
     d->typeDesktop = XInternAtom(d->display, "_NET_WM_WINDOW_TYPE_DESKTOP", False);
     d->typeDock = XInternAtom(d->display, "_NET_WM_WINDOW_TYPE_DOCK", False);
+    d->netWmStateSkipTaskbar = XInternAtom(d->display, "_NET_WM_STATE_SKIP_TASKBAR", False);
+    d->netWmPid = XInternAtom(d->display, "_NET_WM_PID", False);
+    for (const char *t : {"_NET_WM_WINDOW_TYPE_TOOLBAR", "_NET_WM_WINDOW_TYPE_MENU",
+                          "_NET_WM_WINDOW_TYPE_UTILITY", "_NET_WM_WINDOW_TYPE_SPLASH",
+                          "_NET_WM_WINDOW_TYPE_NOTIFICATION", "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU",
+                          "_NET_WM_WINDOW_TYPE_POPUP_MENU", "_NET_WM_WINDOW_TYPE_TOOLTIP"})
+        d->skipTypes << XInternAtom(d->display, t, False);
 
     auto *timer = new QTimer(this);
     connect(timer, &QTimer::timeout, this, &X11WindowTracker::poll);
@@ -193,8 +220,29 @@ void X11WindowTracker::poll()
                 if (hasAtom(d->display, w, d->netWmWindowType, d->typeDesktop) ||
                     hasAtom(d->display, w, d->netWmWindowType, d->typeDock))
                     continue;
+                bool skipType = false;
+                for (Atom t : d->skipTypes) {
+                    if (hasAtom(d->display, w, d->netWmWindowType, t)) { skipType = true; break; }
+                }
+                if (skipType || hasAtom(d->display, w, d->netWmState, d->netWmStateSkipTaskbar))
+                    continue;
+                // Transient dialogs belong to their owner's taskbar button (like Windows)
+                Window transientFor = 0;
+                if (XGetTransientForHint(d->display, w, &transientFor) && transientFor != 0
+                    && transientFor != d->root) {
+                    bool ownerListed = false;
+                    for (unsigned long j = 0; j < nitems; ++j) {
+                        if (wins[j] == transientFor) { ownerListed = true; break; }
+                    }
+                    if (ownerListed)
+                        continue;
+                }
                 const QString cls = readWmClass(d->display, w);
-                if (cls == "arento" || cls == "winshell" || cls == "windrop")
+                // Skip only the shell's own windows: standalone `arento --app=...` processes are real apps
+                const long pid = readWindowPid(d->display, w, d->netWmPid);
+                if (pid == static_cast<long>(::getpid()))
+                    continue;
+                if (pid <= 0 && (cls == "arento" || cls == "winshell" || cls == "windrop"))
                     continue;
                 ExternalWindow ew;
                 ew.xid = static_cast<unsigned long>(w);
@@ -257,6 +305,45 @@ void X11WindowTracker::toggleWindow(unsigned long xid)
     XSendEvent(d->display, d->root, False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
     XMapRaised(d->display, w);
     XFlush(d->display);
+}
+
+void X11WindowTracker::activateWindow(unsigned long xid)
+{
+    if (!d->display || xid == 0)
+        return;
+    ScopedX11ErrorGuard guard(d->display);
+    const Window w = static_cast<Window>(xid);
+    XEvent ev;
+    std::memset(&ev, 0, sizeof(ev));
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = w;
+    ev.xclient.message_type = d->netActiveWindow;
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = 2; // pager / taskbar request
+    ev.xclient.data.l[1] = CurrentTime;
+    XSendEvent(d->display, d->root, False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    XMapRaised(d->display, w);
+    XFlush(d->display);
+}
+
+void X11WindowTracker::minimizeWindow(unsigned long xid)
+{
+    if (!d->display || xid == 0)
+        return;
+    ScopedX11ErrorGuard guard(d->display);
+    XIconifyWindow(d->display, static_cast<Window>(xid), DefaultScreen(d->display));
+    XFlush(d->display);
+}
+
+bool X11WindowTracker::isTrackedWindow(unsigned long xid) const
+{
+    if (xid == 0)
+        return false;
+    for (const auto &ew : m_lastWindows) {
+        if (ew.xid == xid)
+            return true;
+    }
+    return false;
 }
 
 void X11WindowTracker::closeWindow(unsigned long xid) const

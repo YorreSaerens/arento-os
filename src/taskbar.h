@@ -10,6 +10,7 @@ class QLabel;
 class QTimer;
 class QHBoxLayout;
 class TaskbarAppButton;
+class QDateTime;
 
 class Taskbar : public QWidget
 {
@@ -66,6 +67,9 @@ public:
     bool compactMode() const { return m_compact; }
     bool autoHide() const { return m_autoHide; }
     QRect iconRectForApp(const QString &appId) const;
+    // True when a taskbar button (pinned or dynamic) exists for this built-in app id
+    bool hasButtonForApp(const QString &appId) const;
+    static QString clockText(const QDateTime &now, bool showSeconds);
 
 signals:
     void widgetsClicked();
@@ -115,6 +119,8 @@ private:
     void showOverflowMenu();
     void showPrivacyFlyout(const QString &resource, const QString &appName, QWidget *anchor);
     void rebuildSniTray();
+    void ensureInternalAppButton(const QString &appId, const QString &title);
+    int pickWindowForApp(const QString &appId) const;
 
     // Left: Widgets / Weather pill
     QPushButton *m_widgetsBtn;
@@ -161,6 +167,9 @@ private:
     // Track open internal & external windows
     QMap<int, QString> m_windowAppId;
     QMap<int, QRect> m_windowRects;
+    QMap<int, QString> m_windowTitles;
+    QMap<QString, TaskbarAppButton *> m_internalAppButtons; // built-in apps that are open but not pinned
+    QStringList m_internalAppOrder;
     int m_activeId = -1;
     QList<ExternalWindow> m_allExternalWindows;
     QList<ExternalWindow> m_externalWindows;

@@ -100,6 +100,9 @@ void saveWindowLayoutForTopology(const QString &topologySig, const QMap<QString,
 QMap<QString, QRect> loadWindowLayoutForTopology(const QString &topologySig);
 bool configureLayerSurface(QWidget *w, const LayerSurfaceConfig &cfg);
 bool updateExclusiveZone(QWidget *w, int exclusiveZone);
+// X11: write only _NET_WM_STRUT / _NET_WM_STRUT_PARTIAL on an existing top-level (e.g. the full-screen
+// Desktop window that hosts the taskbar as a child) so the WM work area excludes the taskbar.
+bool setX11Strut(QWidget *topLevel, Anchors anchors, int exclusiveZone);
 void configureWaylandLayerSurface(QWidget *w, LayerRole role);
 
 } // namespace DisplayBackend
