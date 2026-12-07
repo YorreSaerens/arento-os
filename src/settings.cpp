@@ -464,13 +464,13 @@ SettingsApp::SettingsApp(QWidget *parent)
         {"Systeem",                    WinIcons::thisPc(18)},
         {"Bluetooth en apparaten",     WinIcons::bluetooth(18, QColor("#0067c0"))},
         {"Netwerk en internet",        WinIcons::network(18, QColor("#0067c0"))},
-        {"Persoonlijke instellingen",  WinIcons::weather(18)},
+        {"Persoonlijke instellingen",  WinIcons::personalize(18)},
         {"Apps",                       WinIcons::taskView(18, QColor("#0067c0"))},
-        {"Accounts",                   WinIcons::accessibility(18, QColor("#0067c0"))},
-        {"Tijd en taal",               WinIcons::browser(18)},
-        {"Gaming",                     WinIcons::terminal(18)},
+        {"Accounts",                   WinIcons::account(18)},
+        {"Tijd en taal",               WinIcons::timeLanguage(18)},
+        {"Gaming",                     WinIcons::gaming(18)},
         {"Toegankelijkheid",           WinIcons::accessibility(18, QColor("#0067c0"))},
-        {"Privacy en beveiliging",     WinIcons::bell(18, QColor("#71717a"))},
+        {"Privacy en beveiliging",     WinIcons::privacyShield(18)},
         {"Arento Update",              WinIcons::settings(18)},
     };
     for (const auto &ni : navItems)

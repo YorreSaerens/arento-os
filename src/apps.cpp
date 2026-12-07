@@ -1318,7 +1318,9 @@ FluentRunDialog::FluentRunDialog(bool dark, QWidget *parent)
     , m_dark(dark)
 {
     setWindowTitle("Uitvoeren (Win + R)");
-    setFixedSize(460, 196);
+    // Roomy enough for 13px text at 100% scale: the old 460x196 box squeezed the
+    // combo box and the OK/Annuleren buttons so their text was clipped in half.
+    setFixedSize(500, 252);
     setAttribute(Qt::WA_TranslucentBackground, true);
     Acrylic::enableCompositorBlur(this, 12);
 
@@ -1329,20 +1331,24 @@ FluentRunDialog::FluentRunDialog(bool dark, QWidget *parent)
 
     setStyleSheet(QString(
         "QLabel { color: %1; background: transparent; }"
-        "QComboBox { background: %2; color: %1; border: 1px solid %3; border-bottom: 2px solid #0067c0; border-radius: 6px; padding: 6px 10px; font-size: 13px; }"
-        "QCheckBox { color: %1; background: transparent; font-size: 12px; }"
-        "QPushButton#runPrimary { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 7px 18px; font-weight: bold; }"
-        "QPushButton#runSec { background: %2; color: %1; border: 1px solid %3; border-radius: 6px; padding: 7px 14px; }")
+        "QComboBox { background: %2; color: %1; border: 1px solid %3; border-bottom: 2px solid #0067c0; border-radius: 6px; padding: 0px 10px; min-height: 34px; font-size: 13px; }"
+        "QComboBox QLineEdit { background: transparent; color: %1; border: none; padding: 0px; margin: 0px; min-height: 0px; font-size: 13px; }"
+        "QComboBox::drop-down { border: none; width: 26px; }"
+        "QCheckBox { color: %1; background: transparent; font-size: 12px; min-height: 20px; }"
+        "QPushButton#runPrimary { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 0px 18px; min-height: 32px; min-width: 96px; font-size: 13px; font-weight: bold; }"
+        "QPushButton#runPrimary:hover { background: #1975c5; }"
+        "QPushButton#runSec { background: %2; color: %1; border: 1px solid %3; border-radius: 6px; padding: 0px 14px; min-height: 32px; min-width: 96px; font-size: 13px; }")
         .arg(fg, inputBg, border));
 
     auto *vl = new QVBoxLayout(this);
-    vl->setContentsMargins(20, 16, 20, 16);
+    vl->setContentsMargins(22, 18, 22, 18);
     vl->setSpacing(10);
 
     auto *hdr = new QLabel("<b>Uitvoeren</b>", this);
     hdr->setStyleSheet("font-size: 15px;");
     auto *desc = new QLabel("Typ de naam van een programma, map, document of opdracht:", this);
     desc->setStyleSheet(QString("font-size: 12px; color: %1;").arg(sub));
+    desc->setWordWrap(true);
     vl->addWidget(hdr);
     vl->addWidget(desc);
 
@@ -1355,18 +1361,26 @@ FluentRunDialog::FluentRunDialog(bool dark, QWidget *parent)
     auto *comp = new QCompleter(fsModel, m_cmdBox);
     comp->setCaseSensitivity(Qt::CaseInsensitive);
     m_cmdBox->setCompleter(comp);
+    m_cmdBox->setFixedHeight(38);
+    m_cmdBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     vl->addWidget(m_cmdBox);
 
     m_adminCheck = new QCheckBox("Als beheerder uitvoeren (pkexec)", this);
     vl->addWidget(m_adminCheck);
 
+    vl->addStretch(1);
     auto *row = new QHBoxLayout;
+    row->setSpacing(8);
     row->addStretch();
     auto *okBtn = new QPushButton("OK", this);
     okBtn->setObjectName("runPrimary");
     okBtn->setDefault(true);
     auto *cancelBtn = new QPushButton("Annuleren", this);
     cancelBtn->setObjectName("runSec");
+    for (auto *b : {okBtn, cancelBtn}) {
+        b->setFixedHeight(34);
+        b->setMinimumWidth(qMax(100, b->fontMetrics().horizontalAdvance(b->text()) + 40));
+    }
     connect(okBtn, &QPushButton::clicked, this, [this] {
         recordHistory(command());
         accept();

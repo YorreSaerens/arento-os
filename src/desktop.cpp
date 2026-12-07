@@ -1679,6 +1679,7 @@ void Desktop::openWindow(const QString &appId, const QString &title, QWidget *co
 {
     const int id = m_nextWindowId++;
     auto *win = new WinWindow(id, title, content, this);
+    win->setProperty("arentoAppId", appId); // read by Taakbeheer to list built-in apps
     win->setDarkTheme(m_dark);
     Acrylic::Material mat = Acrylic::Material::Mica;
     if (m_micaMode == 2) mat = Acrylic::Material::Solid;
