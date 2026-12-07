@@ -13,6 +13,7 @@
 #include <QStackedWidget>
 #include <QListWidget>
 #include <QLabel>
+#include <QLocale>
 #include <QPushButton>
 #include <QLineEdit>
 #include <QCheckBox>
@@ -1677,6 +1678,12 @@ void LockScreen::rejectAttempt(const QString &message)
     } else {
         m_passEdit->setFocus();
     }
+}
+
+void LockScreen::unlockFromSession()
+{
+    if (m_engaged)
+        finishUnlock();
 }
 
 void LockScreen::finishUnlock()

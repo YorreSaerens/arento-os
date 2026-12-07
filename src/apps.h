@@ -143,6 +143,8 @@ public:
     // $XDG_RUNTIME_DIR so a restarted shell comes back locked.
     void engage(const QRect &geometry);
     bool isEngaged() const { return m_engaged; }
+    // logind Session.Unlock (loginctl unlock-session, polkit-authorised).
+    void unlockFromSession();
     static QString lockStatePath();
     static bool lockStatePending();
 
