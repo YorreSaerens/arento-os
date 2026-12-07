@@ -21,13 +21,31 @@ class Explorer : public QWidget
 {
     Q_OBJECT
 public:
+    enum class GroupByMode { None = 0, Name = 1, Date = 2, Type = 3, Size = 4 };
+
     explicit Explorer(const QString &startPath = QString(), QWidget *parent = nullptr);
     ~Explorer() override;
 
     void setDarkTheme(bool dark);
 
+    // Explorer 100% Depth API (also unit-testable headless)
+    void duplicateTab(int index = -1);
+    bool reopenClosedTab();
+    int tabCount() const;
+    void toggleSplitView();
+    bool isSplitView() const { return m_splitViewVisible; }
+    void setGroupByMode(GroupByMode mode);
+    GroupByMode groupByMode() const { return m_groupByMode; }
+    void setItemCheckboxesEnabled(bool enabled);
+    bool itemCheckboxesEnabled() const { return m_itemCheckboxes; }
+    void setSearchSizeFilterMb(int minMb);
+    void setSearchIncludeSubfolders(bool include);
+    void openDiskTreemap(const QString &dirPath = QString());
+    void redoLastAction();
+
 signals:
     void openImageRequested(const QString &path);
+    void detachTabRequested(const QString &path);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -40,7 +58,7 @@ private:
     };
 
     struct UndoEntry {
-        enum Kind { Move, Rename, Trash };
+        enum Kind { Move, Rename, Trash, NewFolder };
         Kind kind;
         QList<QPair<QString, QString>> pairs; // (oldPath, newPath)
     };
@@ -128,4 +146,12 @@ private:
     QStringList m_clipPaths;
     bool m_clipCut = false;
     QList<UndoEntry> m_undoStack;
+    QList<UndoEntry> m_redoStack;
+    QStringList m_closedTabPaths;
+    QTreeView *m_splitView = nullptr;
+    bool m_splitViewVisible = false;
+    GroupByMode m_groupByMode = GroupByMode::None;
+    bool m_itemCheckboxes = false;
+    int m_searchMinMb = 0;
+    bool m_searchSubfolders = true;
 };

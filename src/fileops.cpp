@@ -6,6 +6,10 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QCheckBox>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QFormLayout>
+#include <QDateTime>
 #include <QApplication>
 #include <QFile>
 #include <QFileInfo>
@@ -191,9 +195,25 @@ QString FileOpProgressDialog::resolveConflict(const QString &src, const QString 
         auto *btnRep = new QPushButton("Bestand in doelmap vervangen", &cdlg);
         auto *btnSkip = new QPushButton("Dit bestand overslaan", &cdlg);
         auto *btnBoth = new QPushButton("Beide bestanden behouden (hernoemen)", &cdlg);
+        auto *btnCmp = new QPushButton("Bestanden vergelijken (grootte & datum)", &cdlg);
+        auto *cmpLbl = new QLabel(&cdlg);
+        cmpLbl->setWordWrap(true);
+        cmpLbl->setStyleSheet("font-size: 11px; color: #71717a; padding: 6px; background: rgba(128,128,128,22); border-radius: 6px;");
+        cmpLbl->hide();
+        connect(btnCmp, &QPushButton::clicked, &cdlg, [cmpLbl, src, dst] {
+            const QFileInfo sfi(src), dfi(dst);
+            cmpLbl->setText(QString("Bron: %1 KB • %2\nDoel: %3 KB • %4")
+                .arg(qMax<qint64>(1, sfi.size() / 1024))
+                .arg(sfi.lastModified().toString("dd-MM-yyyy HH:mm"))
+                .arg(qMax<qint64>(1, dfi.size() / 1024))
+                .arg(dfi.lastModified().toString("dd-MM-yyyy HH:mm")));
+            cmpLbl->show();
+        });
         vl->addWidget(btnRep);
         vl->addWidget(btnSkip);
         vl->addWidget(btnBoth);
+        vl->addWidget(btnCmp);
+        vl->addWidget(cmpLbl);
 
         ConflictChoice picked = Skip;
         connect(btnRep, &QPushButton::clicked, &cdlg, [&] { picked = Replace; cdlg.accept(); });
@@ -389,4 +409,158 @@ bool copyDetached(const QStringList &sources, const QString &destDir)
     return QProcess::startDetached("sh", {"-c", script});
 }
 
+QPair<QString, QStringList> buildArchiveCommand(const ArchiveCompressOptions &opts)
+{
+    if (opts.sources.isEmpty() || opts.outputPath.isEmpty())
+        return {};
+
+    const int lvl = static_cast<int>(opts.level);
+    if (opts.format == ArchiveFormat::SevenZip) {
+        QStringList args;
+        args << "a" << QString("-mx=%1").arg(lvl);
+        if (!opts.password.isEmpty())
+            args << ("-p" + opts.password) << "-mhe=on";
+        if (!opts.splitVolume.isEmpty())
+            args << ("-v" + opts.splitVolume);
+        args << opts.outputPath;
+        args << opts.sources;
+        return {"7z", args};
+    }
+    if (opts.format == ArchiveFormat::Zip) {
+        QStringList args;
+        args << "-r" << QString("-%1").arg(lvl);
+        if (!opts.password.isEmpty())
+            args << "-P" << opts.password;
+        if (!opts.splitVolume.isEmpty())
+            args << "-s" << opts.splitVolume;
+        args << opts.outputPath;
+        args << opts.sources;
+        return {"zip", args};
+    }
+    if (opts.format == ArchiveFormat::TarZst) {
+        QStringList args;
+        args << "--zstd" << "-cf" << opts.outputPath;
+        args << opts.sources;
+        return {"tar", args};
+    }
+    // TarGz
+    QStringList args;
+    args << "-czf" << opts.outputPath;
+    args << opts.sources;
+    return {"tar", args};
+}
+
+Daemon &Daemon::instance()
+{
+    static Daemon d;
+    return d;
+}
+
+int Daemon::enqueueJob(const QString &label)
+{
+    DaemonJob j;
+    j.jobId = m_nextId++;
+    j.label = label;
+    m_jobs.append(j);
+    return j.jobId;
+}
+
+void Daemon::updateJob(int jobId, int percent, double mbps)
+{
+    for (auto &j : m_jobs) {
+        if (j.jobId == jobId) {
+            j.percent = qBound(0, percent, 100);
+            j.mbps = mbps;
+            return;
+        }
+    }
+}
+
+void Daemon::setJobPaused(int jobId, bool paused)
+{
+    for (auto &j : m_jobs) {
+        if (j.jobId == jobId) { j.paused = paused; return; }
+    }
+}
+
+void Daemon::finishJob(int jobId)
+{
+    for (auto &j : m_jobs) {
+        if (j.jobId == jobId) { j.percent = 100; j.completed = true; return; }
+    }
+}
+
 } // namespace FileOps
+
+ArchiveCompressDialog::ArchiveCompressDialog(const QStringList &sources, const QString &defaultOutDir,
+                                             bool dark, QWidget *parent)
+    : QDialog(parent)
+    , m_sources(sources)
+    , m_defaultDir(defaultOutDir)
+{
+    setWindowTitle("Comprimeren naar archief (24H2)");
+    setFixedWidth(430);
+    Q_UNUSED(dark);
+
+    auto *vl = new QVBoxLayout(this);
+    vl->setContentsMargins(18, 16, 18, 16);
+    vl->setSpacing(10);
+
+    auto *form = new QFormLayout();
+    const QString baseName = sources.isEmpty() ? QStringLiteral("Archief") : QFileInfo(sources.first()).completeBaseName();
+    m_nameEdit = new QLineEdit(baseName, this);
+    m_fmtBox = new QComboBox(this);
+    m_fmtBox->addItems({"7-Zip (.7z)", "ZIP (.zip)", "TAR.GZ (.tar.gz)", "TAR.ZST (.tar.zst)"});
+    m_lvlBox = new QComboBox(this);
+    m_lvlBox->addItems({"Geen (Opslaan)", "Snel", "Normaal", "Ultra"});
+    m_lvlBox->setCurrentIndex(2);
+    m_passEdit = new QLineEdit(this);
+    m_passEdit->setEchoMode(QLineEdit::Password);
+    m_passEdit->setPlaceholderText("Optioneel wachtwoord (.7z / .zip)");
+    m_splitBox = new QComboBox(this);
+    m_splitBox->addItems({"Geen splitsing", "100m", "700m", "4g"});
+
+    form->addRow("Archiefnaam:", m_nameEdit);
+    form->addRow("Formaat:", m_fmtBox);
+    form->addRow("Compressieniveau:", m_lvlBox);
+    form->addRow("Versleuteling:", m_passEdit);
+    form->addRow("Gesplitste volumes:", m_splitBox);
+    vl->addLayout(form);
+
+    auto *row = new QHBoxLayout;
+    row->addStretch();
+    auto *ok = new QPushButton("Comprimeren", this);
+    auto *cancel = new QPushButton("Annuleren", this);
+    connect(ok, &QPushButton::clicked, this, &QDialog::accept);
+    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+    row->addWidget(ok);
+    row->addWidget(cancel);
+    vl->addLayout(row);
+}
+
+FileOps::ArchiveCompressOptions ArchiveCompressDialog::options() const
+{
+    FileOps::ArchiveCompressOptions o;
+    o.sources = m_sources;
+    const int fi = m_fmtBox->currentIndex();
+    QString ext = ".7z";
+    if (fi == 0) { o.format = FileOps::ArchiveFormat::SevenZip; ext = ".7z"; }
+    else if (fi == 1) { o.format = FileOps::ArchiveFormat::Zip; ext = ".zip"; }
+    else if (fi == 2) { o.format = FileOps::ArchiveFormat::TarGz; ext = ".tar.gz"; }
+    else { o.format = FileOps::ArchiveFormat::TarZst; ext = ".tar.zst"; }
+
+    const int li = m_lvlBox->currentIndex();
+    if (li == 0) o.level = FileOps::CompressionLevel::Store;
+    else if (li == 1) o.level = FileOps::CompressionLevel::Fast;
+    else if (li == 2) o.level = FileOps::CompressionLevel::Normal;
+    else o.level = FileOps::CompressionLevel::Ultra;
+
+    o.password = m_passEdit->text();
+    if (m_splitBox->currentIndex() > 0)
+        o.splitVolume = m_splitBox->currentText();
+
+    QString name = m_nameEdit->text().trimmed();
+    if (name.isEmpty()) name = "Archief";
+    o.outputPath = QDir(m_defaultDir).filePath(name + ext);
+    return o;
+}
