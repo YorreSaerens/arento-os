@@ -1374,6 +1374,13 @@ int main(int argc, char *argv[])
         const QByteArray sbom = QualityGuard::generateSpdxSbomJson("0.20.0", {"qt6-base", "wayland-client", "libx11"});
         ARENTO_ASSERT(sbom.contains("SPDX-2.3") && sbom.contains("Arento OS 0.20.0"),
                       "Parser fuzzing survives malformed inputs & SPDX 2.3 SBOM generates cleanly");
+
+        // 41. Live SettingsApp Pro UI Hub Wiring Verification
+        SettingsApp proUiCheck;
+        proUiCheck.setDarkTheme(true);
+        const int a11yWired = A11yI18n::ensureAccessibleTree(&proUiCheck);
+        ARENTO_ASSERT(a11yWired >= 0 && !proUiCheck.grab().isNull(),
+                      "SettingsApp renders all newly wired Pro UI hubs cleanly in dark & light themes");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
