@@ -1,0 +1,18 @@
+Arento OS — Third-Party Software Notices & SPDX License Audit
+Copyright (C) 2026 Yorre Saerens
+License: GNU General Public License v3.0 or later (SPDX: GPL-3.0-or-later)
+
+This project is 100% original open-source code and contains zero third-party
+trademarks, icons, or proprietary assets. It links against or integrates with
+the following open-source system libraries and tools:
+
+- Qt 6 (Qt6::Widgets, Qt6::DBus, Qt6::OpenGL) — LGPL-3.0-only / GPL-3.0-only
+- Wayland Client (libwayland-client) — MIT
+- X11 (libX11) — MIT
+- PipeWire / WirePlumber — MIT
+- NetworkManager / BlueZ / UDisks2 / fwupd / boltd — GPL-2.0-or-later / LGPL-2.1-or-later
+- Flatpak / xdg-desktop-portal — LGPL-2.1-or-later
+- Inter Variable / Plus Jakarta Sans (recommended system fonts) — OFL-1.1
+- Debian GNU/Linux 12/13 (Trixie) base packages — DFSG-compliant open-source licenses
+
+REUSE / SPDX compliance metadata is maintained in `.reuse/dep5`.

@@ -1,0 +1,12 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Arento OS
+Upstream-Contact: Yorre Saerens <https://github.com/YorreSaerens/arento-os>
+Source: https://github.com/YorreSaerens/arento-os
+
+Files: src/* tests/* scripts/* packaging/*
+Copyright: 2026 Yorre Saerens
+License: GPL-3.0-or-later
+
+Files: docs/* *.md
+Copyright: 2026 Yorre Saerens
+License: CC-BY-SA-4.0

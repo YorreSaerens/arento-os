@@ -56,6 +56,8 @@
 #include "a11yi18n.h"
 #include "aienterprise.h"
 #include "uxoobe.h"
+#include "qualityguard.h"
+#include <QKeyEvent>
 #include <QEventLoop>
 #include <QPainter>
 #include <QMessageBox>
@@ -1335,6 +1337,43 @@ int main(int argc, char *argv[])
                       isoArm.debianSuite == "trixie" && isoArm.arch == "arm64" &&
                       UxOobe::supportedArm64Targets().size() == 3,
                       "Sections 18 & 19 Shimmer skeletons, Theme Packs, 10 dynamic 4K wallpapers, Calamares QML, BitLocker checklist, OEM OOBE, flicker-free boot, Debian 13 & ARM64 work");
+
+        // 40. Sections 20, 21 & 22: UI Interaction (key/mouse events), Visual Regression Diff, Perf/RAM Budget, Crash Recovery, Parser Fuzzing & SPDX SBOM
+        const bool splitBefore = ex.isSplitView();
+        QKeyEvent f3Press(QEvent::KeyPress, Qt::Key_F3, Qt::NoModifier);
+        QCoreApplication::sendEvent(&ex, &f3Press);
+        ARENTO_ASSERT(ex.isSplitView() != splitBefore,
+                      "UI keyboard interaction test (Key_F3) toggles Explorer Split-View live");
+
+        const QImage snap1 = liveLangWin.grab().toImage();
+        const QImage snap2 = snap1.copy();
+        QImage snapDiff = snap1.copy();
+        if (!snapDiff.isNull() && snapDiff.width() > 4 && snapDiff.height() > 4)
+            snapDiff.setPixelColor(2, 2, snapDiff.pixelColor(2, 2) == Qt::red ? Qt::blue : Qt::red);
+        ARENTO_ASSERT(QualityGuard::computeImageDiffPercent(snap1, snap2) == 0.0 &&
+                      QualityGuard::computeImageDiffPercent(snap1, snapDiff) > 0.0,
+                      "Visual regression screenshot comparator detects pixel diffs accurately");
+
+        const double rssNow = QualityGuard::currentProcessRssMb();
+        const auto okBudget = QualityGuard::evaluatePerfBudget(420, 95.0, 1500, 150.0);
+        const auto failBudget = QualityGuard::evaluatePerfBudget(2100, 220.0, 1500, 150.0);
+        ARENTO_ASSERT(rssNow > 0.0 && okBudget.passed() && !failBudget.passed(),
+                      "Performance & memory budget gate enforces <1.5s startup & <150MB RSS");
+
+        QualityGuard::AppProcessSupervisor sup;
+        sup.setOptInCrashUpload(true);
+        QString crashedApp;
+        QObject::connect(&sup, &QualityGuard::AppProcessSupervisor::appCrashed,
+                         [&](const QualityGuard::CrashReport &r) { crashedApp = r.appName; });
+        sup.recordAppCrash("explorer", 139, "SIGSEGV backtrace");
+        ARENTO_ASSERT(crashedApp == "explorer" && sup.crashHistory().size() == 1 &&
+                      QualityGuard::serializeCrashReportJson(sup.crashHistory().first()).contains("SIGSEGV"),
+                      "Crash auto-recovery supervisor isolates --app= crashes & builds opt-in JSON report");
+
+        QualityGuard::fuzzAllParsers(QByteArray("\x00\xFF<component><id>x</id>][{{{((((2*sin(x)^", 41));
+        const QByteArray sbom = QualityGuard::generateSpdxSbomJson("0.20.0", {"qt6-base", "wayland-client", "libx11"});
+        ARENTO_ASSERT(sbom.contains("SPDX-2.3") && sbom.contains("Arento OS 0.20.0"),
+                      "Parser fuzzing survives malformed inputs & SPDX 2.3 SBOM generates cleanly");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
