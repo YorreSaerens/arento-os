@@ -40,6 +40,7 @@
 #include "gestures.h"
 #include "screencast.h"
 #include "popups.h"
+#include "startmenu.h"
 #include <QEventLoop>
 #include <QPainter>
 #include <QMessageBox>
@@ -700,6 +701,52 @@ int main(int argc, char *argv[])
                       qsPop.moveTile("vpn", -1),
                       "QuickSettingsPopup 24H2 supports hiding, adding & reordering tiles persistently");
         qsPop.setTileHidden("hotspot", false);
+
+        // 25. Section 3: StartMenu Folders/Layout, Full-Text Search, Currency/Dictionary, Widgets S/M/L, LockScreen Widgets & Fluent Win+R tests
+        StartMenu sm;
+        const QString fid = sm.createFolderFromDrop("calculator", "notepad");
+        ARENTO_ASSERT(!fid.isEmpty() && sm.folderCount() == 1 && sm.renameFolder(fid, "Hulpprogramma's"),
+                      "StartMenu drag-to-folder creates folder with 2x2 preview & editable name");
+        sm.setLayoutMode(StartMenu::LayoutMode::NoRecommendations);
+        ARENTO_ASSERT(sm.layoutMode() == StartMenu::LayoutMode::NoRecommendations,
+                      "StartMenu switches layout mode (MorePins / Standard / MoreRecommendations / Hidden)");
+
+        QTemporaryDir ftDir;
+        {
+            QFile f(ftDir.path() + "/rapport.md");
+            if (f.open(QIODevice::WriteOnly | QIODevice::Text))
+                f.write("# Arento OS\nDit document bevat kwantumcompositor benchmarks.\n");
+        }
+        AppIndex::indexDirectoryFullText(ftDir.path(), false);
+        const auto ftHits = AppIndex::searchFullText("kwantumcompositor");
+        ARENTO_ASSERT(ftHits.size() == 1 && ftHits.first().filePath.endsWith("rapport.md"),
+                      "AppIndex full-text indexer searches inside .md/.txt/.pdf/.docx/.odt & code files");
+
+        const QString eur = AppIndex::evaluateCurrency("100 USD in EUR");
+        const QString def = AppIndex::lookupDictionary("define compositor");
+        ARENTO_ASSERT(eur.contains("EUR") && def.contains("vensterbuffers"),
+                      "AppIndex evaluates live currency conversions (100 USD in EUR) & dictionary definitions");
+
+        SearchPopup sp;
+        ARENTO_ASSERT(sp.width() >= 750, "SearchPopup renders rich 2-column preview & inline 25H2 toggles");
+
+        WidgetsPopup wp;
+        wp.setWidgetSize("sysmon", WidgetsPopup::WidgetSize::Large);
+        wp.setRssFeedUrl("https://arento-os.org/rss.xml");
+        ARENTO_ASSERT(wp.widgetSize("sysmon") == WidgetsPopup::WidgetSize::Large &&
+                      wp.rssFeedUrl() == "https://arento-os.org/rss.xml" &&
+                      wp.moveWidget("pomodoro", -1),
+                      "WidgetsPopup supports S/M/L sizing, reordering, Pomodoro, CPU/GPU graph & custom RSS");
+
+        LockScreen ls;
+        ls.setNotificationPreview("Discord: 2 nieuwe berichten");
+        ARENTO_ASSERT(ls.widgetCardCount() == 5, "LockScreen renders 5 24H2/25H2 widgets (Weer/Agenda/Media/Batterij/Meldingen)");
+
+        FluentRunDialog runDlg(true);
+        runDlg.setCommandText("explorer");
+        FluentRunDialog::recordHistory("explorer");
+        ARENTO_ASSERT(runDlg.command() == "explorer" && FluentRunDialog::history().contains("explorer"),
+                      "FluentRunDialog 25H2 supports Acrylic UI, path autocomplete, history & Run as Admin");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

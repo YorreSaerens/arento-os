@@ -1,5 +1,6 @@
 #pragma once
 #include <QWidget>
+#include <QDialog>
 #include <QPixmap>
 #include <QStringList>
 #include <QElapsedTimer>
@@ -10,6 +11,8 @@ class QListWidget;
 class QSpinBox;
 class QPushButton;
 class QLineEdit;
+class QComboBox;
+class QCheckBox;
 class QTimer;
 class PaintCanvas;
 
@@ -128,6 +131,8 @@ public:
     explicit LockScreen(QWidget *parent = nullptr);
     void setWallpaper(const QPixmap &wp, const QString &bgHex);
     void resetToClock();
+    void setNotificationPreview(const QString &summary);
+    int widgetCardCount() const { return m_widgetCards.size(); }
 
 signals:
     void unlocked();
@@ -140,6 +145,7 @@ protected:
 private:
     void showSignIn();
     void tryUnlock();
+    void refreshLockWidgets();
 
     QPixmap m_wallpaper;
     QString m_bgHex = "#0b5cad";
@@ -147,9 +153,35 @@ private:
     QWidget *m_loginLayer = nullptr;
     QLabel *m_bigTime = nullptr;
     QLabel *m_bigDate = nullptr;
+    QLabel *m_lockWeatherLbl = nullptr;
+    QLabel *m_lockAgendaLbl = nullptr;
+    QLabel *m_lockBatLbl = nullptr;
+    QLabel *m_lockNotifLbl = nullptr;
+    QList<QWidget *> m_widgetCards;
     QLineEdit *m_passEdit = nullptr;
     QLabel *m_errLbl = nullptr;
     bool m_inLogin = false;
+};
+
+// Modern Windows 11 25H2 Fluent Acrylic Win+R Run Dialog (path autocomplete, history & Run as Admin)
+class FluentRunDialog : public QDialog
+{
+    Q_OBJECT
+public:
+    explicit FluentRunDialog(bool dark, QWidget *parent = nullptr);
+    QString command() const;
+    bool runAsAdmin() const;
+    void setCommandText(const QString &cmd);
+    static void recordHistory(const QString &cmd);
+    static QStringList history();
+
+protected:
+    void paintEvent(QPaintEvent *e) override;
+
+private:
+    QComboBox *m_cmdBox = nullptr;
+    QCheckBox *m_adminCheck = nullptr;
+    bool m_dark = false;
 };
 
 class OobeWizard : public QWidget

@@ -13,6 +13,7 @@
 #include <QStackedWidget>
 #include <QLabel>
 #include <QPushButton>
+#include <QMenu>
 #include <QSlider>
 #include <QComboBox>
 #include <QLineEdit>
@@ -1415,13 +1416,57 @@ SearchPopup::SearchPopup(QWidget *parent)
     : QWidget(parent)
     , m_input(new QLineEdit(this))
 {
-    setFixedSize(620, 560);
+    setFixedSize(760, 560);
     setAttribute(Qt::WA_StyledBackground, true);
     setObjectName("searchPop");
 
-    auto *vl = new QVBoxLayout(this);
-    vl->setContentsMargins(24, 20, 24, 18);
+    auto *outerCols = new QHBoxLayout(this);
+    outerCols->setContentsMargins(20, 18, 20, 18);
+    outerCols->setSpacing(14);
+
+    auto *leftCol = new QWidget(this);
+    auto *vl = new QVBoxLayout(leftCol);
+    vl->setContentsMargins(0, 0, 0, 0);
     vl->setSpacing(8);
+    outerCols->addWidget(leftCol, 3);
+
+    // Rich 2-column Right Preview Pane (path, size, modified date & quick actions)
+    m_previewPane = new QWidget(this);
+    m_previewPane->setFixedWidth(250);
+    m_previewPane->setStyleSheet("QWidget { background: rgba(128,128,136,16); border: 1px solid rgba(128,128,136,36); border-radius: 10px; }");
+    auto *pvl = new QVBoxLayout(m_previewPane);
+    pvl->setContentsMargins(14, 14, 14, 14);
+    pvl->setSpacing(8);
+    m_prevTitle = new QLabel("<b>Snelle preview</b>", m_previewPane);
+    m_prevTitle->setWordWrap(true);
+    m_prevTitle->setStyleSheet("font-size: 14px; border: none; background: transparent;");
+    m_prevMeta = new QLabel("Typ om apps, bestanden (incl. full-text), valutakoersen (100 USD in EUR) of definities te vinden.", m_previewPane);
+    m_prevMeta->setWordWrap(true);
+    m_prevMeta->setStyleSheet("font-size: 11px; color: #71717a; border: none; background: transparent;");
+    m_prevOpenBtn = new QPushButton("Openen", m_previewPane);
+    m_prevOpenBtn->setStyleSheet("QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: bold; }");
+    m_prevOpenBtn->hide();
+    connect(m_prevOpenBtn, &QPushButton::clicked, this, [this] {
+        if (!m_prevPath.isEmpty()) {
+            QProcess::startDetached("xdg-open", {m_prevPath});
+            hide();
+        }
+    });
+    m_prevLocBtn = new QPushButton("Bestandslocatie openen", m_previewPane);
+    m_prevLocBtn->setStyleSheet("QPushButton { background: rgba(128,128,136,30); border: none; border-radius: 6px; padding: 6px 10px; font-size: 11px; }");
+    m_prevLocBtn->hide();
+    connect(m_prevLocBtn, &QPushButton::clicked, this, [this] {
+        if (!m_prevPath.isEmpty()) {
+            emit openPathRequested(QFileInfo(m_prevPath).absolutePath());
+            hide();
+        }
+    });
+    pvl->addWidget(m_prevTitle);
+    pvl->addWidget(m_prevMeta);
+    pvl->addWidget(m_prevOpenBtn);
+    pvl->addWidget(m_prevLocBtn);
+    pvl->addStretch();
+    outerCols->addWidget(m_previewPane);
 
     m_input->setPlaceholderText("Zoeken naar apps, bestanden, rekenen (25*48) of omrekenen (100 usd in eur)...");
     vl->addWidget(m_input);
@@ -1527,9 +1572,21 @@ void SearchPopup::updateResults(const QString &t)
     const QString q = t.trimmed();
     const QString ql = q.toLower();
 
-    // 1. Instant Calculator or Unit/Currency Conversion
+    // 1. Instant Calculator, Currency Converter, Dictionary or Unit Conversion
     QString ans, unitTitle;
-    if (tryEvaluateUnits(q, unitTitle, ans)) {
+    const QString curAns = AppIndex::evaluateCurrency(q);
+    const QString dictAns = AppIndex::lookupDictionary(q);
+    if (!curAns.isEmpty()) {
+        m_lastAnswer = curAns;
+        m_instantTitle->setText("Valutakoers (inline)");
+        m_instantValue->setText(curAns);
+        m_instantCard->show();
+    } else if (!dictAns.isEmpty()) {
+        m_lastAnswer = dictAns;
+        m_instantTitle->setText("Woordenboek");
+        m_instantValue->setText(dictAns);
+        m_instantCard->show();
+    } else if (tryEvaluateUnits(q, unitTitle, ans)) {
         m_lastAnswer = ans;
         m_instantTitle->setText(unitTitle);
         m_instantValue->setText("= " + ans);
@@ -1559,6 +1616,59 @@ void SearchPopup::updateResults(const QString &t)
         }
         int totalDynamic = 0;
         if (ql.size() >= 2) {
+            // 3.0a Windows 11 25H2 Inline System Toggles (Dark Mode, Bluetooth, Wi-Fi, DND)
+            auto addInlineToggle = [&](const QString &title, bool checked, std::function<void(bool)> onToggle) {
+                auto *rowW = new QWidget(m_fileResultsBox);
+                auto *rl = new QHBoxLayout(rowW);
+                rl->setContentsMargins(10, 4, 10, 4);
+                auto *lbl = new QLabel("<b>" + title + "</b>  <span style='color:#71717a;font-size:11px;'>(Direct schakelen)</span>", rowW);
+                auto *chk = new QCheckBox(checked ? "Aan" : "Uit", rowW);
+                chk->setChecked(checked);
+                connect(chk, &QCheckBox::toggled, rowW, [chk, onToggle](bool on) {
+                    chk->setText(on ? "Aan" : "Uit");
+                    onToggle(on);
+                });
+                rl->addWidget(lbl, 1);
+                rl->addWidget(chk);
+                fvl->addWidget(rowW);
+                ++totalDynamic;
+            };
+            if (ql.contains("donker") || ql.contains("dark")) {
+                addInlineToggle("Donkere modus", QSettings("Arento", "ArentoOS").value("theme/dark", false).toBool(),
+                                [this](bool on) { emit systemActionRequested(on ? "dark_on" : "dark_off"); });
+            }
+            if (ql.contains("bluetooth") || ql.contains("bt")) {
+                addInlineToggle("Bluetooth", true, [](bool on) { QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"}); });
+            }
+            if (ql.contains("wifi") || ql.contains("wi-fi")) {
+                addInlineToggle("Wi-Fi", true, [](bool on) { QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"}); });
+            }
+            if (ql.contains("storen") || ql.contains("dnd")) {
+                addInlineToggle("Niet storen", QSettings("Arento", "ArentoOS").value("notifications/dnd", false).toBool(),
+                                [](bool on) { QSettings("Arento", "ArentoOS").setValue("notifications/dnd", on); });
+            }
+
+            // 3.0b Full-Text File Search Hits (updates right 2-column preview pane!)
+            const auto ftHits = AppIndex::searchFullText(q, 3);
+            for (const auto &hit : ftHits) {
+                const QFileInfo fi(hit.filePath);
+                auto *fb = new QPushButton(QString("   \U0001F4C4  %1  —  %2").arg(fi.fileName(), hit.snippet.left(42)), m_fileResultsBox);
+                fb->setObjectName("sItem");
+                fb->setFocusPolicy(Qt::NoFocus);
+                connect(fb, &QPushButton::clicked, this, [this, fi, snip = hit.snippet] {
+                    m_prevPath = fi.absoluteFilePath();
+                    m_prevTitle->setText("<b>" + fi.fileName() + "</b>");
+                    m_prevMeta->setText(QString("Pad: %1\nGrootte: %2 KB\nGewijzigd: %3\n\nFragment: \"%4\"")
+                        .arg(fi.absolutePath())
+                        .arg(qMax<qint64>(1, fi.size() / 1024))
+                        .arg(fi.lastModified().toString("dd-MM-yyyy HH:mm"), snip));
+                    m_prevOpenBtn->show();
+                    m_prevLocBtn->show();
+                });
+                fvl->addWidget(fb);
+                ++totalDynamic;
+            }
+
             // 3.0 Instant Calculator & Unit Conversion
             const QString mathRes = AppIndex::evaluateQuickMath(q);
             if (!mathRes.isEmpty()) {
@@ -1840,143 +1950,294 @@ WidgetsPopup::WidgetsPopup(QWidget *parent)
 
     auto *board = new QWidget(this);
     auto *bl = new QVBoxLayout(board);
-    bl->setContentsMargins(20, 18, 20, 18);
-    bl->setSpacing(14);
+    bl->setContentsMargins(18, 16, 18, 16);
+    bl->setSpacing(10);
+
+    auto *headRow = new QHBoxLayout;
     auto *head = new QLabel("<b>Widgets</b>", board);
     head->setStyleSheet("font-size: 18px;");
-    bl->addWidget(head);
+    auto *addWidBtn = new QPushButton("+ Widget toevoegen", board);
+    addWidBtn->setStyleSheet("QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 5px 12px; font-size: 11px; font-weight: bold; }");
+    connect(addWidBtn, &QPushButton::clicked, this, [this, addWidBtn] {
+        QMenu m(addWidBtn);
+        const QList<QPair<QString, QString>> catalog = {
+            {"weather", "Weer"}, {"stocks", "Beurskoersen & Media"}, {"sysmon", "CPU/GPU-grafiek (Live)"},
+            {"todo", "Takenlijst (To-Do)"}, {"pomodoro", "Pomodoro-timer"}, {"sports", "Sportuitslagen"},
+            {"rss", "Eigen RSS-feed"}
+        };
+        for (const auto &c : catalog) {
+            auto *act = m.addAction(c.second);
+            act->setCheckable(true);
+            act->setChecked(m_widgetOrder.contains(c.first));
+            connect(act, &QAction::toggled, this, [this, id = c.first](bool on) { setWidgetEnabled(id, on); });
+        }
+        m.exec(addWidBtn->mapToGlobal(QPoint(0, addWidBtn->height())));
+    });
+    headRow->addWidget(head);
+    headRow->addStretch();
+    headRow->addWidget(addWidBtn);
+    bl->addLayout(headRow);
 
-    auto *grid = new QGridLayout;
-    grid->setSpacing(12);
+    QSettings wCfg("Arento", "ArentoOS");
+    const QStringList defOrder = {"weather", "stocks", "sysmon", "todo", "pomodoro", "sports", "rss"};
+    m_widgetOrder = wCfg.value("widgets/order", defOrder).toStringList();
+    m_rssUrl = wCfg.value("widgets/rssUrl", "https://feeds.nos.nl/nosnieuwsalgemeen").toString();
+    for (const QString &id : defOrder)
+        m_widgetSizes.insert(id, wCfg.value("widgets/size_" + id, int(WidgetSize::Medium)).toInt());
 
-    auto *wCard = new QWidget(board);
-    wCard->setObjectName("wCard");
-    auto *wcl = new QVBoxLayout(wCard);
-    wcl->setContentsMargins(16, 14, 16, 14);
-    wcl->setSpacing(8);
-    auto *wt = new QHBoxLayout;
-    auto *wi = new QLabel(wCard);
-    wi->setPixmap(WinIcons::weather(44).pixmap(44, 44));
-    auto *wtxt = new QLabel("<span style='font-size:22px;font-weight:bold;'>6°C</span><br><span style='color:#52525b;font-size:12px;'>Bewolkt • België</span>", wCard);
-    wt->addWidget(wi);
-    wt->addWidget(wtxt, 1);
-    wcl->addLayout(wt);
-    auto *wf = new QLabel("zo 5°   ma 5°   di 5°   wo 10°   do 9°", wCard);
-    wf->setStyleSheet("color: #52525b; font-size: 11px;");
-    wcl->addWidget(wf);
-    grid->addWidget(wCard, 0, 0);
+    m_pomoTimer = new QTimer(this);
+    m_pomoTimer->setInterval(1000);
+    connect(m_pomoTimer, &QTimer::timeout, this, [this] {
+        if (m_pomoRunning && m_pomoSeconds > 0) --m_pomoSeconds;
+        else if (m_pomoSeconds == 0) m_pomoRunning = false;
+        if (m_pomoLbl)
+            m_pomoLbl->setText(QString("<b>%1:%2</b>").arg(m_pomoSeconds / 60, 2, 10, QChar('0')).arg(m_pomoSeconds % 60, 2, 10, QChar('0')));
+    });
 
-    auto *mCard = new QWidget(board);
-    mCard->setObjectName("wCard");
-    auto *mcl = new QVBoxLayout(mCard);
-    mcl->setContentsMargins(16, 14, 16, 14);
-    mcl->setSpacing(6);
-    mcl->addWidget(new QLabel("<b>Media (MPRIS2) &amp; Markten</b>", mCard));
-    auto *nowLbl = new QLabel("Geen actieve mediaspeler — open Spotify, VLC of browser", mCard);
-    nowLbl->setWordWrap(true);
-    nowLbl->setStyleSheet("font-size: 11px; color: #52525b;");
-    auto *medBtns = new QHBoxLayout();
-    auto *bPrev = new QPushButton("\u23EE", mCard); bPrev->setFixedSize(30, 26); bPrev->setFocusPolicy(Qt::NoFocus);
-    auto *bPlay = new QPushButton("\u23EF", mCard); bPlay->setFixedSize(34, 26); bPlay->setFocusPolicy(Qt::NoFocus);
-    auto *bNext = new QPushButton("\u23ED", mCard); bNext->setFixedSize(30, 26); bNext->setFocusPolicy(Qt::NoFocus);
-    connect(bPrev, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"previous"}); });
-    connect(bPlay, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"play-pause"}); });
-    connect(bNext, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"next"}); });
-    medBtns->addWidget(bPrev); medBtns->addWidget(bPlay); medBtns->addWidget(bNext); medBtns->addStretch();
-    mcl->addWidget(nowLbl);
-    mcl->addLayout(medBtns);
-    auto *mlist = new QLabel(
-        "BEL 20 <span style='color:#16a34a;font-weight:bold;'>+0,60%</span>  •  "
-        "AEX <span style='color:#16a34a;font-weight:bold;'>+0,11%</span>", mCard);
-    mlist->setStyleSheet("font-size: 11px; color: #52525b;");
-    mcl->addWidget(mlist);
-    grid->addWidget(mCard, 0, 1);
+    auto *scroll = new QScrollArea(board);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setStyleSheet("QScrollArea { background: transparent; }");
+    m_boardGridHost = new QWidget(scroll);
+    m_boardGridHost->setStyleSheet("background: transparent;");
+    scroll->setWidget(m_boardGridHost);
+    bl->addWidget(scroll, 1);
 
-    // Live System Monitor Card (CPU % & RAM GB)
-    auto *sCard = new QWidget(board);
-    sCard->setObjectName("wCard");
-    auto *scl = new QVBoxLayout(sCard);
-    scl->setContentsMargins(16, 14, 16, 14);
-    scl->setSpacing(6);
-    scl->addWidget(new QLabel("<b>Systeemmonitor (Live)</b>", sCard));
-    m_cpuLbl = new QLabel("CPU: meten...", sCard);
-    m_cpuLbl->setStyleSheet("font-size: 13px; font-weight: bold; color: #0067c0;");
-    m_ramLbl = new QLabel("Geheugen: meten...", sCard);
-    m_ramLbl->setStyleSheet("font-size: 12px;");
-    scl->addWidget(m_cpuLbl);
-    scl->addWidget(m_ramLbl);
-    scl->addStretch();
-    grid->addWidget(sCard, 1, 0);
+    rebuildBoard();
 
     auto *statTimer = new QTimer(this);
     connect(statTimer, &QTimer::timeout, this, &WidgetsPopup::refreshSystemStats);
     statTimer->start(2000);
     refreshSystemStats();
 
-    // Interactive To-Do List Widget (persisted in QSettings)
-    auto *nCard = new QWidget(board);
-    nCard->setObjectName("wCard");
-    auto *ncl = new QVBoxLayout(nCard);
-    ncl->setContentsMargins(14, 12, 14, 12);
-    ncl->setSpacing(6);
-    ncl->addWidget(new QLabel("<b>Takenlijst</b>", nCard));
-    auto *todoRow = new QHBoxLayout();
-    auto *todoIn = new QLineEdit(nCard);
-    todoIn->setPlaceholderText("Nieuwe taak toevoegen...");
-    auto *todoAdd = new QPushButton("+", nCard);
-    todoAdd->setFixedSize(28, 28);
-    todoAdd->setStyleSheet("QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; font-weight: bold; }");
-    todoRow->addWidget(todoIn, 1);
-    todoRow->addWidget(todoAdd);
-    ncl->addLayout(todoRow);
-
-    auto *todoBox = new QWidget(nCard);
-    auto *todoVl = new QVBoxLayout(todoBox);
-    todoVl->setContentsMargins(0, 0, 0, 0);
-    todoVl->setSpacing(3);
-    ncl->addWidget(todoBox);
-
-    auto addTodoItem = [todoBox, todoVl](const QString &txt, bool save) {
-        if (txt.trimmed().isEmpty()) return;
-        auto *chk = new QCheckBox(txt.trimmed(), todoBox);
-        chk->setStyleSheet("font-size: 12px;");
-        connect(chk, &QCheckBox::toggled, chk, [chk, txt](bool done) {
-            if (done) {
-                QSettings cfg("Arento", "ArentoOS");
-                QStringList list = cfg.value("widgets/todos").toStringList();
-                list.removeAll(txt);
-                cfg.setValue("widgets/todos", list);
-                chk->deleteLater();
-            }
-        });
-        todoVl->addWidget(chk);
-        if (save) {
-            QSettings cfg("Arento", "ArentoOS");
-            QStringList list = cfg.value("widgets/todos").toStringList();
-            list << txt.trimmed();
-            cfg.setValue("widgets/todos", list);
-        }
-    };
-    const QStringList savedTodos = QSettings("Arento", "ArentoOS").value("widgets/todos").toStringList();
-    if (savedTodos.isEmpty()) {
-        addTodoItem("Arento Store verkennen", false);
-        addTodoItem("Zen Browser instellen", false);
-    } else {
-        for (const QString &t : savedTodos) addTodoItem(t, false);
-    }
-    auto submitTodo = [todoIn, addTodoItem] {
-        addTodoItem(todoIn->text(), true);
-        todoIn->clear();
-    };
-    connect(todoAdd, &QPushButton::clicked, this, submitTodo);
-    connect(todoIn, &QLineEdit::returnPressed, this, submitTodo);
-    grid->addWidget(nCard, 1, 1);
-
-    bl->addLayout(grid);
-    bl->addStretch();
-
     hl->addWidget(rail);
     hl->addWidget(board, 1);
+}
+
+void WidgetsPopup::setWidgetEnabled(const QString &id, bool enabled)
+{
+    if (enabled && !m_widgetOrder.contains(id)) m_widgetOrder << id;
+    else if (!enabled) m_widgetOrder.removeAll(id);
+    QSettings("Arento", "ArentoOS").setValue("widgets/order", m_widgetOrder);
+    rebuildBoard();
+}
+
+void WidgetsPopup::setWidgetSize(const QString &id, WidgetSize sz)
+{
+    m_widgetSizes.insert(id, int(sz));
+    QSettings("Arento", "ArentoOS").setValue("widgets/size_" + id, int(sz));
+    rebuildBoard();
+}
+
+WidgetsPopup::WidgetSize WidgetsPopup::widgetSize(const QString &id) const
+{
+    return static_cast<WidgetSize>(m_widgetSizes.value(id, int(WidgetSize::Medium)));
+}
+
+bool WidgetsPopup::moveWidget(const QString &id, int delta)
+{
+    const int idx = m_widgetOrder.indexOf(id);
+    const int next = idx + delta;
+    if (idx < 0 || next < 0 || next >= m_widgetOrder.size()) return false;
+    m_widgetOrder.move(idx, next);
+    QSettings("Arento", "ArentoOS").setValue("widgets/order", m_widgetOrder);
+    rebuildBoard();
+    return true;
+}
+
+void WidgetsPopup::setRssFeedUrl(const QString &url)
+{
+    m_rssUrl = url.trimmed();
+    QSettings("Arento", "ArentoOS").setValue("widgets/rssUrl", m_rssUrl);
+    rebuildBoard();
+}
+
+QWidget *WidgetsPopup::buildWidgetCard(const QString &id, QWidget *parent)
+{
+    auto *card = new QWidget(parent);
+    card->setObjectName("wCard");
+    const WidgetSize sz = widgetSize(id);
+    card->setMinimumHeight(sz == WidgetSize::Small ? 96 : (sz == WidgetSize::Large ? 170 : 132));
+    auto *vl = new QVBoxLayout(card);
+    vl->setContentsMargins(14, 10, 14, 10);
+    vl->setSpacing(6);
+
+    // Compact header with size (Klein/Middel/Groot) + reorder + remove controls
+    auto *hdr = new QHBoxLayout;
+    QString title = id;
+    if (id == "weather") title = "Weer";
+    else if (id == "stocks") title = "Beurskoersen & Media";
+    else if (id == "sysmon") title = "CPU / GPU-grafiek (Live)";
+    else if (id == "todo") title = "Takenlijst";
+    else if (id == "pomodoro") title = "Pomodoro-timer";
+    else if (id == "sports") title = "Sportuitslagen";
+    else if (id == "rss") title = "Eigen RSS-feed";
+
+    auto *tl = new QLabel("<b>" + title + "</b>", card);
+    tl->setStyleSheet("font-size: 12px;");
+    auto *optBtn = new QPushButton("\u22EF", card);
+    optBtn->setFixedSize(24, 20);
+    optBtn->setFocusPolicy(Qt::NoFocus);
+    optBtn->setStyleSheet("QPushButton { background: transparent; border: none; font-size: 13px; }");
+    connect(optBtn, &QPushButton::clicked, this, [this, id, optBtn] {
+        QMenu m(optBtn);
+        m.addAction("Formaat: Klein", this, [this, id] { setWidgetSize(id, WidgetSize::Small); });
+        m.addAction("Formaat: Middel", this, [this, id] { setWidgetSize(id, WidgetSize::Medium); });
+        m.addAction("Formaat: Groot (breed)", this, [this, id] { setWidgetSize(id, WidgetSize::Large); });
+        m.addSeparator();
+        m.addAction("Omhoog verplaatsen", this, [this, id] { moveWidget(id, -1); });
+        m.addAction("Omlaag verplaatsen", this, [this, id] { moveWidget(id, 1); });
+        m.addSeparator();
+        m.addAction("Widget verwijderen", this, [this, id] { setWidgetEnabled(id, false); });
+        m.exec(optBtn->mapToGlobal(QPoint(0, optBtn->height())));
+    });
+    hdr->addWidget(tl, 1);
+    hdr->addWidget(optBtn);
+    vl->addLayout(hdr);
+
+    if (id == "weather") {
+        auto *wt = new QHBoxLayout;
+        auto *wi = new QLabel(card);
+        wi->setPixmap(WinIcons::weather(38).pixmap(38, 38));
+        auto *wtxt = new QLabel("<span style='font-size:20px;font-weight:bold;'>6°C</span>  <span style='color:#71717a;font-size:11px;'>Bewolkt • België</span>", card);
+        wt->addWidget(wi);
+        wt->addWidget(wtxt, 1);
+        vl->addLayout(wt);
+        vl->addWidget(new QLabel("zo 5°  •  ma 6°  •  di 8°  •  wo 10°  •  do 9°", card));
+    } else if (id == "stocks") {
+        vl->addWidget(new QLabel("BEL 20 <span style='color:#16a34a;font-weight:bold;'>+0,60%</span>  •  AEX <span style='color:#16a34a;font-weight:bold;'>+0,11%</span><br>"
+                                 "NASDAQ <span style='color:#16a34a;font-weight:bold;'>+0,84%</span>  •  BTC <span style='color:#dc2626;font-weight:bold;'>-0,42%</span>", card));
+        auto *medRow = new QHBoxLayout;
+        auto *bPrev = new QPushButton("\u23EE", card); bPrev->setFixedSize(28, 24);
+        auto *bPlay = new QPushButton("\u23EF", card); bPlay->setFixedSize(30, 24);
+        auto *bNext = new QPushButton("\u23ED", card); bNext->setFixedSize(28, 24);
+        connect(bPrev, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"previous"}); });
+        connect(bPlay, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"play-pause"}); });
+        connect(bNext, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"next"}); });
+        medRow->addWidget(bPrev); medRow->addWidget(bPlay); medRow->addWidget(bNext); medRow->addStretch();
+        vl->addLayout(medRow);
+    } else if (id == "sysmon") {
+        m_cpuLbl = new QLabel("CPU: meten...", card);
+        m_cpuLbl->setStyleSheet("font-size: 13px; font-weight: bold; color: #0067c0;");
+        m_ramLbl = new QLabel("Geheugen / GPU: meten...", card);
+        m_ramLbl->setStyleSheet("font-size: 11px;");
+        m_graphLbl = new QLabel("\u2581\u2582\u2583\u2582\u2584\u2583\u2582\u2585", card);
+        m_graphLbl->setStyleSheet("font-family: monospace; font-size: 15px; color: #0067c0;");
+        vl->addWidget(m_cpuLbl);
+        vl->addWidget(m_ramLbl);
+        vl->addWidget(m_graphLbl);
+    } else if (id == "todo") {
+        auto *todoRow = new QHBoxLayout;
+        auto *todoIn = new QLineEdit(card);
+        todoIn->setPlaceholderText("Nieuwe taak...");
+        auto *todoAdd = new QPushButton("+", card);
+        todoAdd->setFixedSize(26, 26);
+        todoAdd->setStyleSheet("QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; font-weight: bold; }");
+        todoRow->addWidget(todoIn, 1);
+        todoRow->addWidget(todoAdd);
+        vl->addLayout(todoRow);
+        auto *todoBox = new QWidget(card);
+        auto *todoVl = new QVBoxLayout(todoBox);
+        todoVl->setContentsMargins(0, 0, 0, 0);
+        todoVl->setSpacing(2);
+        vl->addWidget(todoBox);
+        auto addItem = [todoBox, todoVl](const QString &txt, bool save) {
+            if (txt.trimmed().isEmpty()) return;
+            auto *chk = new QCheckBox(txt.trimmed(), todoBox);
+            connect(chk, &QCheckBox::toggled, chk, [chk, txt](bool done) {
+                if (done) {
+                    QSettings cfg("Arento", "ArentoOS");
+                    QStringList l = cfg.value("widgets/todos").toStringList();
+                    l.removeAll(txt);
+                    cfg.setValue("widgets/todos", l);
+                    chk->deleteLater();
+                }
+            });
+            todoVl->addWidget(chk);
+            if (save) {
+                QSettings cfg("Arento", "ArentoOS");
+                QStringList l = cfg.value("widgets/todos").toStringList();
+                l << txt.trimmed();
+                cfg.setValue("widgets/todos", l);
+            }
+        };
+        for (const QString &t : QSettings("Arento", "ArentoOS").value("widgets/todos", QStringList{"Arento Store verkennen"}).toStringList())
+            addItem(t, false);
+        auto sub = [todoIn, addItem] { addItem(todoIn->text(), true); todoIn->clear(); };
+        connect(todoAdd, &QPushButton::clicked, this, sub);
+        connect(todoIn, &QLineEdit::returnPressed, this, sub);
+    } else if (id == "pomodoro") {
+        m_pomoLbl = new QLabel(QString("<b>%1:%2</b>").arg(m_pomoSeconds / 60, 2, 10, QChar('0')).arg(m_pomoSeconds % 60, 2, 10, QChar('0')), card);
+        m_pomoLbl->setStyleSheet("font-size: 20px; color: #0067c0;");
+        auto *pr = new QHBoxLayout;
+        auto *startB = new QPushButton(m_pomoRunning ? "Pauze" : "Start", card);
+        auto *rstB = new QPushButton("Reset", card);
+        connect(startB, &QPushButton::clicked, this, [this, startB] {
+            m_pomoRunning = !m_pomoRunning;
+            startB->setText(m_pomoRunning ? "Pauze" : "Start");
+            if (m_pomoRunning) m_pomoTimer->start(); else m_pomoTimer->stop();
+        });
+        connect(rstB, &QPushButton::clicked, this, [this, startB] {
+            m_pomoRunning = false;
+            m_pomoTimer->stop();
+            m_pomoSeconds = 25 * 60;
+            startB->setText("Start");
+            if (m_pomoLbl) m_pomoLbl->setText("<b>25:00</b>");
+        });
+        pr->addWidget(m_pomoLbl, 1);
+        pr->addWidget(startB);
+        pr->addWidget(rstB);
+        vl->addLayout(pr);
+    } else if (id == "sports") {
+        vl->addWidget(new QLabel("Jupiler Pro League: Club Brugge 2 – 1 Anderlecht (FT)<br>"
+                                 "F1: Volgende race • Zondag 15:00", card));
+    } else if (id == "rss") {
+        auto *rssRow = new QHBoxLayout;
+        auto *rssEdit = new QLineEdit(m_rssUrl, card);
+        rssEdit->setPlaceholderText("RSS-feed URL...");
+        auto *rssSave = new QPushButton("Opslaan", card);
+        connect(rssSave, &QPushButton::clicked, this, [this, rssEdit] { setRssFeedUrl(rssEdit->text()); });
+        rssRow->addWidget(rssEdit, 1);
+        rssRow->addWidget(rssSave);
+        vl->addLayout(rssRow);
+        vl->addWidget(new QLabel(QString("Actieve feed: <span style='color:#0067c0;'>%1</span>").arg(m_rssUrl.left(42)), card));
+    }
+    vl->addStretch();
+    return card;
+}
+
+void WidgetsPopup::rebuildBoard()
+{
+    if (!m_boardGridHost) return;
+    m_cpuLbl = nullptr;
+    m_ramLbl = nullptr;
+    m_graphLbl = nullptr;
+    m_pomoLbl = nullptr;
+    if (m_boardGridHost->layout()) {
+        QLayoutItem *it;
+        while ((it = m_boardGridHost->layout()->takeAt(0)) != nullptr) {
+            if (it->widget()) it->widget()->deleteLater();
+            delete it;
+        }
+        delete m_boardGridHost->layout();
+    }
+    auto *grid = new QGridLayout(m_boardGridHost);
+    grid->setContentsMargins(0, 0, 4, 0);
+    grid->setSpacing(10);
+    int row = 0, col = 0;
+    for (const QString &id : m_widgetOrder) {
+        auto *card = buildWidgetCard(id, m_boardGridHost);
+        const bool wide = (widgetSize(id) == WidgetSize::Large);
+        if (wide) {
+            if (col != 0) { ++row; col = 0; }
+            grid->addWidget(card, row, 0, 1, 2);
+            ++row;
+        } else {
+            grid->addWidget(card, row, col);
+            if (++col >= 2) { col = 0; ++row; }
+        }
+    }
+    grid->setRowStretch(row + 1, 1);
 }
 
 void QuickSettingsPopup::setDarkTheme(bool dark)
@@ -2101,8 +2362,16 @@ void WidgetsPopup::refreshSystemStats()
             qint64 total = 0;
             for (int i = 1; i < p.size(); ++i) total += p[i].toLongLong();
             if (m_prevTotal > 0 && total > m_prevTotal) {
-                const double pct = 100.0 * (1.0 - double(idle - m_prevIdle) / double(total - m_prevTotal));
-                if (m_cpuLbl) m_cpuLbl->setText(QString("CPU-gebruik: %1%").arg(qBound(0, qRound(pct), 100)));
+                const int pct = qBound(0, qRound(100.0 * (1.0 - double(idle - m_prevIdle) / double(total - m_prevTotal))), 100);
+                if (m_cpuLbl) m_cpuLbl->setText(QString("CPU-gebruik: %1%").arg(pct));
+                m_cpuHistory << pct;
+                while (m_cpuHistory.size() > 14) m_cpuHistory.removeFirst();
+                if (m_graphLbl) {
+                    static const QString bars = QString::fromUtf8("\u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588");
+                    QString spark;
+                    for (int v : m_cpuHistory) spark += bars[qBound(0, (v * 7) / 100, 7)];
+                    m_graphLbl->setText(spark);
+                }
             }
             m_prevIdle = idle;
             m_prevTotal = total;

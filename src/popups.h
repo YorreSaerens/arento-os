@@ -126,6 +126,12 @@ private:
     QPushButton *m_instantCopy = nullptr;
     QString m_lastAnswer;
     QWidget *m_fileResultsBox = nullptr;
+    QWidget *m_previewPane = nullptr;
+    QLabel *m_prevTitle = nullptr;
+    QLabel *m_prevMeta = nullptr;
+    QPushButton *m_prevOpenBtn = nullptr;
+    QPushButton *m_prevLocBtn = nullptr;
+    QString m_prevPath;
     QPushButton *m_webBtn = nullptr;
     QList<QPushButton *> m_appBtns;
     bool m_dark = false;
@@ -163,8 +169,19 @@ class WidgetsPopup : public QWidget
 {
     Q_OBJECT
 public:
+    enum class WidgetSize { Small = 0, Medium = 1, Large = 2 };
+
     explicit WidgetsPopup(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
+
+    // Customizable board API (add/remove/reorder, S/M/L size, RSS feed)
+    QStringList activeWidgetIds() const { return m_widgetOrder; }
+    void setWidgetEnabled(const QString &id, bool enabled);
+    void setWidgetSize(const QString &id, WidgetSize sz);
+    WidgetSize widgetSize(const QString &id) const;
+    bool moveWidget(const QString &id, int delta);
+    void setRssFeedUrl(const QString &url);
+    QString rssFeedUrl() const { return m_rssUrl; }
 
 signals:
     void openSettingsRequested();
@@ -174,9 +191,22 @@ protected:
 
 private:
     void refreshSystemStats();
+    void rebuildBoard();
+    QWidget *buildWidgetCard(const QString &id, QWidget *parent);
+
+    QWidget *m_boardGridHost = nullptr;
+    QStringList m_widgetOrder;
+    QMap<QString, int> m_widgetSizes;
+    QString m_rssUrl;
     QLabel *m_cpuLbl = nullptr;
     QLabel *m_ramLbl = nullptr;
+    QLabel *m_graphLbl = nullptr;
+    QList<int> m_cpuHistory;
     qint64 m_prevIdle = 0;
     qint64 m_prevTotal = 0;
+    int m_pomoSeconds = 25 * 60;
+    bool m_pomoRunning = false;
+    QTimer *m_pomoTimer = nullptr;
+    QLabel *m_pomoLbl = nullptr;
     bool m_dark = false;
 };

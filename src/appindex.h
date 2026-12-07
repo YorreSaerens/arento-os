@@ -45,10 +45,21 @@ QStringList recentFiles(int maxResults = 8);
 void refreshFileIndex();
 QStringList searchFiles(const QString &query, int maxResults = 6);
 
+// Full-text background file indexer (.pdf, .docx, .odt, .md, .txt, source code) with battery pause
+struct FullTextHit {
+    QString filePath;
+    QString snippet;
+};
+bool isOnBatteryPower();
+void indexDirectoryFullText(const QString &rootDir, bool respectBattery = true);
+QList<FullTextHit> searchFullText(const QString &query, int maxResults = 6);
+
 // Natural Dutch/English system actions ("donkere modus", "bluetooth", "vergrootglas", etc.)
 QList<SystemActionEntry> matchSystemActions(const QString &query, int maxResults = 3);
 
-// Instant arithmetic & unit conversion for Universal Search ("125 * 4.5", "100 km in mi", "25 c in f")
+// Instant arithmetic, unit conversion, currency rates ("100 USD in EUR") & dictionary definitions
 QString evaluateQuickMath(const QString &query);
+QString evaluateCurrency(const QString &query);
+QString lookupDictionary(const QString &query);
 
 } // namespace AppIndex

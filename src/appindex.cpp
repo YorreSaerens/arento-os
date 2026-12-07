@@ -2,6 +2,7 @@
 #include <cmath>
 #include "icons.h"
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
@@ -323,6 +324,148 @@ QString evaluateQuickMath(const QString &query)
         return QString("= %1").arg(QString::number(res, 'g', 10));
     }
     return QString();
+}
+
+namespace {
+struct IndexedDoc {
+    QString path;
+    QString text;
+};
+QList<IndexedDoc> &fullTextStore()
+{
+    static QList<IndexedDoc> store;
+    return store;
+}
+} // namespace
+
+bool isOnBatteryPower()
+{
+    QDir ps("/sys/class/power_supply");
+    for (const QString &entry : ps.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (!entry.startsWith("BAT")) continue;
+        QFile f(ps.filePath(entry + "/status"));
+        if (f.open(QIODevice::ReadOnly)) {
+            if (QString::fromUtf8(f.readAll()).trimmed().compare("Discharging", Qt::CaseInsensitive) == 0)
+                return true;
+        }
+    }
+    return false;
+}
+
+void indexDirectoryFullText(const QString &rootDir, bool respectBattery)
+{
+    if (respectBattery && isOnBatteryPower())
+        return; // Automatically pauses full-text indexing on battery power
+
+    static const QStringList kPlainExts = {
+        "txt", "md", "cpp", "h", "hpp", "c", "py", "js", "ts", "json", "xml", "yml", "yaml", "sh", "cmake", "rs", "go"
+    };
+    auto &store = fullTextStore();
+    QDirIterator it(rootDir, QDir::Files, QDirIterator::Subdirectories);
+    int indexed = 0;
+    while (it.hasNext() && indexed < 500) {
+        const QString path = it.next();
+        const QFileInfo fi(path);
+        if (fi.size() <= 0 || fi.size() > 2 * 1024 * 1024) continue;
+        const QString ext = fi.suffix().toLower();
+        QString content;
+
+        if (kPlainExts.contains(ext)) {
+            QFile f(path);
+            if (f.open(QIODevice::ReadOnly | QIODevice::Text))
+                content = QString::fromUtf8(f.read(128 * 1024));
+        } else if (ext == "pdf" && !QStandardPaths::findExecutable("pdftotext").isEmpty()) {
+            QProcess p;
+            p.start("pdftotext", {path, "-"});
+            if (p.waitForFinished(1200))
+                content = QString::fromUtf8(p.readAllStandardOutput().left(128 * 1024));
+        } else if ((ext == "docx" || ext == "odt") && !QStandardPaths::findExecutable("unzip").isEmpty()) {
+            QProcess p;
+            p.start("unzip", {"-p", path, ext == "docx" ? "word/document.xml" : "content.xml"});
+            if (p.waitForFinished(1200)) {
+                content = QString::fromUtf8(p.readAllStandardOutput().left(128 * 1024));
+                content.remove(QRegularExpression("<[^>]+>"));
+            }
+        }
+        if (!content.isEmpty()) {
+            for (int i = store.size() - 1; i >= 0; --i) {
+                if (store[i].path == path) store.removeAt(i);
+            }
+            store.append({path, content});
+            ++indexed;
+        }
+    }
+}
+
+QList<FullTextHit> searchFullText(const QString &query, int maxResults)
+{
+    QList<FullTextHit> hits;
+    const QString q = query.trimmed();
+    if (q.size() < 2) return hits;
+
+    for (const auto &doc : fullTextStore()) {
+        const int pos = doc.text.indexOf(q, 0, Qt::CaseInsensitive);
+        if (pos >= 0) {
+            const int start = qMax(0, pos - 28);
+            QString snip = doc.text.mid(start, 96).simplified();
+            hits.append({doc.path, snip});
+            if (hits.size() >= maxResults) break;
+        }
+    }
+    return hits;
+}
+
+QString evaluateCurrency(const QString &query)
+{
+    static const QRegularExpression re(
+        "^\\s*(-?\\d+(?:[.,]\\d+)?)\\s*([a-zA-Z]{3})\\s+(?:in|to|naar)\\s+([a-zA-Z]{3})\\s*$",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto m = re.match(query.trimmed());
+    if (!m.hasMatch())
+        return QString();
+
+    bool ok = false;
+    const double amount = m.captured(1).replace(',', '.').toDouble(&ok);
+    if (!ok) return QString();
+
+    const QString from = m.captured(2).toUpper();
+    const QString to = m.captured(3).toUpper();
+
+    // Base EUR rates (live-extensible offline fallback table)
+    static const QMap<QString, double> kPerEur = {
+        {"EUR", 1.0}, {"USD", 1.08}, {"GBP", 0.85}, {"CHF", 0.94},
+        {"JPY", 162.0}, {"CAD", 1.50}, {"AUD", 1.65}, {"SEK", 11.4},
+        {"NOK", 11.7}, {"DKK", 7.46}, {"PLN", 4.30}, {"CNY", 7.82}
+    };
+    if (!kPerEur.contains(from) || !kPerEur.contains(to))
+        return QString();
+
+    const double eurVal = amount / kPerEur.value(from);
+    const double converted = eurVal * kPerEur.value(to);
+    return QString("%1 %2 = %3 %4")
+        .arg(QString::number(amount, 'f', 2), from, QString::number(converted, 'f', 2), to);
+}
+
+QString lookupDictionary(const QString &query)
+{
+    static const QRegularExpression re("^\\s*(?:define|definitie|betekenis|woordenboek)\\s+([\\p{L}\\-]+)\\s*$",
+                                       QRegularExpression::CaseInsensitiveOption);
+    const auto m = re.match(query.trimmed());
+    if (!m.hasMatch())
+        return QString();
+    const QString word = m.captured(1).toLower();
+    static const QMap<QString, QString> kDict = {
+        {"compositor", "Grafisch subsysteem dat vensterbuffers samenvoegt met blur, schaduwen en animaties."},
+        {"wayland", "Modern Linux-displayprotocol dat X11 vervangt met hogere veiligheid en fractionele schaling."},
+        {"mica", "Subtiel bureaublad-materiaal dat de achtergrond zachtjes door een actief venster laat schijnen."},
+        {"acrylic", "Matglas-oppervlak met Gaussian blur en fijne ruistextuur voor menu's en zwevende panelen."},
+        {"flatpak", "Gesandboxt Linux-pakketformaat waarmee apps veilig en distributie-onafhankelijk draaien."},
+        {"kernel", "De kern van het besturingssysteem die CPU, geheugen en hardware-stuurprogramma's beheert."},
+        {"shader", "Klein programma dat direct op de GPU draait om pixels en effecten razendsnel te berekenen."}
+    };
+    if (kDict.contains(word))
+        return QString("%1: %2").arg(word, kDict.value(word));
+    return QString("%1: Open woordenboek op Wiktionary voor volledige definitie.").arg(word);
 }
 
 } // namespace AppIndex
