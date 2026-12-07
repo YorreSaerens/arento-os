@@ -17,6 +17,10 @@ bool DbusNotificationServer::registerService()
     return bus.registerService("org.freedesktop.Notifications");
 }
 
+#ifndef ARENTO_VERSION
+#define ARENTO_VERSION "0.0.0-dev"
+#endif
+
 QStringList DbusNotificationServer::GetCapabilities() const
 {
     return {"body", "actions", "persistence", "icon-static"};
@@ -25,7 +29,7 @@ QStringList DbusNotificationServer::GetCapabilities() const
 QString DbusNotificationServer::GetServerInformation(QString &vendor, QString &version, QString &specVersion) const
 {
     vendor = "Arento OS";
-    version = "24.2";
+    version = QStringLiteral(ARENTO_VERSION);
     specVersion = "1.2";
     return "Arento Notifications";
 }

@@ -29,12 +29,16 @@
 #include "shellipc.h"
 #include <unistd.h>
 
+#ifndef ARENTO_VERSION
+#define ARENTO_VERSION "0.0.0-dev"
+#endif
+
 static int runCliSubcommand(int argc, char *argv[])
 {
     if (argc < 2) return -1;
     const QString cmd = QString::fromLocal8Bit(argv[1]).toLower();
     if (cmd == "version" || cmd == "--version" || cmd == "-v") {
-        std::cout << "Arento OS Shell 1.0 (GNU GPLv3)\n";
+        std::cout << "Arento OS " ARENTO_VERSION " (GNU GPLv3)\n";
         return 0;
     }
     if (cmd == "install" || cmd == "remove" || cmd == "search" || cmd == "update") {

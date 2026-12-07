@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
-project(ArentoOS LANGUAGES CXX)
+project(ArentoOS VERSION 0.20.1 LANGUAGES CXX)
+
+# Single source of truth for the Arento OS version (Settings, `arento version`, D-Bus notifications)
+add_compile_definitions(ARENTO_VERSION="${PROJECT_VERSION}")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

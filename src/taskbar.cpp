@@ -547,6 +547,8 @@ Taskbar::Taskbar(QWidget *parent)
     m_netIcon = new QLabel(m_qsPill);
     m_volIcon = new QLabel(m_qsPill);
     m_batIcon = new QLabel(m_qsPill);
+    m_netIcon->setObjectName("trayNetIcon"); // Instellingen > Taakbalk > systeemvakpictogrammen
+    m_volIcon->setObjectName("trayVolIcon");
     for (auto *lbl : {m_netIcon, m_volIcon, m_batIcon}) {
         lbl->setAttribute(Qt::WA_TransparentForMouseEvents);
         lbl->setStyleSheet("background: transparent;");
@@ -693,6 +695,8 @@ Taskbar::Taskbar(QWidget *parent)
     m_compact = tbCfg.value("taskbar/compact", false).toBool();
     m_autoHide = tbCfg.value("taskbar/autoHide", false).toBool();
     m_combineMode = tbCfg.value("taskbar/combineMode", 0).toInt();
+    if (!tbCfg.value("tray/showNetwork", true).toBool()) m_netIcon->hide();
+    if (!tbCfg.value("tray/showVolume", true).toBool()) m_volIcon->hide();
     m_overflowSniServices = tbCfg.value("tray/overflowServices").toStringList();
     if (m_compact) setFixedHeight(40);
     if (m_combineMode == 1) setCombineMode(1);

@@ -1,6 +1,7 @@
 #include "apps.h"
 #include "icons.h"
 #include "accessibility.h"
+#include "security.h"
 #include "printhelper.h"
 #include <QShortcut>
 #include <QKeySequence>
@@ -1580,10 +1581,20 @@ void LockScreen::tryUnlock()
     if (m_checking)
         return;
 
+    // PIN is stored as a salted hash (security/pinHash); a legacy plain-text PIN is verified once and migrated
     const QString entered = m_passEdit->text();
-    const QString savedPin = QSettings("Arento", "ArentoOS").value("security/pin").toString();
-    if (!savedPin.isEmpty()) {
-        if (entered == savedPin)
+    QSettings pinCfg("Arento", "ArentoOS");
+    const QString legacyPin = pinCfg.value("security/pin").toString();
+    if (Security::hasPinConfigured() || !legacyPin.isEmpty()) {
+        bool pinOk = false;
+        if (Security::hasPinConfigured()) {
+            pinOk = Security::verifyPin(entered);
+        } else {
+            pinOk = (entered == legacyPin);
+            if (pinOk) Security::setPin(legacyPin);
+        }
+        if (pinOk && !legacyPin.isEmpty()) pinCfg.remove("security/pin");
+        if (pinOk)
             finishUnlock();
         else
             rejectAttempt("Onjuiste pincode. Probeer het opnieuw.");

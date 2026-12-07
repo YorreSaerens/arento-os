@@ -1461,6 +1461,10 @@ void CameraApp::detectCameras()
 
 void CameraApp::capturePhoto()
 {
+    if (!QSettings("Arento", "ArentoOS").value("privacy/camera", true).toBool()) {
+        m_status->setText("Cameratoegang is uitgeschakeld in Instellingen > Privacy en beveiliging.");
+        return;
+    }
     const QString dev = m_devCombo->currentText();
     if (!dev.startsWith("/dev/video")) {
         m_status->setText("Geen actieve webcam gevonden.");

@@ -211,6 +211,8 @@ Desktop::Desktop(QWidget *parent)
 
     // Track clipboard history v2 (Win+V — Text & Images/Screenshots)
     connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [this] {
+        if (!QSettings("Arento", "ArentoOS").value("clipboard/historyEnabled", true).toBool())
+            return; // Instellingen > Systeem > Klembord: geschiedenis uitgeschakeld
         const auto *cb = QApplication::clipboard();
         const QPixmap pm = cb->pixmap();
         if (!pm.isNull()) {
@@ -592,7 +594,7 @@ Desktop::Desktop(QWidget *parent)
             if (m_osd) m_osd->showLevel("\u2600", "Helderheid", m_osdBright, size());
             break;
         case GlobalHotkeyManager::ActSnapLayouts:
-            if (m_snapBar) {
+            if (m_snapBar && QSettings("Arento", "ArentoOS").value("multitasking/snapLayouts", true).toBool()) {
                 if (m_snapBar->isVisible()) m_snapBar->hideAnimated();
                 else m_snapBar->showInteractive(width());
             }
@@ -1004,6 +1006,10 @@ void Desktop::openRunDialog()
 
 void Desktop::showClipboardHistory()
 {
+    if (!QSettings("Arento", "ArentoOS").value("clipboard/historyEnabled", true).toBool()) {
+        showToast("Klembord", "Klembordgeschiedenis is uitgeschakeld. Schakel deze in via Instellingen > Systeem > Klembord.");
+        return;
+    }
     ClipboardHistoryDialog dlg(m_clipHistory, m_dark, this);
     connect(&dlg, &ClipboardHistoryDialog::entryChosen, this, [this](const QString &msg) {
         showToast("Klembord v2", msg);
@@ -1926,10 +1932,12 @@ void Desktop::showTaskView()
         }
     }
 
-    rebuildVirtualDesktopBar();
-    if (m_vdeskBar) {
-        m_vdeskBar->show();
-        m_vdeskBar->raise();
+    if (QSettings("Arento", "ArentoOS").value("multitasking/virtualDesktops", true).toBool()) {
+        rebuildVirtualDesktopBar();
+        if (m_vdeskBar) {
+            m_vdeskBar->show();
+            m_vdeskBar->raise();
+        }
     }
     raiseOverlays();
 }
@@ -2700,6 +2708,8 @@ void Desktop::onWindowDragMoved(int id, const QPoint &desktopPos)
     auto *win = m_windows.value(id, nullptr);
     if (!win || !m_snapBar || !m_snapPreview)
         return;
+    if (!QSettings("Arento", "ArentoOS").value("multitasking/snapLayouts", true).toBool())
+        return; // Snap Layouts uitgeschakeld in Instellingen > Multitasking
 
     // Show Top-of-Screen Snap Bar when dragging near top edge (or while hovering inside it)
     if (desktopPos.y() <= 16 || (m_snapBar->isVisible() && desktopPos.y() <= m_snapBar->height() + 26)) {
