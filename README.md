@@ -143,7 +143,9 @@ sudo ./iso/build-iso.sh
 
 ---
 
-## 📄 License & Disclaimer
+## 📄 License, Documentation & Launch Checklist
+
+- **Documentation**: [English README](README.en.md) · [User Guide](docs/USER_GUIDE.md) · [Plugin SDK](docs/PLUGIN_SDK.md) · [Launch Checklist (NL)](LAUNCH_CHECKLIST.md) · [Security Policy](SECURITY.md) · [Accessibility (WCAG 2.1 AA)](ACCESSIBILITY_STATEMENT.md)
 
 **Arento OS** is an independent, free and open-source project licensed under the **[GNU General Public License v3.0](LICENSE)** — © 2026 **Yorre Saerens**.  
 All derivative works must remain free and open source. This project contains **zero proprietary code, icons, wallpapers, or trademarks** from Microsoft and is not affiliated with Microsoft Corporation.
