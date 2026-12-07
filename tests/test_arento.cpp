@@ -807,17 +807,10 @@ int main(int argc, char *argv[])
                           FileOps::dropActionForModifiers(Qt::ControlModifier) == Qt::CopyAction &&
                           FileOps::dropActionForModifiers(Qt::ControlModifier | Qt::ShiftModifier) == Qt::CopyAction,
                           "Explorer drag & drop: copy by default, Shift moves, Ctrl forces copy");
-            ARENTO_ASSERT(FileOps::trashInfoOriginalPath("[Trash Info]
-Path=/home/u/Mijn%20Documenten/a%23b.txt
-DeletionDate=2026-12-07T10:00:00
-",
+            ARENTO_ASSERT(FileOps::trashInfoOriginalPath("[Trash Info]\nPath=/home/u/Mijn%20Documenten/a%23b.txt\nDeletionDate=2026-12-07T10:00:00\n",
                                                          "/home/u/.local/share/Trash") == "/home/u/Mijn Documenten/a#b.txt" &&
-                          FileOps::trashInfoOriginalPath("[Trash Info]
-Path=foto%201.jpg
-", "/media/usb/.Trash-1000") == "/media/usb/foto 1.jpg" &&
-                          FileOps::trashInfoOriginalPath("[Other]
-Path=/x
-", "/t").isEmpty(),
+                          FileOps::trashInfoOriginalPath("[Trash Info]\nPath=foto%201.jpg\n", "/media/usb/.Trash-1000") == "/media/usb/foto 1.jpg" &&
+                          FileOps::trashInfoOriginalPath("[Other]\nPath=/x\n", "/t").isEmpty(),
                           "FileOps::trashInfoOriginalPath follows the freedesktop Trash spec (Path=, percent-encoding, relative)");
             ARENTO_ASSERT(FileOps::formatRemainingTime(65).contains("1 minuut") && FileOps::formatRemainingTime(-1) == "Berekenen...",
                           "FileOps::formatRemainingTime renders Dutch remaining-time labels");
