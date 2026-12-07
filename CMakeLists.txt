@@ -43,6 +43,16 @@ add_library(arento_core STATIC
     src/gamingpro.h
     src/hardwarepro.cpp
     src/hardwarepro.h
+    src/powersecurity.cpp
+    src/powersecurity.h
+    src/recoverynetwork.cpp
+    src/recoverynetwork.h
+    src/a11yi18n.cpp
+    src/a11yi18n.h
+    src/aienterprise.cpp
+    src/aienterprise.h
+    src/uxoobe.cpp
+    src/uxoobe.h
     src/icons.cpp
     src/icons.h
     src/popups.cpp

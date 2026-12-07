@@ -1,0 +1,139 @@
+#include "recoverynetwork.h"
+#include <QJsonDocument>
+#include <QJsonObject>
+
+namespace RecoveryNetwork {
+
+// ============================================================================
+// Section 12: Updates, Back-up & Herstel
+// ============================================================================
+QString generateWinReGrubEntry(const QString &kernelPath, const QString &initrdPath)
+{
+    return QString("menuentry 'Arento Herstelmodus (WinRE / GRUB-Btrfs)' {\n"
+                   "  linux %1 root=UUID=auto ro systemd.unit=rescue.target arento.recovery=1\n"
+                   "  initrd %2\n}\n").arg(kernelPath, initrdPath);
+}
+
+QStringList buildAtomicUpgradeCommand(const QString &imageRef)
+{
+    return {"pkexec", "bootc", "upgrade", "--apply", imageRef};
+}
+
+bool isWithinActiveHours(int currentHour, int startHour, int endHour)
+{
+    if (startHour <= endHour)
+        return currentHour >= startHour && currentHour < endHour;
+    return currentHour >= startHour || currentHour < endHour;
+}
+
+QStringList buildResticBackupCommand(const QString &repoUrl, const QString &sourceDir)
+{
+    return {"restic", "-r", repoUrl, "backup", sourceDir, "--tag", "arento-file-history"};
+}
+
+QStringList buildFactoryResetVerifyCommand()
+{
+    return {"pkexec", "sh", "-c", "debsums -c | xargs -r dpkg -S | cut -d: -f1 | sort -u | xargs -r apt-get install --reinstall -y"};
+}
+
+QByteArray exportCloudSettingsBundleJson(const QMap<QString, QString> &settingsMap)
+{
+    QJsonObject o;
+    for (auto it = settingsMap.cbegin(); it != settingsMap.cend(); ++it)
+        o.insert(it.key(), it.value());
+    return QJsonDocument(o).toJson(QJsonDocument::Indented);
+}
+
+QMap<QString, QString> importCloudSettingsBundleJson(const QByteArray &json)
+{
+    QMap<QString, QString> out;
+    const auto doc = QJsonDocument::fromJson(json);
+    if (!doc.isObject()) return out;
+    const auto o = doc.object();
+    for (auto it = o.begin(); it != o.end(); ++it)
+        out.insert(it.key(), it.value().toString());
+    return out;
+}
+
+// ============================================================================
+// Section 13: Netwerk (Consument & Zakelijk)
+// ============================================================================
+WifiChannelInfo classifyWifiFrequency(int freqMhz, bool mloCapable)
+{
+    WifiChannelInfo info;
+    info.frequencyMhz = freqMhz;
+    info.mloActive = mloCapable && freqMhz >= 5955;
+    if (freqMhz >= 5955) {
+        info.generation = mloCapable ? "Wi-Fi 7 (MLO 6 GHz)" : "Wi-Fi 6E (6 GHz)";
+        info.channel = (freqMhz - 5950) / 5;
+    } else if (freqMhz >= 5180) {
+        info.generation = "Wi-Fi 6 (5 GHz)";
+        info.channel = (freqMhz - 5000) / 5;
+    } else {
+        info.generation = "Wi-Fi (2.4 GHz)";
+        info.channel = (freqMhz >= 2412) ? ((freqMhz - 2407) / 5) : 1;
+    }
+    return info;
+}
+
+QString generateEnterpriseNmProfile(const EnterpriseWifiConfig &cfg)
+{
+    return QString("[connection]\nid=%1\ntype=wifi\n\n"
+                   "[wifi]\nssid=%1\nmode=infrastructure\n\n"
+                   "[wifi-security]\nkey-mgmt=wpa-eap\n\n"
+                   "[802-1x]\neap=%2;\nidentity=%3\nca-cert=%4\nphase2-auth=mschapv2\n")
+        .arg(cfg.ssid, cfg.eapMethod, cfg.identity, cfg.caCertPath);
+}
+
+QStringList supportedVpnProtocols()
+{
+    return {"WireGuard", "OpenVPN", "IKEv2/IPsec", "L2TP", "OpenConnect", "Tailscale", "ZeroTier"};
+}
+
+QStringList buildVpnConnectCommand(const QString &protocol, const QString &profileOrServer, bool splitTunnel)
+{
+    const QString p = protocol.toLower();
+    if (p == "tailscale")
+        return splitTunnel ? QStringList{"tailscale", "up", "--accept-routes"} : QStringList{"tailscale", "up", "--exit-node=" + profileOrServer};
+    if (p == "zerotier")
+        return {"pkexec", "zerotier-cli", "join", profileOrServer};
+    if (p == "openconnect")
+        return {"pkexec", "openconnect", "--background", profileOrServer};
+    return {"nmcli", "connection", "up", profileOrServer};
+}
+
+bool isMobileDataCapExceeded(const MobileBroadbandConfig &cfg)
+{
+    return cfg.monthlyCapMb > 0 && cfg.usedMb >= cfg.monthlyCapMb;
+}
+
+QString generatePacProxyScript(const QString &proxyHost, int port, const QStringList &directDomains)
+{
+    QString script = "function FindProxyForURL(url, host) {\n";
+    for (const QString &d : directDomains)
+        script += QString("  if (shExpMatch(host, \"%1\")) return \"DIRECT\";\n").arg(d);
+    script += QString("  return \"PROXY %1:%2; DIRECT\";\n}\n").arg(proxyHost).arg(port);
+    return script;
+}
+
+QString generateMacRandomizationConfig(const QString &ssid, bool randomPerConnection)
+{
+    return QString("[connection]\nid=%1\n[wifi]\ncloned-mac-address=%2\n")
+        .arg(ssid, randomPerConnection ? "random" : "stable");
+}
+
+QList<MdnsServiceEntry> parseAvahiBrowseOutput(const QString &avahiOutput)
+{
+    QList<MdnsServiceEntry> out;
+    for (const QString &ln : avahiOutput.split('\n', Qt::SkipEmptyParts)) {
+        // avahi-browse -ptr format: =;eth0;IPv4;NAS;_smb._tcp;local;nas.local;192.168.1.20;445;""
+        if (!ln.startsWith("=;")) continue;
+        const QStringList cols = ln.split(';');
+        if (cols.size() >= 9) {
+            out << MdnsServiceEntry{cols[4], cols[3], cols[6], cols[8].toInt()};
+        }
+    }
+    return out;
+}
+
+} // namespace RecoveryNetwork
