@@ -203,24 +203,21 @@ int main(int argc, char *argv[])
         {
             QLocale::setDefault(QLocale(QLocale::Dutch, QLocale::Netherlands));
             const QString clk = Taskbar::clockText(QDateTime(QDate(2026, 12, 7), QTime(9, 5)), false);
-            ARENTO_ASSERT(clk.startsWith("09:05
-") && !clk.contains('/'),
+            ARENTO_ASSERT(clk.startsWith("09:05\n") && !clk.contains('/'),
                           "Taskbar clock uses HH:mm and a locale short date without slashes");
             QLocale::setDefault(QLocale::c());
         }
         bool obChanged = false;
-        const QString rcIn = "<keyboard>
-  <keybind key=\"A-Tab\">
-    <action name=\"NextWindow\"/>
+        const QString rcIn = QStringLiteral(R"(<keyboard>
+  <keybind key="A-Tab">
+    <action name="NextWindow"/>
   </keybind>
-"
-                             "  <keybind key=\"A-F4\">
-    <action name=\"Close\"/>
+  <keybind key="A-F4">
+    <action name="Close"/>
   </keybind>
-"
-                             "  <keybind key=\"W-d\"><action name=\"ToggleShowDesktop\"/></keybind>
+  <keybind key="W-d"><action name="ToggleShowDesktop"/></keybind>
 </keyboard>
-";
+)");
         const QString rcOut = GlobalHotkeyManager::stripOpenboxKeybinds(rcIn, {"A-Tab", "A-S-Tab", "A-F4"}, &obChanged);
         ARENTO_ASSERT(obChanged && !rcOut.contains("A-Tab") && !rcOut.contains("A-F4") && rcOut.contains("W-d"),
                       "Openbox rc.xml patch removes only Alt+Tab/Alt+F4 keybinds");
