@@ -62,6 +62,7 @@
 #include "shellipc.h"
 #include "winapps.h"
 #include <QFile>
+#include "idlelock.h"
 #include <QKeyEvent>
 #include <QEventLoop>
 #include <QPainter>
@@ -1549,6 +1550,23 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(pa.openImage(imgPath) && !pa.openImage(printDir.path() + "/bestaat-niet.png")
                       && pa.windowTitle().contains("foto.png") && pv.windowTitle().contains("foto.png"),
                       "Kladblok, Paint en Foto's openen bestanden uit de commandoregel");
+    }
+
+    {
+        // Idle policy: screen off / lock thresholds, inhibitors, lock screen blanking.
+        const qint64 min = 60 * 1000;
+        const auto early = IdleWatcher::evaluate(9 * min, 10, 15, false, false);
+        const auto blank = IdleWatcher::evaluate(10 * min, 10, 15, false, false);
+        const auto lock = IdleWatcher::evaluate(15 * min, 10, 15, false, false);
+        const auto inhibited = IdleWatcher::evaluate(60 * min, 10, 15, true, false);
+        const auto never = IdleWatcher::evaluate(600 * min, 0, 0, false, false);
+        const auto lockedBlank = IdleWatcher::evaluate(1 * min, 10, 15, false, true);
+        const auto noSource = IdleWatcher::evaluate(-1, 10, 15, false, false);
+        ARENTO_ASSERT(!early.screenOff && !early.lock && blank.screenOff && !blank.lock &&
+                      lock.screenOff && lock.lock && !inhibited.screenOff && !inhibited.lock &&
+                      !never.screenOff && !never.lock && lockedBlank.screenOff && !lockedBlank.lock &&
+                      !noSource.screenOff && !noSource.lock,
+                      "IdleWatcher blanks after 10 min, locks after 15 min and respects inhibitors");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
