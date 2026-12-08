@@ -74,6 +74,7 @@
 #include <QLocale>
 #include <QDateTime>
 #include "fluentfont.h"
+#include "fluentcalendar.h"
 #include "icons.h"
 #include <QPushButton>
 
@@ -1681,6 +1682,44 @@ int main(int argc, char *argv[])
                       && lateMenu.windowHandle() && lateMenu.windowHandle()->isVisible(),
                       "FluentChrome: QMenu met een bestaand venster blijft zichtbaar (geen setWindowFlags tijdens Show)");
         lateMenu.hide();
+    }
+
+    {
+        // Windows 11 calendar flyout (notification centre)
+        FluentCalendar cal;
+        cal.setToday(QDate(2026, 12, 9));
+        cal.showMonth(QDate(2026, 12, 9));
+        ARENTO_ASSERT(cal.monthTitle() == QLatin1String("december 2026"),
+                      "FluentCalendar: kop toont 'december 2026' (Windows NL)");
+        ARENTO_ASSERT(cal.dateAt(0, 0) == QDate(2026, 11, 30) && cal.dateAt(0, 1) == QDate(2026, 12, 1),
+                      "FluentCalendar: raster begint op maandag, 1 december staat op dinsdag");
+        ARENTO_ASSERT(cal.dateAt(5, 6) == QDate(2027, 1, 10), "FluentCalendar: 6 rijen x 7 kolommen");
+        int monthChanges = 0;
+        QObject::connect(&cal, &FluentCalendar::shownMonthChanged, [&monthChanges] { ++monthChanges; });
+        cal.showNextMonth();
+        ARENTO_ASSERT(cal.shownMonth() == QDate(2027, 1, 1) && monthChanges == 1,
+                      "FluentCalendar: volgende maand via de pijlknop");
+        cal.showPreviousMonth();
+        cal.showPreviousMonth();
+        ARENTO_ASSERT(cal.shownMonth() == QDate(2026, 11, 1), "FluentCalendar: vorige maand via de pijlknop");
+        int selChanges = 0;
+        QObject::connect(&cal, &FluentCalendar::selectedDateChanged, [&selChanges] { ++selChanges; });
+        cal.setSelectedDate(QDate(2027, 2, 14));
+        ARENTO_ASSERT(selChanges == 1 && cal.shownMonth() == QDate(2027, 2, 1),
+                      "FluentCalendar: selecteren springt naar de juiste maand");
+        cal.resize(cal.sizeHint());
+        cal.showMonth(QDate(2026, 12, 1));
+        cal.setDarkTheme(true);
+        const QImage calImg = cal.grab().toImage();
+        ARENTO_ASSERT(!calImg.isNull() && cal.darkTheme(), "FluentCalendar: tekent in donker thema");
+
+        // App-wide Windows 11 scroll bars and tooltips
+        const QString sb = ArentoTheme::scrollBarQss(false);
+        ARENTO_ASSERT(sb.contains("QScrollBar::add-line, QScrollBar::sub-line { width: 0px; height: 0px;")
+                          && sb.contains("QScrollBar::handle:vertical:hover"),
+                      "Thema: schuifbalken zonder pijlen, duim wordt breder bij hover");
+        ARENTO_ASSERT(ArentoTheme::toolTipQss(true).contains("border-radius: 4px"),
+                      "Thema: afgeronde Windows 11-tooltips");
     }
 
     {

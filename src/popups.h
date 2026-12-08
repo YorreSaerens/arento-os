@@ -127,6 +127,7 @@ private:
     void updateFocusLabel();
     void rebuildNotifEmptyState();
     void refreshAgendaAndClocks();
+    static QString calCardStyle(bool dark);
 
     QWidget *m_notifListBox = nullptr;
     QLabel *m_notifEmptyLbl = nullptr;
@@ -134,6 +135,8 @@ private:
     QPushButton *m_dndBtn = nullptr;
     int m_notifCount = 0;
 
+    QWidget *m_calCard = nullptr;
+    class FluentCalendar *m_calendar = nullptr;
     QLabel *m_worldClocksLbl = nullptr;
     QLabel *m_agendaListLbl = nullptr;
     QLineEdit *m_quickEventTime = nullptr;

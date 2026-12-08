@@ -28,7 +28,7 @@
 #include <QSlider>
 #include <QComboBox>
 #include <QLineEdit>
-#include <QCalendarWidget>
+#include "fluentcalendar.h"
 #include <QPlainTextEdit>
 #include <QScrollArea>
 #include <QCheckBox>
@@ -932,7 +932,7 @@ QWidget *QuickSettingsPopup::buildAccessibilitySubpage()
     auto *scroll = new QScrollArea(page);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setStyleSheet("QScrollArea { background: transparent; } QScrollBar:vertical { background: #ececef; width: 6px; } QScrollBar::handle:vertical { background: #bbbbbf; border-radius: 3px; }");
+    scroll->setStyleSheet("QScrollArea { background: transparent; }");
 
     auto *body = new QWidget(scroll);
     body->setStyleSheet("background: transparent;");
@@ -1309,7 +1309,8 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     , m_focusBtn(new QPushButton("\u25B6  Focus", this))
     , m_focusTimer(new QTimer(this))
 {
-    setFixedSize(356, 608);
+    // Windows 11 month grid (6 rows of 40px) needs more height than the old QCalendarWidget
+    setFixedSize(356, 700);
     setAttribute(Qt::WA_TranslucentBackground);
 
     auto *root = new QVBoxLayout(this);
@@ -1319,7 +1320,7 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     // Top card: Meldingen (with live history + Niet storen + Alles wissen)
     auto *notifCard = new QWidget(this);
     notifCard->setObjectName("notifCard");
-    notifCard->setFixedHeight(190);
+    notifCard->setFixedHeight(150);
     notifCard->setStyleSheet(
         "QWidget#notifCard { background-color: rgba(238, 238, 241, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
         "QLabel { color: #1a1a1a; background: transparent; }"
@@ -1380,20 +1381,8 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     // Bottom card: Calendar + Focus timer footer
     auto *calCard = new QWidget(this);
     calCard->setObjectName("calCard");
-    calCard->setStyleSheet(
-        "QWidget#calCard { background-color: rgba(243, 243, 246, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
-        "QLabel#dateHead { color: #1a1a1a; font-size: 14px; padding: 2px 4px; background: transparent; }"
-        "QCalendarWidget QWidget#qt_calendar_navigationbar { background-color: #f3f3f6; border-radius: 6px; padding: 2px; }"
-        "QCalendarWidget QToolButton { color: #1a1a1a; background: transparent; border: none; border-radius: 4px; padding: 4px 8px; font-weight: bold; }"
-        "QCalendarWidget QToolButton:hover { background: rgba(0,0,0,10); }"
-        "QCalendarWidget QMenu { background: #ffffff; color: #1a1a1a; }"
-        "QCalendarWidget QSpinBox { background: #ffffff; color: #1a1a1a; border: 1px solid #cccccc; border-radius: 4px; }"
-        "QCalendarWidget QAbstractItemView:enabled { background: #f3f3f6; color: #1a1a1a; selection-background-color: #0067c0; selection-color: white; alternate-background-color: #ececf0; outline: none; }"
-        "QWidget#focusBar { background: #e8e8ec; border-top: 1px solid #d8d8de; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
-        "QPushButton#pmBtn { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 4px; font-size: 14px; }"
-        "QPushButton#pmBtn:hover { background: #f2f2f5; }"
-        "QPushButton#focusBtn { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 5px 14px; font-size: 12px; font-weight: bold; }"
-        "QPushButton#focusBtn:hover { background: #0067c0; color: white; border: 1px solid #0067c0; }");
+    m_calCard = calCard;
+    calCard->setStyleSheet(calCardStyle(false));
 
     auto *calOuter = new QVBoxLayout(calCard);
     calOuter->setContentsMargins(0, 0, 0, 0);
@@ -1404,13 +1393,31 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     cl->setContentsMargins(14, 12, 14, 10);
     cl->setSpacing(8);
     QLocale nlLoc(QLocale::Dutch, QLocale::Netherlands);
+    // Windows 11: "dinsdag 9 december" with a chevron that collapses the month view
+    auto *headRow = new QHBoxLayout;
+    headRow->setContentsMargins(0, 0, 0, 0);
     auto *dateHead = new QLabel(nlLoc.toString(QDate::currentDate(), "dddd d MMMM"), calInner);
     dateHead->setObjectName("dateHead");
-    cl->addWidget(dateHead);
-    auto *cal = new QCalendarWidget(calInner);
-    cal->setLocale(nlLoc);
-    cal->setVerticalHeaderFormat(QCalendarWidget::NoVerticalHeader);
-    cl->addWidget(cal, 1);
+    auto *collapseBtn = new QPushButton(calInner);
+    collapseBtn->setObjectName("calCollapseBtn");
+    collapseBtn->setFixedSize(32, 32);
+    collapseBtn->setFocusPolicy(Qt::NoFocus);
+    collapseBtn->setToolTip("Kalender samenvouwen");
+    if (!FluentFont::tag(collapseBtn, QStringLiteral("chevron_down"), 14))
+        collapseBtn->setText("\u02C5");
+    headRow->addWidget(dateHead, 1);
+    headRow->addWidget(collapseBtn);
+    cl->addLayout(headRow);
+    m_calendar = new FluentCalendar(calInner);
+    cl->addWidget(m_calendar, 1);
+    connect(collapseBtn, &QPushButton::clicked, this, [this, collapseBtn] {
+        const bool collapse = m_calendar->isVisible();
+        m_calendar->setVisible(!collapse);
+        collapseBtn->setToolTip(collapse ? "Kalender uitvouwen" : "Kalender samenvouwen");
+        FluentFont::tag(collapseBtn, collapse ? QStringLiteral("chevron_up") : QStringLiteral("chevron_down"), 14);
+        FluentFont::retint(collapseBtn, m_calendar->darkTheme());
+        // Fixed-size flyout: the notifications card takes the freed space, like Windows
+    });
 
     // World Clocks strip (Brussel, Londen, New York, Tokio)
     m_worldClocksLbl = new QLabel(formatWorldClocks(), calInner);
@@ -1574,8 +1581,10 @@ void NotificationCalendarPopup::refreshAgendaAndClocks()
         m_worldClocksLbl->setText(formatWorldClocks());
     if (m_agendaListLbl) {
         const QStringList evs = todayEvents();
+        // Windows shows nothing when there are no events
+        m_agendaListLbl->setVisible(!evs.isEmpty());
         if (evs.isEmpty())
-            m_agendaListLbl->setText("<span style='color:#71717a;'>Geen CalDAV-afspraken voor vandaag</span>");
+            m_agendaListLbl->clear();
         else
             m_agendaListLbl->setText("<b>Vandaag:</b> " + evs.mid(0, 3).join("  •  "));
     }
@@ -2540,18 +2549,45 @@ void NotificationCalendarPopup::setDarkTheme(bool dark)
             "QWidget#notifCard, QWidget#calCard { background-color: rgba(34, 34, 38, 252); border: 1px solid rgba(255,255,255,24); border-radius: 12px; }"
             "QLabel { color: #f3f3f3; background: transparent; }"
             "QPushButton { background: #2d2d32; color: #f3f3f3; border: 1px solid #404048; border-radius: 6px; padding: 4px 10px; font-size: 12px; }"
-            "QPushButton:hover { background: #383842; }"
-            "QCalendarWidget QWidget { background: #222226; color: #f3f3f3; alternate-background-color: #28282e; }"
-            "QCalendarWidget QAbstractItemView:enabled { selection-background-color: #60cdff; selection-color: #000000; }");
+            "QPushButton:hover { background: #383842; }");
     } else {
         setStyleSheet(
             "QWidget#notifCard, QWidget#calCard { background-color: rgba(240, 240, 243, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
             "QLabel { color: #1a1a1a; background: transparent; }"
             "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 4px 10px; font-size: 12px; }"
-            "QPushButton:hover { background: #f0f0f4; }"
-            "QCalendarWidget QWidget { background: #f8f8fa; color: #1a1a1a; alternate-background-color: #f0f0f4; }"
-            "QCalendarWidget QAbstractItemView:enabled { selection-background-color: #0067c0; selection-color: #ffffff; }");
+            "QPushButton:hover { background: #f0f0f4; }");
     }
+    // The card has its own sheet (it wins over this popup's), so restyle it too
+    if (m_calCard)
+        m_calCard->setStyleSheet(calCardStyle(dark));
+    if (m_calendar)
+        m_calendar->setDarkTheme(dark);
+    FluentFont::retint(this, dark);
+}
+
+QString NotificationCalendarPopup::calCardStyle(bool dark)
+{
+    if (dark)
+        return QStringLiteral(
+            "QWidget#calCard { background-color: rgba(36, 36, 40, 252); border: 1px solid rgba(255,255,255,24); border-radius: 12px; }"
+            "QLabel#dateHead { color: #ffffff; font-size: 14px; font-weight: 600; padding: 2px 4px; background: transparent; }"
+            "QPushButton#calCollapseBtn { background: transparent; border: none; border-radius: 4px; }"
+            "QPushButton#calCollapseBtn:hover { background: rgba(255,255,255,15); }"
+            "QWidget#focusBar { background: #1c1c20; border-top: 1px solid #303036; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
+            "QPushButton#pmBtn { background: #2d2d32; color: #f3f3f3; border: 1px solid #404048; border-radius: 4px; font-size: 14px; }"
+            "QPushButton#pmBtn:hover { background: #383842; }"
+            "QPushButton#focusBtn { background: #2d2d32; color: #f3f3f3; border: 1px solid #404048; border-radius: 6px; padding: 5px 14px; font-size: 12px; font-weight: bold; }"
+            "QPushButton#focusBtn:hover { background: #60cdff; color: #000000; border: 1px solid #60cdff; }");
+    return QStringLiteral(
+        "QWidget#calCard { background-color: rgba(243, 243, 246, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
+        "QLabel#dateHead { color: #1a1a1a; font-size: 14px; font-weight: 600; padding: 2px 4px; background: transparent; }"
+        "QPushButton#calCollapseBtn { background: transparent; border: none; border-radius: 4px; }"
+        "QPushButton#calCollapseBtn:hover { background: rgba(0,0,0,10); }"
+        "QWidget#focusBar { background: #e8e8ec; border-top: 1px solid #d8d8de; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
+        "QPushButton#pmBtn { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 4px; font-size: 14px; }"
+        "QPushButton#pmBtn:hover { background: #f2f2f5; }"
+        "QPushButton#focusBtn { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 5px 14px; font-size: 12px; font-weight: bold; }"
+        "QPushButton#focusBtn:hover { background: #0067c0; color: white; border: 1px solid #0067c0; }");
 }
 
 void SearchPopup::setDarkTheme(bool dark)
@@ -2670,10 +2706,7 @@ QString widgetsPopupStyle(bool dark)
             "QWidget#wCard QPushButton:pressed { background: #0067c0; color: #ffffff; }"
             "QWidget#wCard QLineEdit { background: #1e1e22; color: #f3f3f3; border: 1px solid #4a4a54; border-radius: 6px; padding: 3px 6px; }"
             "QWidget#wCard QCheckBox { color: #f3f3f3; background: transparent; }"
-            "QPlainTextEdit { background: #1e1e22; color: #f3f3f3; border: 1px solid #3a3a42; border-radius: 6px; padding: 6px; font-size: 12px; }"
-            "QScrollBar:vertical { background: transparent; width: 8px; }"
-            "QScrollBar::handle:vertical { background: #55555f; border-radius: 4px; min-height: 24px; }"
-            "QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }");
+            "QPlainTextEdit { background: #1e1e22; color: #f3f3f3; border: 1px solid #3a3a42; border-radius: 6px; padding: 6px; font-size: 12px; }");
     }
     return QStringLiteral(
         "WidgetsPopup { background-color: transparent; border: none; border-radius: 12px; }"
@@ -2685,10 +2718,7 @@ QString widgetsPopupStyle(bool dark)
         "QWidget#wCard QPushButton:pressed { background: #0067c0; color: #ffffff; }"
         "QWidget#wCard QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4dc; border-radius: 6px; padding: 3px 6px; }"
         "QWidget#wCard QCheckBox { color: #1a1a1a; background: transparent; }"
-        "QPlainTextEdit { background: #f8f8fa; color: #1a1a1a; border: 1px solid #d4d4dc; border-radius: 6px; padding: 6px; font-size: 12px; }"
-        "QScrollBar:vertical { background: transparent; width: 8px; }"
-        "QScrollBar::handle:vertical { background: #c4c4cc; border-radius: 4px; min-height: 24px; }"
-        "QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }");
+        "QPlainTextEdit { background: #f8f8fa; color: #1a1a1a; border: 1px solid #d4d4dc; border-radius: 6px; padding: 6px; font-size: 12px; }");
 }
 
 QString wmoCodeToDutchWidget(int code)

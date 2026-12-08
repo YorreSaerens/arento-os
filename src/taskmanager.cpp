@@ -410,10 +410,7 @@ void TaskManager::setDarkTheme(bool dark)
             "QListWidget#tmNav::item:hover:!selected { background: rgba(255,255,255,10); }"
             "QTableWidget { background: #202020; border: 1px solid #333333; border-radius: 8px; gridline-color: #2d2d2d; outline: none; font-size: 12px; }"
             "QHeaderView::section { background: #262626; color: #cccccc; border: none; border-bottom: 1px solid #333333; padding: 8px 10px; font-weight: bold; font-size: 11px; }"
-            "QTableWidget::item:selected { background: #2d4a66; color: #ffffff; }"
-            "QScrollBar:vertical { background: #202020; width: 8px; }"
-            "QScrollBar::handle:vertical { background: #555555; border-radius: 4px; }"
-            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }");
+            "QTableWidget::item:selected { background: #2d4a66; color: #ffffff; }");
     } else {
         setStyleSheet(
             "TaskManager { background: #f3f3f3; }"
@@ -431,10 +428,7 @@ void TaskManager::setDarkTheme(bool dark)
             "QListWidget#tmNav::item:hover:!selected { background: rgba(0,0,0,7); }"
             "QTableWidget { background: #ffffff; border: 1px solid #e2e2e6; border-radius: 8px; gridline-color: #f0f0f4; outline: none; font-size: 12px; }"
             "QHeaderView::section { background: #f8f8fa; color: #3f3f46; border: none; border-bottom: 1px solid #e2e2e6; padding: 8px 10px; font-weight: bold; font-size: 11px; }"
-            "QTableWidget::item:selected { background: #e5f1fb; color: #1a1a1a; }"
-            "QScrollBar:vertical { background: #f3f3f3; width: 8px; }"
-            "QScrollBar::handle:vertical { background: #c4c4cc; border-radius: 4px; }"
-            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }");
+            "QTableWidget::item:selected { background: #e5f1fb; color: #1a1a1a; }");
     }
     for (auto *g : {m_graph, m_cpuSpark, m_ramSpark, m_diskSpark, m_netSpark}) {
         if (g) g->setDark(dark);

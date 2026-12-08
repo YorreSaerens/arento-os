@@ -966,9 +966,6 @@ void Explorer::setDarkTheme(bool dark)
             "QWidget#detailsPane { background: #202020; border-left: 1px solid #333333; }"
             "QLabel#detTitle { font-size: 13px; font-weight: bold; color: #ffffff; }"
             "QLabel#detMeta { font-size: 11px; color: #b4b4b4; }"
-            "QScrollBar:vertical { background: #202020; width: 8px; margin: 2px; }"
-            "QScrollBar::handle:vertical { background: #555555; border-radius: 4px; min-height: 28px; }"
-            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
             "QLabel#statusBar { color: #b4b4b4; padding: 5px 14px; font-size: 11px; background: #202020; border-top: 1px solid #333333; }");
     } else {
         setStyleSheet(
@@ -1009,9 +1006,6 @@ void Explorer::setDarkTheme(bool dark)
             "QWidget#detailsPane { background: #f8f9fb; border-left: 1px solid #e5e7eb; }"
             "QLabel#detTitle { font-size: 13px; font-weight: bold; color: #1a1a1a; }"
             "QLabel#detMeta { font-size: 11px; color: #52525b; }"
-            "QScrollBar:vertical { background: #f5f6f8; width: 8px; margin: 2px; }"
-            "QScrollBar::handle:vertical { background: #c4c4cc; border-radius: 4px; min-height: 28px; }"
-            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
             "QLabel#statusBar { color: #52525b; padding: 5px 14px; font-size: 11px; background: #f5f6f8; border-top: 1px solid #e5e7eb; }");
     }
     if (m_currentPath == kThisPcUri)

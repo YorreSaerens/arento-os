@@ -734,10 +734,7 @@ void SettingsApp::setDarkTheme(bool dark)
             "QListWidget#settingsNav::item:selected { background: #333338; color: #ffffff; font-weight: 500; }"
             "QListWidget#settingsNav::item:hover:!selected { background: rgba(255,255,255,10); }"
             "QProgressBar { background: #383840; border: none; border-radius: 4px; height: 8px; }"
-            "QProgressBar::chunk { background: #60cdff; border-radius: 4px; }"
-            "QScrollBar:vertical { background: #202020; width: 8px; }"
-            "QScrollBar::handle:vertical { background: #555555; border-radius: 4px; }"
-            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }");
+            "QProgressBar::chunk { background: #60cdff; border-radius: 4px; }");
     } else {
         if (m_headerBar) {
             m_headerBar->setStyleSheet(
@@ -777,10 +774,7 @@ void SettingsApp::setDarkTheme(bool dark)
             "QListWidget#settingsNav::item:selected { background: #eaecef; color: #1a1a1a; font-weight: 500; }"
             "QListWidget#settingsNav::item:hover:!selected { background: rgba(0,0,0,7); }"
             "QProgressBar { background: #e5e5ea; border: none; border-radius: 4px; height: 8px; }"
-            "QProgressBar::chunk { background: #0067c0; border-radius: 4px; }"
-            "QScrollBar:vertical { background: #f3f3f3; width: 8px; }"
-            "QScrollBar::handle:vertical { background: #c4c4cc; border-radius: 4px; }"
-            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }");
+            "QProgressBar::chunk { background: #0067c0; border-radius: 4px; }");
     }
 }
 

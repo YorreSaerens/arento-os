@@ -62,6 +62,8 @@ add_library(arento_core STATIC
     src/icons.h
     src/fluentfont.cpp
     src/fluentfont.h
+    src/fluentcalendar.cpp
+    src/fluentcalendar.h
     src/popups.cpp
     src/popups.h
     src/x11tracker.cpp
