@@ -181,7 +181,10 @@ X11WindowTracker::X11WindowTracker(QObject *parent)
     auto *timer = new QTimer(this);
     connect(timer, &QTimer::timeout, this, &X11WindowTracker::poll);
     timer->start(500);
-    poll();
+    // First poll after the event loop starts: the owner connects windowsChanged only after
+    // construction, so polling here would swallow the windows that already exist (e.g. apps
+    // in their own process that survived a shell restart).
+    QTimer::singleShot(0, this, &X11WindowTracker::poll);
 }
 
 X11WindowTracker::~X11WindowTracker()
