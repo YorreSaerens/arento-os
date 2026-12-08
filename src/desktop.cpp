@@ -157,8 +157,11 @@ Desktop::Desktop(QWidget *parent)
                                        : Taskbar::MultiMonitorMode::AllScreens);
     if (auto *ps = QGuiApplication::primaryScreen())
         m_taskbar->setScreenGeometry(ps->geometry());
-    if (DisplayBackend::isWayland()) {
-        // On Wayland, promote primary taskbar to a true zwlr_layer_shell_v1 Panel surface with exclusive zone
+    if (DisplayBackend::isWayland() || DisplayBackend::isX11()) {
+        // Wayland: a zwlr_layer_shell_v1 Panel surface with exclusive zone.
+        // X11: its own _NET_WM_WINDOW_TYPE_DOCK window with a strut. As a child of the
+        // DESKTOP-type window (always at the bottom of the stack) every app window that
+        // was dragged over it covered it; a dock stays above normal windows like in Windows.
         m_taskbar->setParent(nullptr);
         DisplayBackend::LayerSurfaceConfig tbCfg;
         tbCfg.role = DisplayBackend::LayerRole::Panel;
@@ -1861,8 +1864,9 @@ void Desktop::placeChildren()
 
 void Desktop::applyTaskbarStrut()
 {
-    // On X11 the taskbar is a child of this full-screen Desktop window, so the strut is set on the
-    // Desktop top-level itself: Openbox then shrinks _NET_WORKAREA and maximized apps stop at the taskbar.
+    // Only when the taskbar is a child of this full-screen Desktop window (no X11/Wayland top-level,
+    // e.g. offscreen): then the strut goes on the Desktop top-level itself. A top-level taskbar
+    // carries its own strut (DisplayBackend::updateExclusiveZone in placeChildren()).
     if (!DisplayBackend::isX11() || m_taskbar->isWindow() || !windowHandle() || !isVisible())
         return;
     const int zone = m_taskbar->autoHide() ? 0 : m_taskbar->height();
