@@ -1748,8 +1748,21 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(!tagged.icon().isNull() && tagged.iconSize() == QSize(16, 16),
                       "FluentFont::retint tekent het icoon in de themakleur");
 
+        Explorer a11yEx(QDir::homePath());
+        int iconButtons = 0, unnamed = 0;
+        for (auto *b : a11yEx.findChildren<QAbstractButton *>()) {
+            if (b->property("fluentIcon").toString().isEmpty())
+                continue;
+            ++iconButtons;
+            if (b->accessibleName().isEmpty())
+                ++unnamed;
+        }
+        ARENTO_ASSERT(iconButtons >= 15 && unnamed == 0,
+                      "Verkenner: elke Fluent-icoonknop heeft een toegankelijke naam voor schermlezers");
+
         FluentFont::exportForSystem();
-        QFile rule(QDir::homePath() + "/.config/fontconfig/conf.d/60-arento-selawik.conf");
+        // main() points XDG_CONFIG_HOME at $HOME/.config; data falls back to ~/.local/share
+        QFile rule(qEnvironmentVariable("XDG_CONFIG_HOME") + "/fontconfig/conf.d/60-arento-selawik.conf");
         ARENTO_ASSERT(rule.open(QIODevice::ReadOnly) && rule.readAll().contains("<family>Segoe UI</family>")
                           && QFile::exists(QDir::homePath() + "/.local/share/fonts/arento/selawk.ttf"),
                       "FluentFont::exportForSystem installeert Selawik + fontconfig-regel voor andere apps");

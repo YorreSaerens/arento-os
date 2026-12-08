@@ -246,6 +246,16 @@ QString fontconfigRule()
 }
 
 namespace {
+// fontconfig's default user paths follow the XDG base directories
+// ($XDG_DATA_HOME/fonts, $XDG_CONFIG_HOME/fontconfig), with the usual fallbacks.
+QString xdgDir(const char *var, const QString &fallback)
+{
+    const QString v = qEnvironmentVariable(var);
+    return (!v.isEmpty() && QDir::isAbsolutePath(v)) ? QDir::cleanPath(v) : QDir::homePath() + fallback;
+}
+QString userDataHome() { return xdgDir("XDG_DATA_HOME", QStringLiteral("/.local/share")); }
+QString userConfigHome() { return xdgDir("XDG_CONFIG_HOME", QStringLiteral("/.config")); }
+
 // Writes data to path only when the content differs. Returns true if written.
 bool writeIfChanged(const QString &path, const QByteArray &data)
 {
@@ -266,14 +276,14 @@ void exportForSystem()
 {
     if (g_ui.isEmpty())
         return;
-    const QString fontDir = QDir::homePath() + QStringLiteral("/.local/share/fonts/arento");
+    const QString fontDir = userDataHome() + QStringLiteral("/fonts/arento");
     bool changed = false;
     for (const char *f : {"selawk.ttf", "selawksl.ttf", "selawkl.ttf", "selawksb.ttf", "selawkb.ttf"}) {
         QFile src(QStringLiteral(":/fonts/") + QLatin1String(f));
         if (src.open(QIODevice::ReadOnly))
             changed |= writeIfChanged(fontDir + QLatin1Char('/') + QLatin1String(f), src.readAll());
     }
-    changed |= writeIfChanged(QDir::homePath() + QStringLiteral("/.config/fontconfig/conf.d/60-arento-selawik.conf"),
+    changed |= writeIfChanged(userConfigHome() + QStringLiteral("/fontconfig/conf.d/60-arento-selawik.conf"),
                               fontconfigRule().toUtf8());
     if (changed)
         QProcess::startDetached(QStringLiteral("fc-cache"), {QStringLiteral("-f"), fontDir});
