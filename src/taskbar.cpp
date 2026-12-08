@@ -1141,6 +1141,11 @@ void Taskbar::refreshAppIndicators()
     }
 }
 
+bool Taskbar::appRowClearOfTray() const
+{
+    return m_centerBox->geometry().right() < m_trayBox->geometry().left();
+}
+
 void Taskbar::layoutItems()
 {
     m_trayBox->adjustSize();
@@ -1180,6 +1185,20 @@ void Taskbar::layoutItems()
         m_overflowBtn->setVisible(!m_overflowedButtons.isEmpty());
 
     m_centerBox->adjustSize();
+    // The estimate above ignores layout spacing and margins: measure the real row and move
+    // more buttons into the overflow until the row (with its ... button) fits beside the tray.
+    const int rowLimit = m_centered
+        ? width() - tw - 8 - leftReserved
+        : width() - tw - (m_widgetsBtn ? m_widgetsBtn->width() : 0) - 26;
+    for (int i = allAppBtns.size() - 1; i >= 0 && m_centerBox->sizeHint().width() > rowLimit; --i) {
+        TaskbarAppButton *b = allAppBtns.at(i);
+        if (m_overflowedButtons.contains(b))
+            continue;
+        b->hide();
+        m_overflowedButtons.prepend(b);
+        if (m_overflowBtn) m_overflowBtn->show();
+        m_centerBox->adjustSize();
+    }
     const int cw = m_centerBox->sizeHint().width();
     const int ch = m_centerBox->sizeHint().height();
 

@@ -1243,9 +1243,12 @@ void Desktop::takeScreenshot()
             const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/Schermafbeeldingen";
             QDir().mkpath(dir);
             const QString file = dir + "/Knipsel-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".png";
-            cropped.save(file, "PNG");
-            openSnippingTool(cropped, file);
-            showToast("Knipprogramma", "Knipsel gekopieerd & geopend om te annoteren.");
+            const bool saved = cropped.save(file, "PNG");
+            // Only hand the file to the Knipprogramma process when it exists; otherwise the
+            // in-shell window opens with the knipsel itself.
+            openSnippingTool(cropped, saved ? file : QString());
+            showToast("Knipprogramma", saved ? "Knipsel gekopieerd & geopend om te annoteren."
+                                             : "Knipsel gekopieerd en geopend; opslaan in Schermafbeeldingen is mislukt.");
         });
     });
 }
@@ -1975,11 +1978,15 @@ void Desktop::openWindow(const QString &appId, const QString &title, QWidget *co
     win->setMaterial(mat);
     const QRect workArea(0, 0, width(), height() - m_taskbar->height());
     win->updateWorkArea(workArea);
-    win->resize(initialSize);
+    // Never larger than the work area, and placed fully inside it (small screens).
+    const QSize size = initialSize.boundedTo(workArea.size());
+    win->resize(size);
 
     const int offset = ((id - 1) % 6) * 32;
-    const int x = qMax(140, (width() - initialSize.width()) / 2 + offset - 40);
-    const int y = qMax(24, (workArea.height() - initialSize.height()) / 2 + offset - 30);
+    const int x = qBound(0, qMax(140, (width() - size.width()) / 2 + offset - 40),
+                         qMax(0, workArea.width() - size.width()));
+    const int y = qBound(0, qMax(24, (workArea.height() - size.height()) / 2 + offset - 30),
+                         qMax(0, workArea.height() - size.height()));
     win->move(x, y);
 
     m_windows.insert(id, win);
