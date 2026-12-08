@@ -1185,7 +1185,13 @@ void Taskbar::layoutItems()
 
     if (m_centered) {
         m_widgetsBtn->setGeometry(10, (height() - m_widgetsBtn->height()) / 2, m_widgetsBtn->width(), m_widgetsBtn->height());
-        m_centerBox->setGeometry(qMax(leftReserved, (width() - cw) / 2), (height() - ch) / 2, cw, ch);
+        // Centred like Windows 11, but never under the tray: a long row of app buttons
+        // shifts left instead of hiding the overflow (...) button behind the clock.
+        int cx = qMax(leftReserved, (width() - cw) / 2);
+        const int maxRight = width() - tw - 8;
+        if (cx + cw > maxRight)
+            cx = qMax(leftReserved, maxRight - cw);
+        m_centerBox->setGeometry(cx, (height() - ch) / 2, cw, ch);
     } else {
         m_centerBox->setGeometry(10, (height() - ch) / 2, cw, ch);
         m_widgetsBtn->setGeometry(width() - tw - m_widgetsBtn->width() - 8, (height() - m_widgetsBtn->height()) / 2,

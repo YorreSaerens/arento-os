@@ -129,7 +129,7 @@ private:
     void openMailApp();
     void runSystemAction(const QString &act);
     void openTerminal(const QString &dir = QString());
-    void openSnippingTool(const QPixmap &initialSnip = QPixmap());
+    void openSnippingTool(const QPixmap &initialSnip = QPixmap(), const QString &snipFile = QString());
     void openOobeWizard();
     void lockScreen();
     void openRunDialog();

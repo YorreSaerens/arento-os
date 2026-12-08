@@ -68,7 +68,8 @@ bool ShellIpc::isKnownSetting(const QString &key)
 {
     static const QStringList keys = {"theme", "wallpaper", "backgroundColor", "taskbarAlignment",
                                      "taskbarItems", "taskbarCombine", "taskbarMultiMonitor",
-                                     "mica", "lock", "trayIcon", "textScale"};
+                                     "mica", "lock", "trayIcon", "textScale",
+                                     "systemAction"};
     return keys.contains(key);
 }
 
@@ -85,6 +86,18 @@ bool ShellIpc::sendSetting(const QString &key, const QStringList &values)
     const QDBusMessage reply = bus.call(msg, QDBus::Block, 3000);
     return reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()
         && reply.arguments().constFirst().toBool();
+}
+
+bool ShellIpc::notify(const QString &appName, const QString &summary, const QString &body)
+{
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return false;
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("/org/freedesktop/Notifications"),
+        QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("Notify"));
+    msg << appName << uint(0) << QString() << summary << body << QStringList() << QVariantMap() << int(-1);
+    return bus.send(msg);
 }
 
 bool ShellIpc::ApplySetting(const QString &key, const QStringList &values)

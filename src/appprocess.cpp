@@ -14,12 +14,18 @@ struct Entry
     int h;
 };
 
-// Same titles and sizes as Desktop::open*(). Verkenner and Instellingen talk to the
-// shell over org.arento.Shell (ShellIpc). Apps that still need a direct route back
-// (Store, Foto's, AI, Klok, Tips, ...) stay inside the shell for now.
+// Same titles and sizes as Desktop::open*(). Apps that need the shell talk to it over
+// org.arento.Shell (ShellIpc::sendSetting) or org.freedesktop.Notifications.
 const Entry kEntries[] = {
     {"explorer",      "Verkenner",           1040, 640},
     {"settings",      "Instellingen",        1040, 660},
+    {"store",         "Arento Store",        1040, 680},
+    {"photos",        "Foto's",              1120, 660},
+    {"clock",         "Klok",                 780, 500},
+    {"mail",          "Mail & Agenda",        680, 480},
+    {"snip",          "Knipprogramma",        860, 580},
+    {"tips",          "Aan de slag \u2014 Tips", 780, 520},
+    {"ai",            "Arento AI",            560, 520},
     {"notepad",       "Kladblok",             840, 560},
     {"calculator",    "Rekenmachine",         390, 540},
     {"paint",         "Paint",                980, 640},
