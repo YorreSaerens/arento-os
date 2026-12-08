@@ -951,6 +951,24 @@ void Desktop::applySettingFromApp(const QString &key, const QStringList &values)
         applyMicaMode(values.value(0).toInt());
     } else if (key == "lock") {
         lockScreen();
+    } else if (key == "trayIcon") {
+        const QString name = values.value(0);
+        if (name != QLatin1String("trayNetIcon") && name != QLatin1String("trayVolIcon"))
+            return;
+        QList<QWidget *> bars{m_taskbar};
+        for (auto *tb : m_secondaryTaskbars) bars << tb;
+        for (QWidget *bar : bars) {
+            for (QWidget *icon : bar->findChildren<QWidget *>(name))
+                icon->setVisible(flag(1));
+        }
+    } else if (key == "textScale") {
+        bool ok = false;
+        const int pct = values.value(0).toInt(&ok);
+        if (!ok || pct < 50 || pct > 300)
+            return;
+        QFont f = QApplication::font();
+        f.setPointSizeF(10.0 * pct / 100.0);
+        QApplication::setFont(f);
     }
 }
 
@@ -1814,12 +1832,12 @@ void Desktop::placeChildren()
     } else {
         m_taskbar->setGeometry(0, height() - h, width(), h);
     }
-    m_startMenu->move((width() - m_startMenu->width()) / 2,
-                      height() - h - m_startMenu->height() - 10);
     // Popups may be top-level windows (PopupHost): translate desktop-local to global coords.
     auto placePopup = [this](QWidget *p, const QPoint &local) {
         if (p) p->move(p->isWindow() ? mapToGlobal(local) : local);
     };
+    placePopup(m_startMenu, QPoint((width() - m_startMenu->width()) / 2,
+                                   height() - h - m_startMenu->height() - 10));
     if (m_searchPopup)
         placePopup(m_searchPopup, QPoint((width() - m_searchPopup->width()) / 2,
                                          height() - h - m_searchPopup->height() - 10));

@@ -1554,6 +1554,7 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(okSetting && !badSetting && gotKey == "taskbarItems"
                       && gotValues == QStringList({"1", "0", "1"})
                       && ShellIpc::isKnownSetting("theme") && ShellIpc::isKnownSetting("lock")
+                      && ShellIpc::isKnownSetting("trayIcon") && ShellIpc::isKnownSetting("textScale")
                       && !ShellIpc::isKnownSetting(QString()),
                       "ShellIpc::ApplySetting geeft enkel gekende instellingen door aan de shell");
 
@@ -1619,6 +1620,7 @@ int main(int argc, char *argv[])
                       && AppProcess::windowInfo("settings").size == QSize(1040, 660)
                       && !AppProcess::windowInfo("store").size.isValid(),
                       "AppProcess::windowInfo geeft dezelfde titel en grootte als in de shell");
+        ARENTO_ASSERT(!AppProcess::isAppProcess(), "AppProcess::isAppProcess is false outside an app process");
         qputenv("ARENTO_INPROCESS_APPS", "1");
         ARENTO_ASSERT(!AppProcess::enabled() && !AppProcess::launch("notepad"),
                       "ARENTO_INPROCESS_APPS=1 schakelt aparte app-processen uit");

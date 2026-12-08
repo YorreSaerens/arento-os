@@ -195,7 +195,7 @@ int main(int argc, char *argv[])
         }
         QWidget *w = nullptr;
         std::function<void(bool)> applyDark;
-        QWidget *titleBarContent = nullptr;
+        SettingsApp *settingsApp = nullptr;
         if (standaloneApp == "notepad") {
             auto *np = themed(new NotepadAppV2, darkInit, applyDark);
             for (const QString &f : fileArgs)
@@ -251,7 +251,7 @@ int main(int argc, char *argv[])
                 ShellIpc::sendSetting("mica", {QString::number(mode)});
             });
             QObject::connect(st, &SettingsApp::lockRequested, st, [] { ShellIpc::sendSetting("lock"); });
-            titleBarContent = st->takeHeaderBar();
+            settingsApp = st;
             w = st;
         } else if (standaloneApp == "store") {
             auto *sr = themed(new StoreAppV2, darkInit, applyDark);
@@ -348,11 +348,11 @@ int main(int argc, char *argv[])
                     frame->setMaterial(Acrylic::Material::Solid);
                 else if (mica == 1 || standaloneApp == "explorer" || standaloneApp == "settings")
                     frame->setMaterial(Acrylic::Material::MicaAlt);
-                if (titleBarContent)
-                    frame->setTitleBarContent(titleBarContent);
+                // Search box + back button in the title bar, like Settings inside the shell.
+                // Only here: with the Openbox frame the header stays in Settings' own layout.
+                if (settingsApp)
+                    frame->setTitleBarContent(settingsApp->takeHeaderBar());
                 top = frame;
-            } else if (titleBarContent) {
-                delete titleBarContent; // keep the Openbox frame: Settings header is not shown
             }
             top->resize(size);
             top->setAttribute(Qt::WA_DeleteOnClose);

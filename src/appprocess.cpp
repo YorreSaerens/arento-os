@@ -86,6 +86,12 @@ bool launch(const QString &appId, const QStringList &files, const QString &dir)
     return QProcess::startDetached(program, arguments(appId, files, dir));
 }
 
+bool isAppProcess()
+{
+    // main() sets applicationName to windowClassFor(id) for app processes only
+    return QCoreApplication::applicationName().startsWith(QLatin1String("arento-"));
+}
+
 QString windowClassFor(const QString &appId)
 {
     return QStringLiteral("arento-") + appId;
