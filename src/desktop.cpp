@@ -1,4 +1,5 @@
 #include "desktop.h"
+#include "fluentfont.h"
 #include "appprocess.h"
 #include "taskbar.h"
 #include "startmenu.h"
@@ -3088,12 +3089,15 @@ void Desktop::toggleCalendar()
 
 void Desktop::syncExternalThemes(bool dark)
 {
+    // Windows 11 typography for every app, not just the shell
+    FluentFont::exportForSystem();
     const QString themeName = dark ? "Adwaita-dark" : "Adwaita";
     const QString gtkIni = QString(
         "[Settings]\n"
         "gtk-application-prefer-dark-theme=%1\n"
         "gtk-theme-name=%2\n"
         "gtk-icon-theme-name=Adwaita\n"
+        "gtk-font-name=Selawik 10\n"
         "gtk-decoration-layout=menu:minimize,maximize,close\n")
         .arg(dark ? "1" : "0", themeName);
     const QString gtkCss = FluentChrome::generateGtkCss(dark);
@@ -3118,6 +3122,7 @@ void Desktop::syncExternalThemes(bool dark)
     QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "color-scheme",
                                           dark ? "prefer-dark" : "prefer-light"});
     QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "gtk-theme", themeName});
+    QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "font-name", "Selawik 10"});
 
     // 3. Sync Qt5 & Qt6 external apps (qt5ct / qt6ct)
     const QString qtIni = QString(

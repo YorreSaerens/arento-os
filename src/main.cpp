@@ -29,6 +29,7 @@
 #include "shellipc.h"
 #include "appprocess.h"
 #include "icons.h"
+#include "fluentfont.h"
 #include "taskmanager.h"
 #include "winwindow.h"
 #include "acrylic.h"
@@ -135,6 +136,7 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     app.setApplicationName("Arento OS");
     app.setOrganizationName("Arento");
+    FluentFont::install();
     QIcon::setThemeName("Adwaita");
     QIcon::setFallbackThemeName("hicolor");
 

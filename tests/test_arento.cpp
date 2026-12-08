@@ -73,6 +73,9 @@
 #include <QGraphicsDropShadowEffect>
 #include <QLocale>
 #include <QDateTime>
+#include "fluentfont.h"
+#include "icons.h"
+#include <QPushButton>
 
 #define ARENTO_ASSERT(cond, msg) \
     do { \
@@ -1678,6 +1681,52 @@ int main(int argc, char *argv[])
                       && lateMenu.windowHandle() && lateMenu.windowHandle()->isVisible(),
                       "FluentChrome: QMenu met een bestaand venster blijft zichtbaar (geen setWindowFlags tijdens Show)");
         lateMenu.hide();
+    }
+
+    {
+        // Windows 11 typography: embedded Selawik + Fluent UI System Icons (last, it changes the app font)
+        FluentFont::install();
+        ARENTO_ASSERT(FluentFont::uiFamily() == QLatin1String("Selawik"),
+                      "FluentFont: Selawik wordt geladen uit de ingebedde resources");
+        ARENTO_ASSERT(QApplication::font().family() == QLatin1String("Selawik"),
+                      "FluentFont: Selawik is het standaardlettertype van de applicatie");
+        ARENTO_ASSERT(!FluentFont::iconFamily().isEmpty() && FluentFont::hasGlyph("search")
+                          && FluentFont::codepoint("cut") != 0 && !FluentFont::hasGlyph("bestaat-niet"),
+                      "FluentFont: Fluent-iconenlettertype geladen met benoemde glyphs");
+        const QImage glyphImg = FluentFont::icon("search", 20, Qt::black).pixmap(20, 20).toImage();
+        int inked = 0;
+        for (int y = 0; y < glyphImg.height(); ++y)
+            for (int x = 0; x < glyphImg.width(); ++x)
+                inked += qAlpha(glyphImg.pixel(x, y)) > 60 ? 1 : 0;
+        ARENTO_ASSERT(inked > 10 && inked < 300, "FluentFont: glyph 'search' tekent een zichtbaar icoon");
+        ARENTO_ASSERT(!WinIcons::fluentGlyph("display", 18).isNull(),
+                      "WinIcons::fluentGlyph gebruikt de Fluent-glyph wanneer beschikbaar");
+
+        QPushButton tagged("\u2702");
+        ARENTO_ASSERT(FluentFont::tag(&tagged, "cut", 16) && tagged.icon().isNull(),
+                      "FluentFont::tag markeert een knop zonder al te tekenen");
+        FluentFont::retint(&tagged, true);
+        ARENTO_ASSERT(!tagged.icon().isNull() && tagged.iconSize() == QSize(16, 16),
+                      "FluentFont::retint tekent het icoon in de themakleur");
+
+        Explorer a11yEx(QDir::homePath());
+        int iconButtons = 0, unnamed = 0;
+        for (auto *b : a11yEx.findChildren<QAbstractButton *>()) {
+            if (b->property("fluentIcon").toString().isEmpty())
+                continue;
+            ++iconButtons;
+            if (b->accessibleName().isEmpty())
+                ++unnamed;
+        }
+        ARENTO_ASSERT(iconButtons >= 15 && unnamed == 0,
+                      "Verkenner: elke Fluent-icoonknop heeft een toegankelijke naam voor schermlezers");
+
+        FluentFont::exportForSystem();
+        // main() points XDG_CONFIG_HOME at $HOME/.config; data falls back to ~/.local/share
+        QFile rule(qEnvironmentVariable("XDG_CONFIG_HOME") + "/fontconfig/conf.d/60-arento-selawik.conf");
+        ARENTO_ASSERT(rule.open(QIODevice::ReadOnly) && rule.readAll().contains("<family>Segoe UI</family>")
+                          && QFile::exists(QDir::homePath() + "/.local/share/fonts/arento/selawk.ttf"),
+                      "FluentFont::exportForSystem installeert Selawik + fontconfig-regel voor andere apps");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

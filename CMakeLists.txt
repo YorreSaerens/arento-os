@@ -60,6 +60,8 @@ add_library(arento_core STATIC
     src/qualityguard.h
     src/icons.cpp
     src/icons.h
+    src/fluentfont.cpp
+    src/fluentfont.h
     src/popups.cpp
     src/popups.h
     src/x11tracker.cpp
@@ -135,6 +137,18 @@ add_library(arento_core STATIC
     src/shellipc.h
 )
 target_include_directories(arento_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+# Windows 11 typography: Selawik (OFL) + Fluent UI System Icons (MIT), embedded
+qt_add_resources(arento_core "arento_fonts"
+    PREFIX "/fonts"
+    BASE "assets/fonts"
+    FILES
+        assets/fonts/selawk.ttf
+        assets/fonts/selawksl.ttf
+        assets/fonts/selawkl.ttf
+        assets/fonts/selawksb.ttf
+        assets/fonts/selawkb.ttf
+        assets/fonts/FluentSystemIcons-Regular.ttf
+)
 target_link_libraries(arento_core PUBLIC Qt6::Widgets Qt6::DBus Qt6::OpenGL Qt6::PrintSupport X11::X11)
 if(LayerShellQt_FOUND)
     target_link_libraries(arento_core PUBLIC LayerShellQt::Interface)
