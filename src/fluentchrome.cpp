@@ -110,6 +110,12 @@ protected:
     {
         if (watched == m_menu && event->type() == QEvent::Paint) {
             QPainter p(m_menu);
+            if (!m_menu->testAttribute(Qt::WA_TranslucentBackground)) {
+                // Window was created opaque (decorated too late for an ARGB
+                // visual): paint the flat Fluent menu colour edge to edge, so
+                // the square corners don't show the palette colour.
+                p.fillRect(m_menu->rect(), g_darkTheme ? QColor(44, 44, 48) : QColor(249, 249, 251));
+            }
             Acrylic::SurfaceOptions opts;
             opts.material = Acrylic::Material::Acrylic;
             opts.radius = 8;
@@ -157,9 +163,21 @@ public:
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
-        if (event->type() == QEvent::Show) {
-            if (auto *menu = qobject_cast<QMenu *>(watched)) {
+        if (event->type() == QEvent::Polish) {
+            // QMenu::popup()/exec() and sizeHint() polish the menu before its
+            // native window exists: the only moment window flags and
+            // WA_TranslucentBackground (ARGB visual on X11) can still be set.
+            if (auto *menu = qobject_cast<QMenu *>(watched))
                 FluentChrome::decorateMenu(menu, g_darkTheme);
+        } else if (event->type() == QEvent::Show) {
+            if (auto *menu = qobject_cast<QMenu *>(watched)) {
+                // Safe this late: decorateMenu() never touches the flags of a
+                // menu whose window already exists.
+                FluentChrome::decorateMenu(menu, g_darkTheme);
+                // The X window exists now: (re)publish the blur hints with the
+                // menu's current size.
+                if (menu->testAttribute(Qt::WA_TranslucentBackground))
+                    Acrylic::enableCompositorBlur(menu, 8);
             } else if (auto *dlg = qobject_cast<QDialog *>(watched)) {
                 FluentChrome::decorateDialog(dlg, g_darkTheme);
             }
@@ -244,9 +262,25 @@ bool decorateMenu(QMenu *menu, bool dark)
         return true;
 
     menu->setProperty("_arento_fluent_decorated", true);
-    menu->setWindowFlags(menu->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
-    menu->setAttribute(Qt::WA_TranslucentBackground, true);
-    Acrylic::enableCompositorBlur(menu, 8);
+
+    // Window flags and the ARGB visual can only be chosen before the native
+    // window is created. setWindowFlags() on a created window calls
+    // setParent(), which hides the widget and recreates its window; done from
+    // the menu's Show event (as this used to be) the X window still got mapped
+    // while Qt treated the menu as hidden and never painted it: a fully
+    // transparent popup under picom (only its shadow), black without it.
+    if (!menu->testAttribute(Qt::WA_WState_Created)) {
+        const Qt::WindowFlags wanted = menu->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint;
+        if (wanted != menu->windowFlags())
+            menu->setWindowFlags(wanted);
+        menu->setAttribute(Qt::WA_TranslucentBackground, true);
+        menu->setProperty("_arento_acrylic_blur", true);
+        menu->setProperty("_arento_acrylic_radius", 8);
+        // The X blur hints need the window: published on Show
+        // (GlobalFluentChromeFilter) rather than forcing winId() here.
+    } else if (menu->testAttribute(Qt::WA_TranslucentBackground)) {
+        Acrylic::enableCompositorBlur(menu, 8);
+    }
 
     const auto t = ArentoTheme::tokens(dark);
     menu->setStyleSheet(QString(
