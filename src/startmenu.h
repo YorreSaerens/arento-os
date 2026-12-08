@@ -1,5 +1,6 @@
 #pragma once
 #include <QWidget>
+#include <QPixmap>
 #include <QList>
 #include <QStringList>
 #include "appindex.h"
@@ -49,6 +50,8 @@ public:
     // Real account info (passwd GECOS full name before the first comma, fallback login name)
     static QString currentUserDisplayName();
     static QString userInitial(const QString &displayName);
+    // ~/.face or the AccountsService icon as a round avatar (null pixmap if none)
+    static QPixmap userFace(int size);
 
 signals:
     void openAppRequested(const QString &appId);
