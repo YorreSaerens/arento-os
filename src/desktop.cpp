@@ -810,7 +810,10 @@ void Desktop::createTrayPopups()
     // Real top-level always-on-top windows (above external apps, never transient
     // for the DESKTOP-type window). See PopupHost in popups.h.
     if (DisplayBackend::isX11()) {
-        for (QWidget *p : {static_cast<QWidget *>(m_searchPopup), static_cast<QWidget *>(m_widgetsPanel),
+        // Start too: with Verkenner/Instellingen/... in their own process it would otherwise
+        // open underneath every app window.
+        for (QWidget *p : {static_cast<QWidget *>(m_startMenu),
+                           static_cast<QWidget *>(m_searchPopup), static_cast<QWidget *>(m_widgetsPanel),
                            static_cast<QWidget *>(m_chevronPopup), static_cast<QWidget *>(m_langPopup),
                            static_cast<QWidget *>(m_quickSettings), static_cast<QWidget *>(m_calendarPopup)})
             PopupHost::makeFloating(p, this);
@@ -2148,7 +2151,7 @@ void Desktop::animatePopupShow(QWidget *popup)
 
 void Desktop::toggleStartMenu()
 {
-    const bool showNow = !m_startMenu->isVisible();
+    const bool showNow = !m_startMenu->isVisible() && !PopupHost::consumeRecentAutoHide(m_startMenu);
     hidePopups();
     if (showNow) {
         placeChildren();
