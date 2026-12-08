@@ -69,6 +69,7 @@
 #include <QPainter>
 #include <QMessageBox>
 #include <QMenu>
+#include <QWindow>
 #include <QGraphicsDropShadowEffect>
 #include <QLocale>
 #include <QDateTime>
@@ -1630,6 +1631,39 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(!AppProcess::enabled() && !AppProcess::launch("notepad"),
                       "ARENTO_INPROCESS_APPS=1 schakelt aparte app-processen uit");
         qunsetenv("ARENTO_INPROCESS_APPS");
+    }
+
+    {
+        // QMenu popups decorated by the global FluentChrome filter must stay
+        // visible: decorating from the Show event used to call
+        // setWindowFlags(), which hid the menu mid-show, so X mapped an
+        // unpainted (fully transparent) popup.
+        FluentChrome::install(&app);
+        QMenu popupMenu;
+        popupMenu.addAction("Openen");
+        popupMenu.addAction("Vastmaken aan taakbalk");
+        popupMenu.popup(QPoint(40, 40));
+        QCoreApplication::processEvents();
+        ARENTO_ASSERT(FluentChrome::isDecorated(&popupMenu) && popupMenu.isVisible()
+                      && popupMenu.windowHandle() && popupMenu.windowHandle()->isVisible()
+                      && popupMenu.testAttribute(Qt::WA_TranslucentBackground)
+                      && (popupMenu.windowFlags() & Qt::FramelessWindowHint),
+                      "FluentChrome: QMenu::popup() blijft zichtbaar en krijgt Acrylic voordat het venster bestaat");
+        const QImage menuPixels = popupMenu.grab().toImage();
+        ARENTO_ASSERT(!menuPixels.isNull()
+                      && qAlpha(menuPixels.pixel(menuPixels.width() / 2, menuPixels.height() / 2)) > 150,
+                      "FluentChrome: QMenu tekent een (bijna) dekkende Acrylic-achtergrond");
+        popupMenu.hide();
+
+        QMenu lateMenu;
+        lateMenu.addAction("Knippen");
+        lateMenu.winId(); // native window exists before the menu gets decorated
+        lateMenu.popup(QPoint(60, 60));
+        QCoreApplication::processEvents();
+        ARENTO_ASSERT(FluentChrome::isDecorated(&lateMenu) && lateMenu.isVisible()
+                      && lateMenu.windowHandle() && lateMenu.windowHandle()->isVisible(),
+                      "FluentChrome: QMenu met een bestaand venster blijft zichtbaar (geen setWindowFlags tijdens Show)");
+        lateMenu.hide();
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
