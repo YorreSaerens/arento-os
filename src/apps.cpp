@@ -3,6 +3,7 @@
 #include "accessibility.h"
 #include "security.h"
 #include "printhelper.h"
+#include "startmenu.h"
 #include <QShortcut>
 #include <QKeySequence>
 #include <QVBoxLayout>
@@ -1259,12 +1260,21 @@ LockScreen::LockScreen(QWidget *parent)
     ll->setSpacing(12);
     ll->addStretch();
 
-    auto *avatar = new QLabel("A", m_loginLayer);
+    // Same account name and avatar as the Start menu (GECOS full name, ~/.face).
+    const QString displayName = StartMenu::currentUserDisplayName();
+    auto *avatar = new QLabel(m_loginLayer);
     avatar->setFixedSize(112, 112);
     avatar->setAlignment(Qt::AlignCenter);
-    avatar->setStyleSheet("background: rgba(255,255,255,40); color: white; border: 2px solid rgba(255,255,255,90); border-radius: 56px; font-size: 46px; font-weight: bold;");
+    const QPixmap face = StartMenu::userFace(112);
+    if (!face.isNull()) {
+        avatar->setPixmap(face);
+        avatar->setStyleSheet("background: transparent;");
+    } else {
+        avatar->setText(StartMenu::userInitial(displayName));
+        avatar->setStyleSheet("background: rgba(255,255,255,40); color: white; border: 2px solid rgba(255,255,255,90); border-radius: 56px; font-size: 46px; font-weight: bold;");
+    }
 
-    auto *userLbl = new QLabel(qEnvironmentVariable("USER", "Arento"), m_loginLayer);
+    auto *userLbl = new QLabel(displayName, m_loginLayer);
     userLbl->setAlignment(Qt::AlignCenter);
     userLbl->setStyleSheet("color: white; font-size: 24px; font-weight: bold; background: transparent;");
 

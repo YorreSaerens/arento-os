@@ -59,22 +59,8 @@ QString labelForStartApp(const QString &id)
 
 QIcon iconForStartApp(const QString &id, int sz = 34)
 {
-    if (id == "settings" || id == "taskmgr") return WinIcons::settings(sz);
-    if (id == "explorer") return WinIcons::explorer(sz);
-    if (id == "browser") return WinIcons::browser(sz);
-    if (id == "terminal") return WinIcons::terminal(sz);
-    if (id == "calculator") return WinIcons::calculator(sz);
-    if (id == "notepad" || id == "paint" || id == "sticky") return WinIcons::notepad(sz);
-    if (id == "store") return WinIcons::store(sz);
-    if (id == "onlyoffice") return WinIcons::fileDoc(sz);
-    if (id == "photos") return WinIcons::weather(sz);
-    if (id == "clock") return WinIcons::bell(sz, QColor("#0067c0"));
-    if (id == "snip") return WinIcons::search(sz, QColor("#0067c0"));
-    if (id == "recorder") return WinIcons::volume(sz, QColor("#dc2626"));
-    if (id == "disks" || id == "thispc") return WinIcons::thisPc(sz);
-    if (id == "camera") return WinIcons::fluentGlyph("camera", sz, QColor("#0067c0"));
-    if (id == "trash") return WinIcons::trash(sz);
-    return WinIcons::folder(sz);
+    // One icon set for Start, search and the taskbar (WinIcons::forAppId).
+    return WinIcons::forAppId(id, sz);
 }
 
 // Renders a Windows 11-style 2x2 mini-preview icon grid for a Start Menu folder
@@ -900,6 +886,11 @@ QString StartMenu::currentUserDisplayName()
     }
     const QString env = qEnvironmentVariable("USER");
     return env.isEmpty() ? QStringLiteral("Gebruiker") : env;
+}
+
+QPixmap StartMenu::userFace(int size)
+{
+    return userFacePixmap(size);
 }
 
 QString StartMenu::userInitial(const QString &displayName)
