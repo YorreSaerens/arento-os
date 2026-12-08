@@ -69,6 +69,8 @@ public:
     QRect iconRectForApp(const QString &appId) const;
     // True when a taskbar button (pinned or dynamic) exists for this built-in app id
     bool hasButtonForApp(const QString &appId) const;
+    // Right edge of the app row stays left of the tray (layout check, used by tests)
+    bool appRowClearOfTray() const;
     static QString clockText(const QDateTime &now, bool showSeconds);
 
 signals:

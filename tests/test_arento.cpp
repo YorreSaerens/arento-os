@@ -209,6 +209,20 @@ int main(int argc, char *argv[])
         tb.removeWindow(901);
         ARENTO_ASSERT(!tb.hasButtonForApp("notepad"), "Taskbar removes the button when the last window closes");
         {
+            // Many open apps on a narrow screen: the row (with its ... button) must not slide under the tray
+            Taskbar narrow;
+            narrow.resize(760, 48);
+            const QStringList ids{"notepad", "paint", "calculator", "terminal", "photos", "mail", "tips", "ai",
+                                  "clock", "snip", "store", "mediaplayer"};
+            for (int i = 0; i < ids.size(); ++i)
+                narrow.addWindow(950 + i, ids.at(i), ids.at(i));
+            narrow.show();
+            QApplication::processEvents();
+            narrow.setCentered(true); // synchronous relayout now that Widgets/tray are visible
+            ARENTO_ASSERT(narrow.appRowClearOfTray(),
+                          "Taskbar moves extra buttons into the overflow so the app row stays left of the tray");
+        }
+        {
             QLocale::setDefault(QLocale(QLocale::Dutch, QLocale::Netherlands));
             const QString clk = Taskbar::clockText(QDateTime(QDate(2026, 12, 7), QTime(9, 5)), false);
             ARENTO_ASSERT(clk.startsWith("09:05\n") && !clk.contains('/'),

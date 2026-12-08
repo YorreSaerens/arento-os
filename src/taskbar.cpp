@@ -1141,6 +1141,11 @@ void Taskbar::refreshAppIndicators()
     }
 }
 
+bool Taskbar::appRowClearOfTray() const
+{
+    return m_centerBox->geometry().right() < m_trayBox->geometry().left();
+}
+
 void Taskbar::layoutItems()
 {
     m_trayBox->adjustSize();
@@ -1152,6 +1157,9 @@ void Taskbar::layoutItems()
     const int maxCenterW = qMax(200, width() - tw - leftReserved - 16);
     m_overflowedButtons.clear();
     if (m_overflowBtn) m_overflowBtn->hide();
+    // Full search pill by default; collapsed to an icon below only when even an empty row does not fit.
+    m_search->setText(QStringLiteral("  Zoeken"));
+    m_search->setFixedSize(210, 32);
 
     int usedW = m_start->width() + 8;
     if (m_search->isVisible()) usedW += m_search->width() + 6;
@@ -1180,6 +1188,41 @@ void Taskbar::layoutItems()
         m_overflowBtn->setVisible(!m_overflowedButtons.isEmpty());
 
     m_centerBox->adjustSize();
+    // The estimate above ignores layout spacing and margins: measure the real row and move
+    // more buttons into the overflow until the row (with its ... button) fits beside the tray.
+    const int rowLimit = m_centered
+        ? width() - tw - 8 - leftReserved
+        : width() - tw - ((m_widgetsBtn && m_widgetsBtn->isVisible()) ? m_widgetsBtn->width() : 0) - 26;
+    for (int i = allAppBtns.size() - 1; i >= 0 && m_centerBox->sizeHint().width() > rowLimit; --i) {
+        TaskbarAppButton *b = allAppBtns.at(i);
+        if (m_overflowedButtons.contains(b))
+            continue;
+        b->hide();
+        m_overflowedButtons.prepend(b);
+        if (m_overflowBtn) m_overflowBtn->show();
+        m_centerBox->adjustSize();
+    }
+    if (m_centerBox->sizeHint().width() > rowLimit && m_search->isVisible()) {
+        // Like Windows 11 on narrow taskbars: the search box becomes a search button.
+        m_search->setText(QString());
+        m_search->setFixedSize(40, 32);
+        m_search->setToolTip(QStringLiteral("Zoeken"));
+        m_centerBox->adjustSize();
+        // The search button freed room: bring overflowed apps back while they fit.
+        while (!m_overflowedButtons.isEmpty()) {
+            TaskbarAppButton *b = m_overflowedButtons.first();
+            b->show();
+            if (m_overflowedButtons.size() == 1 && m_overflowBtn) m_overflowBtn->hide();
+            m_centerBox->adjustSize();
+            if (m_centerBox->sizeHint().width() > rowLimit) {
+                b->hide();
+                if (m_overflowBtn) m_overflowBtn->show();
+                m_centerBox->adjustSize();
+                break;
+            }
+            m_overflowedButtons.removeFirst();
+        }
+    }
     const int cw = m_centerBox->sizeHint().width();
     const int ch = m_centerBox->sizeHint().height();
 
