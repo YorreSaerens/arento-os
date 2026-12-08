@@ -142,6 +142,7 @@ private:
     void launchPinnedApp(const QString &appId);
     void openWindow(const QString &appId, const QString &title, QWidget *content, const QSize &initialSize);
     void activateWindow(int id);
+    QRect taskbarIconRect(const QString &appId) const;
     void minimizeWindow(int id);
     void closeWindow(int id);
     void onTaskbarWindowClicked(int id);

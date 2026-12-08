@@ -1431,6 +1431,8 @@ QRect Taskbar::iconRectForApp(const QString &appId) const
                                    : btn->mapToGlobal(QPoint(0, 0));
         return QRect(topLeft, btn->size());
     }
+    if (!parentWidget())
+        return QRect(mapToGlobal(QPoint(width() / 2 - 20, 4)), QSize(40, 40));
     return QRect(width() / 2 - 20, y() + 4, 40, 40);
 }
 
