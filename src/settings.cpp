@@ -49,6 +49,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QDateTime>
+#include <QLocale>
 #include <QTimeZone>
 #include <QGuiApplication>
 #include <QScreen>
@@ -3062,7 +3063,7 @@ QWidget *SettingsApp::createTimeLanguagePage()
 
     const QDateTime now = QDateTime::currentDateTime();
     auto *hdr = new QLabel(QString("<b style='font-size:28px;'>%1</b>  <span style='color:#71717a;font-size:13px;'>%2  •  %3</span>")
-        .arg(now.toString("HH:mm"), now.toString("dddd d MMMM yyyy"), QString::fromUtf8(QTimeZone::systemTimeZoneId())), page);
+        .arg(now.toString("HH:mm"), QLocale().toString(now, "dddd d MMMM yyyy"), QString::fromUtf8(QTimeZone::systemTimeZoneId())), page);
     vl->addWidget(hdr);
 
     vl->addWidget(makeNavRow("clock", "Datum en tijd", "Tijdzones, automatische klok, synchronisatie", page,
@@ -3189,7 +3190,7 @@ QWidget *SettingsApp::createDateTimeSubpage()
     nl->addWidget(ntpBtn);
     vl->addWidget(ntpCard);
 
-    vl->addWidget(makeInfoCard("Huidige datum en tijd", QDateTime::currentDateTime().toString("dddd d MMMM yyyy — HH:mm:ss"), page));
+    vl->addWidget(makeInfoCard("Huidige datum en tijd", QLocale().toString(QDateTime::currentDateTime(), "dddd d MMMM yyyy — HH:mm:ss"), page));
     vl->addStretch();
     return page;
 }

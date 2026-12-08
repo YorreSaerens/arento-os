@@ -704,6 +704,7 @@ QIcon forAppId(const QString &id, int sz)
     if (id == "snip") return search(sz, QColor("#0067c0"));
     if (id == "recorder") return fluentGlyph("mic", sz, QColor("#dc2626"));
     if (id == "disks") return diskDrive(sz);
+    if (id == "devicemanager") return fluentGlyph("usb", sz, QColor("#0067c0"));
     if (id == "thispc") return thisPc(sz);
     if (id == "camera") return fluentGlyph("camera", sz, QColor("#0067c0"));
     if (id == "trash") return trash(sz);

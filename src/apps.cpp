@@ -36,6 +36,7 @@
 #include <QProcess>
 #include <QFile>
 #include <QDateTime>
+#include <QLocale>
 #include <QWindow>
 #include <pwd.h>
 #include <unistd.h>
@@ -724,7 +725,7 @@ ClockApp::ClockApp(QWidget *parent)
         for (const auto &pair : m_worldClocks) {
             const QDateTime local = now.toTimeZone(QTimeZone(pair.second));
             pair.first->setText(QString("<b style='font-size:22px;'>%1</b><br><span style='color:#71717a;font-size:11px;'>%2</span>")
-                .arg(local.toString("HH:mm:ss"), local.toString("ddd d MMM")));
+                .arg(local.toString("HH:mm:ss"), QLocale().toString(local, "ddd d MMM")));
         }
     });
     worldTimer->start(1000);
@@ -1000,7 +1001,7 @@ QWidget *ClockApp::buildWorldClockPage()
         hl->addStretch();
         const QDateTime local = now.toTimeZone(QTimeZone(c.tz));
         auto *tl = new QLabel(QString("<b style='font-size:22px;'>%1</b><br><span style='color:#71717a;font-size:11px;'>%2</span>")
-            .arg(local.toString("HH:mm:ss"), local.toString("ddd d MMM")), card);
+            .arg(local.toString("HH:mm:ss"), QLocale().toString(local, "ddd d MMM")), card);
         tl->setAlignment(Qt::AlignRight);
         hl->addWidget(tl);
         m_worldClocks << qMakePair(tl, QByteArray(c.tz));
@@ -1335,7 +1336,7 @@ LockScreen::LockScreen(QWidget *parent)
     auto updClock = [this] {
         const QDateTime now = QDateTime::currentDateTime();
         m_bigTime->setText(now.toString("HH:mm"));
-        m_bigDate->setText(now.toString("dddd d MMMM"));
+        m_bigDate->setText(QLocale().toString(now, "dddd d MMMM"));
     };
     connect(t, &QTimer::timeout, this, updClock);
     t->start(1000);
