@@ -1192,7 +1192,7 @@ void Taskbar::layoutItems()
     // more buttons into the overflow until the row (with its ... button) fits beside the tray.
     const int rowLimit = m_centered
         ? width() - tw - 8 - leftReserved
-        : width() - tw - (m_widgetsBtn ? m_widgetsBtn->width() : 0) - 26;
+        : width() - tw - ((m_widgetsBtn && m_widgetsBtn->isVisible()) ? m_widgetsBtn->width() : 0) - 26;
     for (int i = allAppBtns.size() - 1; i >= 0 && m_centerBox->sizeHint().width() > rowLimit; --i) {
         TaskbarAppButton *b = allAppBtns.at(i);
         if (m_overflowedButtons.contains(b))
@@ -1208,6 +1208,20 @@ void Taskbar::layoutItems()
         m_search->setFixedSize(40, 32);
         m_search->setToolTip(QStringLiteral("Zoeken"));
         m_centerBox->adjustSize();
+        // The search button freed room: bring overflowed apps back while they fit.
+        while (!m_overflowedButtons.isEmpty()) {
+            TaskbarAppButton *b = m_overflowedButtons.first();
+            b->show();
+            if (m_overflowedButtons.size() == 1 && m_overflowBtn) m_overflowBtn->hide();
+            m_centerBox->adjustSize();
+            if (m_centerBox->sizeHint().width() > rowLimit) {
+                b->hide();
+                if (m_overflowBtn) m_overflowBtn->show();
+                m_centerBox->adjustSize();
+                break;
+            }
+            m_overflowedButtons.removeFirst();
+        }
     }
     const int cw = m_centerBox->sizeHint().width();
     const int ch = m_centerBox->sizeHint().height();

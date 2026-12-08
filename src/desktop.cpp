@@ -1979,6 +1979,9 @@ void Desktop::openWindow(const QString &appId, const QString &title, QWidget *co
     const QRect workArea(0, 0, width(), height() - m_taskbar->height());
     win->updateWorkArea(workArea);
     // Never larger than the work area, and placed fully inside it (small screens).
+    // WinWindow has a minimum size (460 px wide); on a smaller work area that would push the
+    // close button off screen, so let the window shrink to the work area there.
+    win->setMinimumSize(win->minimumSize().boundedTo(workArea.size()));
     win->resize(initialSize.boundedTo(workArea.size()));
     // resize() honours the window's minimum size, so place it with the size it really got.
     const QSize size = win->size();
