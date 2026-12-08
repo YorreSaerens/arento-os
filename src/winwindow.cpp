@@ -22,6 +22,8 @@
 #include <QLineEdit>
 #include <QTextEdit>
 #include <QPlainTextEdit>
+#include <QCloseEvent>
+#include <QWindow>
 
 WinWindow::WinWindow(int id, const QString &title, QWidget *content, QWidget *parent)
     : QWidget(parent)
@@ -71,9 +73,15 @@ WinWindow::WinWindow(int id, const QString &title, QWidget *content, QWidget *pa
     m_snapHideTimer->setInterval(260);
     connect(m_snapHideTimer, &QTimer::timeout, this, &WinWindow::hideSnapFlyout);
 
-    connect(m_minBtn, &QPushButton::clicked, this, [this] { emit minimizeRequested(m_id); });
+    connect(m_minBtn, &QPushButton::clicked, this, [this] {
+        if (m_standalone) showMinimized();
+        else emit minimizeRequested(m_id);
+    });
     connect(m_maxBtn, &QPushButton::clicked, this, &WinWindow::toggleMaximize);
-    connect(m_closeBtn, &QPushButton::clicked, this, [this] { emit closeRequested(m_id); });
+    connect(m_closeBtn, &QPushButton::clicked, this, [this] {
+        if (m_standalone) close();
+        else emit closeRequested(m_id);
+    });
     connect(m_content, &QWidget::windowTitleChanged, this, &WinWindow::setTitle);
 
     qApp->installEventFilter(this);
@@ -111,7 +119,23 @@ void WinWindow::setTitle(const QString &title)
     if (title.isEmpty())
         return;
     m_titleLabel->setText(title);
+    if (m_standalone)
+        setWindowTitle(title);
     emit titleChanged(m_id, title);
+}
+
+void WinWindow::setStandalone(bool on)
+{
+    if (m_standalone == on)
+        return;
+    m_standalone = on;
+    if (on) {
+        setWindowFlag(Qt::FramelessWindowHint, true);
+        // Rounded corners: the compositor (picom) shows what is outside the rounded rect.
+        setAttribute(Qt::WA_TranslucentBackground, true);
+        setWindowTitle(title());
+    }
+    applyStyle();
 }
 
 void WinWindow::setActive(bool active)
@@ -211,6 +235,12 @@ void WinWindow::applyStyle()
 
 void WinWindow::toggleMaximize()
 {
+    if (m_standalone) {
+        // Let the window manager maximize: it respects the taskbar strut (_NET_WORKAREA)
+        if (isMaximized()) showNormal();
+        else showMaximized();
+        return;
+    }
     hideSnapFlyout();
     m_snapZone = SnapNone;
     QRect target;
@@ -667,7 +697,28 @@ void WinWindow::mousePressEvent(QMouseEvent *e)
 {
     emit activated(m_id);
     hideSnapFlyout();
-    if (e->button() == Qt::RightButton && m_titleBar->geometry().contains(e->pos())) {
+    if (m_standalone && e->button() == Qt::LeftButton && windowHandle()) {
+        const int edges = hitTestEdges(e->pos());
+        if (edges != EdgeNone) {
+            Qt::Edges qe;
+            if (edges & EdgeLeft) qe |= Qt::LeftEdge;
+            if (edges & EdgeRight) qe |= Qt::RightEdge;
+            if (edges & EdgeTop) qe |= Qt::TopEdge;
+            if (edges & EdgeBottom) qe |= Qt::BottomEdge;
+            windowHandle()->startSystemResize(qe);
+            e->accept();
+            return;
+        }
+        if (m_titleBar->geometry().contains(e->pos())) {
+            // Hand over to the WM only once the mouse really moves: a WM move grab
+            // would swallow the second click of a double-click (maximize).
+            m_pendingSystemMove = true;
+            m_dragOffset = e->pos();
+            e->accept();
+            return;
+        }
+    }
+    if (!m_standalone && e->button() == Qt::RightButton && m_titleBar->geometry().contains(e->pos())) {
         QMenu menu(this);
         auto *pipAct = menu.addAction("Picture-in-Picture (PiP)");
         pipAct->setCheckable(true);
@@ -709,6 +760,16 @@ void WinWindow::mousePressEvent(QMouseEvent *e)
 
 void WinWindow::mouseMoveEvent(QMouseEvent *e)
 {
+    if (m_pendingSystemMove) {
+        if ((e->buttons() & Qt::LeftButton)
+            && (e->pos() - m_dragOffset).manhattanLength() >= QApplication::startDragDistance()) {
+            m_pendingSystemMove = false;
+            if (windowHandle())
+                windowHandle()->startSystemMove();
+        }
+        e->accept();
+        return;
+    }
     if (m_resizeEdges != EdgeNone) {
         const QPoint delta = e->globalPosition().toPoint() - m_resizeStartGlobal;
         QRect g = m_resizeStartGeom;
@@ -791,6 +852,7 @@ void WinWindow::mouseReleaseEvent(QMouseEvent *e)
         }
     }
     m_dragging = false;
+    m_pendingSystemMove = false;
     m_resizeEdges = EdgeNone;
     QWidget::mouseReleaseEvent(e);
 }
@@ -798,11 +860,37 @@ void WinWindow::mouseReleaseEvent(QMouseEvent *e)
 void WinWindow::mouseDoubleClickEvent(QMouseEvent *e)
 {
     if (e->button() == Qt::LeftButton && m_titleBar->geometry().contains(e->pos())) {
+        m_pendingSystemMove = false;
         toggleMaximize();
         e->accept();
         return;
     }
     QWidget::mouseDoubleClickEvent(e);
+}
+
+void WinWindow::changeEvent(QEvent *e)
+{
+    QWidget::changeEvent(e);
+    if (!m_standalone)
+        return;
+    if (e->type() == QEvent::WindowStateChange) {
+        m_maximized = isMaximized();
+        m_maxBtn->setText(m_maximized ? "❐" : "□");
+        applyStyle();
+        update();
+    } else if (e->type() == QEvent::ActivationChange) {
+        setActive(isActiveWindow());
+    }
+}
+
+void WinWindow::closeEvent(QCloseEvent *e)
+{
+    // Give the app a chance to refuse (e.g. unsaved changes) before the process window closes
+    if (m_standalone && m_content && !m_content->close()) {
+        e->ignore();
+        return;
+    }
+    QWidget::closeEvent(e);
 }
 
 void WinWindow::rememberFocus()

@@ -573,6 +573,7 @@ Desktop::Desktop(QWidget *parent)
     auto *shellIpc = new ShellIpc(this);
     shellIpc->registerService();
     connect(shellIpc, &ShellIpc::openAppRequested, this, &Desktop::openAppWithFiles);
+    connect(shellIpc, &ShellIpc::settingRequested, this, &Desktop::applySettingFromApp);
 
     m_globalHotkeys = new GlobalHotkeyManager(this);
     m_globalHotkeys->registerDefaults();
@@ -809,7 +810,10 @@ void Desktop::createTrayPopups()
     // Real top-level always-on-top windows (above external apps, never transient
     // for the DESKTOP-type window). See PopupHost in popups.h.
     if (DisplayBackend::isX11()) {
-        for (QWidget *p : {static_cast<QWidget *>(m_searchPopup), static_cast<QWidget *>(m_widgetsPanel),
+        // Start too: with Verkenner/Instellingen/... in their own process it would otherwise
+        // open underneath every app window.
+        for (QWidget *p : {static_cast<QWidget *>(m_startMenu),
+                           static_cast<QWidget *>(m_searchPopup), static_cast<QWidget *>(m_widgetsPanel),
                            static_cast<QWidget *>(m_chevronPopup), static_cast<QWidget *>(m_langPopup),
                            static_cast<QWidget *>(m_quickSettings), static_cast<QWidget *>(m_calendarPopup)})
             PopupHost::makeFloating(p, this);
@@ -818,6 +822,8 @@ void Desktop::createTrayPopups()
 
 void Desktop::applyGlobalTheme(bool dark)
 {
+    if (m_syncingTheme)
+        return;
     m_dark = dark;
     FluentChrome::setDarkTheme(dark);
     m_taskbar->setDarkTheme(dark);
@@ -912,10 +918,64 @@ void Desktop::applyGlobalTheme(bool dark)
             ml->setDarkTheme(dark);
     }
     ArentoTheme::applyAppTheme(qApp, dark);
+    // Tell apps in their own process (org.arento.Settings.ThemeChanged on the session bus)
+    if (m_settingsDaemon && m_settingsDaemon->darkTheme() != dark) {
+        m_syncingTheme = true;
+        m_settingsDaemon->SetDarkTheme(dark);
+        m_syncingTheme = false;
+    }
+}
+
+void Desktop::applySettingFromApp(const QString &key, const QStringList &values)
+{
+    auto flag = [&values](int i) { return values.value(i) == QLatin1String("1"); };
+    if (key == "theme") {
+        applyGlobalTheme(flag(0));
+    } else if (key == "wallpaper") {
+        if (!values.value(0).isEmpty()) setWallpaper(values.value(0));
+    } else if (key == "backgroundColor") {
+        if (QColor::isValidColorName(values.value(0))) setBackgroundColor(values.value(0));
+    } else if (key == "taskbarAlignment") {
+        m_taskbar->setCentered(flag(0));
+        for (auto *tb : m_secondaryTaskbars) tb->setCentered(flag(0));
+    } else if (key == "taskbarItems") {
+        m_taskbar->setItemsVisible(flag(0), flag(1), flag(2));
+        for (auto *tb : m_secondaryTaskbars) tb->setItemsVisible(flag(0), flag(1), false);
+    } else if (key == "taskbarCombine") {
+        const int mode = values.value(0).toInt();
+        m_taskbar->setCombineMode(mode);
+        for (auto *tb : m_secondaryTaskbars) tb->setCombineMode(mode);
+    } else if (key == "taskbarMultiMonitor") {
+        applyMultiMonitorSettings(flag(0), flag(1));
+    } else if (key == "mica") {
+        applyMicaMode(values.value(0).toInt());
+    } else if (key == "lock") {
+        lockScreen();
+    } else if (key == "trayIcon") {
+        const QString name = values.value(0);
+        if (name != QLatin1String("trayNetIcon") && name != QLatin1String("trayVolIcon"))
+            return;
+        QList<QWidget *> bars{m_taskbar};
+        for (auto *tb : m_secondaryTaskbars) bars << tb;
+        for (QWidget *bar : bars) {
+            for (QWidget *icon : bar->findChildren<QWidget *>(name))
+                icon->setVisible(flag(1));
+        }
+    } else if (key == "textScale") {
+        bool ok = false;
+        const int pct = values.value(0).toInt(&ok);
+        if (!ok || pct < 50 || pct > 300)
+            return;
+        QFont f = QApplication::font();
+        f.setPointSizeF(10.0 * pct / 100.0);
+        QApplication::setFont(f);
+    }
 }
 
 void Desktop::openExplorerAt(const QString &path)
 {
+    if (AppProcess::launch("explorer", {}, path))
+        return;
     auto *ex = new Explorer(path);
     ex->setDarkTheme(m_dark);
     connect(ex, &Explorer::openImageRequested, this, &Desktop::openPhotoViewer);
@@ -925,6 +985,8 @@ void Desktop::openExplorerAt(const QString &path)
 
 void Desktop::openSettings()
 {
+    if (AppProcess::launch("settings"))
+        return;
     auto *s = new SettingsApp;
     s->setDarkTheme(m_dark);
     connect(s, &SettingsApp::backgroundColorChanged, this, &Desktop::setBackgroundColor);
@@ -1770,12 +1832,12 @@ void Desktop::placeChildren()
     } else {
         m_taskbar->setGeometry(0, height() - h, width(), h);
     }
-    m_startMenu->move((width() - m_startMenu->width()) / 2,
-                      height() - h - m_startMenu->height() - 10);
     // Popups may be top-level windows (PopupHost): translate desktop-local to global coords.
     auto placePopup = [this](QWidget *p, const QPoint &local) {
         if (p) p->move(p->isWindow() ? mapToGlobal(local) : local);
     };
+    placePopup(m_startMenu, QPoint((width() - m_startMenu->width()) / 2,
+                                   height() - h - m_startMenu->height() - 10));
     if (m_searchPopup)
         placePopup(m_searchPopup, QPoint((width() - m_searchPopup->width()) / 2,
                                          height() - h - m_searchPopup->height() - 10));
@@ -2107,7 +2169,7 @@ void Desktop::animatePopupShow(QWidget *popup)
 
 void Desktop::toggleStartMenu()
 {
-    const bool showNow = !m_startMenu->isVisible();
+    const bool showNow = !m_startMenu->isVisible() && !PopupHost::consumeRecentAutoHide(m_startMenu);
     hidePopups();
     if (showNow) {
         placeChildren();

@@ -27,6 +27,9 @@ QStringList arguments(const QString &appId, const QStringList &files = {}, const
 // to start; the caller then opens the app inside the shell as before.
 bool launch(const QString &appId, const QStringList &files = {}, const QString &dir = {});
 
+// True inside an `arento --app=<id>` process (not the shell itself)
+bool isAppProcess();
+
 QString windowClassFor(const QString &appId);              // "notepad" -> "arento-notepad"
 QString appIdFromWindowClass(const QString &wmClass);      // "arento-notepad" -> "notepad", else ""
 

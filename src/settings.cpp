@@ -68,6 +68,8 @@
 #include <QDesktopServices>
 #include <QUrl>
 #include <algorithm>
+#include "appprocess.h"
+#include "shellipc.h"
 #include <memory>
 
 #ifndef ARENTO_VERSION
@@ -461,6 +463,11 @@ void setMonoAudio(bool on)
 // Show/hide a taskbar tray icon live (Taskbar names them trayNetIcon / trayVolIcon)
 void applyTrayIconVisibility(const QString &objectName, bool on)
 {
+    // Settings in its own process: the taskbar lives in the shell
+    if (AppProcess::isAppProcess()) {
+        ShellIpc::sendSetting("trayIcon", {objectName, on ? QStringLiteral("1") : QStringLiteral("0")});
+        return;
+    }
     for (QWidget *w : QApplication::allWidgets())
         if (w->objectName() == objectName)
             w->setVisible(on);
@@ -3905,6 +3912,9 @@ QWidget *SettingsApp::createTextSizeSubpage()
         QFont f = QApplication::font();
         f.setPointSizeF(10.0 * v / 100.0);
         QApplication::setFont(f);
+        // Settings in its own process: also resize the text in the shell
+        if (AppProcess::isAppProcess())
+            ShellIpc::sendSetting("textScale", {QString::number(v)});
     });
     cl->addWidget(preview);
     cl->addWidget(lbl);

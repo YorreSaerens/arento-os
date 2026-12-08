@@ -51,7 +51,11 @@ public:
     bool isMaximizedState() const { return m_maximized; }
     SnapZone snapZone() const { return m_snapZone; }
     int effectiveCornerRadius() const { return (m_maximized || m_snapZone != SnapNone) ? 0 : 8; }
-    bool shouldShowShadow() const { return !m_maximized; }
+    bool shouldShowShadow() const { return !m_maximized && !m_standalone; }
+    // Top-level window of an app in its own process (`arento --app=<id>`): same Windows 11
+    // title bar, but moving/resizing/maximizing goes through the window manager.
+    void setStandalone(bool on);
+    bool isStandalone() const { return m_standalone; }
     void toggleMaximize();
     void snapTo(SnapZone zone, bool emitSignal = true);
     QRect snapRectFor(SnapZone zone) const;
@@ -95,6 +99,8 @@ protected:
     void mouseMoveEvent(QMouseEvent *e) override;
     void mouseReleaseEvent(QMouseEvent *e) override;
     void mouseDoubleClickEvent(QMouseEvent *e) override;
+    void changeEvent(QEvent *e) override;
+    void closeEvent(QCloseEvent *e) override;
 
 private:
     enum ResizeEdge {
@@ -147,5 +153,7 @@ private:
     int m_shakeReversals = 0;
     QElapsedTimer m_shakeTimer;
     bool m_closing = false;
+    bool m_standalone = false;
+    bool m_pendingSystemMove = false;
     QPointer<QWidget> m_lastFocus;
 };

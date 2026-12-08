@@ -30,11 +30,54 @@
 #include "appprocess.h"
 #include "icons.h"
 #include "taskmanager.h"
+#include "winwindow.h"
+#include "acrylic.h"
+#include <QFile>
+#include <functional>
 #include <unistd.h>
 
 #ifndef ARENTO_VERSION
 #define ARENTO_VERSION "0.0.0-dev"
 #endif
+
+namespace {
+
+// Sets the initial theme and remembers how to switch it later (live theme changes).
+template <typename T>
+T *themed(T *app, bool dark, std::function<void(bool)> &applyDark)
+{
+    app->setDarkTheme(dark);
+    applyDark = [app](bool d) { app->setDarkTheme(d); };
+    return app;
+}
+
+// Same wallpaper/colour as the shell, so Mica in a separate process matches the desktop.
+void initStandaloneBackdrop()
+{
+    QSettings cfg("Arento", "ArentoOS");
+    const QString color = cfg.value("desktop/color", "#0b5cad").toString();
+    QPixmap wallpaper;
+    const QString saved = cfg.value("desktop/wallpaper").toString();
+    if (!saved.isEmpty() && QFile::exists(saved)) {
+        wallpaper.load(saved);
+    } else if (!cfg.contains("desktop/color")) {
+        const QString appDir = QCoreApplication::applicationDirPath();
+        for (const QString &def : {QString("/usr/local/share/arento/wallpaper.jpg"),
+                                   appDir + "/../assets/wallpaper.jpg",
+                                   appDir + "/assets/wallpaper.jpg"}) {
+            if (QFile::exists(def) && wallpaper.load(def))
+                break;
+        }
+    }
+    QSize desk(1920, 1080);
+    if (auto *scr = QGuiApplication::primaryScreen())
+        desk = scr->geometry().size();
+    Acrylic::updateBackdrop(wallpaper, QColor(color), desk);
+}
+
+QString boolArg(bool b) { return b ? QStringLiteral("1") : QStringLiteral("0"); }
+
+} // namespace
 
 static int runCliSubcommand(int argc, char *argv[])
 {
@@ -151,137 +194,183 @@ int main(int argc, char *argv[])
             if (arg.startsWith("--dir=")) startDir = arg.mid(6);
         }
         QWidget *w = nullptr;
+        std::function<void(bool)> applyDark;
+        SettingsApp *settingsApp = nullptr;
         if (standaloneApp == "notepad") {
-            auto *np = new NotepadAppV2;
-            np->setDarkTheme(darkInit);
+            auto *np = themed(new NotepadAppV2, darkInit, applyDark);
             for (const QString &f : fileArgs)
                 np->openFile(f);
             w = np;
         } else if (standaloneApp == "photos") {
-            auto *pv = new PhotoViewer(fileArgs.value(0));
-            pv->setDarkTheme(darkInit);
+            auto *pv = themed(new PhotoViewer(fileArgs.value(0)), darkInit, applyDark);
             w = pv;
         } else if (standaloneApp == "paint") {
-            auto *pa = new PaintApp;
-            pa->setDarkTheme(darkInit);
+            auto *pa = themed(new PaintApp, darkInit, applyDark);
             if (!fileArgs.isEmpty())
                 pa->openImage(fileArgs.first());
             w = pa;
         } else if (standaloneApp == "explorer") {
-            auto *ex = new Explorer;
-            ex->setDarkTheme(darkInit);
+            auto *ex = themed(new Explorer(startDir), darkInit, applyDark);
+            QObject::connect(ex, &Explorer::openImageRequested, ex, [](const QString &path) {
+                // Foto's lives in the shell: hand the file over, else open it on our own.
+                if (!ShellIpc::forwardToRunningShell("photos", {path}))
+                    QProcess::startDetached(QCoreApplication::applicationFilePath(),
+                                            {"--app=photos", "--standalone", "--", path});
+            });
+            QObject::connect(ex, &Explorer::detachTabRequested, ex, [](const QString &path) {
+                QProcess::startDetached(QCoreApplication::applicationFilePath(),
+                                        AppProcess::arguments("explorer", {}, path));
+            });
             w = ex;
         } else if (standaloneApp == "settings") {
-            auto *st = new SettingsApp;
-            st->setDarkTheme(darkInit);
+            auto *st = themed(new SettingsApp, darkInit, applyDark);
+            // Changes that the shell has to carry out go over org.arento.Shell.ApplySetting
+            QObject::connect(st, &SettingsApp::themeChanged, st, [&applyDark](bool dark) {
+                if (!ShellIpc::sendSetting("theme", {boolArg(dark)}) && applyDark)
+                    applyDark(dark); // no shell running: at least restyle this window
+            });
+            QObject::connect(st, &SettingsApp::wallpaperChanged, st, [](const QString &p) {
+                ShellIpc::sendSetting("wallpaper", {p});
+            });
+            QObject::connect(st, &SettingsApp::backgroundColorChanged, st, [](const QString &c) {
+                ShellIpc::sendSetting("backgroundColor", {c});
+            });
+            QObject::connect(st, &SettingsApp::taskbarAlignmentChanged, st, [](bool centered) {
+                ShellIpc::sendSetting("taskbarAlignment", {boolArg(centered)});
+            });
+            QObject::connect(st, &SettingsApp::taskbarItemsChanged, st, [](bool a, bool b, bool c) {
+                ShellIpc::sendSetting("taskbarItems", {boolArg(a), boolArg(b), boolArg(c)});
+            });
+            QObject::connect(st, &SettingsApp::taskbarCombineModeChanged, st, [](int mode) {
+                ShellIpc::sendSetting("taskbarCombine", {QString::number(mode)});
+            });
+            QObject::connect(st, &SettingsApp::taskbarMultiMonitorChanged, st, [](bool all, bool only) {
+                ShellIpc::sendSetting("taskbarMultiMonitor", {boolArg(all), boolArg(only)});
+            });
+            QObject::connect(st, &SettingsApp::micaMaterialChanged, st, [](int mode) {
+                ShellIpc::sendSetting("mica", {QString::number(mode)});
+            });
+            QObject::connect(st, &SettingsApp::lockRequested, st, [] { ShellIpc::sendSetting("lock"); });
+            settingsApp = st;
             w = st;
         } else if (standaloneApp == "store") {
-            auto *sr = new StoreAppV2;
-            sr->setDarkTheme(darkInit);
+            auto *sr = themed(new StoreAppV2, darkInit, applyDark);
             w = sr;
         } else if (standaloneApp == "security") {
-            auto *sc = new SecurityCenterApp;
-            sc->setDarkTheme(darkInit);
+            auto *sc = themed(new SecurityCenterApp, darkInit, applyDark);
             w = sc;
         } else if (standaloneApp == "drivers") {
-            auto *dr = new DriverManagerApp;
-            dr->setDarkTheme(darkInit);
+            auto *dr = themed(new DriverManagerApp, darkInit, applyDark);
             w = dr;
         } else if (standaloneApp == "recovery") {
             w = new RecoveryCenterWidget(darkInit);
             w->setWindowTitle("Arento Systeemherstel");
             w->resize(820, 560);
         } else if (standaloneApp == "eventviewer") {
-            auto *ev = new EventViewerApp;
-            ev->setDarkTheme(darkInit);
+            auto *ev = themed(new EventViewerApp, darkInit, applyDark);
             w = ev;
         } else if (standaloneApp == "devicemanager") {
-            auto *dm = new DeviceManagerApp;
-            dm->setDarkTheme(darkInit);
+            auto *dm = themed(new DeviceManagerApp, darkInit, applyDark);
             w = dm;
         } else if (standaloneApp == "ai") {
-            auto *ai = new ArentoAiApp;
-            ai->setDarkTheme(darkInit);
+            auto *ai = themed(new ArentoAiApp, darkInit, applyDark);
             w = ai;
         } else if (standaloneApp == "mediaplayer") {
-            auto *mp = new MediaPlayerApp(fileArgs.value(0));
-            mp->setDarkTheme(darkInit);
+            auto *mp = themed(new MediaPlayerApp(fileArgs.value(0)), darkInit, applyDark);
             for (int i = 1; i < fileArgs.size(); ++i)
                 mp->openMediaFile(fileArgs.at(i));
             w = mp;
         } else if (standaloneApp == "services") {
-            auto *sv = new ServicesApp;
-            sv->setDarkTheme(darkInit);
+            auto *sv = themed(new ServicesApp, darkInit, applyDark);
             w = sv;
         } else if (standaloneApp == "rdp") {
-            auto *rd = new RdpClientApp;
-            rd->setDarkTheme(darkInit);
+            auto *rd = themed(new RdpClientApp, darkInit, applyDark);
             w = rd;
         } else if (standaloneApp == "phonelink") {
-            auto *pl = new PhoneLinkApp;
-            pl->setDarkTheme(darkInit);
+            auto *pl = themed(new PhoneLinkApp, darkInit, applyDark);
             w = pl;
         } else if (standaloneApp == "feedback") {
-            auto *fb = new FeedbackHubApp;
-            fb->setDarkTheme(darkInit);
+            auto *fb = themed(new FeedbackHubApp, darkInit, applyDark);
             w = fb;
         } else if (standaloneApp == "tips") {
-            auto *tp = new TipsApp;
-            tp->setDarkTheme(darkInit);
+            auto *tp = themed(new TipsApp, darkInit, applyDark);
             w = tp;
         } else if (standaloneApp == "weather") {
-            auto *wt = new WeatherApp;
-            wt->setDarkTheme(darkInit);
+            auto *wt = themed(new WeatherApp, darkInit, applyDark);
             w = wt;
         } else if (standaloneApp == "contacts") {
-            auto *ct = new ContactsApp;
-            ct->setDarkTheme(darkInit);
+            auto *ct = themed(new ContactsApp, darkInit, applyDark);
             w = ct;
         } else if (standaloneApp == "maps") {
-            auto *mp = new MapsApp;
-            mp->setDarkTheme(darkInit);
+            auto *mp = themed(new MapsApp, darkInit, applyDark);
             w = mp;
         } else if (standaloneApp == "crashes") {
-            auto *cr = new CrashReporterApp;
-            cr->setDarkTheme(darkInit);
+            auto *cr = themed(new CrashReporterApp, darkInit, applyDark);
             w = cr;
         } else if (standaloneApp == "calculator") {
-            auto *cc = new CalculatorAppV2;
-            cc->setDarkTheme(darkInit);
+            auto *cc = themed(new CalculatorAppV2, darkInit, applyDark);
             w = cc;
         } else if (standaloneApp == "sticky") {
-            auto *sn = new StickyNotesApp;
-            sn->setDarkTheme(darkInit);
+            auto *sn = themed(new StickyNotesApp, darkInit, applyDark);
             w = sn;
         } else if (standaloneApp == "recorder") {
-            auto *sr = new SoundRecorderApp;
-            sr->setDarkTheme(darkInit);
+            auto *sr = themed(new SoundRecorderApp, darkInit, applyDark);
             w = sr;
         } else if (standaloneApp == "camera") {
-            auto *cam = new CameraApp;
-            cam->setDarkTheme(darkInit);
+            auto *cam = themed(new CameraApp, darkInit, applyDark);
             w = cam;
         } else if (standaloneApp == "disks") {
-            auto *dm = new DiskManagerApp;
-            dm->setDarkTheme(darkInit);
+            auto *dm = themed(new DiskManagerApp, darkInit, applyDark);
             w = dm;
         } else if (standaloneApp == "terminal") {
-            auto *trm = new ArentoTerminalApp(startDir);
-            trm->setDarkTheme(darkInit);
+            auto *trm = themed(new ArentoTerminalApp(startDir), darkInit, applyDark);
             w = trm;
         } else if (standaloneApp == "taskmgr") {
-            auto *tm = new TaskManager;
-            tm->setDarkTheme(darkInit);
+            auto *tm = themed(new TaskManager, darkInit, applyDark);
             w = tm;
         }
         if (w) {
             const AppProcess::WindowInfo info = AppProcess::windowInfo(standaloneApp);
             if (w->windowTitle().isEmpty() && !info.title.isEmpty())
                 w->setWindowTitle(info.title);
-            if (info.size.isValid())
-                w->resize(info.size);
-            w->setAttribute(Qt::WA_DeleteOnClose);
-            w->show();
+            const QSize size = info.size.isValid() ? info.size : w->size();
+            QWidget *top = w;
+            WinWindow *frame = nullptr;
+            if (qEnvironmentVariableIntValue("ARENTO_WM_FRAMES") != 1) {
+                // Same Windows 11 title bar as windows inside the shell, instead of Openbox's
+                initStandaloneBackdrop();
+                const QString title = w->windowTitle().isEmpty() ? info.title : w->windowTitle();
+                frame = new WinWindow(0, title, w);
+                frame->setStandalone(true);
+                frame->setDarkTheme(darkInit);
+                const int mica = QSettings("Arento", "ArentoOS").value("theme/micaMode", 0).toInt();
+                if (mica == 2)
+                    frame->setMaterial(Acrylic::Material::Solid);
+                else if (mica == 1 || standaloneApp == "explorer" || standaloneApp == "settings")
+                    frame->setMaterial(Acrylic::Material::MicaAlt);
+                // Search box + back button in the title bar, like Settings inside the shell.
+                // Only here: with the Openbox frame the header stays in Settings' own layout.
+                if (settingsApp)
+                    frame->setTitleBarContent(settingsApp->takeHeaderBar());
+                top = frame;
+            }
+            top->resize(size);
+            top->setAttribute(Qt::WA_DeleteOnClose);
+
+            // Follow light/dark changes from the shell (Settings, Quick Settings, schedules)
+            auto *follower = new ThemeFollower(top);
+            QObject::connect(follower, &ThemeFollower::darkThemeChanged, top,
+                             [&app, frame, applyDark](bool dark) {
+                                 FluentChrome::setDarkTheme(dark);
+                                 ArentoTheme::applyAppTheme(&app, dark);
+                                 if (frame)
+                                     frame->setDarkTheme(dark);
+                                 if (applyDark)
+                                     applyDark(dark);
+                             });
+            top->show();
+            if (frame)
+                frame->focusContent();
             return app.exec();
         }
     }

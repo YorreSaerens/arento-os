@@ -64,6 +64,53 @@ bool ShellIpc::forwardToRunningShell(const QString &appId, const QStringList &fi
         && reply.arguments().constFirst().toBool();
 }
 
+bool ShellIpc::isKnownSetting(const QString &key)
+{
+    static const QStringList keys = {"theme", "wallpaper", "backgroundColor", "taskbarAlignment",
+                                     "taskbarItems", "taskbarCombine", "taskbarMultiMonitor",
+                                     "mica", "lock", "trayIcon", "textScale"};
+    return keys.contains(key);
+}
+
+bool ShellIpc::sendSetting(const QString &key, const QStringList &values)
+{
+    if (!isKnownSetting(key))
+        return false;
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return false;
+    QDBusMessage msg = QDBusMessage::createMethodCall(QString::fromLatin1(kService), QString::fromLatin1(kPath),
+                                                      QString::fromLatin1(kInterface), QStringLiteral("ApplySetting"));
+    msg << key << values;
+    const QDBusMessage reply = bus.call(msg, QDBus::Block, 3000);
+    return reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()
+        && reply.arguments().constFirst().toBool();
+}
+
+bool ShellIpc::ApplySetting(const QString &key, const QStringList &values)
+{
+    if (!isKnownSetting(key))
+        return false;
+    emit settingRequested(key, values);
+    return true;
+}
+
+ThemeFollower::ThemeFollower(QObject *parent)
+    : QObject(parent)
+{
+    auto bus = QDBusConnection::sessionBus();
+    if (bus.isConnected()) {
+        m_connected = bus.connect(QString(), QStringLiteral("/org/arento/Settings"),
+                                  QStringLiteral("org.arento.Settings"), QStringLiteral("ThemeChanged"),
+                                  this, SLOT(onThemeChanged(bool)));
+    }
+}
+
+void ThemeFollower::onThemeChanged(bool dark)
+{
+    emit darkThemeChanged(dark);
+}
+
 bool ShellIpc::OpenApp(const QString &app, const QStringList &files)
 {
     const QString id = app.trimmed().toLower();

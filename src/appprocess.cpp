@@ -14,10 +14,12 @@ struct Entry
     int h;
 };
 
-// Same titles and sizes as Desktop::open*(). Apps that talk to the shell
-// (Verkenner, Instellingen, Store, Foto's, AI, Klok, Tips, ...) are not listed:
-// they stay inside the shell until they have a D-Bus route back.
+// Same titles and sizes as Desktop::open*(). Verkenner and Instellingen talk to the
+// shell over org.arento.Shell (ShellIpc). Apps that still need a direct route back
+// (Store, Foto's, AI, Klok, Tips, ...) stay inside the shell for now.
 const Entry kEntries[] = {
+    {"explorer",      "Verkenner",           1040, 640},
+    {"settings",      "Instellingen",        1040, 660},
     {"notepad",       "Kladblok",             840, 560},
     {"calculator",    "Rekenmachine",         390, 540},
     {"paint",         "Paint",                980, 640},
@@ -82,6 +84,12 @@ bool launch(const QString &appId, const QStringList &files, const QString &dir)
     if (program.isEmpty())
         return false;
     return QProcess::startDetached(program, arguments(appId, files, dir));
+}
+
+bool isAppProcess()
+{
+    // main() sets applicationName to windowClassFor(id) for app processes only
+    return QCoreApplication::applicationName().startsWith(QLatin1String("arento-"));
 }
 
 QString windowClassFor(const QString &appId)
