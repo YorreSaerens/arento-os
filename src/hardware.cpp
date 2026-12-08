@@ -1,4 +1,5 @@
 #include "hardware.h"
+#include "fluentfont.h"
 #include "acrylic.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -164,9 +165,34 @@ void OsdPopup::setDarkTheme(bool dark)
     update();
 }
 
+
+namespace {
+// Maps the legacy emoji icon text of the OSD to a Fluent glyph (Windows 11 look).
+QString osdGlyphKey(const QString &iconText)
+{
+    if (iconText == QStringLiteral("\U0001F50A")) return QStringLiteral("volume");
+    if (iconText == QStringLiteral("\U0001F509") || iconText == QStringLiteral("\U0001F508"))
+        return QStringLiteral("volume_low");
+    if (iconText == QStringLiteral("\U0001F507")) return QStringLiteral("volume_mute");
+    if (iconText.startsWith(QChar(0x2600))) return QStringLiteral("brightness");
+    return {};
+}
+
+void setOsdIcon(QLabel *label, const QString &iconText, bool dark)
+{
+    const QString key = osdGlyphKey(iconText);
+    const QIcon ic = key.isEmpty() ? QIcon()
+                                   : FluentFont::icon(key, 20, dark ? QColor("#ffffff") : QColor("#1a1a1a"));
+    if (ic.isNull())
+        label->setText(iconText);
+    else
+        label->setPixmap(ic.pixmap(20, 20));
+}
+} // namespace
+
 void OsdPopup::showLevel(const QString &iconText, const QString &label, int percent, const QSize &desktopSize)
 {
-    m_icon->setText(iconText);
+    setOsdIcon(m_icon, iconText, m_dark);
     m_label->setText(label);
     m_label->setVisible(!label.isEmpty());
     m_bar->setValue(qBound(0, percent, 100));
@@ -181,7 +207,7 @@ void OsdPopup::showLevel(const QString &iconText, const QString &label, int perc
 
 void OsdPopup::showState(const QString &iconText, const QString &label, const QSize &desktopSize)
 {
-    m_icon->setText(iconText);
+    setOsdIcon(m_icon, iconText, m_dark);
     m_label->setText(label);
     m_label->show();
     m_bar->hide();

@@ -1,4 +1,5 @@
 #include "icons.h"
+#include "fluentfont.h"
 #include <QPixmap>
 #include <QPainter>
 #include <QPainterPath>
@@ -717,6 +718,8 @@ QIcon forAppId(const QString &id, int sz)
 // ============================================================================
 QIcon search(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("search"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -729,6 +732,8 @@ QIcon search(int size, const QColor &ink)
 
 QIcon volume(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("volume"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -752,6 +757,8 @@ QIcon volume(int size, const QColor &ink)
 
 QIcon soundMixer(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("sound_mixer"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -766,6 +773,8 @@ QIcon soundMixer(int size, const QColor &ink)
 
 QIcon network(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("network"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -782,6 +791,8 @@ QIcon network(int size, const QColor &ink)
 
 QIcon bluetooth(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("bluetooth"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -800,6 +811,8 @@ QIcon bluetooth(int size, const QColor &ink)
 
 QIcon airplane(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("airplane"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -829,6 +842,8 @@ QIcon airplane(int size, const QColor &ink)
 
 QIcon nightLight(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("night"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -845,6 +860,8 @@ QIcon nightLight(int size, const QColor &ink)
 
 QIcon hotspot(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("hotspot"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -862,6 +879,8 @@ QIcon hotspot(int size, const QColor &ink)
 
 QIcon accessibility(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("accessibility"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -877,6 +896,8 @@ QIcon accessibility(int size, const QColor &ink)
 
 QIcon captions(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("captions"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -891,6 +912,8 @@ QIcon captions(int size, const QColor &ink)
 
 QIcon share(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("share"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -905,6 +928,8 @@ QIcon share(int size, const QColor &ink)
 
 QIcon castScreen(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("cast"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -918,6 +943,8 @@ QIcon castScreen(int size, const QColor &ink)
 
 QIcon project(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("project"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -944,6 +971,8 @@ QIcon taskView(int size, const QColor &ink)
 
 QIcon chevronUp(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("chevron_up"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -955,6 +984,8 @@ QIcon chevronUp(int size, const QColor &ink)
 
 QIcon battery(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("battery"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -970,6 +1001,8 @@ QIcon battery(int size, const QColor &ink)
 
 QIcon bell(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("bell"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -990,6 +1023,8 @@ QIcon bell(int size, const QColor &ink)
 
 QIcon performance(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("performance"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -1009,6 +1044,8 @@ QIcon performance(int size, const QColor &ink)
 
 QIcon userPerson(int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(QStringLiteral("user"), size, ink); !fi.isNull())
+        return fi;
     QPixmap pm = makeCanvas(size);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
@@ -1022,6 +1059,8 @@ QIcon userPerson(int size, const QColor &ink)
 
 QIcon fluentGlyph(const QString &key, int size, const QColor &ink)
 {
+    if (QIcon fi = FluentFont::icon(key, size, ink); !fi.isNull())
+        return fi;
     if (key == "sound") return volume(size, ink);
     if (key == "bell") return bell(size, ink);
     if (key == "bluetooth") return bluetooth(size, ink);

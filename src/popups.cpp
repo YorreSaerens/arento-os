@@ -1,4 +1,5 @@
 #include "popups.h"
+#include "fluentfont.h"
 #include "sysbackends.h"
 #include "icons.h"
 #include "acrylic.h"
@@ -675,6 +676,7 @@ QWidget *QuickSettingsPopup::buildMainPage()
     auto *brIco = new QLabel("\u2600", body);
     brIco->setFixedWidth(22);
     brIco->setAlignment(Qt::AlignCenter);
+    FluentFont::tag(brIco, QStringLiteral("brightness"), 18);
     auto *brSlider = new QSlider(Qt::Horizontal, body);
     brSlider->setRange(15, 100);
     brSlider->setValue(QSettings("Arento", "ArentoOS").value("display/brightness", 100).toInt());
@@ -714,15 +716,25 @@ QWidget *QuickSettingsPopup::buildMainPage()
     auto *reorderBtn = new QPushButton("\u270E Tegels bewerken", footer);
     reorderBtn->setObjectName("qsLink");
     reorderBtn->setFocusPolicy(Qt::NoFocus);
+    // Windows 11: only a pencil icon, next to the settings gear on the right
+    const bool pencilIcon = FluentFont::tag(reorderBtn, QStringLiteral("edit"), 16);
+    if (pencilIcon) {
+        reorderBtn->setText(QString());
+        reorderBtn->setFixedSize(34, 34);
+    }
     reorderBtn->setToolTip("Tegels toevoegen, verwijderen en herschikken (Windows 11 24H2)");
     connect(reorderBtn, &QPushButton::clicked, this, [this] {
         m_stack->setCurrentIndex(7);
     });
-    fl->addWidget(reorderBtn);
+    if (!pencilIcon)
+        fl->addWidget(reorderBtn);
     fl->addStretch();
+    if (pencilIcon)
+        fl->addWidget(reorderBtn);
     auto *gear = new QPushButton(footer);
     gear->setIcon(WinIcons::settings(18));
     gear->setIconSize(QSize(18, 18));
+    FluentFont::tag(gear, QStringLiteral("settings"), 16);
     gear->setFixedSize(34, 34);
     gear->setFocusPolicy(Qt::NoFocus);
     gear->setStyleSheet("QPushButton { background: transparent; border: none; border-radius: 6px; }"
@@ -2492,6 +2504,7 @@ void WidgetsPopup::rebuildBoard()
 void QuickSettingsPopup::setDarkTheme(bool dark)
 {
     m_dark = dark;
+    FluentFont::retint(this, dark);
     if (dark) {
         setStyleSheet(
             "QWidget#qsRoot { background-color: transparent; border: none; border-radius: 12px; }"

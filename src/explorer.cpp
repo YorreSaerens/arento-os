@@ -70,6 +70,7 @@
 #include <QFileDialog>
 #include <QHash>
 #include <functional>
+#include "fluentfont.h"
 
 namespace {
 const QString kThisPcUri = QStringLiteral("thispc://");
@@ -218,6 +219,32 @@ QString trashInfoDir()
 }
 } // namespace
 
+
+namespace {
+// Fluent glyph icon on a button; keeps the text glyph when the icon font is missing.
+void setFluentButton(QAbstractButton *b, const QString &key, const QString &label)
+{
+    if (!FluentFont::tag(b, key, 16))
+        return;
+    if (!label.endsWith(QChar(0x2304))) {
+        b->setText(label);
+        return;
+    }
+    // Dropdown: Fluent chevron on the right instead of a fallback-font "⌄" glyph.
+    // Trailing spaces (measured in the UI font) reserve its room in sizeHint().
+    b->setText(label.chopped(1).trimmed() + QStringLiteral("     "));
+    auto *chevron = new QLabel(b);
+    chevron->setAttribute(Qt::WA_TransparentForMouseEvents);
+    chevron->setStyleSheet(QStringLiteral("background: transparent;"));
+    FluentFont::tag(chevron, QStringLiteral("chevron_down"), 12);
+    auto *lay = new QHBoxLayout(b);
+    lay->setContentsMargins(0, 0, 8, 0);
+    lay->addStretch();
+    lay->addWidget(chevron, 0, Qt::AlignVCenter);
+    b->setMinimumWidth(b->sizeHint().width()); // never squeeze the text under the chevron
+}
+} // namespace
+
 Explorer::Explorer(const QString &startPath, QWidget *parent)
     : QWidget(parent)
     , m_tabs(new QTabBar(this))
@@ -349,6 +376,28 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_splitBtn->setCheckable(true);
     auto *btnMore = makeCmd("\u2022\u2022\u2022", "Meer opties");
     auto *btnDetails = makeCmd("\u25AD Details", "Detailvenster tonen/verbergen");
+
+    setFluentButton(addTabBtn, "add", "");
+    setFluentButton(m_back, "back", "");
+    setFluentButton(m_forward, "forward", "");
+    setFluentButton(m_up, "up", "");
+    setFluentButton(m_refresh, "refresh", "");
+    setFluentButton(btnNew, "new", "Nieuw \u2304");
+    setFluentButton(btnCut, "cut", "");
+    setFluentButton(btnCopy, "copy", "");
+    setFluentButton(btnPaste, "paste", "");
+    setFluentButton(btnRen, "rename", "");
+    setFluentButton(btnShare, "share", "");
+    setFluentButton(btnDel, "delete", "");
+    setFluentButton(btnSort, "sort", "Sorteren \u2304");
+    setFluentButton(btnGroup, "view", "Groeperen \u2304");
+    setFluentButton(btnView, "view", "Weergeven \u2304");
+    setFluentButton(btnFilter, "filter", "Filter \u2304");
+    setFluentButton(m_checkboxBtn, "checkbox", "Selectie");
+    setFluentButton(m_splitBtn, "details", "Split");
+    setFluentButton(btnMore, "more", "");
+    setFluentButton(btnDetails, "details", "Details");
+    FluentFont::retint(this, m_dark);
 
     cl->addWidget(btnNew);
     cl->addWidget(btnCut);
@@ -971,6 +1020,7 @@ void Explorer::setDarkTheme(bool dark)
         rebuildGalleryPage();
     else if (m_currentPath == kNetworkUri)
         rebuildNetworkPage();
+    FluentFont::retint(this, dark);
 }
 
 bool Explorer::eventFilter(QObject *watched, QEvent *event)

@@ -12,7 +12,8 @@ the following open-source system libraries and tools:
 - PipeWire / WirePlumber — MIT
 - NetworkManager / BlueZ / UDisks2 / fwupd / boltd — GPL-2.0-or-later / LGPL-2.1-or-later
 - Flatpak / xdg-desktop-portal — LGPL-2.1-or-later
-- Inter Variable / Plus Jakarta Sans (recommended system fonts) — OFL-1.1
+- Selawik (assets/fonts, bundled UI font, metric-compatible with Segoe UI) — Copyright Microsoft Corporation, SIL OFL-1.1
+- Fluent UI System Icons (assets/fonts, bundled icon font) — Copyright Microsoft Corporation, MIT
 - Debian GNU/Linux 12/13 (Trixie) base packages — DFSG-compliant open-source licenses
 
 REUSE / SPDX compliance metadata is maintained in `.reuse/dep5`.

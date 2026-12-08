@@ -62,7 +62,10 @@ install -d -m 755 "${PKG_ROOT}/DEBIAN" \
          "${PKG_ROOT}/usr/lib/systemd/user" \
          "${PKG_ROOT}/usr/share/lightdm/lightdm-gtk-greeter.conf.d" \
          "${PKG_ROOT}/usr/share/themes/Arento-Dark/openbox-3" \
-         "${PKG_ROOT}/usr/share/themes/Arento-Light/openbox-3"
+         "${PKG_ROOT}/usr/share/themes/Arento-Light/openbox-3" \
+         "${PKG_ROOT}/usr/share/fonts/truetype/arento" \
+         "${PKG_ROOT}/etc/fonts/conf.d" \
+         "${PKG_ROOT}/usr/share/doc/arento-os/fonts"
 
 install -m 755 "${BUILD_DIR}/arento" "${PKG_ROOT}/usr/local/bin/arento"
 install -m 755 "${REPO_DIR}/session/arento-session" "${PKG_ROOT}/usr/local/bin/arento-session"
@@ -73,6 +76,12 @@ install -m 644 "${REPO_DIR}/session/themerc" "${PKG_ROOT}/usr/share/themes/Arent
 install -m 644 "${REPO_DIR}/session/themerc-light" "${PKG_ROOT}/usr/share/themes/Arento-Light/openbox-3/themerc"
 install -m 644 "${REPO_DIR}/assets/wallpaper.jpg" "${PKG_ROOT}/usr/local/share/arento/wallpaper.jpg"
 install -m 644 "${REPO_DIR}/assets/arento-logo.svg" "${PKG_ROOT}/usr/local/share/arento/arento-logo.svg"
+# Windows 11 typography: Selawik (SIL OFL 1.1), system-wide for GTK/Qt/greeter
+for f in selawk selawksl selawkl selawksb selawkb; do
+    install -m 644 "${REPO_DIR}/assets/fonts/${f}.ttf" "${PKG_ROOT}/usr/share/fonts/truetype/arento/${f}.ttf"
+done
+install -m 644 "${REPO_DIR}/session/60-arento-selawik.conf" "${PKG_ROOT}/etc/fonts/conf.d/60-arento-selawik.conf"
+install -m 644 "${REPO_DIR}"/assets/fonts/LICENSE-*.txt "${PKG_ROOT}/usr/share/doc/arento-os/fonts/"
 install -m 755 "${REPO_DIR}/iso/install-boot-theme.sh" "${PKG_ROOT}/usr/local/share/arento/boot/install-boot-theme.sh"
 install -m 644 "${REPO_DIR}/iso/plymouth/arento.plymouth" "${PKG_ROOT}/usr/local/share/arento/boot/plymouth/arento.plymouth"
 install -m 644 "${REPO_DIR}/iso/plymouth/arento.script" "${PKG_ROOT}/usr/local/share/arento/boot/plymouth/arento.script"
