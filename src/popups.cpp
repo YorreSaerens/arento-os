@@ -717,6 +717,7 @@ QWidget *QuickSettingsPopup::buildMainPage()
     reorderBtn->setObjectName("qsLink");
     reorderBtn->setFocusPolicy(Qt::NoFocus);
     // Windows 11: only a pencil icon, next to the settings gear on the right
+    reorderBtn->setAccessibleName("Snelle instellingen bewerken");
     const bool pencilIcon = FluentFont::tag(reorderBtn, QStringLiteral("edit"), 16);
     if (pencilIcon) {
         reorderBtn->setText(QString());
@@ -735,6 +736,8 @@ QWidget *QuickSettingsPopup::buildMainPage()
     gear->setIcon(WinIcons::settings(18));
     gear->setIconSize(QSize(18, 18));
     FluentFont::tag(gear, QStringLiteral("settings"), 16);
+    gear->setAccessibleName("Alle instellingen");
+    gear->setToolTip("Alle instellingen");
     gear->setFixedSize(34, 34);
     gear->setFocusPolicy(Qt::NoFocus);
     gear->setStyleSheet("QPushButton { background: transparent; border: none; border-radius: 6px; }"

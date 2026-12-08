@@ -109,6 +109,15 @@ install -d -m 755 config/includes.chroot/usr/share/polkit-1/actions \
 install -m 644 "${REPO_DIR}/packaging/org.arento.policy" config/includes.chroot/usr/share/polkit-1/actions/org.arento.policy
 install -m 644 "${REPO_DIR}/session/arento-shell.service" config/includes.chroot/usr/lib/systemd/user/arento-shell.service
 install -m 644 "${REPO_DIR}/session/lightdm-gtk-greeter.conf" config/includes.chroot/usr/share/lightdm/lightdm-gtk-greeter.conf.d/50-arento.conf
+# Windows 11 typography system-wide (also for the LightDM greeter): Selawik (SIL OFL 1.1)
+install -d -m 755 config/includes.chroot/usr/share/fonts/truetype/arento \
+         config/includes.chroot/etc/fonts/conf.d \
+         config/includes.chroot/usr/share/doc/arento-os/fonts
+for f in selawk selawksl selawkl selawksb selawkb; do
+    install -m 644 "${REPO_DIR}/assets/fonts/${f}.ttf" "config/includes.chroot/usr/share/fonts/truetype/arento/${f}.ttf"
+done
+install -m 644 "${REPO_DIR}/session/60-arento-selawik.conf" config/includes.chroot/etc/fonts/conf.d/60-arento-selawik.conf
+install -m 644 "${REPO_DIR}"/assets/fonts/LICENSE-*.txt config/includes.chroot/usr/share/doc/arento-os/fonts/
 
 # Include Plymouth splash, GRUB2 theme, and Calamares Arento branding
 install -d -m 755 config/includes.chroot/usr/local/share/arento/boot/plymouth \

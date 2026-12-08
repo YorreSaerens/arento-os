@@ -222,8 +222,18 @@ QString trashInfoDir()
 
 namespace {
 // Fluent glyph icon on a button; keeps the text glyph when the icon font is missing.
-void setFluentButton(QAbstractButton *b, const QString &key, const QString &label)
+// Icon-only buttons get an accessible name (screen readers cannot read a QIcon):
+// the given name, else the visible label, else the tooltip without its shortcut.
+void setFluentButton(QAbstractButton *b, const QString &key, const QString &label,
+                     const QString &accessibleName = QString())
 {
+    QString name = accessibleName;
+    if (name.isEmpty())
+        name = QString(label).remove(QChar(0x2304)).trimmed();
+    if (name.isEmpty())
+        name = b->toolTip().section(QStringLiteral(" ("), 0, 0).trimmed();
+    if (!name.isEmpty() && b->accessibleName().isEmpty())
+        b->setAccessibleName(name);
     if (!FluentFont::tag(b, key, 16))
         return;
     if (!label.endsWith(QChar(0x2304))) {
@@ -378,10 +388,10 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     auto *btnDetails = makeCmd("\u25AD Details", "Detailvenster tonen/verbergen");
 
     setFluentButton(addTabBtn, "add", "");
-    setFluentButton(m_back, "back", "");
-    setFluentButton(m_forward, "forward", "");
-    setFluentButton(m_up, "up", "");
-    setFluentButton(m_refresh, "refresh", "");
+    setFluentButton(m_back, "back", "", "Terug");
+    setFluentButton(m_forward, "forward", "", "Vooruit");
+    setFluentButton(m_up, "up", "", "Omhoog");
+    setFluentButton(m_refresh, "refresh", "", "Vernieuwen");
     setFluentButton(btnNew, "new", "Nieuw \u2304");
     setFluentButton(btnCut, "cut", "");
     setFluentButton(btnCopy, "copy", "");
@@ -395,7 +405,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     setFluentButton(btnFilter, "filter", "Filter \u2304");
     setFluentButton(m_checkboxBtn, "checkbox", "Selectie");
     setFluentButton(m_splitBtn, "details", "Split");
-    setFluentButton(btnMore, "more", "");
+    setFluentButton(btnMore, "more", "", "Meer opties");
     setFluentButton(btnDetails, "details", "Details");
     FluentFont::retint(this, m_dark);
 
