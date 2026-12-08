@@ -218,6 +218,7 @@ int main(int argc, char *argv[])
                 narrow.addWindow(950 + i, ids.at(i), ids.at(i));
             narrow.show();
             QApplication::processEvents();
+            narrow.setCentered(true); // synchronous relayout now that Widgets/tray are visible
             ARENTO_ASSERT(narrow.appRowClearOfTray(),
                           "Taskbar moves extra buttons into the overflow so the app row stays left of the tray");
         }

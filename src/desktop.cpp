@@ -1979,8 +1979,9 @@ void Desktop::openWindow(const QString &appId, const QString &title, QWidget *co
     const QRect workArea(0, 0, width(), height() - m_taskbar->height());
     win->updateWorkArea(workArea);
     // Never larger than the work area, and placed fully inside it (small screens).
-    const QSize size = initialSize.boundedTo(workArea.size());
-    win->resize(size);
+    win->resize(initialSize.boundedTo(workArea.size()));
+    // resize() honours the window's minimum size, so place it with the size it really got.
+    const QSize size = win->size();
 
     const int offset = ((id - 1) % 6) * 32;
     const int x = qBound(0, qMax(140, (width() - size.width()) / 2 + offset - 40),

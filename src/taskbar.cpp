@@ -1157,6 +1157,9 @@ void Taskbar::layoutItems()
     const int maxCenterW = qMax(200, width() - tw - leftReserved - 16);
     m_overflowedButtons.clear();
     if (m_overflowBtn) m_overflowBtn->hide();
+    // Full search pill by default; collapsed to an icon below only when even an empty row does not fit.
+    m_search->setText(QStringLiteral("  Zoeken"));
+    m_search->setFixedSize(210, 32);
 
     int usedW = m_start->width() + 8;
     if (m_search->isVisible()) usedW += m_search->width() + 6;
@@ -1197,6 +1200,13 @@ void Taskbar::layoutItems()
         b->hide();
         m_overflowedButtons.prepend(b);
         if (m_overflowBtn) m_overflowBtn->show();
+        m_centerBox->adjustSize();
+    }
+    if (m_centerBox->sizeHint().width() > rowLimit && m_search->isVisible()) {
+        // Like Windows 11 on narrow taskbars: the search box becomes a search button.
+        m_search->setText(QString());
+        m_search->setFixedSize(40, 32);
+        m_search->setToolTip(QStringLiteral("Zoeken"));
         m_centerBox->adjustSize();
     }
     const int cw = m_centerBox->sizeHint().width();
