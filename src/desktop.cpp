@@ -1,4 +1,5 @@
 #include "desktop.h"
+#include "appprocess.h"
 #include "taskbar.h"
 #include "startmenu.h"
 #include "winwindow.h"
@@ -943,6 +944,8 @@ void Desktop::openSettings()
 
 void Desktop::openTaskManager()
 {
+    if (AppProcess::launch("taskmgr"))
+        return;
     auto *tm = new TaskManager;
     tm->setDarkTheme(m_dark);
     openWindow("taskmgr", "Taakbeheer", tm, QSize(1000, 640));
@@ -969,6 +972,8 @@ void Desktop::openPhotoViewer(const QString &path)
 
 void Desktop::openPaint()
 {
+    if (AppProcess::launch("paint"))
+        return;
     auto *pa = new PaintApp;
     pa->setDarkTheme(m_dark);
     openWindow("paint", "Paint", pa, QSize(980, 640));
@@ -1188,6 +1193,8 @@ void Desktop::showToast(const QString &title, const QString &message)
 
 void Desktop::openNotepad()
 {
+    if (AppProcess::launch("notepad"))
+        return;
     auto *np = new NotepadAppV2;
     np->setDarkTheme(m_dark);
     openWindow("notepad", "Kladblok", np, QSize(840, 560));
@@ -1195,6 +1202,8 @@ void Desktop::openNotepad()
 
 void Desktop::openCalculator()
 {
+    if (AppProcess::launch("calculator"))
+        return;
     auto *cc = new CalculatorAppV2;
     cc->setDarkTheme(m_dark);
     openWindow("calculator", "Rekenmachine", cc, QSize(390, 540));
@@ -1202,6 +1211,8 @@ void Desktop::openCalculator()
 
 void Desktop::openStickyNotes()
 {
+    if (AppProcess::launch("sticky"))
+        return;
     auto *sn = new StickyNotesApp;
     sn->setDarkTheme(m_dark);
     openWindow("sticky", "Plaknotities", sn, QSize(440, 540));
@@ -1209,6 +1220,8 @@ void Desktop::openStickyNotes()
 
 void Desktop::openSoundRecorder()
 {
+    if (AppProcess::launch("recorder"))
+        return;
     auto *sr = new SoundRecorderApp;
     sr->setDarkTheme(m_dark);
     openWindow("recorder", "Geluidsrecorder", sr, QSize(560, 440));
@@ -1216,6 +1229,8 @@ void Desktop::openSoundRecorder()
 
 void Desktop::openDiskManager()
 {
+    if (AppProcess::launch("disks"))
+        return;
     auto *dm = new DiskManagerApp;
     dm->setDarkTheme(m_dark);
     openWindow("disks", "Schijfbeheer", dm, QSize(780, 520));
@@ -1223,6 +1238,8 @@ void Desktop::openDiskManager()
 
 void Desktop::openCamera()
 {
+    if (AppProcess::launch("camera"))
+        return;
     auto *cam = new CameraApp;
     cam->setDarkTheme(m_dark);
     openWindow("camera", "Camera", cam, QSize(640, 480));
@@ -1230,6 +1247,8 @@ void Desktop::openCamera()
 
 void Desktop::openDriverManager()
 {
+    if (AppProcess::launch("drivers"))
+        return;
     auto *drv = new DriverManagerApp;
     drv->setDarkTheme(m_dark);
     openWindow("drivers", "Stuurprogrammabeheer", drv, QSize(800, 560));
@@ -1237,6 +1256,8 @@ void Desktop::openDriverManager()
 
 void Desktop::openSecurityCenter()
 {
+    if (AppProcess::launch("security"))
+        return;
     auto *sec = new SecurityCenterApp;
     sec->setDarkTheme(m_dark);
     openWindow("security", "Arento Beveiliging", sec, QSize(860, 580));
@@ -1244,6 +1265,8 @@ void Desktop::openSecurityCenter()
 
 void Desktop::openEventViewer()
 {
+    if (AppProcess::launch("eventviewer"))
+        return;
     auto *ev = new EventViewerApp;
     ev->setDarkTheme(m_dark);
     openWindow("eventviewer", "Logboeken", ev, QSize(880, 560));
@@ -1251,6 +1274,8 @@ void Desktop::openEventViewer()
 
 void Desktop::openDeviceManager()
 {
+    if (AppProcess::launch("devicemanager"))
+        return;
     auto *dm = new DeviceManagerApp;
     dm->setDarkTheme(m_dark);
     openWindow("devicemanager", "Apparaatbeheer", dm, QSize(780, 540));
@@ -1266,6 +1291,8 @@ void Desktop::openAiAssistant()
 
 void Desktop::openMediaPlayer(const QString &path)
 {
+    if (AppProcess::launch("mediaplayer", path.isEmpty() ? QStringList() : QStringList{path}))
+        return;
     auto *mp = new MediaPlayerApp(path);
     mp->setDarkTheme(m_dark);
     openWindow("mediaplayer", "Mediaspeler", mp, QSize(860, 540));
@@ -1273,6 +1300,9 @@ void Desktop::openMediaPlayer(const QString &path)
 
 void Desktop::openAppWithFiles(const QString &appId, const QStringList &files)
 {
+    // Kladblok, Paint en Mediaspeler openen het bestand in een eigen proces.
+    if (AppProcess::launch(appId, files))
+        return;
     if (appId == "notepad") {
         auto *np = new NotepadAppV2;
         np->setDarkTheme(m_dark);
@@ -1298,6 +1328,8 @@ void Desktop::openAppWithFiles(const QString &appId, const QStringList &files)
 
 void Desktop::openServicesManager()
 {
+    if (AppProcess::launch("services"))
+        return;
     auto *sv = new ServicesApp;
     sv->setDarkTheme(m_dark);
     openWindow("services", "Services", sv, QSize(880, 560));
@@ -1305,6 +1337,8 @@ void Desktop::openServicesManager()
 
 void Desktop::openRdpClient()
 {
+    if (AppProcess::launch("rdp"))
+        return;
     auto *rd = new RdpClientApp;
     rd->setDarkTheme(m_dark);
     openWindow("rdp", "Verbinding met extern bureaublad", rd, QSize(720, 460));
@@ -1312,6 +1346,8 @@ void Desktop::openRdpClient()
 
 void Desktop::openPhoneLink()
 {
+    if (AppProcess::launch("phonelink"))
+        return;
     auto *pl = new PhoneLinkApp;
     pl->setDarkTheme(m_dark);
     openWindow("phonelink", "Telefoonkoppeling", pl, QSize(680, 440));
@@ -1319,6 +1355,8 @@ void Desktop::openPhoneLink()
 
 void Desktop::openFeedbackHub()
 {
+    if (AppProcess::launch("feedback"))
+        return;
     auto *fb = new FeedbackHubApp;
     fb->setDarkTheme(m_dark);
     openWindow("feedback", "Feedback-hub", fb, QSize(660, 500));
@@ -1334,6 +1372,8 @@ void Desktop::openTipsApp()
 
 void Desktop::openWeatherApp()
 {
+    if (AppProcess::launch("weather"))
+        return;
     auto *wt = new WeatherApp;
     wt->setDarkTheme(m_dark);
     openWindow("weather", "Weer", wt, QSize(620, 480));
@@ -1341,6 +1381,8 @@ void Desktop::openWeatherApp()
 
 void Desktop::openContactsApp()
 {
+    if (AppProcess::launch("contacts"))
+        return;
     auto *ct = new ContactsApp;
     ct->setDarkTheme(m_dark);
     openWindow("contacts", "Contacten", ct, QSize(680, 460));
@@ -1348,6 +1390,8 @@ void Desktop::openContactsApp()
 
 void Desktop::openMapsApp()
 {
+    if (AppProcess::launch("maps"))
+        return;
     auto *mp = new MapsApp;
     mp->setDarkTheme(m_dark);
     openWindow("maps", "Kaarten", mp, QSize(680, 480));
@@ -1355,6 +1399,8 @@ void Desktop::openMapsApp()
 
 void Desktop::openCrashReporter()
 {
+    if (AppProcess::launch("crashes"))
+        return;
     auto *cr = new CrashReporterApp;
     cr->setDarkTheme(m_dark);
     openWindow("crashes", "Crash-rapportage", cr, QSize(740, 480));
@@ -1398,6 +1444,8 @@ void Desktop::runSystemAction(const QString &act)
 
 void Desktop::openTerminal(const QString &dir)
 {
+    if (AppProcess::launch("terminal", {}, dir))
+        return;
     auto *trm = new ArentoTerminalApp(dir);
     trm->setDarkTheme(m_dark);
     openWindow("terminal", "Arento Terminal", trm, QSize(840, 520));

@@ -1,4 +1,5 @@
 #include "x11tracker.h"
+#include "appprocess.h"
 #include <QTimer>
 #include <QGuiApplication>
 #include <QScreen>
@@ -137,6 +138,10 @@ long readWindowPid(Display *dpy, Window w, Atom netWmPid)
 
 QString mapClassToAppId(const QString &cls)
 {
+    // Built-in apps in their own process (`arento --app=<id>`): WM_CLASS "arento-<id>"
+    const QString builtin = AppProcess::appIdFromWindowClass(cls);
+    if (!builtin.isEmpty())
+        return builtin;
     if (cls == "zen" || cls.startsWith("zen-") || cls.contains("zen-browser")
         || cls.contains("firefox") || cls.contains("chrom") || cls.contains("brave") || cls.contains("opera"))
         return "browser";

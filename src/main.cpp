@@ -27,6 +27,9 @@
 #include "apps.h"
 #include "winapps.h"
 #include "shellipc.h"
+#include "appprocess.h"
+#include "icons.h"
+#include "taskmanager.h"
 #include <unistd.h>
 
 #ifndef ARENTO_VERSION
@@ -136,6 +139,17 @@ int main(int argc, char *argv[])
     }
 
     if (!standaloneApp.isEmpty()) {
+        // Own WM_CLASS "arento-<id>" (Qt takes the class from applicationName) so the
+        // shell's taskbar and Alt+Tab recognise this window as the built-in app.
+        app.setApplicationName(AppProcess::windowClassFor(standaloneApp));
+        QGuiApplication::setDesktopFileName(AppProcess::windowClassFor(standaloneApp));
+        QApplication::setWindowIcon(WinIcons::forAppId(standaloneApp, 64));
+        QString startDir;
+        for (int i = 1; i < argc; ++i) {
+            const QString arg = QString::fromLocal8Bit(argv[i]);
+            if (arg == "--") break;
+            if (arg.startsWith("--dir=")) startDir = arg.mid(6);
+        }
         QWidget *w = nullptr;
         if (standaloneApp == "notepad") {
             auto *np = new NotepadAppV2;
@@ -231,8 +245,41 @@ int main(int argc, char *argv[])
             auto *cr = new CrashReporterApp;
             cr->setDarkTheme(darkInit);
             w = cr;
+        } else if (standaloneApp == "calculator") {
+            auto *cc = new CalculatorAppV2;
+            cc->setDarkTheme(darkInit);
+            w = cc;
+        } else if (standaloneApp == "sticky") {
+            auto *sn = new StickyNotesApp;
+            sn->setDarkTheme(darkInit);
+            w = sn;
+        } else if (standaloneApp == "recorder") {
+            auto *sr = new SoundRecorderApp;
+            sr->setDarkTheme(darkInit);
+            w = sr;
+        } else if (standaloneApp == "camera") {
+            auto *cam = new CameraApp;
+            cam->setDarkTheme(darkInit);
+            w = cam;
+        } else if (standaloneApp == "disks") {
+            auto *dm = new DiskManagerApp;
+            dm->setDarkTheme(darkInit);
+            w = dm;
+        } else if (standaloneApp == "terminal") {
+            auto *trm = new ArentoTerminalApp(startDir);
+            trm->setDarkTheme(darkInit);
+            w = trm;
+        } else if (standaloneApp == "taskmgr") {
+            auto *tm = new TaskManager;
+            tm->setDarkTheme(darkInit);
+            w = tm;
         }
         if (w) {
+            const AppProcess::WindowInfo info = AppProcess::windowInfo(standaloneApp);
+            if (w->windowTitle().isEmpty() && !info.title.isEmpty())
+                w->setWindowTitle(info.title);
+            if (info.size.isValid())
+                w->resize(info.size);
             w->setAttribute(Qt::WA_DeleteOnClose);
             w->show();
             return app.exec();
