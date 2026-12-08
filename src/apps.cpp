@@ -13,6 +13,7 @@
 #include <QStackedWidget>
 #include <QListWidget>
 #include <QLabel>
+#include <QLocale>
 #include <QPushButton>
 #include <QLineEdit>
 #include <QCheckBox>
@@ -1596,6 +1597,7 @@ void LockScreen::tryUnlock()
     const QString entered = m_passEdit->text();
     QSettings pinCfg("Arento", "ArentoOS");
     const QString legacyPin = pinCfg.value("security/pin").toString();
+    bool pinWasConfigured = false;
     if (Security::hasPinConfigured() || !legacyPin.isEmpty()) {
         bool pinOk = false;
         if (Security::hasPinConfigured()) {
@@ -1605,18 +1607,20 @@ void LockScreen::tryUnlock()
             if (pinOk) Security::setPin(legacyPin);
         }
         if (pinOk && !legacyPin.isEmpty()) pinCfg.remove("security/pin");
-        if (pinOk)
+        if (pinOk) {
             finishUnlock();
-        else
-            rejectAttempt("Onjuiste pincode. Probeer het opnieuw.");
-        return;
+            return;
+        }
+        // Like Windows ("Aanmeldingsopties"): the account password always works too,
+        // so a forgotten PIN never locks the user out of their own session.
+        pinWasConfigured = true;
     }
 
     // No PIN: check the account password. unix_chkpwd is the setuid helper
     // from Linux-PAM that verifies the calling user's own password, so the
     // shell never needs to read /etc/shadow.
     if (entered.isEmpty()) {
-        rejectAttempt("Voer je wachtwoord in.");
+        rejectAttempt(pinWasConfigured ? "Voer je pincode of wachtwoord in." : "Voer je wachtwoord in.");
         return;
     }
     const QString helper = findUnixChkpwd();
@@ -1635,14 +1639,15 @@ void LockScreen::tryUnlock()
     m_errLbl->setText("Bezig met controleren...");
 
     auto *proc = new QProcess(this);
-    connect(proc, &QProcess::finished, this, [this, proc](int code, QProcess::ExitStatus st) {
+    connect(proc, &QProcess::finished, this, [this, proc, pinWasConfigured](int code, QProcess::ExitStatus st) {
         proc->deleteLater();
         m_checking = false;
         m_passEdit->setEnabled(true);
         if (st == QProcess::NormalExit && code == 0)
             finishUnlock();
         else
-            rejectAttempt("Onjuist wachtwoord. Probeer het opnieuw.");
+            rejectAttempt(pinWasConfigured ? "Onjuiste pincode of wachtwoord. Probeer het opnieuw."
+                                           : "Onjuist wachtwoord. Probeer het opnieuw.");
     });
     connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
         if (err != QProcess::FailedToStart)
@@ -1677,6 +1682,12 @@ void LockScreen::rejectAttempt(const QString &message)
     } else {
         m_passEdit->setFocus();
     }
+}
+
+void LockScreen::unlockFromSession()
+{
+    if (m_engaged)
+        finishUnlock();
 }
 
 void LockScreen::finishUnlock()

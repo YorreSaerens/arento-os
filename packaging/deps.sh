@@ -31,6 +31,8 @@ ARENTO_DEPENDS=(
     "libqt6svg6"
     "qt6-qpa-plugins"
     "libx11-6"
+    # XScreenSaver extension (idle detection for auto-lock / screen timeout, loaded at runtime)
+    "libxss1"
     "libgl1"
     # Session: window manager + compositor
     "openbox"
@@ -53,6 +55,8 @@ ARENTO_DEPENDS=(
 
 # shellcheck disable=SC2034
 ARENTO_RECOMMENDS=(
+    # idle-time fallback when libXss is missing
+    "xprintidle"
     "network-manager"
     "pipewire"
     "pipewire-pulse"

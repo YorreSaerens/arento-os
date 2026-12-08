@@ -121,6 +121,8 @@ add_library(arento_core STATIC
     src/displaybackend.h
     src/soundeffects.cpp
     src/soundeffects.h
+    src/idlelock.cpp
+    src/idlelock.h
     src/proapps.cpp
     src/proapps.h
     src/theme.h

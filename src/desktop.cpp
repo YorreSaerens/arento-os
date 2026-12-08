@@ -28,6 +28,7 @@
 #include "snihost.h"
 #include "settingsdaemon.h"
 #include "shellipc.h"
+#include "idlelock.h"
 #include "displaybackend.h"
 #include "fluentchrome.h"
 #include "gestures.h"
@@ -355,8 +356,15 @@ Desktop::Desktop(QWidget *parent)
     m_lockScreen = new LockScreen(this);
     m_lockScreen->hide();
     connect(m_lockScreen, &LockScreen::unlocked, this, [this] {
+        if (m_idle)
+            m_idle->setLocked(false);
         showToast("Welkom terug", "Arento OS is ontgrendeld.");
     });
+    // Idle lock / screen timeout, org.freedesktop.ScreenSaver and logind
+    // (lock before suspend, loginctl lock-session/unlock-session).
+    m_idle = new IdleWatcher(this);
+    connect(m_idle, &IdleWatcher::lockRequested, this, &Desktop::lockScreen);
+    connect(m_idle, &IdleWatcher::unlockRequested, m_lockScreen, &LockScreen::unlockFromSession);
     // The shell was restarted (crash, kill, watchdog) while the session was
     // locked: lock again before anything else can be used.
     if (LockScreen::lockStatePending())
@@ -1007,6 +1015,8 @@ void Desktop::lockScreen()
     m_lockScreen->setWallpaper(m_wallpaper, m_bgColor);
     QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen();
     m_lockScreen->engage(scr ? scr->virtualGeometry() : geometry());
+    if (m_idle)
+        m_idle->setLocked(true);
 }
 
 void Desktop::openRunDialog()
