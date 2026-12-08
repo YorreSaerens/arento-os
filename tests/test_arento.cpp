@@ -1555,6 +1555,7 @@ int main(int argc, char *argv[])
                       && gotValues == QStringList({"1", "0", "1"})
                       && ShellIpc::isKnownSetting("theme") && ShellIpc::isKnownSetting("lock")
                       && ShellIpc::isKnownSetting("trayIcon") && ShellIpc::isKnownSetting("textScale")
+                      && ShellIpc::isKnownSetting("systemAction")
                       && !ShellIpc::isKnownSetting(QString()),
                       "ShellIpc::ApplySetting geeft enkel gekende instellingen door aan de shell");
 
@@ -1600,7 +1601,9 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(AppProcess::supportsSeparateProcess("notepad") && AppProcess::supportsSeparateProcess("paint")
                       && AppProcess::supportsSeparateProcess("terminal") && AppProcess::supportsSeparateProcess("taskmgr")
                       && AppProcess::supportsSeparateProcess("settings") && AppProcess::supportsSeparateProcess("explorer")
-                      && !AppProcess::supportsSeparateProcess("store") && !AppProcess::supportsSeparateProcess("photos")
+                      && AppProcess::supportsSeparateProcess("store") && AppProcess::supportsSeparateProcess("photos")
+                      && AppProcess::supportsSeparateProcess("clock") && AppProcess::supportsSeparateProcess("snip")
+                      && !AppProcess::supportsSeparateProcess("oobe")
                       && !AppProcess::supportsSeparateProcess(QString()),
                       "AppProcess: Verkenner, Instellingen en de losse apps draaien in een eigen proces");
         ARENTO_ASSERT(AppProcess::arguments("notepad") == QStringList({"--app=notepad", "--standalone"})
@@ -1611,14 +1614,16 @@ int main(int argc, char *argv[])
                       && AppProcess::appIdFromWindowClass("arento-notepad") == "notepad"
                       && AppProcess::appIdFromWindowClass("Arento-Paint") == "paint"
                       && AppProcess::appIdFromWindowClass("arento-settings") == "settings"
-                      && AppProcess::appIdFromWindowClass("arento-store").isEmpty()
+                      && AppProcess::appIdFromWindowClass("arento-store") == "store"
+                      && AppProcess::appIdFromWindowClass("arento-oobe").isEmpty()
                       && AppProcess::appIdFromWindowClass("firefox").isEmpty(),
                       "AppProcess: WM_CLASS arento-<id> wordt terug naar de app-id vertaald");
         ARENTO_ASSERT(AppProcess::windowInfo("notepad").title == "Kladblok"
                       && AppProcess::windowInfo("notepad").size == QSize(840, 560)
                       && AppProcess::windowInfo("explorer").title == "Verkenner"
                       && AppProcess::windowInfo("settings").size == QSize(1040, 660)
-                      && !AppProcess::windowInfo("store").size.isValid(),
+                      && AppProcess::windowInfo("clock").title == "Klok"
+                      && !AppProcess::windowInfo("oobe").size.isValid(),
                       "AppProcess::windowInfo geeft dezelfde titel en grootte als in de shell");
         ARENTO_ASSERT(!AppProcess::isAppProcess(), "AppProcess::isAppProcess is false outside an app process");
         qputenv("ARENTO_INPROCESS_APPS", "1");

@@ -961,6 +961,8 @@ void Desktop::applySettingFromApp(const QString &key, const QStringList &values)
             for (QWidget *icon : bar->findChildren<QWidget *>(name))
                 icon->setVisible(flag(1));
         }
+    } else if (key == "systemAction") {
+        runSystemAction(values.value(0));
     } else if (key == "textScale") {
         bool ok = false;
         const int pct = values.value(0).toInt(&ok);
@@ -1023,6 +1025,8 @@ void Desktop::openTaskManager()
 
 void Desktop::openArentoStore()
 {
+    if (AppProcess::launch("store"))
+        return;
     auto *st = new StoreAppV2;
     st->setDarkTheme(m_dark);
     connect(st, &StoreAppV2::toastRequested, this, &Desktop::showToast);
@@ -1031,6 +1035,8 @@ void Desktop::openArentoStore()
 
 void Desktop::openPhotoViewer(const QString &path)
 {
+    if (AppProcess::launch("photos", path.isEmpty() ? QStringList() : QStringList{path}))
+        return;
     auto *pv = new PhotoViewer(path);
     pv->setDarkTheme(m_dark);
     connect(pv, &PhotoViewer::wallpaperSelected, this, [this](const QString &wp) {
@@ -1051,6 +1057,8 @@ void Desktop::openPaint()
 
 void Desktop::openClock()
 {
+    if (AppProcess::launch("clock"))
+        return;
     auto *ca = new ClockApp;
     ca->setDarkTheme(m_dark);
     connect(ca, &ClockApp::notificationRequested, this, &Desktop::showToast);
@@ -1233,14 +1241,18 @@ void Desktop::takeScreenshot()
             QDir().mkpath(dir);
             const QString file = dir + "/Knipsel-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".png";
             cropped.save(file, "PNG");
-            openSnippingTool(cropped);
+            openSnippingTool(cropped, file);
             showToast("Knipprogramma", "Knipsel gekopieerd & geopend om te annoteren.");
         });
     });
 }
 
-void Desktop::openSnippingTool(const QPixmap &initialSnip)
+void Desktop::openSnippingTool(const QPixmap &initialSnip, const QString &snipFile)
 {
+    // The process gets the knipsel as the file that was just saved in Schermafbeeldingen
+    if ((initialSnip.isNull() || !snipFile.isEmpty())
+        && AppProcess::launch("snip", snipFile.isEmpty() ? QStringList() : QStringList{snipFile}))
+        return;
     auto *sn = new SnippingToolApp(initialSnip);
     sn->setDarkTheme(m_dark);
     connect(sn, &SnippingToolApp::newSnipRequested, this, &Desktop::takeScreenshot);
@@ -1355,6 +1367,8 @@ void Desktop::openDeviceManager()
 
 void Desktop::openAiAssistant()
 {
+    if (AppProcess::launch("ai"))
+        return;
     auto *ai = new ArentoAiApp;
     ai->setDarkTheme(m_dark);
     connect(ai, &ArentoAiApp::systemActionRequested, this, &Desktop::runSystemAction);
@@ -1436,6 +1450,8 @@ void Desktop::openFeedbackHub()
 
 void Desktop::openTipsApp()
 {
+    if (AppProcess::launch("tips"))
+        return;
     auto *tp = new TipsApp;
     tp->setDarkTheme(m_dark);
     connect(tp, &TipsApp::actionRequested, this, &Desktop::runSystemAction);
@@ -1480,6 +1496,8 @@ void Desktop::openCrashReporter()
 
 void Desktop::openMailApp()
 {
+    if (AppProcess::launch("mail"))
+        return;
     auto *ml = new MailApp;
     ml->setDarkTheme(m_dark);
     openWindow("mail", "Mail & Agenda", ml, QSize(680, 480));

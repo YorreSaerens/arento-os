@@ -163,7 +163,8 @@ int main(int argc, char *argv[])
     // Bestandsargumenten voor --app=notepad|photos|paint|mediaplayer (xdg-open / %F).
     QStringList fileArgs;
     bool forceStandalone = false;
-    if (ShellIpc::isFileApp(standaloneApp)) {
+    // Knipprogramma gets the saved knipsel as its file argument (from the shell, never forwarded)
+    if (ShellIpc::isFileApp(standaloneApp) || standaloneApp == "snip") {
         bool endOfOptions = false;
         QStringList raw;
         for (int i = 1; i < argc; ++i) {
@@ -203,6 +204,10 @@ int main(int argc, char *argv[])
             w = np;
         } else if (standaloneApp == "photos") {
             auto *pv = themed(new PhotoViewer(fileArgs.value(0)), darkInit, applyDark);
+            QObject::connect(pv, &PhotoViewer::wallpaperSelected, pv, [](const QString &wp) {
+                if (ShellIpc::sendSetting("wallpaper", {wp}))
+                    ShellIpc::notify("Foto's", "Foto's", "Bureaubladachtergrond bijgewerkt.");
+            });
             w = pv;
         } else if (standaloneApp == "paint") {
             auto *pa = themed(new PaintApp, darkInit, applyDark);
@@ -255,6 +260,9 @@ int main(int argc, char *argv[])
             w = st;
         } else if (standaloneApp == "store") {
             auto *sr = themed(new StoreAppV2, darkInit, applyDark);
+            QObject::connect(sr, &StoreAppV2::toastRequested, sr, [](const QString &title, const QString &msg) {
+                ShellIpc::notify("Arento Store", title, msg);
+            });
             w = sr;
         } else if (standaloneApp == "security") {
             auto *sc = themed(new SecurityCenterApp, darkInit, applyDark);
@@ -274,6 +282,9 @@ int main(int argc, char *argv[])
             w = dm;
         } else if (standaloneApp == "ai") {
             auto *ai = themed(new ArentoAiApp, darkInit, applyDark);
+            QObject::connect(ai, &ArentoAiApp::systemActionRequested, ai, [](const QString &act) {
+                ShellIpc::sendSetting("systemAction", {act});
+            });
             w = ai;
         } else if (standaloneApp == "mediaplayer") {
             auto *mp = themed(new MediaPlayerApp(fileArgs.value(0)), darkInit, applyDark);
@@ -294,7 +305,28 @@ int main(int argc, char *argv[])
             w = fb;
         } else if (standaloneApp == "tips") {
             auto *tp = themed(new TipsApp, darkInit, applyDark);
+            QObject::connect(tp, &TipsApp::actionRequested, tp, [](const QString &act) {
+                ShellIpc::sendSetting("systemAction", {act});
+            });
             w = tp;
+        } else if (standaloneApp == "clock") {
+            auto *ca = themed(new ClockApp, darkInit, applyDark);
+            // Alarms and timers: a notification from the shell, like Windows
+            QObject::connect(ca, &ClockApp::notificationRequested, ca, [](const QString &title, const QString &msg) {
+                ShellIpc::notify("Klok", title, msg);
+            });
+            w = ca;
+        } else if (standaloneApp == "mail") {
+            w = themed(new MailApp, darkInit, applyDark);
+        } else if (standaloneApp == "snip") {
+            auto *sn = themed(new SnippingToolApp(QPixmap(fileArgs.value(0))), darkInit, applyDark);
+            QObject::connect(sn, &SnippingToolApp::newSnipRequested, sn, [] {
+                ShellIpc::sendSetting("systemAction", {"snip"});
+            });
+            QObject::connect(sn, &SnippingToolApp::toastRequested, sn, [](const QString &title, const QString &msg) {
+                ShellIpc::notify("Knipprogramma", title, msg);
+            });
+            w = sn;
         } else if (standaloneApp == "weather") {
             auto *wt = themed(new WeatherApp, darkInit, applyDark);
             w = wt;

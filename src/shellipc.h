@@ -30,6 +30,9 @@ public:
     // (thema, achtergrond, taakbalk, vergrendelen, ...). false = geen shell bereikbaar.
     static bool sendSetting(const QString &key, const QStringList &values = {});
     static bool isKnownSetting(const QString &key);
+    // Melding uit een app-proces: org.freedesktop.Notifications (de shell toont een
+    // toast en zet ze in het meldingencentrum). Wacht niet op antwoord.
+    static bool notify(const QString &appName, const QString &summary, const QString &body);
 
 public slots:
     bool OpenApp(const QString &app, const QStringList &files);
