@@ -20,7 +20,7 @@ const Entry kEntries[] = {
     {"explorer",      "Verkenner",           1040, 640},
     {"settings",      "Instellingen",        1040, 660},
     {"store",         "Arento Store",        1040, 680},
-    {"photos",        "Foto's",               920, 620},
+    {"photos",        "Foto's",              1120, 660},
     {"clock",         "Klok",                 780, 500},
     {"mail",          "Mail & Agenda",        680, 480},
     {"snip",          "Knipprogramma",        860, 580},

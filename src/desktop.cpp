@@ -1046,7 +1046,7 @@ void Desktop::openPhotoViewer(const QString &path)
         setWallpaper(wp);
         showToast("Foto's", "Bureaubladachtergrond bijgewerkt.");
     });
-    openWindow("photos", "Foto's", pv, QSize(920, 620));
+    openWindow("photos", "Foto's", pv, QSize(1120, 660));
 }
 
 void Desktop::openPaint()
