@@ -38,6 +38,7 @@
 #include "fileops.h"
 #include "winwindow.h"
 #include "fluentchrome.h"
+#include "appprocess.h"
 #include "gestures.h"
 #include "screencast.h"
 #include "popups.h"
@@ -1567,6 +1568,33 @@ int main(int argc, char *argv[])
                       !never.screenOff && !never.lock && lockedBlank.screenOff && !lockedBlank.lock &&
                       !noSource.screenOff && !noSource.lock,
                       "IdleWatcher blanks after 10 min, locks after 15 min and respects inhibitors");
+    }
+
+    {
+        // Ingebouwde apps in een eigen proces (overleven een shell-crash)
+        ARENTO_ASSERT(AppProcess::supportsSeparateProcess("notepad") && AppProcess::supportsSeparateProcess("paint")
+                      && AppProcess::supportsSeparateProcess("terminal") && AppProcess::supportsSeparateProcess("taskmgr")
+                      && !AppProcess::supportsSeparateProcess("settings") && !AppProcess::supportsSeparateProcess("explorer")
+                      && !AppProcess::supportsSeparateProcess(QString()),
+                      "AppProcess: enkel apps zonder shell-signalen draaien in een eigen proces");
+        ARENTO_ASSERT(AppProcess::arguments("notepad") == QStringList({"--app=notepad", "--standalone"})
+                      && AppProcess::arguments("terminal", {}, "/home/x") == QStringList({"--app=terminal", "--standalone", "--dir=/home/x"})
+                      && AppProcess::arguments("paint", {"/tmp/a b.png"}) == QStringList({"--app=paint", "--standalone", "--", "/tmp/a b.png"}),
+                      "AppProcess::arguments bouwt de commandoregel voor het app-proces");
+        ARENTO_ASSERT(AppProcess::windowClassFor("notepad") == "arento-notepad"
+                      && AppProcess::appIdFromWindowClass("arento-notepad") == "notepad"
+                      && AppProcess::appIdFromWindowClass("Arento-Paint") == "paint"
+                      && AppProcess::appIdFromWindowClass("arento-settings").isEmpty()
+                      && AppProcess::appIdFromWindowClass("firefox").isEmpty(),
+                      "AppProcess: WM_CLASS arento-<id> wordt terug naar de app-id vertaald");
+        ARENTO_ASSERT(AppProcess::windowInfo("notepad").title == "Kladblok"
+                      && AppProcess::windowInfo("notepad").size == QSize(840, 560)
+                      && !AppProcess::windowInfo("settings").size.isValid(),
+                      "AppProcess::windowInfo geeft dezelfde titel en grootte als in de shell");
+        qputenv("ARENTO_INPROCESS_APPS", "1");
+        ARENTO_ASSERT(!AppProcess::enabled() && !AppProcess::launch("notepad"),
+                      "ARENTO_INPROCESS_APPS=1 schakelt aparte app-processen uit");
+        qunsetenv("ARENTO_INPROCESS_APPS");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

@@ -1,4 +1,5 @@
 #include "x11tracker.h"
+#include "appprocess.h"
 #include <QTimer>
 #include <QGuiApplication>
 #include <QScreen>
@@ -137,6 +138,10 @@ long readWindowPid(Display *dpy, Window w, Atom netWmPid)
 
 QString mapClassToAppId(const QString &cls)
 {
+    // Built-in apps in their own process (`arento --app=<id>`): WM_CLASS "arento-<id>"
+    const QString builtin = AppProcess::appIdFromWindowClass(cls);
+    if (!builtin.isEmpty())
+        return builtin;
     if (cls == "zen" || cls.startsWith("zen-") || cls.contains("zen-browser")
         || cls.contains("firefox") || cls.contains("chrom") || cls.contains("brave") || cls.contains("opera"))
         return "browser";
@@ -176,7 +181,10 @@ X11WindowTracker::X11WindowTracker(QObject *parent)
     auto *timer = new QTimer(this);
     connect(timer, &QTimer::timeout, this, &X11WindowTracker::poll);
     timer->start(500);
-    poll();
+    // First poll after the event loop starts: the owner connects windowsChanged only after
+    // construction, so polling here would swallow the windows that already exist (e.g. apps
+    // in their own process that survived a shell restart).
+    QTimer::singleShot(0, this, &X11WindowTracker::poll);
 }
 
 X11WindowTracker::~X11WindowTracker()

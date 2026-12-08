@@ -71,6 +71,12 @@ static QIcon resolveExternalAppIcon(const QString &wmClass)
 static QIcon iconForInternalApp(const QString &appId, const QString &title)
 {
     const int sz = 26;
+    static const QStringList kKnown = {
+        "settings", "taskmgr", "explorer", "browser", "terminal", "calculator", "notepad", "sticky",
+        "paint", "store", "onlyoffice", "photos", "clock", "snip", "recorder", "disks", "thispc",
+        "camera", "trash", "gaming", "devicemanager"};
+    if (kKnown.contains(appId))
+        return WinIcons::forAppId(appId, sz);
     if (appId == "settings" || appId == "taskmgr") return WinIcons::settings(sz);
     if (appId == "explorer") return WinIcons::explorer(sz);
     if (appId == "browser") return WinIcons::browser(sz);
@@ -1048,11 +1054,15 @@ void Taskbar::setExternalWindows(const QList<ExternalWindow> &windows, unsigned 
 
     QList<unsigned long> aliveUnmapped;
     for (const auto &ew : m_externalWindows) {
-        if (!ew.mappedAppId.isEmpty())
+        // Windows of a pinned app light up that pinned button; every other window
+        // (also a built-in app in its own process that is not pinned) gets its own button.
+        if (!ew.mappedAppId.isEmpty() && m_pinnedButtons.contains(ew.mappedAppId))
             continue;
         aliveUnmapped << ew.xid;
         if (!m_dynamicExtButtons.contains(ew.xid)) {
-            auto *btn = new TaskbarAppButton(QString("ext:%1").arg(ew.xid), resolveExternalAppIcon(ew.wmClass), ew.title, m_centerBox);
+            const QIcon icon = ew.mappedAppId.isEmpty() ? resolveExternalAppIcon(ew.wmClass)
+                                                        : iconForInternalApp(ew.mappedAppId, ew.title);
+            auto *btn = new TaskbarAppButton(QString("ext:%1").arg(ew.xid), icon, ew.title, m_centerBox);
             btn->setDark(m_dark);
             btn->setAttention(ew.demandsAttention);
             btn->setLabelMode(m_combineMode == 1, ew.title);

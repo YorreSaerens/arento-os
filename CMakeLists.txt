@@ -130,6 +130,8 @@ add_library(arento_core STATIC
     src/printhelper.cpp
     src/printhelper.h
     src/shellipc.cpp
+    src/appprocess.cpp
+    src/appprocess.h
     src/shellipc.h
 )
 target_include_directories(arento_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
