@@ -161,6 +161,7 @@ private:
     void syncMonitorTaskbars();
     void applyMultiMonitorSettings(bool showOnAll, bool onlyThisScreen);
     void applyMicaMode(int mode);
+    void applySettingFromApp(const QString &key, const QStringList &values);
     void connectSecondaryTaskbarSignals(Taskbar *tb);
 
     Taskbar *m_taskbar;
@@ -237,6 +238,7 @@ private:
     int m_nextWindowId = 1;
     int m_activeWindowId = -1;
     bool m_dark = false;
+    bool m_syncingTheme = false;
     QString m_bgColor = "#0b5cad";
     QPixmap m_wallpaper;
 

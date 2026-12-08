@@ -584,6 +584,19 @@ int main(int argc, char *argv[])
                       qobject_cast<QGraphicsDropShadowEffect *>(dynWin.graphicsEffect()) != nullptr,
                       "Restored WinWindow brings back 8px rounded corners and elevation shadow");
 
+        auto *soloContent = new QWidget;
+        soloContent->setWindowTitle("Verkenner");
+        WinWindow soloWin(0, "Verkenner", soloContent);
+        soloWin.setStandalone(true);
+        ARENTO_ASSERT(soloWin.isStandalone() && (soloWin.windowFlags() & Qt::FramelessWindowHint)
+                      && soloWin.testAttribute(Qt::WA_TranslucentBackground)
+                      && !soloWin.shouldShowShadow() && soloWin.graphicsEffect() == nullptr
+                      && soloWin.windowTitle() == "Verkenner",
+                      "Standalone WinWindow is frameless, leaves the shadow to the compositor and keeps its title");
+        soloContent->setWindowTitle("Documenten");
+        ARENTO_ASSERT(soloWin.windowTitle() == "Documenten" && soloWin.title() == "Documenten",
+                      "Standalone WinWindow follows the app's title (taskbar/Alt+Tab)");
+
         // 22. External Snap Flyout, Multi-App Snap Assist, Snap Group Divider & XWayland Fractional DPI tests
         const QRect extWinGeom(100, 80, 1200, 800);
         const QRect maxHit = ExternalSnapFlyout::maximizeButtonHitRect(extWinGeom);
@@ -1533,6 +1546,17 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(okOpen && !badOpen && gotApp == "notepad" && gotFiles == QStringList({"/tmp/x.txt"}),
                       "ShellIpc::OpenApp valideert app-id en accepteert enkel absolute paden");
 
+        QString gotKey;
+        QStringList gotValues;
+        QObject::connect(&ipc, &ShellIpc::settingRequested, [&](const QString &k, const QStringList &v) { gotKey = k; gotValues = v; });
+        const bool okSetting = ipc.ApplySetting("taskbarItems", {"1", "0", "1"});
+        const bool badSetting = ipc.ApplySetting("rm -rf", {});
+        ARENTO_ASSERT(okSetting && !badSetting && gotKey == "taskbarItems"
+                      && gotValues == QStringList({"1", "0", "1"})
+                      && ShellIpc::isKnownSetting("theme") && ShellIpc::isKnownSetting("lock")
+                      && !ShellIpc::isKnownSetting(QString()),
+                      "ShellIpc::ApplySetting geeft enkel gekende instellingen door aan de shell");
+
         QTemporaryDir printDir;
         const QString txtPath = printDir.path() + "/notitie.txt";
         {
@@ -1574,9 +1598,10 @@ int main(int argc, char *argv[])
         // Ingebouwde apps in een eigen proces (overleven een shell-crash)
         ARENTO_ASSERT(AppProcess::supportsSeparateProcess("notepad") && AppProcess::supportsSeparateProcess("paint")
                       && AppProcess::supportsSeparateProcess("terminal") && AppProcess::supportsSeparateProcess("taskmgr")
-                      && !AppProcess::supportsSeparateProcess("settings") && !AppProcess::supportsSeparateProcess("explorer")
+                      && AppProcess::supportsSeparateProcess("settings") && AppProcess::supportsSeparateProcess("explorer")
+                      && !AppProcess::supportsSeparateProcess("store") && !AppProcess::supportsSeparateProcess("photos")
                       && !AppProcess::supportsSeparateProcess(QString()),
-                      "AppProcess: enkel apps zonder shell-signalen draaien in een eigen proces");
+                      "AppProcess: Verkenner, Instellingen en de losse apps draaien in een eigen proces");
         ARENTO_ASSERT(AppProcess::arguments("notepad") == QStringList({"--app=notepad", "--standalone"})
                       && AppProcess::arguments("terminal", {}, "/home/x") == QStringList({"--app=terminal", "--standalone", "--dir=/home/x"})
                       && AppProcess::arguments("paint", {"/tmp/a b.png"}) == QStringList({"--app=paint", "--standalone", "--", "/tmp/a b.png"}),
@@ -1584,12 +1609,15 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(AppProcess::windowClassFor("notepad") == "arento-notepad"
                       && AppProcess::appIdFromWindowClass("arento-notepad") == "notepad"
                       && AppProcess::appIdFromWindowClass("Arento-Paint") == "paint"
-                      && AppProcess::appIdFromWindowClass("arento-settings").isEmpty()
+                      && AppProcess::appIdFromWindowClass("arento-settings") == "settings"
+                      && AppProcess::appIdFromWindowClass("arento-store").isEmpty()
                       && AppProcess::appIdFromWindowClass("firefox").isEmpty(),
                       "AppProcess: WM_CLASS arento-<id> wordt terug naar de app-id vertaald");
         ARENTO_ASSERT(AppProcess::windowInfo("notepad").title == "Kladblok"
                       && AppProcess::windowInfo("notepad").size == QSize(840, 560)
-                      && !AppProcess::windowInfo("settings").size.isValid(),
+                      && AppProcess::windowInfo("explorer").title == "Verkenner"
+                      && AppProcess::windowInfo("settings").size == QSize(1040, 660)
+                      && !AppProcess::windowInfo("store").size.isValid(),
                       "AppProcess::windowInfo geeft dezelfde titel en grootte als in de shell");
         qputenv("ARENTO_INPROCESS_APPS", "1");
         ARENTO_ASSERT(!AppProcess::enabled() && !AppProcess::launch("notepad"),

@@ -26,10 +26,35 @@ public:
     static QStringList normalizeFileArgs(const QStringList &args, const QString &cwd);
     // Stuurt het verzoek naar een draaiende shell. false = geen shell bereikbaar.
     static bool forwardToRunningShell(const QString &appId, const QStringList &files);
+    // Instellingen in een eigen proces: wijziging doorgeven aan de shell
+    // (thema, achtergrond, taakbalk, vergrendelen, ...). false = geen shell bereikbaar.
+    static bool sendSetting(const QString &key, const QStringList &values = {});
+    static bool isKnownSetting(const QString &key);
 
 public slots:
     bool OpenApp(const QString &app, const QStringList &files);
+    bool ApplySetting(const QString &key, const QStringList &values);
 
 signals:
     void openAppRequested(const QString &app, const QStringList &files);
+    void settingRequested(const QString &key, const QStringList &values);
+};
+
+// Volgt org.arento.Settings.ThemeChanged op de sessiebus, zodat apps in een
+// eigen proces meteen licht/donker wisselen wanneer de shell dat doet.
+class ThemeFollower : public QObject
+{
+    Q_OBJECT
+public:
+    explicit ThemeFollower(QObject *parent = nullptr);
+    bool isConnected() const { return m_connected; }
+
+signals:
+    void darkThemeChanged(bool dark);
+
+private slots:
+    void onThemeChanged(bool dark);
+
+private:
+    bool m_connected = false;
 };

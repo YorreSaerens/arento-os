@@ -573,6 +573,7 @@ Desktop::Desktop(QWidget *parent)
     auto *shellIpc = new ShellIpc(this);
     shellIpc->registerService();
     connect(shellIpc, &ShellIpc::openAppRequested, this, &Desktop::openAppWithFiles);
+    connect(shellIpc, &ShellIpc::settingRequested, this, &Desktop::applySettingFromApp);
 
     m_globalHotkeys = new GlobalHotkeyManager(this);
     m_globalHotkeys->registerDefaults();
@@ -818,6 +819,8 @@ void Desktop::createTrayPopups()
 
 void Desktop::applyGlobalTheme(bool dark)
 {
+    if (m_syncingTheme)
+        return;
     m_dark = dark;
     FluentChrome::setDarkTheme(dark);
     m_taskbar->setDarkTheme(dark);
@@ -912,10 +915,46 @@ void Desktop::applyGlobalTheme(bool dark)
             ml->setDarkTheme(dark);
     }
     ArentoTheme::applyAppTheme(qApp, dark);
+    // Tell apps in their own process (org.arento.Settings.ThemeChanged on the session bus)
+    if (m_settingsDaemon && m_settingsDaemon->darkTheme() != dark) {
+        m_syncingTheme = true;
+        m_settingsDaemon->SetDarkTheme(dark);
+        m_syncingTheme = false;
+    }
+}
+
+void Desktop::applySettingFromApp(const QString &key, const QStringList &values)
+{
+    auto flag = [&values](int i) { return values.value(i) == QLatin1String("1"); };
+    if (key == "theme") {
+        applyGlobalTheme(flag(0));
+    } else if (key == "wallpaper") {
+        if (!values.value(0).isEmpty()) setWallpaper(values.value(0));
+    } else if (key == "backgroundColor") {
+        if (QColor::isValidColorName(values.value(0))) setBackgroundColor(values.value(0));
+    } else if (key == "taskbarAlignment") {
+        m_taskbar->setCentered(flag(0));
+        for (auto *tb : m_secondaryTaskbars) tb->setCentered(flag(0));
+    } else if (key == "taskbarItems") {
+        m_taskbar->setItemsVisible(flag(0), flag(1), flag(2));
+        for (auto *tb : m_secondaryTaskbars) tb->setItemsVisible(flag(0), flag(1), false);
+    } else if (key == "taskbarCombine") {
+        const int mode = values.value(0).toInt();
+        m_taskbar->setCombineMode(mode);
+        for (auto *tb : m_secondaryTaskbars) tb->setCombineMode(mode);
+    } else if (key == "taskbarMultiMonitor") {
+        applyMultiMonitorSettings(flag(0), flag(1));
+    } else if (key == "mica") {
+        applyMicaMode(values.value(0).toInt());
+    } else if (key == "lock") {
+        lockScreen();
+    }
 }
 
 void Desktop::openExplorerAt(const QString &path)
 {
+    if (AppProcess::launch("explorer", {}, path))
+        return;
     auto *ex = new Explorer(path);
     ex->setDarkTheme(m_dark);
     connect(ex, &Explorer::openImageRequested, this, &Desktop::openPhotoViewer);
@@ -925,6 +964,8 @@ void Desktop::openExplorerAt(const QString &path)
 
 void Desktop::openSettings()
 {
+    if (AppProcess::launch("settings"))
+        return;
     auto *s = new SettingsApp;
     s->setDarkTheme(m_dark);
     connect(s, &SettingsApp::backgroundColorChanged, this, &Desktop::setBackgroundColor);
