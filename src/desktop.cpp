@@ -2014,7 +2014,7 @@ void Desktop::activateWindow(int id)
             prev->rememberFocus();
     }
     if (!target->isVisible()) {
-        const QRect tbRect = m_taskbar->iconRectForApp(m_windowAppIds.value(id));
+        const QRect tbRect = taskbarIconRect(m_windowAppIds.value(id));
         target->animateRestoreFrom(tbRect);
     } else {
         target->raise();
@@ -2079,11 +2079,21 @@ void Desktop::closeActiveWindow()
     }
 }
 
+QRect Desktop::taskbarIconRect(const QString &appId) const
+{
+    // A top-level taskbar (DOCK window / layer surface) reports global
+    // coordinates; window animations and hit tests work in Desktop space.
+    QRect r = m_taskbar->iconRectForApp(appId);
+    if (!m_taskbar->parentWidget())
+        r.moveTopLeft(mapFromGlobal(r.topLeft()));
+    return r;
+}
+
 void Desktop::minimizeWindow(int id)
 {
     if (auto *win = m_windows.value(id, nullptr)) {
         win->rememberFocus();
-        const QRect tbRect = m_taskbar->iconRectForApp(m_windowAppIds.value(id));
+        const QRect tbRect = taskbarIconRect(m_windowAppIds.value(id));
         win->animateMinimizeTo(tbRect);
         win->setActive(false);
         if (m_activeWindowId == id) {
@@ -3344,7 +3354,7 @@ void Desktop::onAeroShake(int id)
         m_aeroShakenIds.clear();
         for (int wid : toRestore) {
             if (auto *w = m_windows.value(wid, nullptr))
-                w->animateRestoreFrom(m_taskbar->iconRectForApp(m_windowAppIds.value(wid)));
+                w->animateRestoreFrom(taskbarIconRect(m_windowAppIds.value(wid)));
         }
         activateWindow(id);
     }

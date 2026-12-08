@@ -284,11 +284,18 @@ bool applyX11DockStrut(QWidget *w, const DisplayBackend::LayerSurfaceConfig &cfg
                         reinterpret_cast<const unsigned char *>(states), 3);
 
         QScreen *scr = cfg.screen ? cfg.screen : QGuiApplication::primaryScreen();
-        const QRect scrGeom = scr ? scr->geometry() : w->geometry();
-        const QRect virtGeom = computeVirtualDesktopBounds();
+        // EWMH struts are in native device pixels; Qt geometry is logical.
+        const qreal dpr = scr ? qMax<qreal>(1.0, scr->devicePixelRatio()) : 1.0;
+        auto toNative = [dpr](const QRect &r) {
+            return QRect(qRound(r.x() * dpr), qRound(r.y() * dpr),
+                         qRound(r.width() * dpr), qRound(r.height() * dpr));
+        };
+        const QRect scrGeom = toNative(scr ? scr->geometry() : w->geometry());
+        const QRect virtLogical = computeVirtualDesktopBounds();
+        const QRect virtGeom = virtLogical.isValid() ? toNative(virtLogical) : scrGeom;
+        const int zone = cfg.exclusiveZone > 0 ? qRound(cfg.exclusiveZone * dpr) : 0;
         const QVector<unsigned long> strutPartial =
-            DisplayBackend::buildX11StrutPartial(scrGeom, virtGeom.isValid() ? virtGeom : scrGeom,
-                                                 cfg.anchors, cfg.exclusiveZone);
+            DisplayBackend::buildX11StrutPartial(scrGeom, virtGeom, cfg.anchors, zone);
 
         Atom strutPartialAtom = XInternAtom(dpy, "_NET_WM_STRUT_PARTIAL", False);
         XChangeProperty(dpy, xwin, strutPartialAtom, XA_CARDINAL, 32, PropModeReplace,
