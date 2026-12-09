@@ -566,6 +566,12 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_treeView->setItemsExpandable(false);
     m_treeView->setRootIsDecorated(false);
     m_treeView->setSortingEnabled(true);
+    m_treeView->setObjectName("detailsView");
+    // Clicking a column header sorts the model directly: remember it for the grouped view
+    connect(m_treeView->header(), &QHeaderView::sortIndicatorChanged, this, [this](int col, Qt::SortOrder order) {
+        m_sortColumn = col;
+        m_sortOrder = order;
+    });
     m_treeView->setUniformRowHeights(true);
     m_treeView->setIconSize(QSize(20, 20));
     m_treeView->setDragEnabled(true);
@@ -736,11 +742,11 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     };
     connect(pRec, &QPushButton::clicked, this, [this, pRec, activatePill] {
         activatePill(pRec);
-        m_model->sort(3, Qt::DescendingOrder);
+        sortBy(3, Qt::DescendingOrder);
     });
     connect(pFav, &QPushButton::clicked, this, [this, pFav, activatePill] {
         activatePill(pFav);
-        m_model->sort(0, Qt::AscendingOrder);
+        sortBy(0, Qt::AscendingOrder);
     });
     connect(pShr, &QPushButton::clicked, this, [this, pShr, activatePill] {
         activatePill(pShr);
@@ -872,9 +878,19 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_focusConn = connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *now) {
         if (!now || !m_splitView) return;
         if (now == m_splitView || m_splitView->isAncestorOf(now))
-            m_splitPaneFocused = true;
+            setSplitPaneActive(true);
         else if (now == m_view || now == m_treeView || m_view->isAncestorOf(now) || m_treeView->isAncestorOf(now))
-            m_splitPaneFocused = false;
+            setSplitPaneActive(false);
+    });
+    connect(m_splitView->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
+        if (m_splitPaneFocused) {
+            updateStatus();
+            updateDetailsPane();
+        }
+    });
+    connect(m_splitView->header(), &QHeaderView::sortIndicatorChanged, this, [this](int col, Qt::SortOrder order) {
+        m_sortColumn = col;
+        m_sortOrder = order;
     });
     m_paneSplitter->setStretchFactor(0, 1);
     m_paneSplitter->setStretchFactor(1, 1);
@@ -1127,6 +1143,15 @@ QAbstractItemView *Explorer::activeView() const
         return nullptr;
     return (m_viewStack->currentIndex() == 1) ? static_cast<QAbstractItemView *>(m_treeView)
                                               : static_cast<QAbstractItemView *>(m_view);
+}
+
+void Explorer::setSplitPaneActive(bool split)
+{
+    if (m_splitPaneFocused == split) return;
+    m_splitPaneFocused = split;
+    // The details pane and status bar describe the pane the user works in
+    updateStatus();
+    updateDetailsPane();
 }
 
 QAbstractItemView *Explorer::focusedFileView() const
@@ -1707,7 +1732,9 @@ void Explorer::sortBy(int column, Qt::SortOrder order)
     m_sortColumn = column;
     m_sortOrder = order;
     m_model->sort(column, order);
-    if (m_viewStack && m_viewStack->currentIndex() == 5 && m_groupByMode != GroupByMode::None)
+    // Page 5 also shows tag pages (tag://...); only a real folder is regrouped
+    if (m_viewStack && m_viewStack->currentIndex() == 5 && m_groupByMode != GroupByMode::None
+        && !isVirtualUri(m_currentPath))
         rebuildGroupedView();
 }
 
@@ -2993,17 +3020,31 @@ void Explorer::compressSelected()
 {
     const auto sel = selectedFileIndexes();
     if (sel.isEmpty()) return;
-    const QString firstPath = m_model->filePath(sel.first());
-    const QString zipName = QFileInfo(firstPath).baseName() + ".zip";
-    QStringList args = {"-r", zipName};
+    QStringList paths;
     for (const auto &i : sel)
-        args << QFileInfo(m_model->filePath(i)).fileName();
+        paths << m_model->filePath(i);
+    const auto plan = compressPlan(paths);
+    if (plan.first.isEmpty()) return;
+    const QString zipName = plan.second.at(1);
     QProcess proc;
-    proc.setWorkingDirectory(currentDirPath());
-    proc.start("zip", args);
-    proc.waitForFinished(10000);
+    proc.setWorkingDirectory(plan.first);
+    proc.start("zip", plan.second);
+    const bool ok = proc.waitForFinished(10000) && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
     refreshView();
-    m_status->setText("Gecomprimeerd naar " + zipName);
+    m_status->setText(ok ? "Gecomprimeerd naar " + zipName : "Comprimeren naar " + zipName + " is mislukt");
+}
+
+QPair<QString, QStringList> Explorer::compressPlan(const QStringList &paths)
+{
+    if (paths.isEmpty()) return {};
+    // The selection may come from the split pane, which can show another folder than the
+    // main view: work in the folder of the selected items, not in the current folder.
+    const QString workDir = QFileInfo(paths.first()).absolutePath();
+    const QDir base(workDir);
+    QStringList args = {"-r", QFileInfo(paths.first()).completeBaseName() + ".zip"};
+    for (const QString &p : paths)
+        args << base.relativeFilePath(QFileInfo(p).absoluteFilePath());
+    return {workDir, args};
 }
 
 void Explorer::emptyTrash()

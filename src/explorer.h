@@ -1,5 +1,6 @@
 #pragma once
 #include <QDir>
+#include <QPair>
 class QMenu;
 #include <QPersistentModelIndex>
 #include <QWidget>
@@ -59,6 +60,13 @@ public:
     void sortBy(int column, Qt::SortOrder order);
     QStringList groupedItemNames() const; // grouped view, in display order
     static QDir::SortFlags dirSortFlags(int column, Qt::SortOrder order);
+    // zip plan for the selected paths: working dir = folder of the selection, args relative to it
+    static QPair<QString, QStringList> compressPlan(const QStringList &paths);
+    // Which pane selection actions use when split view is on (normally follows focus)
+    void setSplitPaneActive(bool split);
+    bool splitPaneActive() const { return m_splitPaneFocused; }
+    int sortColumn() const { return m_sortColumn; }
+    Qt::SortOrder sortOrder() const { return m_sortOrder; }
     int sidebarItemCount() const;
     void saveColumnWidthsForFolder(const QString &folder);
     void restoreColumnWidthsForFolder(const QString &folder);

@@ -80,6 +80,11 @@
 #include "powermenus.h"
 #include "contextmenu.h"
 #include <QListWidget>
+#include <QTreeView>
+#include <QTreeWidget>
+#include <QFileSystemModel>
+#include <QHeaderView>
+#include <QItemSelectionModel>
 #include <QComboBox>
 #include <QMenu>
 #include <QPushButton>
@@ -2185,6 +2190,59 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(afterTaskbar.size() == 2 && afterPers.size() == 1 && afterSound.size() == 2
                           && afterSound.last() == "Geluid",
                       "Instellingen: openPage op dezelfde sectie zet de paginastapel terug");
+    }
+
+    // ---- Review fixes #95: split pane, compress, header sort, tag pages ----
+    {
+        const auto plan = Explorer::compressPlan({"/A/sub/report.txt", "/A/sub/img"});
+        const QStringList planArgs = {"-r", "report.zip", "report.txt", "img"};
+        ARENTO_ASSERT(plan.first == "/A/sub" && plan.second == planArgs,
+                      "Verkenner: comprimeren werkt in de map van de selectie, niet in de huidige map");
+
+        QTemporaryDir paneTmp;
+        QDir(paneTmp.path()).mkpath("sub");
+        auto touchFile = [&](const QString &rel, int bytes) {
+            QFile f(paneTmp.path() + "/" + rel);
+            if (f.open(QIODevice::WriteOnly)) f.write(QByteArray(bytes, 'x'));
+        };
+        touchFile("main.txt", 5);
+        touchFile("sub/other.txt", 5);
+        touchFile("big.bin", 4000);
+        Explorer paneEx(paneTmp.path());
+        paneEx.toggleSplitView();
+        QTreeView *splitTree = nullptr;
+        for (QTreeView *tv : paneEx.findChildren<QTreeView *>())
+            if (tv->objectName() != "detailsView" && !qobject_cast<QTreeWidget *>(tv) && tv->model())
+                splitTree = tv;
+        auto *fsModel = splitTree ? qobject_cast<QFileSystemModel *>(splitTree->model()) : nullptr;
+        if (splitTree && fsModel) {
+            const QModelIndex otherIdx = fsModel->index(paneTmp.path() + "/sub/other.txt");
+            splitTree->selectionModel()->select(otherIdx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        }
+        paneEx.show();
+        if (auto *detPane = paneEx.findChild<QWidget *>("detailsPane")) detPane->setVisible(true); // pane only updates when shown
+        paneEx.setSplitPaneActive(true);
+        auto *detTitle = paneEx.findChild<QLabel *>("detTitle");
+        ARENTO_ASSERT(splitTree && fsModel && detTitle && detTitle->text() == "other.txt",
+                      "Verkenner: detailpaneel volgt het actieve (split)paneel");
+        paneEx.setSplitPaneActive(false);
+
+        auto *details = paneEx.findChild<QTreeView *>("detailsView");
+        if (details) details->header()->setSortIndicator(1, Qt::DescendingOrder);
+        ARENTO_ASSERT(details && paneEx.sortColumn() == 1 && paneEx.sortOrder() == Qt::DescendingOrder,
+                      "Verkenner: sorteren via een kolomkop wordt onthouden");
+        paneEx.setGroupByMode(Explorer::GroupByMode::Type);
+        const QStringList grouped = paneEx.groupedItemNames();
+        ARENTO_ASSERT(grouped.indexOf("big.bin") >= 0 && grouped.indexOf("main.txt") >= 0,
+                      "Verkenner: gegroepeerde weergave na kolomkop-sortering");
+
+        paneEx.navigateToPath("tag://ArentoTestTagZonderBestanden");
+        QCoreApplication::processEvents();
+        const QStringList tagBefore = paneEx.groupedItemNames();
+        paneEx.sortBy(0, Qt::AscendingOrder);
+        const QStringList tagAfter = paneEx.groupedItemNames();
+        ARENTO_ASSERT(tagBefore == tagAfter && !tagAfter.contains("main.txt"),
+                      "Verkenner: sorteren op een tagpagina vervangt de tagresultaten niet");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
