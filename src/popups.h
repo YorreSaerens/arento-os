@@ -120,6 +120,14 @@ public:
     QStringList todayEvents() const;
     static QString formatWorldClocks();
 
+    // Windows 11 flyout height; shrinks to fit the work area above the taskbar.
+    static constexpr int kNaturalHeight = 700;
+    static constexpr int kFullCalendarMinHeight = 640; // below this the month view folds away
+    void fitToHeight(int maxHeight);
+    void setCalendarCollapsed(bool collapsed);
+    bool calendarCollapsed() const;
+    QWidget *notificationsCard() const { return m_notifCard; }
+
 signals:
     void unreadCountChanged(int count);
 
@@ -136,6 +144,10 @@ private:
     int m_notifCount = 0;
 
     QWidget *m_calCard = nullptr;
+    QWidget *m_notifCard = nullptr;
+    QPushButton *m_calCollapseBtn = nullptr;
+    bool m_calAutoCollapsed = false;
+    bool m_darkTheme = false;
     class FluentCalendar *m_calendar = nullptr;
     QLabel *m_worldClocksLbl = nullptr;
     QLabel *m_agendaListLbl = nullptr;

@@ -109,7 +109,9 @@ install -d -m 755 config/includes.chroot/usr/share/polkit-1/actions \
 install -m 644 "${REPO_DIR}/packaging/org.arento.policy" config/includes.chroot/usr/share/polkit-1/actions/org.arento.policy
 install -m 644 "${REPO_DIR}/session/arento-shell.service" config/includes.chroot/usr/lib/systemd/user/arento-shell.service
 install -m 644 "${REPO_DIR}/session/lightdm-gtk-greeter.conf" config/includes.chroot/usr/share/lightdm/lightdm-gtk-greeter.conf.d/50-arento.conf
-# Windows 11 typography system-wide (also for the LightDM greeter): Selawik (SIL OFL 1.1)
+# Windows 11 typography system-wide (also for the LightDM greeter): Selawik (SIL OFL 1.1).
+# The arento binary embeds FluentSystemIcons-Regular.ttf (MIT) as a Qt resource; both
+# licence texts (LICENSE-Selawik-OFL.txt, LICENSE-FluentSystemIcons-MIT.txt) ship below.
 install -d -m 755 config/includes.chroot/usr/share/fonts/truetype/arento \
          config/includes.chroot/etc/fonts/conf.d \
          config/includes.chroot/usr/share/doc/arento-os/fonts

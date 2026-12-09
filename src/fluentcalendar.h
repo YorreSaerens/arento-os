@@ -37,6 +37,13 @@ public:
 
     QSize sizeHint() const override;
 
+    // Accessibility: the painted day cells are exposed as 42 table cells.
+    static constexpr int kCellCount = 42;
+    QRect cellRectAt(int index) const { return cellRect(index / 7, index % 7); }
+    QDate dateAtIndex(int index) const { return dateAt(index / 7, index % 7); }
+    int indexOfDate(const QDate &date) const; // -1 when not in the visible grid
+    static QString accessibleDateName(const QDate &date);
+
 signals:
     void selectedDateChanged(const QDate &date);
     void shownMonthChanged(const QDate &firstOfMonth);
@@ -54,6 +61,7 @@ private:
     QRect cellRect(int row, int col) const;
     bool cellAt(const QPoint &pos, int *row, int *col) const;
     void retint();
+    void notifyAccessibleSelection();
 
     QLabel *m_title = nullptr;
     QPushButton *m_up = nullptr;

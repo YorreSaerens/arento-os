@@ -9,6 +9,10 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QWheelEvent>
+#include <QAccessible>
+#include <QAccessibleWidget>
+#include <QPointer>
+#include <QHash>
 
 namespace {
 constexpr int kHeaderHeight = 40;   // month title + arrows
@@ -20,9 +24,15 @@ constexpr int kCols = 7;
 QLocale dutch() { return QLocale(QLocale::Dutch, QLocale::Netherlands); }
 } // namespace
 
+namespace {
+QAccessibleInterface *calendarAccessibleFactory(const QString &className, QObject *object);
+}
+
 FluentCalendar::FluentCalendar(QWidget *parent)
     : QWidget(parent)
 {
+    static const bool a11yFactory = [] { QAccessible::installFactory(calendarAccessibleFactory); return true; }();
+    Q_UNUSED(a11yFactory);
     setObjectName("fluentCalendar");
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
@@ -97,13 +107,18 @@ void FluentCalendar::retint()
 
 void FluentCalendar::setSelectedDate(const QDate &date)
 {
-    if (!date.isValid() || date == m_selected)
+    if (!date.isValid())
         return;
+    const bool changed = date != m_selected;
     m_selected = date;
+    // Also when the date is unchanged: Home must bring today's month back into view
     if (date.year() != m_month.year() || date.month() != m_month.month())
         showMonth(date);
     update();
-    emit selectedDateChanged(date);
+    if (changed) {
+        notifyAccessibleSelection();
+        emit selectedDateChanged(date);
+    }
 }
 
 void FluentCalendar::showMonth(const QDate &anyDayInMonth)
@@ -137,6 +152,160 @@ void FluentCalendar::setToday(const QDate &today)
 QDate FluentCalendar::today() const
 {
     return m_today.isValid() ? m_today : QDate::currentDate();
+}
+
+// ---------------------------------------------------------------------------
+// Accessibility: a table whose 42 cells are the painted days
+// ---------------------------------------------------------------------------
+namespace {
+
+class CalendarCellAccessible : public QAccessibleInterface
+{
+public:
+    CalendarCellAccessible(FluentCalendar *cal, int index) : m_cal(cal), m_index(index) {}
+    bool isValid() const override { return !m_cal.isNull(); }
+    QObject *object() const override { return nullptr; }
+    QWindow *window() const override { return m_cal ? m_cal->window()->windowHandle() : nullptr; }
+    QAccessibleInterface *childAt(int, int) const override { return nullptr; }
+    QAccessibleInterface *parent() const override { return QAccessible::queryAccessibleInterface(m_cal.data()); }
+    QAccessibleInterface *child(int) const override { return nullptr; }
+    int childCount() const override { return 0; }
+    int indexOfChild(const QAccessibleInterface *) const override { return -1; }
+    QString text(QAccessible::Text t) const override
+    {
+        if (!m_cal || t != QAccessible::Name)
+            return QString();
+        const QDate d = m_cal->dateAtIndex(m_index);
+        QString name = FluentCalendar::accessibleDateName(d);
+        if (d == m_cal->today())
+            name += QStringLiteral(", vandaag");
+        return name;
+    }
+    void setText(QAccessible::Text, const QString &) override {}
+    QRect rect() const override
+    {
+        if (!m_cal)
+            return QRect();
+        const QRect r = m_cal->cellRectAt(m_index);
+        return QRect(m_cal->mapToGlobal(r.topLeft()), r.size());
+    }
+    QAccessible::Role role() const override { return QAccessible::Cell; }
+    QAccessible::State state() const override
+    {
+        QAccessible::State s;
+        s.selectable = true;
+        s.focusable = true;
+        if (!m_cal)
+            return s;
+        const QDate d = m_cal->dateAtIndex(m_index);
+        s.selected = d == m_cal->selectedDate();
+        s.focused = s.selected && m_cal->hasFocus();
+        s.invisible = !m_cal->isVisible();
+        return s;
+    }
+
+private:
+    QPointer<FluentCalendar> m_cal;
+    int m_index;
+};
+
+class CalendarAccessible : public QAccessibleWidget
+{
+public:
+    explicit CalendarAccessible(FluentCalendar *cal) : QAccessibleWidget(cal, QAccessible::Table) {}
+    ~CalendarAccessible() override
+    {
+        for (QAccessible::Id id : std::as_const(m_cellIds))
+            QAccessible::deleteAccessibleInterface(id);
+    }
+    FluentCalendar *calendar() const { return static_cast<FluentCalendar *>(widget()); }
+    int childCount() const override { return QAccessibleWidget::childCount() + FluentCalendar::kCellCount; }
+    QAccessibleInterface *child(int index) const override
+    {
+        const int base = QAccessibleWidget::childCount();
+        if (index < base)
+            return QAccessibleWidget::child(index);
+        const int cell = index - base;
+        if (cell < 0 || cell >= FluentCalendar::kCellCount)
+            return nullptr;
+        return cellInterface(cell);
+    }
+    int indexOfChild(const QAccessibleInterface *child) const override
+    {
+        for (auto it = m_cellIds.cbegin(); it != m_cellIds.cend(); ++it) {
+            if (QAccessible::accessibleInterface(it.value()) == child)
+                return QAccessibleWidget::childCount() + it.key();
+        }
+        return QAccessibleWidget::indexOfChild(child);
+    }
+    QAccessibleInterface *childAt(int x, int y) const override
+    {
+        for (int i = 0; i < FluentCalendar::kCellCount; ++i) {
+            const QRect r = calendar()->cellRectAt(i);
+            if (QRect(calendar()->mapToGlobal(r.topLeft()), r.size()).contains(x, y))
+                return cellInterface(i);
+        }
+        return QAccessibleWidget::childAt(x, y);
+    }
+    QString text(QAccessible::Text t) const override
+    {
+        if (t == QAccessible::Name)
+            return QStringLiteral("Kalender, %1").arg(calendar()->monthTitle());
+        if (t == QAccessible::Value && calendar()->selectedDate().isValid())
+            return FluentCalendar::accessibleDateName(calendar()->selectedDate());
+        return QAccessibleWidget::text(t);
+    }
+    QAccessibleInterface *cellInterface(int cell) const
+    {
+        auto it = m_cellIds.constFind(cell);
+        if (it != m_cellIds.cend())
+            return QAccessible::accessibleInterface(it.value());
+        auto *iface = new CalendarCellAccessible(calendar(), cell);
+        m_cellIds.insert(cell, QAccessible::registerAccessibleInterface(iface));
+        return iface;
+    }
+
+private:
+    mutable QHash<int, QAccessible::Id> m_cellIds;
+};
+
+QAccessibleInterface *calendarAccessibleFactory(const QString &className, QObject *object)
+{
+    if (className == QLatin1String("FluentCalendar") && object && object->isWidgetType())
+        return new CalendarAccessible(static_cast<FluentCalendar *>(object));
+    return nullptr;
+}
+
+} // namespace
+
+QString FluentCalendar::accessibleDateName(const QDate &date)
+{
+    return QLocale(QLocale::Dutch, QLocale::Netherlands).toString(date, QStringLiteral("dddd d MMMM yyyy"));
+}
+
+int FluentCalendar::indexOfDate(const QDate &date) const
+{
+    const int i = int(dateAt(0, 0).daysTo(date));
+    return (i >= 0 && i < kCellCount) ? i : -1;
+}
+
+void FluentCalendar::notifyAccessibleSelection()
+{
+    if (!QAccessible::isActive())
+        return;
+    const int idx = indexOfDate(m_selected);
+    auto *iface = QAccessible::queryAccessibleInterface(this);
+    if (idx < 0 || !iface)
+        return;
+    QAccessibleInterface *cell = iface->child(iface->childCount() - kCellCount + idx);
+    if (!cell)
+        return;
+    QAccessibleEvent sel(cell, QAccessible::Selection);
+    QAccessible::updateAccessibility(&sel);
+    if (hasFocus()) {
+        QAccessibleEvent focus(cell, QAccessible::Focus);
+        QAccessible::updateAccessibility(&focus);
+    }
 }
 
 QDate FluentCalendar::dateAt(int row, int col) const
