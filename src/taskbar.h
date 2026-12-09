@@ -70,6 +70,10 @@ public:
     bool compactMode() const { return m_compact; }
     bool autoHide() const { return m_autoHide; }
     QRect iconRectForApp(const QString &appId) const;
+    QRect startButtonGlobalRect() const;
+    // Win+1..9: click the n-th app button (pinned or running), left to right. False if there is none.
+    bool activateAppButton(int index);
+    int appButtonCount() const;
     // True when a taskbar button (pinned or dynamic) exists for this built-in app id
     bool hasButtonForApp(const QString &appId) const;
     // Right edge of the app row stays left of the tray (layout check, used by tests)
@@ -79,6 +83,7 @@ public:
 signals:
     void widgetsClicked();
     void startClicked();
+    void startContextMenuRequested(); // right-click Start = Win+X menu
     void searchClicked();
     void taskViewClicked();
     void pinnedAppClicked(const QString &appId);

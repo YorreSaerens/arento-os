@@ -99,6 +99,18 @@ private:
     QStringList buildSwitchList() const;
     void touchFocusHistory(const QString &key);
     void closeActiveWindow();
+    bool desktopHasFocus() const;
+    void showWinXMenu();
+    void runWinXAction(const QString &action);
+    void showShutdownDialog();
+    void showSecurityScreen();
+    void performPowerAction(const QString &action);
+    void minimizeAllWindows();
+    void restoreMinimizedAll();
+    void minimizeOtherWindows();
+    void minimizeOrRestoreActive();
+    void addVirtualDesktop();
+    void closeCurrentVirtualDesktop();
     void bringBuiltinWindowToFront(int id);
     void applyTaskbarStrut();
     void showAppPreview(const QString &appId, const QPoint &globalTopCenter);
@@ -214,6 +226,10 @@ private:
     QSet<QString> m_pendingCloseKeys;  // closed from Task View, hidden until confirmed
     bool m_closingFromSwitcher = false;
     class QScrollArea *m_altTabScroll = nullptr;
+    class ShutdownDialog *m_shutdownDialog = nullptr;
+    class SecurityScreen *m_securityScreen = nullptr;
+    QList<int> m_winMInternal;              // Win+M: what to bring back on Win+Shift+M
+    QList<unsigned long> m_winMExternal;
     QTimer *m_altTabPoll = nullptr;
     QStringList m_focusHistory;             // MRU, most recent first
     QString m_lastStrutKey;

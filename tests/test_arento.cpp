@@ -77,6 +77,12 @@
 #include <QAccessible>
 #include <QLabel>
 #include "taskview.h"
+#include "powermenus.h"
+#include <QComboBox>
+#include <QMenu>
+#include <QPushButton>
+#include <QSettings>
+#include <QToolButton>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QContextMenuEvent>
@@ -1950,6 +1956,93 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(blurredScreenBackdrop(QRect()).isNull() && !panel.hasBackdrop()
                           && qAlpha(panelImg.pixel(60, 40)) >= 250,
                       "AcrylicPanel: zonder vervaagde achtergrond bijna ondoorzichtig (geen doorschijnende apps)");
+    }
+
+    // ---- Win+X, shutdown dialog (Alt+F4 on desktop), Ctrl+Alt+Del, Win+Ctrl+F4 ----
+    {
+        const auto wx = WinXMenu::entries();
+        QStringList labels, mnemonics;
+        for (const auto &e : wx) {
+            labels << QString(e.label).remove('&');
+            const int amp = e.label.indexOf('&');
+            if (amp >= 0) mnemonics << e.label.mid(amp + 1, 1).toLower();
+        }
+        ARENTO_ASSERT(wx.size() == 17 && labels.first() == QString::fromUtf8("Geïnstalleerde apps")
+                          && labels.contains("Terminal (Admin)") && labels.contains("Taakbeheer")
+                          && labels.last() == "Bureaublad",
+                      "Win+X: zelfde 17 items als Windows 11, in dezelfde volgorde");
+        ARENTO_ASSERT(mnemonics.size() == wx.size() && QSet<QString>(mnemonics.begin(), mnemonics.end()).size() == wx.size(),
+                      "Win+X: elk item heeft een unieke sneltoetsletter");
+        QStringList powerActs;
+        for (const auto &e : WinXMenu::powerEntries()) powerActs << e.action;
+        ARENTO_ASSERT(powerActs == QStringList({"signout", "sleep", "shutdown", "restart"}),
+                      "Win+X: submenu Afsluiten of afmelden");
+
+        QWidget host;
+        QString chosen;
+        QMenu *menu = WinXMenu::build(&host, false, [&](const QString &a) { chosen = a; });
+        QAction *tm = nullptr;
+        for (QAction *a : menu->actions()) if (a->data().toString() == "taskmgr") tm = a;
+        ARENTO_ASSERT(tm && tm->text() == "Taa&kbeheer", "Win+X: menu bevat Taakbeheer");
+        if (tm) tm->trigger();
+        ARENTO_ASSERT(chosen == "taskmgr", "Win+X: menu-item meldt zijn actie");
+
+        ARENTO_ASSERT(WinXMenu::popupPosition(QRect(600, 752, 42, 42), QSize(260, 500), QRect(0, 0, 1280, 800)) == QPoint(600, 248)
+                          && WinXMenu::popupPosition(QRect(1250, 752, 42, 42), QSize(260, 500), QRect(0, 0, 1280, 800)).x() == 1020,
+                      "Win+X: menu boven de Startknop en binnen het scherm");
+
+        const QMap<int, int> before{{1, 0}, {2, 1}, {3, 2}};
+        const QMap<int, int> afterMid{{1, 0}, {2, 0}, {3, 1}};
+        const QMap<int, int> afterLast{{1, 0}, {2, 1}, {3, 1}};
+        ARENTO_ASSERT(remapDesktopsAfterClose(before, 1) == afterMid && remapDesktopsAfterClose(before, 0) == afterMid
+                          && remapDesktopsAfterClose(before, 2) == afterLast,
+                      "Win+Ctrl+F4: vensters gaan naar het bureaublad links, latere bureaubladen schuiven op");
+
+        QSettings("Arento", "ArentoOS").remove("power/lastShutdownChoice");
+        ARENTO_ASSERT(ShutdownDialog::defaultAction() == "shutdown" && ShutdownDialog::options().size() == 5,
+                      "Afsluitdialoog: standaard Afsluiten, vijf keuzes");
+        ShutdownDialog dlg;
+        dlg.setSelectedAction("restart");
+        const QString restartDesc = dlg.descriptionText();
+        dlg.setSelectedAction("sleep");
+        ARENTO_ASSERT(!restartDesc.isEmpty() && dlg.descriptionText() != restartDesc
+                          && dlg.comboBox()->currentText() == "Slaapstand",
+                      "Afsluitdialoog: uitleg volgt de keuze");
+        QString dlgAct;
+        QObject::connect(&dlg, &ShutdownDialog::actionChosen, [&](const QString &a) { dlgAct = a; });
+        dlg.setSelectedAction("restart");
+        dlg.accept();
+        ARENTO_ASSERT(dlgAct == "restart" && ShutdownDialog::defaultAction() == "restart",
+                      "Afsluitdialoog: OK voert de keuze uit en onthoudt hem");
+        QSettings("Arento", "ArentoOS").remove("power/lastShutdownChoice");
+
+        SecurityScreen sec;
+        sec.resize(1280, 800);
+        sec.show();
+        QStringList secLabels;
+        for (auto *b : sec.optionButtons()) secLabels << b->text();
+        ARENTO_ASSERT(secLabels == QStringList({"Vergrendelen", "Gebruiker wisselen", "Afmelden", "Wachtwoord wijzigen", "Taakbeheer"})
+                          && sec.cancelButton() && sec.powerButton() && sec.powerButton()->menu()
+                          && sec.powerButton()->menu()->actions().size() == 3,
+                      "Ctrl+Alt+Del: vijf opties, Annuleren en energieknop");
+        sec.optionButtons().first()->setFocus();
+        QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+        QApplication::sendEvent(&sec, &down);
+        const int afterDown = sec.focusedIndex();
+        QKeyEvent up(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier);
+        QApplication::sendEvent(&sec, &up);
+        QApplication::sendEvent(&sec, &up);
+        ARENTO_ASSERT(afterDown == 1 && sec.focusedIndex() == 5, "Ctrl+Alt+Del: pijltjes lopen rond door de opties");
+        QString secAct;
+        bool secCancelled = false;
+        QObject::connect(&sec, &SecurityScreen::actionRequested, [&](const QString &a) { secAct = a; });
+        QObject::connect(&sec, &SecurityScreen::cancelled, [&] { secCancelled = true; });
+        sec.optionButtons().last()->click();
+        ARENTO_ASSERT(secAct == "taskmgr" && !sec.isVisible(), "Ctrl+Alt+Del: Taakbeheer kiezen sluit het scherm");
+        sec.show();
+        QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QApplication::sendEvent(&sec, &esc);
+        ARENTO_ASSERT(secCancelled && !sec.isVisible(), "Ctrl+Alt+Del: Esc annuleert");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

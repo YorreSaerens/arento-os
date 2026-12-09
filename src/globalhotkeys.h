@@ -57,7 +57,10 @@ public:
         ActStart,         // Super pressed and released on its own (Windows: toggle Start)
         ActAltTab,
         ActAltShiftTab,
-        ActAltF4
+        ActAltF4,
+        ActWinX,
+        ActSecurity,      // Ctrl+Alt+Del
+        ActTaskManager    // Ctrl+Shift+Esc
     };
 
     // Pure decision helper for the "Win key alone" gesture (unit-testable without X11):

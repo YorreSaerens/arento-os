@@ -50,6 +50,8 @@
 #include <QContextMenuEvent>
 #include <QApplication>
 #include "taskview.h"
+#include "powermenus.h"
+#include <QComboBox>
 #include <QGuiApplication>
 #include <QScreen>
 #include <QClipboard>
@@ -249,6 +251,7 @@ Desktop::Desktop(QWidget *parent)
 
     connect(m_taskbar, &Taskbar::widgetsClicked, this, &Desktop::toggleWidgets);
     connect(m_taskbar, &Taskbar::startClicked, this, &Desktop::toggleStartMenu);
+    connect(m_taskbar, &Taskbar::startContextMenuRequested, this, &Desktop::showWinXMenu);
     connect(m_taskbar, &Taskbar::searchClicked, this, &Desktop::toggleSearchPopup);
     connect(m_taskbar, &Taskbar::taskViewClicked, this, &Desktop::showTaskView);
     connect(m_taskbar, &Taskbar::pinnedAppClicked, this, &Desktop::launchPinnedApp);
@@ -671,6 +674,9 @@ Desktop::Desktop(QWidget *parent)
         case GlobalHotkeyManager::ActAltTab:      stepAltTab(+1); break;
         case GlobalHotkeyManager::ActAltShiftTab: stepAltTab(-1); break;
         case GlobalHotkeyManager::ActAltF4:       closeActiveWindow(); break;
+        case GlobalHotkeyManager::ActWinX:        showWinXMenu(); break;
+        case GlobalHotkeyManager::ActSecurity:    showSecurityScreen(); break;
+        case GlobalHotkeyManager::ActTaskManager: openTaskManager(); break;
         default: break;
         }
     });
@@ -1662,6 +1668,7 @@ void Desktop::setWallpaper(const QString &imagePath)
 void Desktop::connectSecondaryTaskbarSignals(Taskbar *tb)
 {
     connect(tb, &Taskbar::startClicked, this, &Desktop::toggleStartMenu);
+    connect(tb, &Taskbar::startContextMenuRequested, this, &Desktop::showWinXMenu);
     connect(tb, &Taskbar::searchClicked, this, &Desktop::toggleSearchPopup);
     connect(tb, &Taskbar::taskViewClicked, this, &Desktop::showTaskView);
     connect(tb, &Taskbar::pinnedAppClicked, this, &Desktop::launchPinnedApp);
@@ -2101,6 +2108,12 @@ void Desktop::touchFocusHistory(const QString &key)
 
 void Desktop::closeActiveWindow()
 {
+    if (m_securityScreen && m_securityScreen->isVisible())
+        return;
+    if (m_shutdownDialog && m_shutdownDialog->isVisible()) {
+        m_shutdownDialog->reject();
+        return;
+    }
     // External app active -> graceful _NET_CLOSE_WINDOW via the WM (same as Openbox's own Alt+F4)
     if (m_x11) {
         const unsigned long ax = m_x11->activeWindowXid();
@@ -2112,9 +2125,259 @@ void Desktop::closeActiveWindow()
         }
     }
     if (auto *win = m_windows.value(m_activeWindowId, nullptr)) {
-        if (win->isVisible())
+        if (win->isVisible()) {
             closeWindow(m_activeWindowId);
+            return;
+        }
     }
+    // Nothing but the desktop (or the taskbar) has focus: Windows shows the shutdown dialog
+    if (desktopHasFocus())
+        showShutdownDialog();
+}
+
+bool Desktop::desktopHasFocus() const
+{
+    if (auto *win = m_windows.value(m_activeWindowId, nullptr)) {
+        if (win->isVisible())
+            return false;
+    }
+    if (!m_x11)
+        return true;
+    const unsigned long ax = m_x11->activeWindowXid();
+    if (ax == 0 || ax == static_cast<unsigned long>(winId()))
+        return true;
+    if (m_taskbar->isWindow() && ax == static_cast<unsigned long>(m_taskbar->winId()))
+        return true;
+    // An app window that is on screen has focus
+    for (const auto &ew : m_x11->windows()) {
+        if (ew.xid == ax)
+            return ew.minimized;
+    }
+    // One of our own top-levels (Run dialog, Start menu, ...) has focus
+    for (QWidget *w : QApplication::topLevelWidgets()) {
+        if (w->isVisible() && w->internalWinId() == static_cast<WId>(ax))
+            return false;
+    }
+    // Stale or unknown id (e.g. a window that has since closed): the desktop is what's left
+    return true;
+}
+
+void Desktop::showWinXMenu()
+{
+    hidePopups();
+    if (m_startMenu && m_startMenu->isVisible())
+        m_startMenu->hide();
+    QMenu *menu = WinXMenu::build(this, m_dark, [this](const QString &a) {
+        QTimer::singleShot(0, this, [this, a] { runWinXAction(a); });
+    });
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen();
+    const QRect avail = scr ? scr->geometry() : geometry();
+    menu->popup(WinXMenu::popupPosition(m_taskbar->startButtonGlobalRect(), menu->sizeHint(), avail));
+    // While Win is still held our hotkey grab owns the keyboard; take it over once it is free
+    for (int ms : {120, 350, 800}) {
+        QTimer::singleShot(ms, menu, [menu] {
+            if (menu->isVisible() && QWidget::keyboardGrabber() != menu) {
+                menu->activateWindow();
+                menu->grabKeyboard();
+            }
+        });
+    }
+}
+
+void Desktop::runWinXAction(const QString &a)
+{
+    if (a == "installedapps" || a == "power" || a == "system" || a == "network" || a == "settings")
+        openSettings();
+    else if (a == "eventviewer")   openEventViewer();
+    else if (a == "devicemanager") openDeviceManager();
+    else if (a == "disks")         openDiskManager();
+    else if (a == "computermgmt")  runSystemAction("services");
+    else if (a == "terminal")      openTerminal();
+    else if (a == "terminaladmin") {
+        QString xauth = qEnvironmentVariable("XAUTHORITY");
+        if (xauth.isEmpty())
+            xauth = QDir::homePath() + "/.Xauthority";
+        QProcess::startDetached("pkexec", {"env", "DISPLAY=" + qEnvironmentVariable("DISPLAY"), "XAUTHORITY=" + xauth,
+                                           QCoreApplication::applicationFilePath(), "--app=terminal", "--standalone"});
+    }
+    else if (a == "taskmgr")       openTaskManager();
+    else if (a == "explorer")      openExplorerAt();
+    else if (a == "search")        toggleSearchPopup();
+    else if (a == "run")           openRunDialog();
+    else if (a == "desktop")       toggleShowDesktop();
+    else                           performPowerAction(a);
+}
+
+void Desktop::showShutdownDialog()
+{
+    hidePopups();
+    if (!m_shutdownDialog) {
+        // No Qt parent: a WM_TRANSIENT_FOR pointing at the DESKTOP-type window keeps it from being shown
+        m_shutdownDialog = new ShutdownDialog(nullptr);
+        connect(this, &QObject::destroyed, m_shutdownDialog, &QObject::deleteLater);
+        connect(m_shutdownDialog, &ShutdownDialog::actionChosen, this, &Desktop::performPowerAction);
+    }
+    m_shutdownDialog->setSelectedAction(ShutdownDialog::defaultAction());
+    m_shutdownDialog->adjustSize();
+    QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen();
+    const QRect g = scr ? scr->availableGeometry() : geometry();
+    m_shutdownDialog->move(g.center() - QPoint(m_shutdownDialog->width() / 2, m_shutdownDialog->height() / 2));
+    m_shutdownDialog->show();
+    m_shutdownDialog->raise();
+    m_shutdownDialog->activateWindow();
+    m_shutdownDialog->comboBox()->setFocus();
+}
+
+void Desktop::showSecurityScreen()
+{
+    if (m_lockScreen && m_lockScreen->isEngaged())
+        return;
+    hidePopups();
+    closeTaskView();
+    if (m_altTabOverlay && m_altTabOverlay->isVisible())
+        cancelAltTab();
+    if (!m_securityScreen) {
+        m_securityScreen = new SecurityScreen(nullptr);
+        connect(this, &QObject::destroyed, m_securityScreen, &QObject::deleteLater);
+        connect(m_securityScreen, &SecurityScreen::actionRequested, this, [this](const QString &a) {
+            if (a == "password" || a == "accessibility")
+                openSettings();
+            else if (a == "taskmgr")
+                openTaskManager();
+            else
+                performPowerAction(a);
+        });
+    }
+    QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen();
+    m_securityScreen->open(scr ? scr->geometry() : geometry());
+}
+
+void Desktop::performPowerAction(const QString &a)
+{
+    if (a == "lock")            lockScreen();
+    else if (a == "switchuser") m_startMenu->switchUser();
+    else if (a == "signout")    qApp->quit();
+    else if (a == "sleep")      QProcess::startDetached("systemctl", {"suspend"});
+    else if (a == "restart")    QProcess::startDetached("systemctl", {"reboot"});
+    else if (a == "shutdown")   QProcess::startDetached("systemctl", {"poweroff"});
+}
+
+void Desktop::minimizeAllWindows()
+{
+    hidePopups();
+    m_winMInternal.clear();
+    m_winMExternal.clear();
+    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+        if (it.value()->isVisible())
+            m_winMInternal << it.key();
+    }
+    for (int id : std::as_const(m_winMInternal))
+        minimizeWindow(id);
+    if (m_x11) {
+        for (const auto &ew : m_x11->windows()) {
+            if (!ew.minimized)
+                m_winMExternal << ew.xid;
+        }
+        m_x11->minimizeAll();
+    }
+}
+
+void Desktop::restoreMinimizedAll()
+{
+    if (m_x11) {
+        for (unsigned long xid : std::as_const(m_winMExternal)) {
+            for (const auto &ew : m_x11->windows()) {
+                if (ew.xid == xid && ew.minimized) {
+                    m_x11->activateWindow(xid);
+                    break;
+                }
+            }
+        }
+    }
+    for (int id : std::as_const(m_winMInternal)) {
+        if (m_windows.contains(id) && !m_windows.value(id)->isVisible())
+            activateWindow(id);
+    }
+    m_winMInternal.clear();
+    m_winMExternal.clear();
+}
+
+void Desktop::minimizeOtherWindows()
+{
+    const unsigned long ax = m_x11 ? m_x11->activeWindowXid() : 0;
+    bool externalActive = false;
+    if (m_x11) {
+        for (const auto &ew : m_x11->windows()) {
+            if (ew.xid == ax && !ew.minimized)
+                externalActive = true;
+        }
+        for (const auto &ew : m_x11->windows()) {
+            if (!ew.minimized && ew.xid != ax)
+                m_x11->minimizeWindow(ew.xid);
+        }
+    }
+    const QList<int> ids = m_windows.keys();
+    for (int id : ids) {
+        if (m_windows.value(id)->isVisible() && (externalActive || id != m_activeWindowId))
+            minimizeWindow(id);
+    }
+}
+
+void Desktop::minimizeOrRestoreActive()
+{
+    if (auto *win = m_windows.value(m_activeWindowId, nullptr)) {
+        if (win->isVisible()) {
+            if (win->isMaximizedState())
+                win->toggleMaximize();
+            else
+                minimizeWindow(m_activeWindowId);
+            return;
+        }
+    }
+    if (m_x11 && m_x11->activeWindowXid() != 0) {
+        const unsigned long ax = m_x11->activeWindowXid();
+        for (const auto &ew : m_x11->windows()) {
+            if (ew.xid == ax && !ew.minimized) {
+                m_x11->minimizeWindow(ax);
+                return;
+            }
+        }
+    }
+}
+
+void Desktop::addVirtualDesktop()
+{
+    ++m_desktopCount;
+    switchVirtualDesktop(m_desktopCount - 1);
+}
+
+void Desktop::closeCurrentVirtualDesktop()
+{
+    if (m_desktopCount <= 1)
+        return;
+    const int closed = m_currentDesktop;
+    m_windowDesktop = remapDesktopsAfterClose(m_windowDesktop, closed);
+    // Names and wallpapers of the desktops to the right move one place left
+    QSettings st("Arento", "ArentoOS");
+    for (int i = closed; i < m_desktopCount - 1; ++i) {
+        for (const char *k : {"desktops/name_%1", "desktops/wallpaper_%1"}) {
+            const QString from = QString::fromLatin1(k).arg(i + 1), to = QString::fromLatin1(k).arg(i);
+            if (st.contains(from)) st.setValue(to, st.value(from));
+            else st.remove(to);
+        }
+    }
+    st.remove(QString("desktops/name_%1").arg(m_desktopCount - 1));
+    st.remove(QString("desktops/wallpaper_%1").arg(m_desktopCount - 1));
+    QMap<int, QString> wps;
+    for (auto it = m_desktopWallpapers.cbegin(); it != m_desktopWallpapers.cend(); ++it) {
+        if (it.key() < closed) wps.insert(it.key(), it.value());
+        else if (it.key() > closed) wps.insert(it.key() - 1, it.value());
+    }
+    m_desktopWallpapers = wps;
+    --m_desktopCount;
+    m_currentDesktop = -1; // force a full re-show of the target desktop's windows
+    switchVirtualDesktop(qMax(0, closed - 1));
 }
 
 QRect Desktop::taskbarIconRect(const QString &appId) const
@@ -3752,15 +4015,25 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         takeScreenshot();
     } else if ((mods & Qt::MetaModifier) && (mods & Qt::ShiftModifier) && e->key() == Qt::Key_C) {
         openColorPicker();
+    } else if ((mods & Qt::MetaModifier) && (mods & Qt::ShiftModifier) && e->key() == Qt::Key_M) {
+        restoreMinimizedAll();
     } else if ((mods & (Qt::ControlModifier | Qt::MetaModifier)) == (Qt::ControlModifier | Qt::MetaModifier)) {
         if (e->key() == Qt::Key_Left) switchVirtualDesktop(m_currentDesktop - 1);
         else if (e->key() == Qt::Key_Right) switchVirtualDesktop(m_currentDesktop + 1);
         else if (e->key() == Qt::Key_O && m_osk) m_osk->toggleOpen(size());
         else if (e->key() == Qt::Key_L && m_captions) m_captions->toggleOpen(size());
         else if (e->key() == Qt::Key_T) toggleAlwaysOnTop();
+        else if (e->key() == Qt::Key_D) addVirtualDesktop();
+        else if (e->key() == Qt::Key_F4) closeCurrentVirtualDesktop();
     } else if (mods & Qt::MetaModifier) {
         const QRect workArea(0, 0, width(), height() - m_taskbar->height());
         if (e->key() == Qt::Key_E) openExplorerAt();
+        else if (e->key() == Qt::Key_X) showWinXMenu();
+        else if (e->key() == Qt::Key_M) minimizeAllWindows();
+        else if (e->key() == Qt::Key_Home) minimizeOtherWindows();
+        else if (e->key() == Qt::Key_Down) minimizeOrRestoreActive();
+        else if (e->key() >= Qt::Key_1 && e->key() <= Qt::Key_9) m_taskbar->activateAppButton(e->key() - Qt::Key_1);
+        else if (e->key() == Qt::Key_U || e->key() == Qt::Key_Pause) openSettings();
         else if (e->key() == Qt::Key_I) openSettings();
         else if (e->key() == Qt::Key_D) toggleShowDesktop();
         else if (e->key() == Qt::Key_L) lockScreen();
