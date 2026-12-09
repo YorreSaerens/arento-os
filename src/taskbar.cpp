@@ -1,4 +1,5 @@
 #include "taskbar.h"
+#include <algorithm>
 #include "icons.h"
 #include "acrylic.h"
 #include "security.h"
@@ -430,6 +431,8 @@ Taskbar::Taskbar(QWidget *parent)
     m_start->setIconSize(QSize(26, 26));
     m_start->setFixedSize(42, 42);
     m_start->setToolTip("Start");
+    m_start->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_start, &QWidget::customContextMenuRequested, this, [this] { emit startContextMenuRequested(); });
 
     m_search->setObjectName("searchPill");
     m_search->setIcon(WinIcons::search(16));
@@ -1601,4 +1604,34 @@ void Taskbar::updateClock()
 {
     m_clockLabel->setText(clockText(QDateTime::currentDateTime(), m_showSeconds));
     layoutItems();
+}
+
+QRect Taskbar::startButtonGlobalRect() const
+{
+    return QRect(m_start->mapToGlobal(QPoint(0, 0)), m_start->size());
+}
+
+static QList<TaskbarAppButton *> orderedAppButtons(QWidget *box)
+{
+    QList<TaskbarAppButton *> btns;
+    for (auto *b : box->findChildren<TaskbarAppButton *>(Qt::FindDirectChildrenOnly)) {
+        if (b->isVisible())
+            btns << b;
+    }
+    std::sort(btns.begin(), btns.end(), [](QWidget *a, QWidget *b) { return a->x() < b->x(); });
+    return btns;
+}
+
+int Taskbar::appButtonCount() const
+{
+    return orderedAppButtons(m_centerBox).size();
+}
+
+bool Taskbar::activateAppButton(int index)
+{
+    const auto btns = orderedAppButtons(m_centerBox);
+    if (index < 0 || index >= btns.size())
+        return false;
+    btns.at(index)->click();
+    return true;
 }

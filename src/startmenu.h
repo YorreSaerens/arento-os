@@ -21,6 +21,8 @@ class StartMenu : public QWidget
 {
     Q_OBJECT
 public:
+    // Switch user via the display manager (LightDM/GDM), else lock the session.
+    void switchUser();
     enum class LayoutMode {
         Standard            = 0,
         MorePins            = 1,
@@ -71,7 +73,6 @@ private:
     void updatePreview(int row);
     void activateHit(int row);
     void moveSelection(int delta);
-    void switchUser();
 
     void rebuildPinnedGrid();
     void openFolderDialog(const QString &folderId);
