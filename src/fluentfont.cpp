@@ -139,6 +139,8 @@ const QHash<QString, char32_t> &table()
     {"eye", 0xE5F2}, // ic_fluent_eye_20_regular
     {"dark", 0xE452}, // ic_fluent_dark_theme_20_regular
     {"checkbox", 0xF28D}, // ic_fluent_checkbox_checked_20_regular
+    {"caret_up", 0xE2A7}, // ic_fluent_caret_up_12_regular
+    {"caret_down", 0xF25F}, // ic_fluent_caret_down_12_regular
     {"chevron_down", 0xF2A3}, // ic_fluent_chevron_down_20_regular
     {"chevron_right", 0xF2B0}, // ic_fluent_chevron_right_20_regular
     {"chevron_left", 0xF2AA}, // ic_fluent_chevron_left_20_regular
