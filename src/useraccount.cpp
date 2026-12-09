@@ -9,11 +9,12 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QSaveFile>
+#include <QTemporaryFile>
 #include <QImage>
 #include <QPainter>
 #include <QPainterPath>
 
+#include <cstdio>
 #include <grp.h>
 #include <pwd.h>
 #include <unistd.h>
@@ -24,6 +25,9 @@ namespace {
 // Short-lived lookup of this user's AccountsService object (no system bus in tests/CI)
 QDBusInterface *accountsUser()
 {
+    // Tests (and sandboxes) can keep the real account's AccountsService data untouched
+    if (qEnvironmentVariableIsSet("ARENTO_NO_ACCOUNTS_SERVICE"))
+        return nullptr;
     QDBusConnection bus = QDBusConnection::systemBus();
     if (!bus.isConnected())
         return nullptr;
@@ -207,12 +211,18 @@ bool setPicture(const QString &imagePath, QString *error)
     const QImage square = img.copy((img.width() - side) / 2, (img.height() - side) / 2, side, side)
                               .scaled(448, 448, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     const QString face = QDir::homePath() + "/.face";
-    // Write to a temporary file and swap it in only when complete: a full disk keeps the old picture
-    QSaveFile out(face);
-    if (!out.open(QIODevice::WriteOnly) || !square.save(&out, "PNG") || !out.commit()) {
+    // Write a separate temporary file and rename it over ~/.face only when complete: a full disk
+    // keeps the old picture, and a ~/.face symlink is replaced itself, never the file it points to
+    QTemporaryFile tmp(QDir::homePath() + "/.face-XXXXXX");
+    bool written = tmp.open() && square.save(&tmp, "PNG") && tmp.flush();
+    tmp.close();
+    if (written)
+        written = ::rename(QFile::encodeName(tmp.fileName()).constData(), QFile::encodeName(face).constData()) == 0;
+    if (!written) {
         if (error) *error = QStringLiteral("De foto kon niet worden opgeslagen.");
         return false;
     }
+    tmp.setAutoRemove(false); // renamed away: nothing left to remove
     const QString icon = QDir::homePath() + "/.face.icon";
     if (QFileInfo(icon).symLinkTarget() != QFileInfo(face).absoluteFilePath()) {
         QFile::remove(icon);

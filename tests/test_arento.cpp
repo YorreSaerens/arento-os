@@ -2342,6 +2342,11 @@ int main(int argc, char *argv[])
         QTemporaryDir picHome;
         const QByteArray oldHome = qgetenv("HOME");
         qputenv("HOME", picHome.path().toLocal8Bit());
+        qputenv("ARENTO_NO_ACCOUNTS_SERVICE", "1"); // never touch the real account's picture
+        QImage original(30, 30, QImage::Format_ARGB32);
+        original.fill(QColor("#e81123"));
+        original.save(picHome.path() + "/original.png", "PNG");
+        QFile::link(picHome.path() + "/original.png", picHome.path() + "/.face");
         QImage first(20, 10, QImage::Format_ARGB32);
         first.fill(QColor("#2b7cd3"));
         first.save(picHome.path() + "/first.png", "PNG");
@@ -2354,7 +2359,11 @@ int main(int argc, char *argv[])
                           && faceImg.width() == faceImg.height() && notImage && !stillFace.isNull()
                           && faceImg.pixelColor(5, 5) == QColor("#2b7cd3"),
                       "Accountfoto: vierkant opgeslagen in ~/.face; een mislukte keuze laat de oude foto staan");
-        (void)savedFirst; // AccountsService may refuse in CI: the local copy is what matters here
+        const QImage originalAfter(picHome.path() + "/original.png");
+        ARENTO_ASSERT(savedFirst && !QFileInfo(picHome.path() + "/.face").isSymLink()
+                          && originalAfter.size() == QSize(30, 30) && originalAfter.pixelColor(3, 3) == QColor("#e81123"),
+                      "Accountfoto: een ~/.face-symlink wordt vervangen, het bestand waarnaar hij wees blijft intact");
+        qunsetenv("ARENTO_NO_ACCOUNTS_SERVICE");
         qputenv("HOME", oldHome);
 
         SettingsApp picSettings;
