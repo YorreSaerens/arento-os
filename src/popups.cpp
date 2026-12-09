@@ -1313,7 +1313,7 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     , m_focusTimer(new QTimer(this))
 {
     // Windows 11 month grid (6 rows of 40px) needs more height than the old QCalendarWidget
-    setFixedSize(356, 700);
+    setFixedSize(356, kNaturalHeight);
     setAttribute(Qt::WA_TranslucentBackground);
 
     auto *root = new QVBoxLayout(this);
@@ -1323,7 +1323,9 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     // Top card: Meldingen (with live history + Niet storen + Alles wissen)
     auto *notifCard = new QWidget(this);
     notifCard->setObjectName("notifCard");
-    notifCard->setFixedHeight(150);
+    m_notifCard = notifCard;
+    notifCard->setMinimumHeight(90);
+    notifCard->setMaximumHeight(150); // grows when the calendar is folded away
     notifCard->setStyleSheet(
         "QWidget#notifCard { background-color: rgba(238, 238, 241, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
         "QLabel { color: #1a1a1a; background: transparent; }"
@@ -1413,24 +1415,22 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     cl->addLayout(headRow);
     m_calendar = new FluentCalendar(calInner);
     cl->addWidget(m_calendar, 1);
-    connect(collapseBtn, &QPushButton::clicked, this, [this, collapseBtn] {
-        const bool collapse = m_calendar->isVisible();
-        m_calendar->setVisible(!collapse);
-        collapseBtn->setToolTip(collapse ? "Kalender uitvouwen" : "Kalender samenvouwen");
-        FluentFont::tag(collapseBtn, collapse ? QStringLiteral("chevron_up") : QStringLiteral("chevron_down"), 14);
-        FluentFont::retint(collapseBtn, m_calendar->darkTheme());
-        // Fixed-size flyout: the notifications card takes the freed space, like Windows
+    m_calCollapseBtn = collapseBtn;
+    collapseBtn->setAccessibleName(QStringLiteral("Kalender samenvouwen"));
+    connect(collapseBtn, &QPushButton::clicked, this, [this] {
+        m_calAutoCollapsed = false; // the user decides from now on
+        setCalendarCollapsed(!calendarCollapsed());
     });
 
     // World Clocks strip (Brussel, Londen, New York, Tokio)
     m_worldClocksLbl = new QLabel(formatWorldClocks(), calInner);
-    m_worldClocksLbl->setStyleSheet("font-size: 10px; color: #52525b; background: transparent;");
+    m_worldClocksLbl->setObjectName("worldClocks");
     m_worldClocksLbl->setWordWrap(true);
     cl->addWidget(m_worldClocksLbl);
 
     // Today's CalDAV / ICS agenda + quick-add event row
     m_agendaListLbl = new QLabel(calInner);
-    m_agendaListLbl->setStyleSheet("font-size: 11px; color: #1a1a1a; background: transparent;");
+    m_agendaListLbl->setObjectName("agendaList");
     m_agendaListLbl->setWordWrap(true);
     cl->addWidget(m_agendaListLbl);
 
@@ -1482,7 +1482,7 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     plusBtn->setFocusPolicy(Qt::NoFocus);
 
     m_focusLabel->setParent(focusBar);
-    m_focusLabel->setStyleSheet("color: #1a1a1a; font-size: 12px; background: transparent;");
+    m_focusLabel->setObjectName("focusLabel");
     m_focusBtn->setParent(focusBar);
     m_focusBtn->setObjectName("focusBtn");
     m_focusBtn->setFocusPolicy(Qt::NoFocus);
@@ -2547,6 +2547,7 @@ void QuickSettingsPopup::setDarkTheme(bool dark)
 
 void NotificationCalendarPopup::setDarkTheme(bool dark)
 {
+    m_darkTheme = dark;
     if (dark) {
         setStyleSheet(
             "QWidget#notifCard, QWidget#calCard { background-color: rgba(34, 34, 38, 252); border: 1px solid rgba(255,255,255,24); border-radius: 12px; }"
@@ -2568,12 +2569,56 @@ void NotificationCalendarPopup::setDarkTheme(bool dark)
     FluentFont::retint(this, dark);
 }
 
+bool NotificationCalendarPopup::calendarCollapsed() const
+{
+    return m_calendar && m_calendar->isHidden();
+}
+
+void NotificationCalendarPopup::setCalendarCollapsed(bool collapsed)
+{
+    if (!m_calendar || !m_notifCard)
+        return;
+    m_calendar->setVisible(!collapsed);
+    // Folded calendar: the notifications card takes the freed space, like Windows
+    m_notifCard->setMaximumHeight(collapsed ? QWIDGETSIZE_MAX : 150);
+    if (auto *rootLayout = qobject_cast<QVBoxLayout *>(layout())) {
+        rootLayout->setStretchFactor(m_notifCard, collapsed ? 1 : 0);
+        rootLayout->setStretchFactor(m_calCard, collapsed ? 0 : 1);
+    }
+    if (m_calCollapseBtn) {
+        const QString tip = collapsed ? QStringLiteral("Kalender uitvouwen") : QStringLiteral("Kalender samenvouwen");
+        m_calCollapseBtn->setToolTip(tip);
+        m_calCollapseBtn->setAccessibleName(tip);
+        FluentFont::tag(m_calCollapseBtn, collapsed ? QStringLiteral("chevron_up") : QStringLiteral("chevron_down"), 14);
+        FluentFont::retint(m_calCollapseBtn, m_darkTheme);
+    }
+}
+
+void NotificationCalendarPopup::fitToHeight(int maxHeight)
+{
+    const int h = qBound(360, maxHeight, int(kNaturalHeight));
+    if (height() != h)
+        setFixedSize(width(), h);
+    // On short screens (e.g. 1280x720) the month view does not fit: fold it away
+    // automatically, and bring it back when there is room again
+    if (h < kFullCalendarMinHeight && !calendarCollapsed()) {
+        m_calAutoCollapsed = true;
+        setCalendarCollapsed(true);
+    } else if (h >= kFullCalendarMinHeight && m_calAutoCollapsed) {
+        m_calAutoCollapsed = false;
+        setCalendarCollapsed(false);
+    }
+}
+
 QString NotificationCalendarPopup::calCardStyle(bool dark)
 {
     if (dark)
         return QStringLiteral(
             "QWidget#calCard { background-color: rgba(36, 36, 40, 252); border: 1px solid rgba(255,255,255,24); border-radius: 12px; }"
             "QLabel#dateHead { color: #ffffff; font-size: 14px; font-weight: 600; padding: 2px 4px; background: transparent; }"
+            "QLabel#worldClocks { font-size: 10px; color: #a1a1aa; background: transparent; }"
+            "QLabel#agendaList { font-size: 11px; color: #f3f3f3; background: transparent; }"
+            "QLabel#focusLabel { font-size: 12px; color: #f3f3f3; background: transparent; }"
             "QPushButton#calCollapseBtn { background: transparent; border: none; border-radius: 4px; }"
             "QPushButton#calCollapseBtn:hover { background: rgba(255,255,255,15); }"
             "QWidget#focusBar { background: #1c1c20; border-top: 1px solid #303036; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
@@ -2584,6 +2629,9 @@ QString NotificationCalendarPopup::calCardStyle(bool dark)
     return QStringLiteral(
         "QWidget#calCard { background-color: rgba(243, 243, 246, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
         "QLabel#dateHead { color: #1a1a1a; font-size: 14px; font-weight: 600; padding: 2px 4px; background: transparent; }"
+        "QLabel#worldClocks { font-size: 10px; color: #52525b; background: transparent; }"
+        "QLabel#agendaList { font-size: 11px; color: #1a1a1a; background: transparent; }"
+        "QLabel#focusLabel { font-size: 12px; color: #1a1a1a; background: transparent; }"
         "QPushButton#calCollapseBtn { background: transparent; border: none; border-radius: 4px; }"
         "QPushButton#calCollapseBtn:hover { background: rgba(0,0,0,10); }"
         "QWidget#focusBar { background: #e8e8ec; border-top: 1px solid #d8d8de; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
