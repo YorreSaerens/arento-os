@@ -10,6 +10,7 @@
 #include <QKeyEvent>
 #include <QMenu>
 #include <QPointer>
+#include <QStyle>
 #include <QTimer>
 #include <QToolButton>
 #include <QWidgetAction>
@@ -37,7 +38,7 @@ protected:
     {
         if (e->type() == QEvent::KeyPress) {
             auto *ke = static_cast<QKeyEvent *>(e);
-            if (ke->key() == Qt::Key_F10 && (ke->modifiers() & Qt::ShiftModifier) && m_more) {
+            if (ke->key() == Qt::Key_F10 && ke->modifiers().testFlag(Qt::ShiftModifier) && m_more) {
                 m_more->trigger();
                 return true;
             }
@@ -47,6 +48,95 @@ protected:
 
 private:
     QPointer<QAction> m_more;
+};
+
+// Keyboard access to the command bar: arrow onto the bar (or Tab), then Left/Right picks a
+// button and Enter/Space runs it, like the icon row in Windows 11's menu.
+class CommandBarKeys : public QObject
+{
+public:
+    CommandBarKeys(QMenu *menu, QWidgetAction *bar, const QList<QToolButton *> &buttons)
+        : QObject(menu), m_menu(menu), m_bar(bar), m_buttons(buttons)
+    {
+        QObject::connect(menu, &QMenu::hovered, this, [this](QAction *a) {
+            if (a == m_bar) {
+                if (m_current < 0)
+                    move(+1);
+                else
+                    focusCurrent();
+            } else if (m_current >= 0) {
+                m_current = -1;
+                if (m_menu)
+                    m_menu->setFocus();
+                refresh();
+            }
+        });
+    }
+
+    int current() const { return m_current; }
+
+protected:
+    bool eventFilter(QObject *, QEvent *e) override
+    {
+        if (e->type() != QEvent::KeyPress || !m_menu || m_menu->activeAction() != m_bar)
+            return false;
+        auto *ke = static_cast<QKeyEvent *>(e);
+        switch (ke->key()) {
+        case Qt::Key_Left:
+            move(-1);
+            return true;
+        case Qt::Key_Right:
+            move(+1);
+            return true;
+        case Qt::Key_Return:
+        case Qt::Key_Enter:
+        case Qt::Key_Space:
+            if (m_current >= 0 && m_current < m_buttons.size() && m_buttons.at(m_current)
+                && m_buttons.at(m_current)->isEnabled())
+                m_buttons.at(m_current)->click();
+            return true;
+        default:
+            return false;
+        }
+    }
+
+private:
+    void move(int step)
+    {
+        const int n = int(m_buttons.size());
+        if (n == 0)
+            return;
+        int i = m_current;
+        for (int tries = 0; tries < n; ++tries) {
+            i = (i < 0) ? (step > 0 ? 0 : n - 1) : (i + step + n) % n;
+            if (m_buttons.at(i) && m_buttons.at(i)->isEnabled()) {
+                m_current = i;
+                break;
+            }
+        }
+        focusCurrent();
+    }
+    void focusCurrent()
+    {
+        if (m_current >= 0 && m_current < m_buttons.size() && m_buttons.at(m_current))
+            m_buttons.at(m_current)->setFocus(Qt::TabFocusReason);
+        refresh();
+    }
+    void refresh()
+    {
+        for (int i = 0; i < m_buttons.size(); ++i) {
+            if (!m_buttons.at(i))
+                continue;
+            m_buttons.at(i)->setProperty("kbCurrent", i == m_current);
+            m_buttons.at(i)->style()->unpolish(m_buttons.at(i));
+            m_buttons.at(i)->style()->polish(m_buttons.at(i));
+        }
+    }
+
+    QPointer<QMenu> m_menu;
+    QWidgetAction *m_bar;
+    QList<QToolButton *> m_buttons;
+    int m_current = -1;
 };
 
 } // namespace
@@ -73,11 +163,12 @@ QWidget *addCommandBar(QMenu *menu, const QList<Command> &commands)
     const bool dark = FluentChrome::isDarkTheme();
     const QString qss = QString(
         "QToolButton { background: transparent; border: none; border-radius: 4px; }"
-        "QToolButton:hover { background: %1; }"
+        "QToolButton:hover, QToolButton[kbCurrent=\"true\"] { background: %1; }"
         "QToolButton:pressed { background: %2; }"
         "QToolButton:disabled { background: transparent; }")
         .arg(dark ? "rgba(255,255,255,20)" : "rgba(0,0,0,14)", dark ? "rgba(255,255,255,12)" : "rgba(0,0,0,8)");
     QPointer<QMenu> guard(menu);
+    QList<QToolButton *> buttons;
     for (const Command &c : commands) {
         auto *b = new QToolButton(bar);
         b->setIcon(glyphIcon(c.glyph));
@@ -87,7 +178,7 @@ QWidget *addCommandBar(QMenu *menu, const QList<Command> &commands)
         b->setAccessibleName(c.tip);
         b->setStyleSheet(qss);
         b->setEnabled(c.enabled);
-        b->setFocusPolicy(Qt::NoFocus);
+        b->setFocusPolicy(Qt::TabFocus);
         QObject::connect(b, &QToolButton::clicked, bar, [guard, run = c.run] {
             if (guard)
                 guard->close();
@@ -95,11 +186,16 @@ QWidget *addCommandBar(QMenu *menu, const QList<Command> &commands)
                 QTimer::singleShot(0, qApp, run);
         });
         hl->addWidget(b);
+        buttons << b;
     }
     hl->addStretch();
     auto *wa = new QWidgetAction(menu);
     wa->setDefaultWidget(bar);
     wa->setObjectName(QStringLiteral("contextCommandBarAction"));
+    auto *keys = new CommandBarKeys(menu, wa, buttons);
+    menu->installEventFilter(keys);
+    for (QToolButton *b : buttons)
+        b->installEventFilter(keys);
     // Bar first, then a separator, then whatever the menu already had
     const QList<QAction *> existing = menu->actions();
     QAction *first = existing.isEmpty() ? nullptr : existing.first();
@@ -167,7 +263,11 @@ QAction *addShowMoreOptions(QMenu *menu, std::function<void(QMenu *)> fillClassi
         QPointer<QWidget> p(parent);
         QTimer::singleShot(0, qApp, [p, at, fillClassic] { showClassic(p.data(), at, fillClassic); });
     });
-    menu->installEventFilter(new ShowMoreKeyFilter(menu, more));
+    // Also from submenus (Beeld, Sorteren op, ...): a focused submenu gets the key itself
+    auto *keys = new ShowMoreKeyFilter(menu, more);
+    menu->installEventFilter(keys);
+    for (QMenu *sub : menu->findChildren<QMenu *>())
+        sub->installEventFilter(keys);
     return more;
 }
 

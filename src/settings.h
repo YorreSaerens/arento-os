@@ -15,6 +15,8 @@ class SettingsApp : public QWidget
 public:
     explicit SettingsApp(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
+    // Jump straight to a page: display, sound, personalization, network, taskbar
+    void openPage(const QString &page);
     QWidget *takeHeaderBar();
 
 signals:

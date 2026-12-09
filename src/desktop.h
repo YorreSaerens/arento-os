@@ -130,6 +130,7 @@ private:
     void createTrayPopups();
     void openExplorerAt(const QString &path = QString());
     void openSettings();
+    void openSettingsPage(const QString &page);
     void openNotepad();
     void openCalculator();
     void openTaskManager();

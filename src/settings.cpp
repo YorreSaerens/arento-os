@@ -679,6 +679,25 @@ SettingsApp::SettingsApp(QWidget *parent)
     m_nav->setCurrentRow(0);
 }
 
+void SettingsApp::openPage(const QString &page)
+{
+    const QString key = page.trimmed().toLower();
+    if (key == QLatin1String("display")) {
+        m_nav->setCurrentRow(1);
+        pushSubpage("Beeldscherm", createDisplaySubpage());
+    } else if (key == QLatin1String("sound")) {
+        m_nav->setCurrentRow(1);
+        pushSubpage("Geluid", createSoundSubpage());
+    } else if (key == QLatin1String("network")) {
+        m_nav->setCurrentRow(3);
+    } else if (key == QLatin1String("personalization")) {
+        m_nav->setCurrentRow(4);
+    } else if (key == QLatin1String("taskbar")) {
+        m_nav->setCurrentRow(4);
+        pushSubpage("Taakbalk", createTaskbarSubpage());
+    }
+}
+
 QWidget *SettingsApp::takeHeaderBar()
 {
     if (m_headerBar) {

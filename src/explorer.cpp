@@ -600,6 +600,12 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_groupedTree->header()->setStretchLastSection(true);
     m_groupedTree->header()->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_groupedTree->header(), &QHeaderView::customContextMenuRequested, this, &Explorer::showDetailsColumnMenu);
+    // Grouped view: its items are not QFileSystemModel indexes (and file actions work on the
+    // normal views' selection), so it gets the background menu, e.g. to switch grouping off.
+    m_groupedTree->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_groupedTree, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        popupContextMenu(QPersistentModelIndex(), m_groupedTree->viewport()->mapToGlobal(pos));
+    });
     connect(m_groupedTree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item, int) {
         if (!item) return;
         const QString p = item->data(0, Qt::UserRole).toString();
@@ -1081,6 +1087,8 @@ void Explorer::keyPressEvent(QKeyEvent *event)
     if (event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier)) {
         if (event->key() == Qt::Key_T) { reopenClosedTab(); return; }
         if (event->key() == Qt::Key_Z) { redoLastAction(); return; }
+        if (event->key() == Qt::Key_C) { shareSelected(); return; } // Als pad kopiëren
+        if (event->key() == Qt::Key_N) { newFolder(); return; }
     }
     if (event->modifiers() == Qt::ControlModifier) {
         if (event->key() == Qt::Key_T) { addTab(currentDirPath()); return; }
@@ -2137,8 +2145,11 @@ void Explorer::showContextMenu(const QPoint &pos)
 {
     auto *v = activeView();
     if (!v) return;
-    const QPersistentModelIndex idx = v->indexAt(pos);
-    const QPoint gpos = v->viewport()->mapToGlobal(pos);
+    popupContextMenu(QPersistentModelIndex(v->indexAt(pos)), v->viewport()->mapToGlobal(pos));
+}
+
+void Explorer::popupContextMenu(const QPersistentModelIndex &idx, const QPoint &gpos)
+{
     auto classic = [this, idx](QMenu *m) { fillClassicContextMenu(m, idx); };
     if (ContextMenu::classicRequested()) {
         ContextMenu::showClassic(this, gpos, classic);
