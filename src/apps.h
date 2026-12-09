@@ -177,6 +177,7 @@ private:
     QList<QWidget *> m_widgetCards;
     QLineEdit *m_passEdit = nullptr;
     QLabel *m_errLbl = nullptr;
+    QLabel *m_accountPicture = nullptr;
     bool m_inLogin = false;
     bool m_engaged = false;
     bool m_checking = false;

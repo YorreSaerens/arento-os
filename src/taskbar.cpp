@@ -797,10 +797,13 @@ void Taskbar::updateBatteryTooltip()
 
 void Taskbar::fetchLiveWeather()
 {
-    auto *proc = new QProcess(this);
-    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, proc](int code, QProcess::ExitStatus) {
+    // AsyncProc: curl is not a child of the taskbar, so destroying the taskbar while it runs
+    // cannot call back into the already-deleted weather label
+    AsyncProc::run("curl", {"-s", "--max-time", "4",
+                            "https://api.open-meteo.com/v1/forecast?latitude=51.05&longitude=3.72&current_weather=true"},
+                   this, [this](int code, const QString &out, const QString &) {
         if (code == 0 && m_weatherText) {
-            const auto doc = QJsonDocument::fromJson(proc->readAllStandardOutput());
+            const auto doc = QJsonDocument::fromJson(out.toUtf8());
             const auto cur = doc.object().value("current_weather").toObject();
             if (cur.contains("temperature")) {
                 const int temp = qRound(cur.value("temperature").toDouble());
@@ -809,10 +812,7 @@ void Taskbar::fetchLiveWeather()
                                            .arg(temp).arg(desc));
             }
         }
-        proc->deleteLater();
     });
-    proc->start("curl", {"-s", "--max-time", "4",
-                         "https://api.open-meteo.com/v1/forecast?latitude=51.05&longitude=3.72&current_weather=true"});
 }
 
 void Taskbar::addWindow(int id, const QString &appId, const QString &title)

@@ -89,6 +89,7 @@ install -m 644 "${REPO_DIR}/assets/wallpaper.jpg" config/includes.chroot/usr/loc
 install -m 755 "${REPO_DIR}/session/arento-session" config/includes.chroot/usr/local/bin/arento-session
 install -m 644 "${REPO_DIR}/session/arento.desktop" config/includes.chroot/usr/share/xsessions/arento.desktop
 install -m 644 "${REPO_DIR}/assets/arento-logo.svg" config/includes.chroot/usr/local/share/arento/arento-logo.svg
+install -m 644 "${REPO_DIR}/assets/default-user.svg" config/includes.chroot/usr/local/share/arento/default-user.svg
 install -d -m 755 config/includes.chroot/etc/xdg/arento \
          config/includes.chroot/etc/xdg/arento/openbox \
          config/includes.chroot/usr/share/themes/Arento-Dark/openbox-3 \

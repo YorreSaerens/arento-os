@@ -97,4 +97,5 @@ private:
     QList<StartFolder> m_folders;
     LayoutMode m_layoutMode = LayoutMode::Standard;
     bool m_dark = false;
+    QLabel *m_accountPicture = nullptr;
 };

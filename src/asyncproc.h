@@ -14,8 +14,17 @@ inline void run(const QString &program,
                 QObject *context,
                 std::function<void(int exitCode, const QString &stdOut, const QString &stdErr)> onDone)
 {
-    auto *proc = new QProcess(context);
+    // Not a child of context: a QProcess destroyed with its parent kills the program and can
+    // still emit finished/errorOccurred, which would run onDone on a half-destroyed widget.
+    auto *proc = new QProcess;
     QPointer<QObject> guard(context);
+    if (context) {
+        QObject::connect(context, &QObject::destroyed, proc, [proc] {
+            proc->disconnect(); // no callbacks into the gone context
+            proc->kill();
+            proc->deleteLater();
+        });
+    }
 
     QObject::connect(proc, &QProcess::errorOccurred, proc, [proc, guard, onDone](QProcess::ProcessError) {
         if (proc->state() == QProcess::NotRunning) {
