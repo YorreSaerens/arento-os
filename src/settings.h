@@ -17,6 +17,7 @@ public:
     void setDarkTheme(bool dark);
     // Jump straight to a page: display, sound, personalization, network, taskbar
     void openPage(const QString &page);
+    QStringList breadcrumb() const; // titles of the page path shown, e.g. Systeem > Beeldscherm
     QWidget *takeHeaderBar();
 
 signals:
@@ -40,6 +41,7 @@ private:
     };
 
     void openSection(int sectionIdx);
+    void showSection(int row);
     void showSearchResults(const QString &query);
     void pushSubpage(const QString &title, QWidget *content);
     void popToDepth(int depth);

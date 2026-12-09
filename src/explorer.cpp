@@ -505,11 +505,11 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     });
     connect(btnSort, &QPushButton::clicked, this, [this, btnSort] {
         QMenu m(this);
-        m.addAction("Naam (A-Z)", this, [this] { m_model->sort(0, Qt::AscendingOrder); });
-        m.addAction("Naam (Z-A)", this, [this] { m_model->sort(0, Qt::DescendingOrder); });
-        m.addAction("Grootte", this, [this] { m_model->sort(1, Qt::DescendingOrder); });
-        m.addAction("Type", this, [this] { m_model->sort(2, Qt::AscendingOrder); });
-        m.addAction("Gewijzigd op", this, [this] { m_model->sort(3, Qt::DescendingOrder); });
+        m.addAction("Naam (A-Z)", this, [this] { sortBy(0, Qt::AscendingOrder); });
+        m.addAction("Naam (Z-A)", this, [this] { sortBy(0, Qt::DescendingOrder); });
+        m.addAction("Grootte", this, [this] { sortBy(1, Qt::DescendingOrder); });
+        m.addAction("Type", this, [this] { sortBy(2, Qt::AscendingOrder); });
+        m.addAction("Gewijzigd op", this, [this] { sortBy(3, Qt::DescendingOrder); });
         m.exec(btnSort->mapToGlobal(QPoint(0, btnSort->height())));
     });
     connect(btnView, &QPushButton::clicked, this, [this, btnView] {
@@ -868,6 +868,14 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     });
     m_splitView->hide();
     m_paneSplitter->addWidget(m_splitView);
+    // Remember which pane the user worked in last: Ctrl+C, Ctrl+Shift+C, Delete, F2 ... act there
+    m_focusConn = connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *now) {
+        if (!now || !m_splitView) return;
+        if (now == m_splitView || m_splitView->isAncestorOf(now))
+            m_splitPaneFocused = true;
+        else if (now == m_view || now == m_treeView || m_view->isAncestorOf(now) || m_treeView->isAncestorOf(now))
+            m_splitPaneFocused = false;
+    });
     m_paneSplitter->setStretchFactor(0, 1);
     m_paneSplitter->setStretchFactor(1, 1);
     cwl->addWidget(m_paneSplitter, 1);
@@ -943,7 +951,11 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     addTab(startPath.isEmpty() ? QDir::homePath() : startPath);
 }
 
-Explorer::~Explorer() = default;
+Explorer::~Explorer()
+{
+    // Children are deleted after this body; focus moves then must not reach the lambda
+    QObject::disconnect(m_focusConn);
+}
 
 void Explorer::setDarkTheme(bool dark)
 {
@@ -1117,10 +1129,17 @@ QAbstractItemView *Explorer::activeView() const
                                               : static_cast<QAbstractItemView *>(m_view);
 }
 
+QAbstractItemView *Explorer::focusedFileView() const
+{
+    if (m_splitView && m_splitViewVisible && m_splitPaneFocused)
+        return m_splitView;
+    return activeView();
+}
+
 QModelIndexList Explorer::selectedFileIndexes() const
 {
     QModelIndexList out;
-    auto *v = activeView();
+    auto *v = focusedFileView();
     if (!v || !v->selectionModel())
         return out;
     for (const QModelIndex &i : v->selectionModel()->selectedIndexes()) {
@@ -1667,6 +1686,43 @@ void Explorer::showDetailsColumnMenu(const QPoint &pos)
     m.exec(m_treeView->header()->mapToGlobal(pos));
 }
 
+QDir::SortFlags Explorer::dirSortFlags(int column, Qt::SortOrder order)
+{
+    QDir::SortFlags f = QDir::DirsFirst | QDir::IgnoreCase;
+    switch (column) {
+    case 1: f |= QDir::Size; break; // QDir: largest first
+    case 2: f |= QDir::Type; break;
+    case 3: f |= QDir::Time; break; // QDir: newest first
+    default: f |= QDir::Name; break;
+    }
+    // Name/Type are naturally ascending, Size/Time naturally descending
+    const bool naturallyDescending = (column == 1 || column == 3);
+    if ((order == Qt::DescendingOrder) != naturallyDescending)
+        f |= QDir::Reversed;
+    return f;
+}
+
+void Explorer::sortBy(int column, Qt::SortOrder order)
+{
+    m_sortColumn = column;
+    m_sortOrder = order;
+    m_model->sort(column, order);
+    if (m_viewStack && m_viewStack->currentIndex() == 5 && m_groupByMode != GroupByMode::None)
+        rebuildGroupedView();
+}
+
+QStringList Explorer::groupedItemNames() const
+{
+    QStringList out;
+    if (!m_groupedTree) return out;
+    for (int g = 0; g < m_groupedTree->topLevelItemCount(); ++g) {
+        auto *hdr = m_groupedTree->topLevelItem(g);
+        for (int c = 0; c < hdr->childCount(); ++c)
+            out << hdr->child(c)->text(0);
+    }
+    return out;
+}
+
 void Explorer::rebuildGroupedView()
 {
     if (!m_groupedTree) return;
@@ -1677,19 +1733,15 @@ void Explorer::rebuildGroupedView()
 
     const QDir dir(currentDirPath());
     const QFileInfoList entries = dir.entryInfoList(
+        QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot, dirSortFlags(m_sortColumn, m_sortOrder));
+    const QFileInfoList groupOrderEntries = dir.entryInfoList(
         QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot, QDir::Name | QDir::DirsFirst);
 
     const qint64 minBytes = static_cast<qint64>(m_searchMinMb) * 1024LL * 1024LL;
     const QDateTime cutoff = (m_searchMaxDays > 0) ? QDateTime::currentDateTime().addDays(-m_searchMaxDays) : QDateTime();
     const QDate today = QDate::currentDate();
 
-    QMap<QString, QFileInfoList> buckets;
-    QStringList order;
-    for (const QFileInfo &fi : entries) {
-        if (minBytes > 0 && !fi.isDir() && fi.size() < minBytes) continue;
-        if (cutoff.isValid() && fi.lastModified() < cutoff) continue;
-        if (!m_searchQuery.isEmpty() && !fi.fileName().contains(m_searchQuery, Qt::CaseInsensitive)) continue;
-
+    auto groupKeyOf = [&](const QFileInfo &fi) {
         QString groupKey;
         if (m_groupByMode == GroupByMode::Name) {
             const QChar ch = fi.fileName().isEmpty() ? QChar('#') : fi.fileName().at(0).toUpper();
@@ -1711,8 +1763,25 @@ void Explorer::rebuildGroupedView()
             else if (fi.size() < 100LL * 1024 * 1024) groupKey = "Middel (1 \u2013 100 MB)";
             else groupKey = "Groot (> 100 MB)";
         }
-        if (!buckets.contains(groupKey)) order << groupKey;
-        buckets[groupKey] << fi;
+        return groupKey;
+    };
+    auto passes = [&](const QFileInfo &fi) {
+        if (minBytes > 0 && !fi.isDir() && fi.size() < minBytes) return false;
+        if (cutoff.isValid() && fi.lastModified() < cutoff) return false;
+        if (!m_searchQuery.isEmpty() && !fi.fileName().contains(m_searchQuery, Qt::CaseInsensitive)) return false;
+        return true;
+    };
+
+    QMap<QString, QFileInfoList> buckets;
+    QStringList order;
+    for (const QFileInfo &fi : groupOrderEntries) {
+        if (!passes(fi)) continue;
+        const QString gk = groupKeyOf(fi);
+        if (!order.contains(gk)) order << gk;
+    }
+    for (const QFileInfo &fi : entries) {
+        if (passes(fi))
+            buckets[groupKeyOf(fi)] << fi;
     }
 
     for (const QString &gk : order) {
@@ -2229,10 +2298,10 @@ void Explorer::buildBackgroundContextMenu(QMenu *menu)
         ContextMenu::addChoice(view, m.first, m_viewMode == m.second, [this, mode = m.second] { setViewMode(mode); });
 
     QMenu *sort = ContextMenu::addSubmenu(menu, "sort", "Sorteren op");
-    ContextMenu::addItem(sort, QString(), "Naam", [this] { m_model->sort(0, Qt::AscendingOrder); });
-    ContextMenu::addItem(sort, QString(), "Gewijzigd op", [this] { m_model->sort(3, Qt::DescendingOrder); });
-    ContextMenu::addItem(sort, QString(), "Type", [this] { m_model->sort(2, Qt::AscendingOrder); });
-    ContextMenu::addItem(sort, QString(), "Grootte", [this] { m_model->sort(1, Qt::DescendingOrder); });
+    ContextMenu::addItem(sort, QString(), "Naam", [this] { sortBy(0, Qt::AscendingOrder); });
+    ContextMenu::addItem(sort, QString(), "Gewijzigd op", [this] { sortBy(3, Qt::DescendingOrder); });
+    ContextMenu::addItem(sort, QString(), "Type", [this] { sortBy(2, Qt::AscendingOrder); });
+    ContextMenu::addItem(sort, QString(), "Grootte", [this] { sortBy(1, Qt::DescendingOrder); });
 
     QMenu *group = ContextMenu::addSubmenu(menu, "filter", "Groeperen op");
     const QList<QPair<QString, GroupByMode>> groups = {
@@ -2710,7 +2779,7 @@ void Explorer::pasteClipboard()
 
 void Explorer::renameSelected()
 {
-    auto *v = activeView();
+    auto *v = focusedFileView();
     if (!v) return;
     const QModelIndex idx = v->currentIndex();
     if (idx.isValid())

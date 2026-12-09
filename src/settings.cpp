@@ -679,21 +679,38 @@ SettingsApp::SettingsApp(QWidget *parent)
     m_nav->setCurrentRow(0);
 }
 
+void SettingsApp::showSection(int row)
+{
+    // currentRowChanged does not fire for the row that is already current: reset by hand
+    if (m_nav->currentRow() == row)
+        openSection(row);
+    else
+        m_nav->setCurrentRow(row);
+}
+
+QStringList SettingsApp::breadcrumb() const
+{
+    QStringList out;
+    for (const auto &e : m_navStack)
+        out << e.title;
+    return out;
+}
+
 void SettingsApp::openPage(const QString &page)
 {
     const QString key = page.trimmed().toLower();
     if (key == QLatin1String("display")) {
-        m_nav->setCurrentRow(1);
+        showSection(1);
         pushSubpage("Beeldscherm", createDisplaySubpage());
     } else if (key == QLatin1String("sound")) {
-        m_nav->setCurrentRow(1);
+        showSection(1);
         pushSubpage("Geluid", createSoundSubpage());
     } else if (key == QLatin1String("network")) {
-        m_nav->setCurrentRow(3);
+        showSection(3);
     } else if (key == QLatin1String("personalization")) {
-        m_nav->setCurrentRow(4);
+        showSection(4);
     } else if (key == QLatin1String("taskbar")) {
-        m_nav->setCurrentRow(4);
+        showSection(4);
         pushSubpage("Taakbalk", createTaskbarSubpage());
     }
 }
