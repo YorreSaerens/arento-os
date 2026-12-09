@@ -23,6 +23,7 @@ struct SurfaceOptions {
     bool dark = false;
     bool active = true; // When false on Mica/MicaAlt, surface automatically flattens to solid!
     qreal opacity = 1.0;
+    int tintAlpha = -1; // Acrylic tint strength 0..255; -1 = default
 };
 
 // Regenerate the GPU-shader (or CPU fallback) blurred desktop backdrops whenever wallpaper, color, or screen size changes.

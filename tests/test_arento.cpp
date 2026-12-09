@@ -78,6 +78,7 @@
 #include <QLabel>
 #include "taskview.h"
 #include "powermenus.h"
+#include "contextmenu.h"
 #include <QComboBox>
 #include <QMenu>
 #include <QPushButton>
@@ -2043,6 +2044,63 @@ int main(int argc, char *argv[])
         QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
         QApplication::sendEvent(&sec, &esc);
         ARENTO_ASSERT(secCancelled && !sec.isVisible(), "Ctrl+Alt+Del: Esc annuleert");
+    }
+
+    // ---- Windows 11 context menus (shared builder) ----
+    {
+        QWidget host;
+        QMenu *cm = ContextMenu::create(&host);
+        ARENTO_ASSERT(cm->objectName() == "win11ContextMenu" && cm->testAttribute(Qt::WA_DeleteOnClose),
+                      "Contextmenu: sluit zichzelf op en is herkenbaar als Windows 11-menu");
+        QAction *copyAct = ContextMenu::addItem(cm, "copy", QString::fromUtf8("Kopiëren"), nullptr, "Ctrl+C");
+        ARENTO_ASSERT(ContextMenu::shortcutOf(copyAct) == "Ctrl+C" && ContextMenu::labelOf(copyAct) == QString::fromUtf8("Kopiëren")
+                          && !copyAct->icon().isNull(),
+                      "Contextmenu: item met icoon en sneltoets rechts");
+        int ran = 0;
+        ContextMenu::addCommandBar(cm, {{"cut", "Knippen", [&] { ran = 1; }},
+                                        {"copy", QString::fromUtf8("Kopiëren"), [&] { ran = 2; }},
+                                        {"rename", "Naam wijzigen", [&] { ran = 3; }},
+                                        {"share", "Delen", [&] { ran = 4; }},
+                                        {"delete", "Verwijderen", [&] { ran = 5; }}});
+        QWidget *bar = ContextMenu::commandBarOf(cm);
+        const auto barButtons = bar ? bar->findChildren<QToolButton *>() : QList<QToolButton *>();
+        ARENTO_ASSERT(bar && cm->actions().first()->objectName() == "contextCommandBarAction"
+                          && cm->actions().at(1)->isSeparator() && barButtons.size() == 5
+                          && barButtons.at(4)->toolTip() == "Verwijderen",
+                      "Contextmenu: iconenbalk staat bovenaan met vijf knoppen");
+        if (barButtons.size() == 5) barButtons.at(2)->click();
+        QCoreApplication::processEvents();
+        ARENTO_ASSERT(ran == 3, "Contextmenu: knop in de iconenbalk voert zijn opdracht uit");
+
+        QMenu *sub = ContextMenu::addSubmenu(cm, "view", "Beeld");
+        QAction *big = ContextMenu::addChoice(sub, "Grote pictogrammen", true, nullptr);
+        QAction *mid = ContextMenu::addChoice(sub, "Normale pictogrammen", false, nullptr);
+        mid->trigger();
+        ARENTO_ASSERT(mid->isChecked() && !big->isChecked(), "Contextmenu: keuzes in een submenu sluiten elkaar uit");
+
+        QStringList classicItems;
+        QAction *more = ContextMenu::addShowMoreOptions(cm, [&](QMenu *m) {
+            m->addAction("Klassiek item");
+            for (QAction *a : m->actions()) classicItems << a->text();
+        });
+        ARENTO_ASSERT(ContextMenu::labelOf(more) == "Meer opties weergeven" && ContextMenu::shortcutOf(more) == "Shift+F10",
+                      "Contextmenu: Meer opties weergeven met Shift+F10");
+        QKeyEvent shiftF10(QEvent::KeyPress, Qt::Key_F10, Qt::ShiftModifier);
+        QApplication::sendEvent(cm, &shiftF10);
+        QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
+        auto *classicMenu = host.findChild<QMenu *>("classicContextMenu");
+        ARENTO_ASSERT(classicItems == QStringList({"Klassiek item"}) && classicMenu,
+                      "Contextmenu: Shift+F10 opent het klassieke menu");
+        if (classicMenu) classicMenu->close();
+        QCoreApplication::processEvents();
+
+        ARENTO_ASSERT(DesktopView::iconSize("large") == 64 && DesktopView::iconSize("medium") == 48
+                          && DesktopView::iconSize("small") == 32 && DesktopView::iconSize("x") == 48,
+                      "Bureaublad: Beeld > pictogramgroottes");
+        ARENTO_ASSERT(DesktopView::sortFlags("size").testFlag(QDir::Size) && DesktopView::sortFlags("date").testFlag(QDir::Time)
+                          && DesktopView::sortFlags("type").testFlag(QDir::Type) && DesktopView::sortFlags("name").testFlag(QDir::DirsFirst),
+                      "Bureaublad: Sorteren op Naam/Grootte/Itemtype/Datum");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

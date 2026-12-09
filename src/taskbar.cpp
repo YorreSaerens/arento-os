@@ -1,4 +1,5 @@
 #include "taskbar.h"
+#include "contextmenu.h"
 #include <algorithm>
 #include "icons.h"
 #include "acrylic.h"
@@ -497,20 +498,20 @@ Taskbar::Taskbar(QWidget *parent)
             QMenu m(this);
             // Rich Windows 11 Jump Lists per pinned app
             if (appId == "explorer") {
-                m.addAction("Thuis", this, [this] { emit jumpActionRequested("explorer", "home"); });
-                m.addAction("Downloads", this, [this] { emit jumpActionRequested("explorer", "downloads"); });
-                m.addAction("Documenten", this, [this] { emit jumpActionRequested("explorer", "documents"); });
-                m.addAction("Bureaublad", this, [this] { emit jumpActionRequested("explorer", "desktop"); });
-                m.addAction("Deze pc", this, [this] { emit jumpActionRequested("explorer", "thispc"); });
+                ContextMenu::addItem(&m, "home", "Thuis", [this] { emit jumpActionRequested("explorer", "home"); });
+                ContextMenu::addItem(&m, "download", "Downloads", [this] { emit jumpActionRequested("explorer", "downloads"); });
+                ContextMenu::addItem(&m, "document", "Documenten", [this] { emit jumpActionRequested("explorer", "documents"); });
+                ContextMenu::addItem(&m, "desktop", "Bureaublad", [this] { emit jumpActionRequested("explorer", "desktop"); });
+                ContextMenu::addItem(&m, "pc", "Deze pc", [this] { emit jumpActionRequested("explorer", "thispc"); });
                 m.addSeparator();
             } else if (appId == "browser") {
-                m.addAction("Nieuw venster", this, [this] { emit jumpActionRequested("browser", "new"); });
-                m.addAction("Nieuw privévenster", this, [this] { emit jumpActionRequested("browser", "private"); });
+                ContextMenu::addItem(&m, "new_tab", "Nieuw venster", [this] { emit jumpActionRequested("browser", "new"); });
+                ContextMenu::addItem(&m, "eye", "Nieuw InPrivate-venster", [this] { emit jumpActionRequested("browser", "private"); });
                 m.addSeparator();
             } else if (appId == "settings") {
-                m.addAction("Beeldscherm", this, [this] { emit jumpActionRequested("settings", "display"); });
-                m.addAction("Geluid", this, [this] { emit jumpActionRequested("settings", "sound"); });
-                m.addAction("Netwerk en internet", this, [this] { emit jumpActionRequested("settings", "network"); });
+                ContextMenu::addItem(&m, "display", "Beeldscherm", [this] { emit jumpActionRequested("settings", "display"); });
+                ContextMenu::addItem(&m, "sound", "Geluid", [this] { emit jumpActionRequested("settings", "sound"); });
+                ContextMenu::addItem(&m, "network", "Netwerk en internet", [this] { emit jumpActionRequested("settings", "network"); });
                 m.addSeparator();
             } else if (appId == "store") {
                 m.addAction("Arento Store openen", this, [this] { emit pinnedAppClicked("store"); });
@@ -529,14 +530,15 @@ Taskbar::Taskbar(QWidget *parent)
                     if (!jActs.isEmpty()) m.addSeparator();
                 }
             }
-            m.addAction(QString("%1 openen").arg(tip), this, [this, appId] { emit pinnedAppClicked(appId); });
+            // Windows 11: the app itself (with its icon), then window actions
+            m.addAction(btn->icon(), tip, this, [this, appId] { emit pinnedAppClicked(appId); });
             int openId = -1;
             for (auto it = m_windowAppId.cbegin(); it != m_windowAppId.cend(); ++it) {
                 if (it.value() == appId) { openId = it.key(); break; }
             }
             if (openId != -1) {
                 m.addSeparator();
-                m.addAction("Venster sluiten", this, [this, openId] { emit closeWindowRequested(openId); });
+                ContextMenu::addItem(&m, "close", "Venster sluiten", [this, openId] { emit closeWindowRequested(openId); });
             }
             m.exec(btn->mapToGlobal(pos));
         });
@@ -874,12 +876,12 @@ void Taskbar::ensureInternalAppButton(const QString &appId, const QString &title
             if (it.value() == appId) ids << it.key();
         }
         for (int wid : ids)
-            m.addAction(m_windowTitles.value(wid, btn->toolTip()), this, [this, wid] { emit windowClicked(wid); });
+            m.addAction(btn->icon(), m_windowTitles.value(wid, btn->toolTip()), this, [this, wid] { emit windowClicked(wid); });
         m.addSeparator();
-        m.addAction(ids.size() > 1 ? QStringLiteral("Alle vensters sluiten") : QStringLiteral("Venster sluiten"),
-                    this, [this, ids] {
-                        for (int wid : ids) emit closeWindowRequested(wid);
-                    });
+        ContextMenu::addItem(&m, "close", ids.size() > 1 ? QStringLiteral("Alle vensters sluiten") : QStringLiteral("Venster sluiten"),
+                             [this, ids] {
+                                 for (int wid : ids) emit closeWindowRequested(wid);
+                             });
         m.exec(btn->mapToGlobal(pos));
     });
     btn->onEnter = [this, btn, appId] {
@@ -1545,8 +1547,9 @@ void Taskbar::leaveEvent(QEvent *e)
 void Taskbar::contextMenuEvent(QContextMenuEvent *e)
 {
     QMenu menu(this);
-    menu.addAction("Taakbeheer (Ctrl+Shift+Esc)", this, &Taskbar::taskManagerRequested);
-    menu.addAction("Taakbalkinstellingen", this, &Taskbar::taskbarSettingsRequested);
+    // Windows 11 shows exactly these two; Arento's quick toggles follow below a separator
+    ContextMenu::addItem(&menu, "task_manager", "Taakbeheer", [this] { emit taskManagerRequested(); }, "Ctrl+Shift+Esc");
+    ContextMenu::addItem(&menu, "settings", "Taakbalkinstellingen", [this] { emit taskbarSettingsRequested(); });
     menu.addSeparator();
     auto *actSec = menu.addAction("Seconden weergeven in systeemvakklok");
     actSec->setCheckable(true);

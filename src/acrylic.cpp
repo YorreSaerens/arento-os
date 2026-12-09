@@ -514,7 +514,7 @@ void paintMaterial(QPainter &p, const QWidget *widget, const QRect &rect, const 
             } else if (!c.blurredBase.isNull()) {
                 p.drawPixmap(rect, c.blurredBase, QRect(origin, rect.size()));
             }
-            const int tintAlpha = opts.dark ? 196 : 204;
+            const int tintAlpha = opts.tintAlpha >= 0 ? qBound(0, opts.tintAlpha, 255) : (opts.dark ? 196 : 204);
             const QColor tint = opts.dark ? QColor(28, 28, 34, tintAlpha) : QColor(246, 248, 252, tintAlpha);
             p.fillRect(rect, tint);
             p.drawTiledPixmap(rect, buildNoiseTile(6));

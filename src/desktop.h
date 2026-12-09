@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <QWidget>
 #include <QMap>
 #include <QPixmap>
@@ -100,6 +101,11 @@ private:
     void touchFocusHistory(const QString &key);
     void closeActiveWindow();
     bool desktopHasFocus() const;
+    void promptDesktopName(const QString &title, const QString &initial,
+                           const std::function<void(const QString &)> &done);
+    void newDesktopFolder();
+    void newDesktopTextFile();
+    void fillClassicDesktopMenu(class QMenu *menu);
     void showWinXMenu();
     void runWinXAction(const QString &action);
     void showShutdownDialog();

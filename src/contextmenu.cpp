@@ -1,0 +1,237 @@
+#include "contextmenu.h"
+
+#include "fluentchrome.h"
+#include "fluentfont.h"
+
+#include <QAction>
+#include <QActionGroup>
+#include <QApplication>
+#include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QMenu>
+#include <QPointer>
+#include <QTimer>
+#include <QToolButton>
+#include <QWidgetAction>
+
+namespace {
+
+QColor inkColor()
+{
+    return FluentChrome::isDarkTheme() ? QColor("#ffffff") : QColor("#1a1a1a");
+}
+
+QIcon glyphIcon(const QString &glyph)
+{
+    return glyph.isEmpty() ? QIcon() : FluentFont::icon(glyph, 16, inkColor());
+}
+
+// Shift+F10 inside a Windows 11 menu opens "Meer opties weergeven"
+class ShowMoreKeyFilter : public QObject
+{
+public:
+    ShowMoreKeyFilter(QMenu *menu, QAction *more) : QObject(menu), m_more(more) {}
+
+protected:
+    bool eventFilter(QObject *, QEvent *e) override
+    {
+        if (e->type() == QEvent::KeyPress) {
+            auto *ke = static_cast<QKeyEvent *>(e);
+            if (ke->key() == Qt::Key_F10 && (ke->modifiers() & Qt::ShiftModifier) && m_more) {
+                m_more->trigger();
+                return true;
+            }
+        }
+        return false;
+    }
+
+private:
+    QPointer<QAction> m_more;
+};
+
+} // namespace
+
+namespace ContextMenu {
+
+QMenu *create(QWidget *parent)
+{
+    auto *menu = new QMenu(parent);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->setObjectName(QStringLiteral("win11ContextMenu"));
+    menu->setToolTipsVisible(true);
+    return menu;
+}
+
+QWidget *addCommandBar(QMenu *menu, const QList<Command> &commands)
+{
+    auto *bar = new QWidget(menu);
+    bar->setObjectName(QStringLiteral("contextCommandBar"));
+    bar->setAttribute(Qt::WA_TranslucentBackground);
+    auto *hl = new QHBoxLayout(bar);
+    hl->setContentsMargins(4, 2, 4, 2);
+    hl->setSpacing(2);
+    const bool dark = FluentChrome::isDarkTheme();
+    const QString qss = QString(
+        "QToolButton { background: transparent; border: none; border-radius: 4px; }"
+        "QToolButton:hover { background: %1; }"
+        "QToolButton:pressed { background: %2; }"
+        "QToolButton:disabled { background: transparent; }")
+        .arg(dark ? "rgba(255,255,255,20)" : "rgba(0,0,0,14)", dark ? "rgba(255,255,255,12)" : "rgba(0,0,0,8)");
+    QPointer<QMenu> guard(menu);
+    for (const Command &c : commands) {
+        auto *b = new QToolButton(bar);
+        b->setIcon(glyphIcon(c.glyph));
+        b->setIconSize(QSize(16, 16));
+        b->setFixedSize(36, 32);
+        b->setToolTip(c.tip);
+        b->setAccessibleName(c.tip);
+        b->setStyleSheet(qss);
+        b->setEnabled(c.enabled);
+        b->setFocusPolicy(Qt::NoFocus);
+        QObject::connect(b, &QToolButton::clicked, bar, [guard, run = c.run] {
+            if (guard)
+                guard->close();
+            if (run)
+                QTimer::singleShot(0, qApp, run);
+        });
+        hl->addWidget(b);
+    }
+    hl->addStretch();
+    auto *wa = new QWidgetAction(menu);
+    wa->setDefaultWidget(bar);
+    wa->setObjectName(QStringLiteral("contextCommandBarAction"));
+    // Bar first, then a separator, then whatever the menu already had
+    const QList<QAction *> existing = menu->actions();
+    QAction *first = existing.isEmpty() ? nullptr : existing.first();
+    menu->insertAction(first, wa);
+    menu->insertSeparator(first);
+    return bar;
+}
+
+QAction *addItem(QMenu *menu, const QString &glyph, const QString &text, std::function<void()> run,
+                 const QString &shortcut)
+{
+    const QString label = shortcut.isEmpty() ? text : text + QLatin1Char('\t') + shortcut;
+    QAction *a = menu->addAction(glyphIcon(glyph), label);
+    if (run)
+        QObject::connect(a, &QAction::triggered, menu, [run] { run(); });
+    return a;
+}
+
+QMenu *addSubmenu(QMenu *menu, const QString &glyph, const QString &text)
+{
+    QMenu *sub = menu->addMenu(glyphIcon(glyph), text);
+    sub->setObjectName(QStringLiteral("win11ContextSubmenu"));
+    return sub;
+}
+
+QAction *addChoice(QMenu *menu, const QString &text, bool checked, std::function<void()> run)
+{
+    auto *group = menu->findChild<QActionGroup *>(QStringLiteral("choiceGroup"), Qt::FindDirectChildrenOnly);
+    if (!group) {
+        group = new QActionGroup(menu);
+        group->setObjectName(QStringLiteral("choiceGroup"));
+        group->setExclusive(true);
+    }
+    QAction *a = menu->addAction(text);
+    a->setCheckable(true);
+    a->setChecked(checked);
+    group->addAction(a);
+    if (run)
+        QObject::connect(a, &QAction::triggered, menu, [run] { run(); });
+    return a;
+}
+
+QMenu *showClassic(QWidget *parent, const QPoint &globalPos, const std::function<void(QMenu *)> &fillClassic)
+{
+    auto *classic = new QMenu(parent);
+    classic->setAttribute(Qt::WA_DeleteOnClose);
+    classic->setObjectName(QStringLiteral("classicContextMenu"));
+    if (fillClassic)
+        fillClassic(classic);
+    classic->popup(globalPos);
+    return classic;
+}
+
+QAction *addShowMoreOptions(QMenu *menu, std::function<void(QMenu *)> fillClassic)
+{
+    QAction *more = addItem(menu, QStringLiteral("more"), QStringLiteral("Meer opties weergeven"), nullptr,
+                            QStringLiteral("Shift+F10"));
+    more->setObjectName(QStringLiteral("showMoreOptions"));
+    QPointer<QMenu> guard(menu);
+    QWidget *parent = menu->parentWidget();
+    QObject::connect(more, &QAction::triggered, menu, [guard, parent, fillClassic] {
+        const QPoint at = guard ? guard->pos() : QPoint();
+        if (guard)
+            guard->close();
+        QPointer<QWidget> p(parent);
+        QTimer::singleShot(0, qApp, [p, at, fillClassic] { showClassic(p.data(), at, fillClassic); });
+    });
+    menu->installEventFilter(new ShowMoreKeyFilter(menu, more));
+    return more;
+}
+
+bool classicRequested()
+{
+    return QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier);
+}
+
+QString shortcutOf(const QAction *action)
+{
+    if (!action)
+        return {};
+    const QString t = action->text();
+    const int tab = t.indexOf(QLatin1Char('\t'));
+    return tab < 0 ? QString() : t.mid(tab + 1);
+}
+
+QString labelOf(const QAction *action)
+{
+    if (!action)
+        return {};
+    QString t = action->text();
+    const int tab = t.indexOf(QLatin1Char('\t'));
+    if (tab >= 0)
+        t.truncate(tab);
+    return t.remove(QLatin1Char('&'));
+}
+
+QWidget *commandBarOf(const QMenu *menu)
+{
+    if (!menu)
+        return nullptr;
+    for (QAction *a : menu->actions()) {
+        if (auto *wa = qobject_cast<QWidgetAction *>(a)) {
+            if (wa->defaultWidget() && wa->defaultWidget()->objectName() == QLatin1String("contextCommandBar"))
+                return wa->defaultWidget();
+        }
+    }
+    return nullptr;
+}
+
+} // namespace ContextMenu
+
+namespace DesktopView {
+
+QDir::SortFlags sortFlags(const QString &key)
+{
+    QDir::SortFlags f = QDir::DirsFirst | QDir::IgnoreCase;
+    if (key == QLatin1String("size"))
+        return f | QDir::Size;
+    if (key == QLatin1String("type"))
+        return f | QDir::Type;
+    if (key == QLatin1String("date"))
+        return f | QDir::Time;
+    return f | QDir::Name;
+}
+
+int iconSize(const QString &key)
+{
+    if (key == QLatin1String("large"))
+        return 64;
+    if (key == QLatin1String("small"))
+        return 32;
+    return 48;
+}
+
+} // namespace DesktopView
