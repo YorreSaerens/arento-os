@@ -51,6 +51,7 @@
 #include <QApplication>
 #include "taskview.h"
 #include "powermenus.h"
+#include "contextmenu.h"
 #include <QComboBox>
 #include <QGuiApplication>
 #include <QScreen>
@@ -726,36 +727,42 @@ void Desktop::rebuildDesktopIcons()
     grid->setAlignment(Qt::AlignTop | Qt::AlignLeft);
 
     int idx = 0;
-    const int maxRows = 6;
+    QSettings deskCfg("Arento", "ArentoOS");
+    const int iconPx = DesktopView::iconSize(deskCfg.value("desktop/iconSizeKey", "medium").toString());
+    const int maxRows = iconPx <= 32 ? 8 : (iconPx >= 64 ? 5 : 6);
+    m_iconArea->setVisible(deskCfg.value("desktop/showIcons", true).toBool());
     auto addIcon = [&](const QString &label, const QIcon &icon, std::function<void()> action) {
         auto *btn = new DesktopIconButton(label, icon, m_iconArea);
+        btn->setIconSize(QSize(iconPx, iconPx));
+        btn->setFixedSize(iconPx + 54, iconPx + 46);
         btn->onActivate = std::move(action);
         grid->addWidget(btn, idx % maxRows, idx / maxRows);
         m_desktopIcons << btn;
         ++idx;
     };
 
-    addIcon("Deze pc", WinIcons::thisPc(48), [this] { openExplorerAt("thispc://"); });
-    addIcon("Prullenbak", WinIcons::trash(48), [this] {
+    addIcon("Deze pc", WinIcons::thisPc(iconPx), [this] { openExplorerAt("thispc://"); });
+    addIcon("Prullenbak", WinIcons::trash(iconPx), [this] {
         const QString trashDir = QDir::homePath() + "/.local/share/Trash/files";
         QDir().mkpath(trashDir);
         openExplorerAt(trashDir);
     });
-    addIcon("Verkenner", WinIcons::explorer(48), [this] { openExplorerAt(QDir::homePath()); });
-    addIcon("Browser", WinIcons::browser(48), [] { launchDefaultBrowser(); });
-    addIcon("Instellingen", WinIcons::settings(48), [this] { openSettings(); });
-    addIcon("Arento Store", WinIcons::store(48), [this] { openArentoStore(); });
+    addIcon("Verkenner", WinIcons::explorer(iconPx), [this] { openExplorerAt(QDir::homePath()); });
+    addIcon("Browser", WinIcons::browser(iconPx), [] { launchDefaultBrowser(); });
+    addIcon("Instellingen", WinIcons::settings(iconPx), [this] { openSettings(); });
+    addIcon("Arento Store", WinIcons::store(iconPx), [this] { openArentoStore(); });
 
     // Also display real files & folders from ~/Desktop (~/Bureaublad)
     const QString deskPath = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
     QDir deskDir(deskPath);
     if (deskDir.exists()) {
-        const auto entries = deskDir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::DirsFirst | QDir::Name);
+        const auto entries = deskDir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot,
+                                                   DesktopView::sortFlags(deskCfg.value("desktop/sortKey", "name").toString()));
         int shown = 0;
         for (const QFileInfo &fi : entries) {
             if (shown >= 12) break;
             const QString p = fi.absoluteFilePath();
-            const QIcon ic = fi.isDir() ? WinIcons::folder(46) : WinIcons::fileDoc(46);
+            const QIcon ic = fi.isDir() ? WinIcons::folder(iconPx) : WinIcons::fileDoc(iconPx);
             addIcon(fi.fileName(), ic, [this, p, isDir = fi.isDir()] {
                 if (isDir) {
                     openExplorerAt(p);
@@ -3896,56 +3903,126 @@ void Desktop::mouseReleaseEvent(QMouseEvent *e)
     QWidget::mouseReleaseEvent(e);
 }
 
+void Desktop::promptDesktopName(const QString &title, const QString &initial,
+                                const std::function<void(const QString &)> &done)
+{
+    // Non-modal, parentless input (a modal dialog transient for the desktop window stays hidden)
+    auto *dlg = new QInputDialog(nullptr);
+    dlg->setWindowTitle(title);
+    dlg->setLabelText("Naam:");
+    dlg->setTextValue(initial);
+    PopupHost::makeFloating(dlg, this, PopupHost::Options{false, false});
+    dlg->setWindowFlags(Qt::Tool | Qt::WindowStaysOnTopHint);
+    connect(dlg, &QDialog::finished, dlg, &QObject::deleteLater);
+    connect(dlg, &QInputDialog::textValueSelected, this, [done](const QString &name) {
+        if (!name.trimmed().isEmpty())
+            done(name.trimmed());
+    });
+    dlg->adjustSize();
+    dlg->move(mapToGlobal(QPoint((width() - dlg->width()) / 2, (height() - dlg->height()) / 3)));
+    PopupHost::present(dlg);
+}
+
+void Desktop::newDesktopFolder()
+{
+    promptDesktopName("Nieuwe map", "Nieuwe map", [this](const QString &name) {
+        const QString desk = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+        QDir().mkpath(desk);
+        QDir(desk).mkdir(name);
+        rebuildDesktopIcons();
+    });
+}
+
+void Desktop::newDesktopTextFile()
+{
+    promptDesktopName("Nieuw tekstdocument", "Nieuw tekstdocument.txt", [this](const QString &name) {
+        const QString desk = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+        QDir().mkpath(desk);
+        QFile f(QDir(desk).filePath(name));
+        if (!f.exists() && f.open(QIODevice::WriteOnly))
+            f.close();
+        rebuildDesktopIcons();
+    });
+}
+
+void Desktop::fillClassicDesktopMenu(QMenu *menu)
+{
+    menu->addAction("Vernieuwen", this, [this] { rebuildDesktopIcons(); update(); });
+    menu->addAction("Nieuwe map", this, &Desktop::newDesktopFolder);
+    menu->addAction("Nieuw tekstdocument", this, &Desktop::newDesktopTextFile);
+    menu->addSeparator();
+    menu->addAction("Knipprogramma (Schermafbeelding)", this, &Desktop::takeScreenshot);
+    menu->addAction("Uitvoeren... (Win + R)", this, &Desktop::openRunDialog);
+    menu->addAction("Taakbeheer", this, &Desktop::openTaskManager);
+    menu->addAction("Arento Store", this, &Desktop::openArentoStore);
+    menu->addAction("Vergrendelen (Win + L)", this, &Desktop::lockScreen);
+    menu->addAction("Eerste configuratie (OOBE)", this, &Desktop::openOobeWizard);
+    menu->addSeparator();
+    menu->addAction("Persoonlijke instellingen", this, &Desktop::openSettings);
+}
+
 void Desktop::contextMenuEvent(QContextMenuEvent *e)
 {
     // Heap menu shown with popup() after the press has been fully processed (Openbox
     // handles the press on the DESKTOP-type window first); no nested exec() loop.
-    auto *menuPtr = new QMenu(this);
-    menuPtr->setAttribute(Qt::WA_DeleteOnClose);
-    QMenu &menu = *menuPtr;
-    menu.setStyleSheet(m_dark
-        ? "QMenu { background: #262626; color: #f3f3f3; border: 1px solid #404040; border-radius: 8px; padding: 4px; }"
-          "QMenu::item { padding: 8px 20px; border-radius: 4px; }"
-          "QMenu::item:selected { background: #383838; }"
-        : "QMenu { background: #f8f8fa; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 8px; padding: 4px; }"
-          "QMenu::item { padding: 8px 20px; border-radius: 4px; }"
-          "QMenu::item:selected { background: #e5e5ea; }");
-
-    menu.addAction("Vernieuwen", this, [this] { rebuildDesktopIcons(); update(); });
-    menu.addAction("Nieuwe map", this, [this] {
-        // Non-modal, parentless input (a modal dialog transient for the desktop window stays hidden)
-        auto *dlg = new QInputDialog(nullptr);
-        dlg->setWindowTitle("Nieuwe map");
-        dlg->setLabelText("Naam:");
-        dlg->setTextValue("Nieuwe map");
-        PopupHost::makeFloating(dlg, this, PopupHost::Options{false, false});
-        dlg->setWindowFlags(Qt::Tool | Qt::WindowStaysOnTopHint);
-        connect(dlg, &QDialog::finished, dlg, &QObject::deleteLater);
-        connect(dlg, &QInputDialog::textValueSelected, this, [this](const QString &name) {
-            if (name.trimmed().isEmpty()) return;
-            const QString desk = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
-            QDir().mkpath(desk);
-            QDir(desk).mkdir(name.trimmed());
-            rebuildDesktopIcons();
-        });
-        dlg->adjustSize();
-        dlg->move(mapToGlobal(QPoint((width() - dlg->width()) / 2, (height() - dlg->height()) / 3)));
-        PopupHost::present(dlg);
-    });
-    menu.addAction("Knipprogramma (Schermafbeelding)", this, &Desktop::takeScreenshot);
-    menu.addAction("Uitvoeren... (Win + R)", this, &Desktop::openRunDialog);
-    menu.addAction("Openen in Terminal", this, [] {
-        QProcess::startDetached("x-terminal-emulator", {});
-    });
-    menu.addAction("Taakbeheer", this, &Desktop::openTaskManager);
-    menu.addAction("Arento Store", this, &Desktop::openArentoStore);
-    menu.addAction("Vergrendelen (Win + L)", this, &Desktop::lockScreen);
-    menu.addAction("Eerste configuratie (OOBE)", this, &Desktop::openOobeWizard);
-    menu.addSeparator();
-    menu.addAction("Persoonlijke instellingen", this, &Desktop::openSettings);
     const QPoint at = e->globalPos();
     e->accept();
-    QPointer<QMenu> guard(menuPtr);
+    auto classic = [this](QMenu *m) { fillClassicDesktopMenu(m); };
+    if (ContextMenu::classicRequested()) {
+        QTimer::singleShot(0, this, [this, at, classic] { ContextMenu::showClassic(this, at, classic); });
+        return;
+    }
+
+    QSettings st("Arento", "ArentoOS");
+    const QString sizeKey = st.value("desktop/iconSizeKey", "medium").toString();
+    const QString sortKey = st.value("desktop/sortKey", "name").toString();
+    const bool iconsShown = st.value("desktop/showIcons", true).toBool();
+
+    QMenu *menu = ContextMenu::create(this);
+    QMenu *view = ContextMenu::addSubmenu(menu, "view", "Beeld");
+    auto setSize = [this](const QString &k) {
+        QSettings("Arento", "ArentoOS").setValue("desktop/iconSizeKey", k);
+        rebuildDesktopIcons();
+    };
+    ContextMenu::addChoice(view, "Grote pictogrammen", sizeKey == "large", [setSize] { setSize("large"); });
+    ContextMenu::addChoice(view, "Normale pictogrammen", sizeKey == "medium", [setSize] { setSize("medium"); });
+    ContextMenu::addChoice(view, "Kleine pictogrammen", sizeKey == "small", [setSize] { setSize("small"); });
+    view->addSeparator();
+    QAction *showIcons = view->addAction("Bureaubladpictogrammen weergeven");
+    showIcons->setCheckable(true);
+    showIcons->setChecked(iconsShown);
+    connect(showIcons, &QAction::toggled, this, [this](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("desktop/showIcons", on);
+        if (m_iconArea) m_iconArea->setVisible(on);
+    });
+
+    QMenu *sort = ContextMenu::addSubmenu(menu, "sort", "Sorteren op");
+    auto setSort = [this](const QString &k) {
+        QSettings("Arento", "ArentoOS").setValue("desktop/sortKey", k);
+        rebuildDesktopIcons();
+    };
+    ContextMenu::addChoice(sort, "Naam", sortKey == "name", [setSort] { setSort("name"); });
+    ContextMenu::addChoice(sort, "Grootte", sortKey == "size", [setSort] { setSort("size"); });
+    ContextMenu::addChoice(sort, "Itemtype", sortKey == "type", [setSort] { setSort("type"); });
+    ContextMenu::addChoice(sort, "Datum gewijzigd", sortKey == "date", [setSort] { setSort("date"); });
+
+    ContextMenu::addItem(menu, "refresh", "Vernieuwen", [this] { rebuildDesktopIcons(); update(); });
+    menu->addSeparator();
+    QMenu *nw = ContextMenu::addSubmenu(menu, "add", "Nieuw");
+    ContextMenu::addItem(nw, "folder", "Map", [this] { newDesktopFolder(); });
+    nw->addSeparator();
+    ContextMenu::addItem(nw, "document", "Tekstdocument", [this] { newDesktopTextFile(); });
+    menu->addSeparator();
+    ContextMenu::addItem(menu, "display", "Beeldscherminstellingen", [this] { openSettings(); });
+    ContextMenu::addItem(menu, "brush", "Aan persoonlijke voorkeur aanpassen", [this] { openSettings(); });
+    menu->addSeparator();
+    ContextMenu::addItem(menu, "terminal", "Openen in Terminal", [this] {
+        openTerminal(QStandardPaths::writableLocation(QStandardPaths::DesktopLocation));
+    });
+    menu->addSeparator();
+    ContextMenu::addShowMoreOptions(menu, classic);
+
+    QPointer<QMenu> guard(menu);
     QTimer::singleShot(0, this, [guard, at] {
         if (!guard) return;
         guard->popup(at);

@@ -1,4 +1,6 @@
 #include "explorer.h"
+#include "appprocess.h"
+#include "contextmenu.h"
 #include "explorerextras.h"
 #include "settingspro.h"
 #include "hardwarepro.h"
@@ -2135,8 +2137,129 @@ void Explorer::showContextMenu(const QPoint &pos)
 {
     auto *v = activeView();
     if (!v) return;
-    QMenu menu(this);
-    const QModelIndex idx = v->indexAt(pos);
+    const QPersistentModelIndex idx = v->indexAt(pos);
+    const QPoint gpos = v->viewport()->mapToGlobal(pos);
+    auto classic = [this, idx](QMenu *m) { fillClassicContextMenu(m, idx); };
+    if (ContextMenu::classicRequested()) {
+        ContextMenu::showClassic(this, gpos, classic);
+        return;
+    }
+    QMenu *menu = ContextMenu::create(this);
+    if (idx.isValid())
+        buildItemContextMenu(menu, idx);
+    else
+        buildBackgroundContextMenu(menu);
+    menu->addSeparator();
+    ContextMenu::addShowMoreOptions(menu, classic);
+    menu->exec(gpos);
+}
+
+void Explorer::buildItemContextMenu(QMenu *menu, const QPersistentModelIndex &idx)
+{
+    const QString path = m_model->filePath(idx);
+    const QFileInfo fi(path);
+    const QString lower = path.toLower();
+    const QString trashCanon = QFileInfo(trashFilesDir()).canonicalFilePath();
+    const bool inTrash = !trashCanon.isEmpty() && QFileInfo(m_currentPath).canonicalFilePath() == trashCanon;
+
+    if (inTrash) {
+        ContextMenu::addItem(menu, "undo", "Terugzetten", [this] { restoreFromTrash(); });
+        ContextMenu::addItem(menu, "delete", "Verwijderen", [this] { deleteSelected(); }, "Delete");
+        ContextMenu::addItem(menu, "properties", "Eigenschappen", [this] { showProperties(); }, "Alt+Enter");
+        return;
+    }
+
+    ContextMenu::addItem(menu, "open", "Openen", [this, idx] { if (idx.isValid()) openItem(idx); }, "Enter");
+    if (fi.isDir()) {
+        ContextMenu::addItem(menu, "new_tab", "Openen in nieuw tabblad", [this, path] { addTab(path); });
+        const QStringList pinned = QSettings("Arento", "ArentoOS").value("explorer/pinnedFolders").toStringList();
+        ContextMenu::addItem(menu, "pin", pinned.contains(path) ? "Losmaken van Snelle toegang" : "Aan Snelle toegang vastmaken",
+                             [this, path] { togglePinFolder(path); });
+    } else {
+        ContextMenu::addItem(menu, "apps", "Openen met...", [this, path] { showOpenWithDialog(path); });
+    }
+    menu->addSeparator();
+    const bool isArchive = lower.endsWith(".zip") || lower.endsWith(".tar") || lower.endsWith(".tar.gz")
+                           || lower.endsWith(".tar.xz") || lower.endsWith(".tgz") || lower.endsWith(".7z")
+                           || lower.endsWith(".rar");
+    if (isArchive)
+        ContextMenu::addItem(menu, "zip", "Alles uitpakken...", [this, path] { extractArchive(path); });
+    else if (lower.endsWith(".iso"))
+        ContextMenu::addItem(menu, "storage", "Koppelen", [this, path] { mountIsoFile(path); });
+    ContextMenu::addItem(menu, "zip", "Comprimeren naar ZIP-bestand", [this] { compressSelected(); });
+    ContextMenu::addItem(menu, "link", "Als pad kopiëren", [this] { shareSelected(); }, "Ctrl+Shift+C");
+    ContextMenu::addItem(menu, "properties", "Eigenschappen", [this] { showProperties(); }, "Alt+Enter");
+    if (fi.isDir()) {
+        menu->addSeparator();
+        ContextMenu::addItem(menu, "terminal", "Openen in Terminal", [path] {
+            if (!AppProcess::launch("terminal", {}, path))
+                QProcess::startDetached("x-terminal-emulator", {"--working-directory=" + path});
+        });
+    }
+
+    ContextMenu::addCommandBar(menu, {
+        {"cut", "Knippen (Ctrl+X)", [this] { copySelected(true); }},
+        {"copy", "Kopiëren (Ctrl+C)", [this] { copySelected(false); }},
+        {"rename", "Naam wijzigen (F2)", [this] { renameSelected(); }},
+        {"share", "Delen", [this, path] {
+            SettingsPro::NearbyShareDialog dlg({path}, m_dark, this);
+            dlg.exec();
+        }},
+        {"delete", "Verwijderen (Delete)", [this] { deleteSelected(); }},
+    });
+}
+
+void Explorer::buildBackgroundContextMenu(QMenu *menu)
+{
+    QMenu *view = ContextMenu::addSubmenu(menu, "view", "Beeld");
+    const QList<QPair<QString, int>> modes = {
+        {"Grote pictogrammen", 0}, {"Normale pictogrammen", 1}, {"Lijst", 2}, {"Details", 3}, {"Compact", 4}};
+    for (const auto &m : modes)
+        ContextMenu::addChoice(view, m.first, m_viewMode == m.second, [this, mode = m.second] { setViewMode(mode); });
+
+    QMenu *sort = ContextMenu::addSubmenu(menu, "sort", "Sorteren op");
+    ContextMenu::addItem(sort, QString(), "Naam", [this] { m_model->sort(0, Qt::AscendingOrder); });
+    ContextMenu::addItem(sort, QString(), "Gewijzigd op", [this] { m_model->sort(3, Qt::DescendingOrder); });
+    ContextMenu::addItem(sort, QString(), "Type", [this] { m_model->sort(2, Qt::AscendingOrder); });
+    ContextMenu::addItem(sort, QString(), "Grootte", [this] { m_model->sort(1, Qt::DescendingOrder); });
+
+    QMenu *group = ContextMenu::addSubmenu(menu, "filter", "Groeperen op");
+    const QList<QPair<QString, GroupByMode>> groups = {
+        {"Naam", GroupByMode::Name}, {"Gewijzigd op", GroupByMode::Date},
+        {"Type", GroupByMode::Type}, {"Grootte", GroupByMode::Size}, {"(Geen)", GroupByMode::None}};
+    for (const auto &g : groups)
+        ContextMenu::addChoice(group, g.first, m_groupByMode == g.second, [this, mode = g.second] { setGroupByMode(mode); });
+
+    if (!m_undoStack.isEmpty() || !m_redoStack.isEmpty()) {
+        menu->addSeparator();
+        if (!m_undoStack.isEmpty())
+            ContextMenu::addItem(menu, "undo", "Ongedaan maken", [this] { undoLastAction(); }, "Ctrl+Z");
+        if (!m_redoStack.isEmpty())
+            ContextMenu::addItem(menu, "redo", "Opnieuw", [this] { redoLastAction(); }, "Ctrl+Y");
+    }
+    const bool canWrite = !isVirtualUri(m_currentPath);
+    if (canWrite) {
+        menu->addSeparator();
+        QAction *paste = ContextMenu::addItem(menu, "paste", "Plakken", [this] { pasteClipboard(); }, "Ctrl+V");
+        paste->setEnabled(!clipboardFilePaths().isEmpty());
+        QMenu *nw = ContextMenu::addSubmenu(menu, "add", "Nieuw");
+        ContextMenu::addItem(nw, "folder", "Map", [this] { newFolder(); }, "Ctrl+Shift+N");
+        nw->addSeparator();
+        ContextMenu::addItem(nw, "document", "Tekstdocument", [this] { newTextFile(); });
+        menu->addSeparator();
+        const QString dir = currentDirPath();
+        ContextMenu::addItem(menu, "terminal", "Openen in Terminal", [dir] {
+            if (!AppProcess::launch("terminal", {}, dir))
+                QProcess::startDetached("x-terminal-emulator", {"--working-directory=" + dir});
+        });
+    }
+}
+
+void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelIndex &pidx)
+{
+    // The full ("Meer opties weergeven") menu with every Arento extra
+    QMenu &menu = *menuPtr;
+    const QModelIndex idx = pidx;
     if (idx.isValid()) {
         const QString path = m_model->filePath(idx);
         const QFileInfo fi(path);
@@ -2247,7 +2370,7 @@ void Explorer::showContextMenu(const QPoint &pos)
         });
         menu.addAction("Scannen met Arento Beveiliging", this, [this, path] { Security::scanPathWithClamAV(path, this); });
         // Tags & Color Labels submenu
-        auto *tagMenu = menu.addMenu("Tags & Kleurlabels");
+        auto *tagMenu = menu.addMenu("Tags && Kleurlabels");
         const QStringList curTags = ExplorerExtras::FileTagStore::tagsForFile(path);
         for (const QString &lbl : ExplorerExtras::FileTagStore::presetColorLabels()) {
             auto *ta = tagMenu->addAction(colorDotIcon(tagColorForName(lbl)), lbl);
@@ -2280,8 +2403,8 @@ void Explorer::showContextMenu(const QPoint &pos)
     menu.addAction("Nieuw tekstdocument", this, &Explorer::newTextFile);
     menu.addSeparator();
     menu.addAction("Contextmenu aanpassen (24H2)...", this, &Explorer::showCustomizeContextMenuDialog);
-    menu.exec(v->viewport()->mapToGlobal(pos));
 }
+
 
 bool Explorer::createFolder(const QString &name)
 {

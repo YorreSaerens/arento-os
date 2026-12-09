@@ -121,6 +121,7 @@ protected:
             opts.radius = 8;
             opts.dark = g_darkTheme;
             opts.active = true;
+            opts.tintAlpha = g_darkTheme ? 232 : 240; // Windows 11 menus read as (almost) solid
             Acrylic::paintMaterial(p, m_menu, m_menu->rect(), opts);
             // Let QMenu draw its items & separators on top of the Acrylic glass
             return false;
@@ -285,11 +286,14 @@ bool decorateMenu(QMenu *menu, bool dark)
     const auto t = ArentoTheme::tokens(dark);
     menu->setStyleSheet(QString(
         "QMenu { background: transparent; color: %1; border: none; border-radius: 8px; padding: 6px; }"
-        "QMenu::item { padding: 6px 20px; border-radius: 5px; background: transparent; }"
-        "QMenu::item:selected { background: %2; color: %3; }"
-        "QMenu::separator { height: 1px; background: %4; margin: 4px 8px; }")
-        .arg(t.textPrimary.name(), t.accent.name(),
-             dark ? "#000000" : "#ffffff", t.borderSubtle.name()));
+        // Windows 11: 32px rows, 16px icons, subtle grey hover (no accent fill), shortcut hint right
+        "QMenu::item { padding: 7px 28px 7px 12px; border-radius: 4px; background: transparent; margin: 0 2px; }"
+        "QMenu::item:selected { background: %2; color: %1; }"
+        "QMenu::item:disabled { color: %3; }"
+        "QMenu::icon { padding-left: 12px; }"
+        "QMenu::separator { height: 1px; background: %4; margin: 4px 0; }")
+        .arg(t.textPrimary.name(), dark ? "rgba(255,255,255,15)" : "rgba(0,0,0,10)",
+             dark ? "#8a8a8a" : "#a0a0a0", t.borderSubtle.name()));
 
     menu->installEventFilter(new FluentMenuPaintFilter(menu));
     return true;

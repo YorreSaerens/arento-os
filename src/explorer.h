@@ -1,4 +1,6 @@
 #pragma once
+class QMenu;
+#include <QPersistentModelIndex>
 #include <QWidget>
 #include <QStringList>
 #include <QModelIndexList>
@@ -90,6 +92,9 @@ private:
     void refreshView();
     void openItem(const QModelIndex &index);
     void showContextMenu(const QPoint &pos);
+    void buildItemContextMenu(QMenu *menu, const QPersistentModelIndex &idx);
+    void buildBackgroundContextMenu(QMenu *menu);
+    void fillClassicContextMenu(QMenu *menu, const QPersistentModelIndex &idx);
     void newFolder();
     void newTextFile();
     void copySelected(bool cut);
