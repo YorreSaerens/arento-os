@@ -74,6 +74,8 @@
 #include <QLocale>
 #include <QDateTime>
 #include "fluentfont.h"
+#include <QAccessible>
+#include <QLabel>
 #include "fluentcalendar.h"
 #include "icons.h"
 #include <QPushButton>
@@ -95,6 +97,7 @@ int main(int argc, char *argv[])
     if (tmpHome.isValid()) {
         qputenv("HOME", tmpHome.path().toUtf8());
         qputenv("XDG_CONFIG_HOME", (tmpHome.path() + "/.config").toUtf8());
+        qputenv("XDG_DATA_HOME", (tmpHome.path() + "/.local/share").toUtf8()); // never write outside the temp HOME
     }
     QStandardPaths::setTestModeEnabled(true);
     QApplication app(argc, argv);
@@ -1713,6 +1716,55 @@ int main(int argc, char *argv[])
         const QImage calImg = cal.grab().toImage();
         ARENTO_ASSERT(!calImg.isNull() && cal.darkTheme(), "FluentCalendar: tekent in donker thema");
 
+        // Home brings today's month back even when today is already selected
+        cal.setSelectedDate(QDate(2026, 12, 9));
+        cal.showNextMonth();
+        const int selBeforeHome = selChanges;
+        QKeyEvent homeKey(QEvent::KeyPress, Qt::Key_Home, Qt::NoModifier);
+        QApplication::sendEvent(&cal, &homeKey);
+        ARENTO_ASSERT(cal.shownMonth() == QDate(2026, 12, 1) && selChanges == selBeforeHome,
+                      "FluentCalendar: Home toont de maand van vandaag ook als vandaag al geselecteerd is");
+
+        // Screen readers see 42 day cells with a full Dutch date name and selection state
+        QAccessibleInterface *calIface = QAccessible::queryAccessibleInterface(&cal);
+        ARENTO_ASSERT(calIface && calIface->role() == QAccessible::Table
+                          && calIface->childCount() >= FluentCalendar::kCellCount
+                          && calIface->text(QAccessible::Name) == QLatin1String("Kalender, december 2026"),
+                      "FluentCalendar: toegankelijke tabel met maandnaam");
+        const int todayIdx = cal.indexOfDate(QDate(2026, 12, 9));
+        QAccessibleInterface *todayCell = calIface ? calIface->child(calIface->childCount() - FluentCalendar::kCellCount + todayIdx) : nullptr;
+        ARENTO_ASSERT(todayIdx == 9 && todayCell && todayCell->role() == QAccessible::Cell
+                          && todayCell->text(QAccessible::Name) == QLatin1String("woensdag 9 december 2026, vandaag")
+                          && todayCell->state().selected && calIface->indexOfChild(todayCell) == calIface->childCount() - FluentCalendar::kCellCount + todayIdx,
+                      "FluentCalendar: elke dag is een benoemde, selecteerbare cel voor schermlezers");
+
+        // Flyout fits short screens; folding the calendar hands its space to notifications
+        NotificationCalendarPopup flyout;
+        flyout.fitToHeight(NotificationCalendarPopup::kNaturalHeight + 200);
+        ARENTO_ASSERT(flyout.height() == NotificationCalendarPopup::kNaturalHeight && !flyout.calendarCollapsed(),
+                      "Meldingencentrum: volledige hoogte met kalender op een groot scherm");
+        flyout.fitToHeight(720 - 48 - 20);
+        ARENTO_ASSERT(flyout.height() == 652 && !flyout.calendarCollapsed(),
+                      "Meldingencentrum: past binnen 1280x720 zonder buiten beeld te vallen");
+        flyout.fitToHeight(560);
+        ARENTO_ASSERT(flyout.height() == 560 && flyout.calendarCollapsed(),
+                      "Meldingencentrum: op een te laag scherm vouwt de maandweergave automatisch in");
+        flyout.fitToHeight(NotificationCalendarPopup::kNaturalHeight);
+        ARENTO_ASSERT(!flyout.calendarCollapsed(), "Meldingencentrum: kalender komt terug als er weer ruimte is");
+        flyout.setCalendarCollapsed(true);
+        ARENTO_ASSERT(flyout.notificationsCard()->maximumHeight() > 150,
+                      "Meldingencentrum: ingeklapte kalender geeft de ruimte aan de meldingen");
+        flyout.setCalendarCollapsed(false);
+        flyout.setDarkTheme(true);
+        QLabel *agendaLbl = flyout.findChild<QLabel *>("agendaList");
+        QLabel *focusLbl = flyout.findChild<QLabel *>("focusLabel");
+        if (agendaLbl) agendaLbl->setText("09:00 Overleg");
+        if (agendaLbl) agendaLbl->ensurePolished();
+        if (focusLbl) focusLbl->ensurePolished();
+        ARENTO_ASSERT(agendaLbl && focusLbl && agendaLbl->palette().color(QPalette::WindowText).lightness() > 180
+                          && focusLbl->palette().color(QPalette::WindowText).lightness() > 180,
+                      "Meldingencentrum: agenda en focustijd zijn leesbaar in donker thema");
+
         // App-wide Windows 11 scroll bars and tooltips
         const QString sb = ArentoTheme::scrollBarQss(false);
         ARENTO_ASSERT(sb.contains("QScrollBar::add-line, QScrollBar::sub-line { width: 0px; height: 0px;")
@@ -1761,10 +1813,11 @@ int main(int argc, char *argv[])
                       "Verkenner: elke Fluent-icoonknop heeft een toegankelijke naam voor schermlezers");
 
         FluentFont::exportForSystem();
-        // main() points XDG_CONFIG_HOME at $HOME/.config; data falls back to ~/.local/share
+        // main() points XDG_CONFIG_HOME / XDG_DATA_HOME into the temporary HOME
         QFile rule(qEnvironmentVariable("XDG_CONFIG_HOME") + "/fontconfig/conf.d/60-arento-selawik.conf");
         ARENTO_ASSERT(rule.open(QIODevice::ReadOnly) && rule.readAll().contains("<family>Segoe UI</family>")
-                          && QFile::exists(QDir::homePath() + "/.local/share/fonts/arento/selawk.ttf"),
+                          && QFile::exists(qEnvironmentVariable("XDG_DATA_HOME") + "/fonts/arento/selawk.ttf")
+                          && qEnvironmentVariable("XDG_DATA_HOME").startsWith(QDir::homePath()),
                       "FluentFont::exportForSystem installeert Selawik + fontconfig-regel voor andere apps");
     }
 

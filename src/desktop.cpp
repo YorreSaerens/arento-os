@@ -1875,9 +1875,11 @@ void Desktop::placeChildren()
     if (m_quickSettings)
         placePopup(m_quickSettings, QPoint(width() - m_quickSettings->width() - 12,
                                            height() - h - m_quickSettings->height() - 10));
-    if (m_calendarPopup)
+    if (m_calendarPopup) {
+        m_calendarPopup->fitToHeight(height() - h - 20); // never taller than the work area
         placePopup(m_calendarPopup, QPoint(width() - m_calendarPopup->width() - 12,
                                            height() - h - m_calendarPopup->height() - 10));
+    }
     for (auto *win : m_windows)
         win->updateWorkArea(workArea);
     applyTaskbarStrut();
