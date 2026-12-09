@@ -568,10 +568,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_treeView->setSortingEnabled(true);
     m_treeView->setObjectName("detailsView");
     // Clicking a column header sorts the model directly: remember it for the grouped view
-    connect(m_treeView->header(), &QHeaderView::sortIndicatorChanged, this, [this](int col, Qt::SortOrder order) {
-        m_sortColumn = col;
-        m_sortOrder = order;
-    });
+    connect(m_treeView->header(), &QHeaderView::sortIndicatorChanged, this, &Explorer::rememberSort);
     m_treeView->setUniformRowHeights(true);
     m_treeView->setIconSize(QSize(20, 20));
     m_treeView->setDragEnabled(true);
@@ -888,10 +885,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
             updateDetailsPane();
         }
     });
-    connect(m_splitView->header(), &QHeaderView::sortIndicatorChanged, this, [this](int col, Qt::SortOrder order) {
-        m_sortColumn = col;
-        m_sortOrder = order;
-    });
+    connect(m_splitView->header(), &QHeaderView::sortIndicatorChanged, this, &Explorer::rememberSort);
     m_paneSplitter->setStretchFactor(0, 1);
     m_paneSplitter->setStretchFactor(1, 1);
     cwl->addWidget(m_paneSplitter, 1);
@@ -1152,6 +1146,13 @@ void Explorer::setSplitPaneActive(bool split)
     // The details pane and status bar describe the pane the user works in
     updateStatus();
     updateDetailsPane();
+}
+
+QString Explorer::activePanePath() const
+{
+    if (m_splitView && m_splitViewVisible && m_splitPaneFocused && m_splitView->rootIndex().isValid())
+        return m_model->filePath(m_splitView->rootIndex());
+    return m_currentPath;
 }
 
 QAbstractItemView *Explorer::focusedFileView() const
@@ -1729,9 +1730,14 @@ QDir::SortFlags Explorer::dirSortFlags(int column, Qt::SortOrder order)
 
 void Explorer::sortBy(int column, Qt::SortOrder order)
 {
+    m_model->sort(column, order);
+    rememberSort(column, order);
+}
+
+void Explorer::rememberSort(int column, Qt::SortOrder order)
+{
     m_sortColumn = column;
     m_sortOrder = order;
-    m_model->sort(column, order);
     // Page 5 also shows tag pages (tag://...); only a real folder is regrouped
     if (m_viewStack && m_viewStack->currentIndex() == 5 && m_groupByMode != GroupByMode::None
         && !isVirtualUri(m_currentPath))
@@ -2106,11 +2112,12 @@ void Explorer::updateDetailsPane()
     m_detTextPreview->hide();
     const auto sel = selectedFileIndexes();
     if (sel.isEmpty()) {
+        const QString panePath = activePanePath();
         m_detIcon->setPixmap(WinIcons::folder(64).pixmap(64, 64));
-        m_detTitle->setText(m_currentPath == kThisPcUri ? "Deze pc"
-                          : (m_currentPath == kGalleryUri ? "Galerij"
-                          : (m_currentPath == kNetworkUri ? "Netwerk" : QFileInfo(m_currentPath).fileName())));
-        m_detMeta->setText(QString("Pad: %1").arg(m_currentPath));
+        m_detTitle->setText(panePath == kThisPcUri ? "Deze pc"
+                          : (panePath == kGalleryUri ? "Galerij"
+                          : (panePath == kNetworkUri ? "Netwerk" : QFileInfo(panePath).fileName())));
+        m_detMeta->setText(QString("Pad: %1").arg(panePath));
         m_detOpenBtn->setEnabled(false);
         return;
     }
@@ -2179,6 +2186,12 @@ void Explorer::updateDetailsPane()
 
 void Explorer::updateStatus()
 {
+    const bool splitActive = m_splitView && m_splitViewVisible && m_splitPaneFocused;
+    if (splitActive && m_splitView && m_splitView->rootIndex().isValid()) {
+        // Split pane: always a real folder; count and selection both come from that pane
+        updateStatusFor(m_model->rowCount(m_splitView->rootIndex()));
+        return;
+    }
     if (m_currentPath == kThisPcUri) {
         m_status->setText("Deze pc — Apparaten en stations");
         return;
@@ -2197,7 +2210,11 @@ void Explorer::updateStatus()
             .arg(tag).arg(ExplorerExtras::FileTagStore::filesWithTag(tag).size()));
         return;
     }
-    const int total = m_model->rowCount(m_view->rootIndex());
+    updateStatusFor(m_model->rowCount(m_view->rootIndex()));
+}
+
+void Explorer::updateStatusFor(int total)
+{
     const auto sel = selectedFileIndexes();
     if (!sel.isEmpty()) {
         qint64 totalBytes = 0;

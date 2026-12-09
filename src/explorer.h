@@ -206,6 +206,11 @@ private:
     int m_sortColumn = 0;
     Qt::SortOrder m_sortOrder = Qt::AscendingOrder;
     QAbstractItemView *focusedFileView() const;
+    // Folder shown by the pane the user works in (split pane root, or the current path)
+    QString activePanePath() const;
+    void updateStatusFor(int itemCount);
+    // Remember a sort choice made elsewhere (column header) and regroup if grouping is shown
+    void rememberSort(int column, Qt::SortOrder order);
     GroupByMode m_groupByMode = GroupByMode::None;
     bool m_itemCheckboxes = false;
     int m_searchMinMb = 0;

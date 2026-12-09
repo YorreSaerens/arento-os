@@ -2245,6 +2245,43 @@ int main(int argc, char *argv[])
                       "Verkenner: sorteren op een tagpagina vervangt de tagresultaten niet");
     }
 
+    // ---- Review fixes #96: split pane folder context, header sort regroups ----
+    {
+        QTemporaryDir ctxTmp;
+        QDir(ctxTmp.path()).mkpath("sub");
+        auto putFile = [&](const QString &rel, int bytes) {
+            QFile f(ctxTmp.path() + "/" + rel);
+            if (f.open(QIODevice::WriteOnly)) f.write(QByteArray(bytes, 'x'));
+        };
+        putFile("a.txt", 10);
+        putFile("b.txt", 3000);
+        putFile("sub/inner.txt", 5);
+        Explorer ctxEx(ctxTmp.path());
+        ctxEx.show();
+        if (auto *detPane = ctxEx.findChild<QWidget *>("detailsPane")) detPane->setVisible(true);
+        ctxEx.toggleSplitView();
+        QTreeView *ctxSplit = nullptr;
+        for (QTreeView *tv : ctxEx.findChildren<QTreeView *>())
+            if (tv->objectName() != "detailsView" && !qobject_cast<QTreeWidget *>(tv) && tv->model())
+                ctxSplit = tv;
+        auto *ctxModel = ctxSplit ? qobject_cast<QFileSystemModel *>(ctxSplit->model()) : nullptr;
+        if (ctxSplit && ctxModel)
+            ctxSplit->setRootIndex(ctxModel->index(ctxTmp.path() + "/sub"));
+        ctxEx.setSplitPaneActive(true);
+        auto *ctxTitle = ctxEx.findChild<QLabel *>("detTitle");
+        ARENTO_ASSERT(ctxSplit && ctxTitle && ctxTitle->text() == "sub",
+                      "Verkenner: zonder selectie toont het detailpaneel de map van het actieve splitpaneel");
+        ctxEx.setSplitPaneActive(false);
+        ARENTO_ASSERT(ctxTitle && ctxTitle->text() == QFileInfo(ctxTmp.path()).fileName(),
+                      "Verkenner: terug naar het hoofdpaneel toont weer de hoofdmap");
+
+        ctxEx.setGroupByMode(Explorer::GroupByMode::Type);
+        if (ctxSplit) ctxSplit->header()->setSortIndicator(1, Qt::DescendingOrder);
+        const QStringList regrouped = ctxEx.groupedItemNames();
+        ARENTO_ASSERT(regrouped.indexOf("b.txt") >= 0 && regrouped.indexOf("b.txt") < regrouped.indexOf("a.txt"),
+                      "Verkenner: sorteren via de kolomkop van het splitpaneel herschikt de zichtbare groepering");
+    }
+
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
     return 0;
 }
