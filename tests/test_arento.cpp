@@ -2149,6 +2149,44 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(pageArgs.contains("--dir=display"), "Instellingen: pagina wordt aan het aparte proces doorgegeven");
     }
 
+    // ---- Review fixes #94: grouped sort, settings page stack ----
+    {
+        ARENTO_ASSERT(Explorer::dirSortFlags(1, Qt::DescendingOrder).testFlag(QDir::Size)
+                          && !Explorer::dirSortFlags(1, Qt::DescendingOrder).testFlag(QDir::Reversed)
+                          && Explorer::dirSortFlags(0, Qt::DescendingOrder).testFlag(QDir::Reversed)
+                          && Explorer::dirSortFlags(3, Qt::DescendingOrder).testFlag(QDir::Time),
+                      "Verkenner: sorteervolgorde vertaalt naar QDir-vlaggen");
+        QTemporaryDir sortTmp;
+        auto writeFile = [&](const QString &name, int bytes) {
+            QFile f(sortTmp.path() + "/" + name);
+            if (f.open(QIODevice::WriteOnly)) f.write(QByteArray(bytes, 'x'));
+        };
+        writeFile("a.txt", 10);
+        writeFile("b.txt", 3000);
+        writeFile("c.txt", 500);
+        Explorer sortEx(sortTmp.path());
+        sortEx.setGroupByMode(Explorer::GroupByMode::Type);
+        sortEx.sortBy(1, Qt::DescendingOrder);
+        const QStringList bySize = sortEx.groupedItemNames();
+        sortEx.sortBy(0, Qt::AscendingOrder);
+        const QStringList byName = sortEx.groupedItemNames();
+        ARENTO_ASSERT(bySize == QStringList({"b.txt", "c.txt", "a.txt"}) && byName == QStringList({"a.txt", "b.txt", "c.txt"}),
+                      "Verkenner: Sorteren op werkt ook in de gegroepeerde weergave");
+    }
+    {
+        SettingsApp crumbSt;
+        crumbSt.openPage("taskbar");
+        const QStringList afterTaskbar = crumbSt.breadcrumb();
+        crumbSt.openPage("personalization");
+        const QStringList afterPers = crumbSt.breadcrumb();
+        crumbSt.openPage("display");
+        crumbSt.openPage("sound");
+        const QStringList afterSound = crumbSt.breadcrumb();
+        ARENTO_ASSERT(afterTaskbar.size() == 2 && afterPers.size() == 1 && afterSound.size() == 2
+                          && afterSound.last() == "Geluid",
+                      "Instellingen: openPage op dezelfde sectie zet de paginastapel terug");
+    }
+
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
     return 0;
 }

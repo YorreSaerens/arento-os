@@ -1,4 +1,5 @@
 #pragma once
+#include <QDir>
 class QMenu;
 #include <QPersistentModelIndex>
 #include <QWidget>
@@ -54,6 +55,10 @@ public:
     void undoLastAction();
     void redoLastAction();
     int groupedHeaderCount() const;
+    // Sort the folder (column 0 name, 1 size, 2 type, 3 modified); also re-sorts the grouped view
+    void sortBy(int column, Qt::SortOrder order);
+    QStringList groupedItemNames() const; // grouped view, in display order
+    static QDir::SortFlags dirSortFlags(int column, Qt::SortOrder order);
     int sidebarItemCount() const;
     void saveColumnWidthsForFolder(const QString &folder);
     void restoreColumnWidthsForFolder(const QString &folder);
@@ -188,6 +193,11 @@ private:
     QPushButton *m_checkboxBtn = nullptr;
     QTreeView *m_splitView = nullptr;
     bool m_splitViewVisible = false;
+    QMetaObject::Connection m_focusConn;
+    bool m_splitPaneFocused = false; // last focus was in the split (second) pane
+    int m_sortColumn = 0;
+    Qt::SortOrder m_sortOrder = Qt::AscendingOrder;
+    QAbstractItemView *focusedFileView() const;
     GroupByMode m_groupByMode = GroupByMode::None;
     bool m_itemCheckboxes = false;
     int m_searchMinMb = 0;
