@@ -1,4 +1,5 @@
 #include "uxoobe.h"
+#include "theme.h"
 #include <QLabel>
 #include <QLinearGradient>
 #include <QPainter>
@@ -13,14 +14,7 @@ namespace UxOobe {
 // ============================================================================
 QString generateOverlayScrollbarQss(bool dark)
 {
-    const QString handle = dark ? "rgba(255,255,255,90)" : "rgba(0,0,0,70)";
-    const QString hover  = dark ? "rgba(255,255,255,150)" : "rgba(0,0,0,120)";
-    return QString(
-        "QScrollBar:vertical { background: transparent; width: 6px; margin: 2px; }"
-        "QScrollBar:vertical:hover { width: 10px; }"
-        "QScrollBar::handle:vertical { background: %1; border-radius: 3px; min-height: 28px; }"
-        "QScrollBar::handle:vertical:hover { background: %2; border-radius: 5px; }"
-        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }").arg(handle, hover);
+    return ArentoTheme::scrollBarQss(dark); // one Windows 11 scroll bar style everywhere
 }
 
 QString generateFreedesktopIconThemeIndex()

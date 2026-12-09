@@ -64,6 +64,8 @@ add_library(arento_core STATIC
     src/taskview.cpp
     src/fluentfont.h
     src/taskview.h
+    src/fluentcalendar.cpp
+    src/fluentcalendar.h
     src/popups.cpp
     src/popups.h
     src/x11tracker.cpp
