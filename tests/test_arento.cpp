@@ -79,6 +79,7 @@
 #include "taskview.h"
 #include "powermenus.h"
 #include "contextmenu.h"
+#include <QListWidget>
 #include <QComboBox>
 #include <QMenu>
 #include <QPushButton>
@@ -2101,6 +2102,51 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(DesktopView::sortFlags("size").testFlag(QDir::Size) && DesktopView::sortFlags("date").testFlag(QDir::Time)
                           && DesktopView::sortFlags("type").testFlag(QDir::Type) && DesktopView::sortFlags("name").testFlag(QDir::DirsFirst),
                       "Bureaublad: Sorteren op Naam/Grootte/Itemtype/Datum");
+    }
+
+    // ---- Context menus: review fixes (#93) ----
+    {
+        QWidget host2;
+        QMenu *km = ContextMenu::create(&host2);
+        ContextMenu::addItem(km, "open", "Openen", nullptr);
+        int kran = 0;
+        ContextMenu::addCommandBar(km, {{"cut", "Knippen", [&] { kran = 1; }},
+                                        {"copy", "Kopiëren", [&] { kran = 2; }},
+                                        {"rename", "Naam wijzigen", [&] { kran = 3; }}});
+        QAction *barAct = km->actions().first();
+        km->setActiveAction(barAct);
+        QKeyEvent right(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+        QApplication::sendEvent(km, &right);
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(km, &enter);
+        QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
+        ARENTO_ASSERT(kran == 2, "Contextmenu: iconenbalk met pijltjes en Enter te bedienen");
+
+        QWidget host3;
+        QMenu *sm = ContextMenu::create(&host3);
+        QMenu *viewSub = ContextMenu::addSubmenu(sm, "view", "Beeld");
+        ContextMenu::addChoice(viewSub, "Lijst", true, nullptr);
+        bool classicFromSub = false;
+        ContextMenu::addShowMoreOptions(sm, [&](QMenu *) { classicFromSub = true; });
+        QKeyEvent shiftF10sub(QEvent::KeyPress, Qt::Key_F10, Qt::ShiftModifier);
+        QApplication::sendEvent(viewSub, &shiftF10sub);
+        QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
+        ARENTO_ASSERT(classicFromSub, "Contextmenu: Shift+F10 werkt ook vanuit een submenu");
+        if (auto *cm3 = host3.findChild<QMenu *>("classicContextMenu")) cm3->close();
+        QCoreApplication::processEvents();
+    }
+    {
+        SettingsApp pageSt;
+        auto *pageNav = pageSt.findChild<QListWidget *>("settingsNav");
+        pageSt.openPage("personalization");
+        const int persRow = pageNav ? pageNav->currentRow() : -1;
+        pageSt.openPage("network");
+        const int netRow = pageNav ? pageNav->currentRow() : -1;
+        ARENTO_ASSERT(persRow == 4 && netRow == 3, "Instellingen: openPage kiest de gevraagde pagina");
+        const QStringList pageArgs = AppProcess::arguments("settings", {}, "display");
+        ARENTO_ASSERT(pageArgs.contains("--dir=display"), "Instellingen: pagina wordt aan het aparte proces doorgegeven");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

@@ -286,7 +286,7 @@ Desktop::Desktop(QWidget *parent)
                 launchPinnedApp("browser");
             }
         } else if (appId == "settings") {
-            openSettings();
+            openSettingsPage(actionKey);
         }
     });
     connect(m_taskbar, &Taskbar::fileDroppedOnApp, this, [this](const QString &appId, const QString &filePath) {
@@ -1005,9 +1005,16 @@ void Desktop::openExplorerAt(const QString &path)
 
 void Desktop::openSettings()
 {
-    if (AppProcess::launch("settings"))
+    openSettingsPage(QString());
+}
+
+void Desktop::openSettingsPage(const QString &page)
+{
+    if (AppProcess::launch("settings", {}, page))
         return;
     auto *s = new SettingsApp;
+    if (!page.isEmpty())
+        s->openPage(page);
     s->setDarkTheme(m_dark);
     connect(s, &SettingsApp::backgroundColorChanged, this, &Desktop::setBackgroundColor);
     connect(s, &SettingsApp::wallpaperChanged, this, &Desktop::setWallpaper);
@@ -4013,8 +4020,8 @@ void Desktop::contextMenuEvent(QContextMenuEvent *e)
     nw->addSeparator();
     ContextMenu::addItem(nw, "document", "Tekstdocument", [this] { newDesktopTextFile(); });
     menu->addSeparator();
-    ContextMenu::addItem(menu, "display", "Beeldscherminstellingen", [this] { openSettings(); });
-    ContextMenu::addItem(menu, "brush", "Aan persoonlijke voorkeur aanpassen", [this] { openSettings(); });
+    ContextMenu::addItem(menu, "display", "Beeldscherminstellingen", [this] { openSettingsPage("display"); });
+    ContextMenu::addItem(menu, "brush", "Aan persoonlijke voorkeur aanpassen", [this] { openSettingsPage("personalization"); });
     menu->addSeparator();
     ContextMenu::addItem(menu, "terminal", "Openen in Terminal", [this] {
         openTerminal(QStandardPaths::writableLocation(QStandardPaths::DesktopLocation));

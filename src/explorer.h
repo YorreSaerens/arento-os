@@ -92,6 +92,7 @@ private:
     void refreshView();
     void openItem(const QModelIndex &index);
     void showContextMenu(const QPoint &pos);
+    void popupContextMenu(const QPersistentModelIndex &idx, const QPoint &globalPos);
     void buildItemContextMenu(QMenu *menu, const QPersistentModelIndex &idx);
     void buildBackgroundContextMenu(QMenu *menu);
     void fillClassicContextMenu(QMenu *menu, const QPersistentModelIndex &idx);

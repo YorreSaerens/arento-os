@@ -231,6 +231,8 @@ int main(int argc, char *argv[])
             w = ex;
         } else if (standaloneApp == "settings") {
             auto *st = themed(new SettingsApp, darkInit, applyDark);
+            if (!startDir.isEmpty())
+                st->openPage(startDir); // --dir=<page> picks the Settings page
             // Changes that the shell has to carry out go over org.arento.Shell.ApplySetting
             QObject::connect(st, &SettingsApp::themeChanged, st, [&applyDark](bool dark) {
                 if (!ShellIpc::sendSetting("theme", {boolArg(dark)}) && applyDark)
