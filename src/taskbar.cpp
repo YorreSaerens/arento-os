@@ -1614,8 +1614,9 @@ QRect Taskbar::startButtonGlobalRect() const
 static QList<TaskbarAppButton *> orderedAppButtons(QWidget *box)
 {
     QList<TaskbarAppButton *> btns;
-    for (auto *b : box->findChildren<TaskbarAppButton *>(Qt::FindDirectChildrenOnly)) {
-        if (b->isVisible())
+    // TaskbarAppButton has no Q_OBJECT, so findChildren<TaskbarAppButton *> is not allowed (Qt >= 6.x)
+    for (auto *pb : box->findChildren<QPushButton *>(Qt::FindDirectChildrenOnly)) {
+        if (auto *b = dynamic_cast<TaskbarAppButton *>(pb); b && b->isVisible())
             btns << b;
     }
     std::sort(btns.begin(), btns.end(), [](QWidget *a, QWidget *b) { return a->x() < b->x(); });
