@@ -58,6 +58,7 @@ private:
     QWidget *createPersonalizationPage();
     QWidget *createAppsPage();
     QWidget *createAccountsPage();
+    QWidget *makeAccountHeader(QWidget *parent, int pictureSize);
     QWidget *createTimeLanguagePage();
     QWidget *createGamingPage();
     QWidget *createAccessibilityPage();
@@ -102,4 +103,6 @@ private:
     QList<NavEntry> m_navStack;
     int m_currentSection = 0;
     bool m_dark = false;
+    class QLabel *m_accountPicture = nullptr;
+    void refreshAccountPicture();
 };

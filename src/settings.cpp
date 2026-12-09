@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "useraccount.h"
 #include "systemdepth.h"
 #include "settingspro.h"
 #include "hardwarepro.h"
@@ -615,12 +616,16 @@ SettingsApp::SettingsApp(QWidget *parent)
 
     auto *userRow = new QHBoxLayout;
     auto *av = new QLabel(leftCol);
-    av->setFixedSize(44, 44);
+    av->setObjectName("settingsAccountPicture");
+    av->setFixedSize(60, 60);
     av->setAlignment(Qt::AlignCenter);
-    av->setPixmap(WinIcons::userPerson(22, QColor("#52525b")).pixmap(22, 22));
-    av->setStyleSheet("background: #e6e6e9; border-radius: 22px; border: 1px solid #d8d8de;");
-    auto *ut = new QLabel(QString("<b>%1</b><br><span style='color:#71717a;font-size:11px;'>Lokaal account</span>")
-                              .arg(qEnvironmentVariable("USER", "Arento")), leftCol);
+    av->setStyleSheet("background: transparent; border: none;");
+    m_accountPicture = av;
+    refreshAccountPicture();
+    // Windows: full name, then the account kind
+    auto *ut = new QLabel(QString("<b style='font-size:14px;'>%1</b><br><span style='color:#71717a;font-size:11px;'>%2</span>")
+                              .arg(UserAccount::displayName().toHtmlEscaped(), UserAccount::accountTypeLabel()), leftCol);
+    ut->setObjectName("settingsAccountName");
     ut->setStyleSheet("border: none; background: transparent;");
     userRow->addWidget(av);
     userRow->addSpacing(8);
@@ -725,9 +730,16 @@ QWidget *SettingsApp::takeHeaderBar()
     return m_headerBar;
 }
 
+void SettingsApp::refreshAccountPicture()
+{
+    if (m_accountPicture)
+        m_accountPicture->setPixmap(UserAccount::avatar(m_accountPicture->width(), m_dark));
+}
+
 void SettingsApp::setDarkTheme(bool dark)
 {
     m_dark = dark;
+    refreshAccountPicture();
     if (auto *del = static_cast<WinNavDelegate *>(m_navDelegate))
         del->setDark(dark);
     m_nav->viewport()->update();
@@ -2941,8 +2953,8 @@ QWidget *SettingsApp::createAccountsPage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(6);
 
-    vl->addWidget(makeInfoCard("Gebruiker", qEnvironmentVariable("USER", "arento") + " (Beheerder)", page));
-    vl->addWidget(makeNavRow("user", "Uw info", "Accountdetails, thuismap en wachtwoord wijzigen", page,
+    vl->addWidget(makeAccountHeader(page, 80));
+    vl->addWidget(makeNavRow("user", "Uw info", "Accountfoto, accountdetails, thuismap en wachtwoord", page,
         [this] { pushSubpage("Uw info", createUserInfoSubpage()); }));
     vl->addWidget(makeNavRow("key", "Aanmeldingsopties", "Pincode voor vergrendelingsscherm (Win + L)", page,
         [this] { pushSubpage("Aanmeldingsopties", createSignInOptionsSubpage()); }));
@@ -3955,6 +3967,32 @@ QWidget *SettingsApp::createTextSizeSubpage()
     return page;
 }
 
+QWidget *SettingsApp::makeAccountHeader(QWidget *parent, int pictureSize)
+{
+    // Big account picture, full name, account kind (and Beheerder), as on Windows' Accounts pages
+    auto *w = new QWidget(parent);
+    w->setObjectName("accountHeader");
+    auto *hl = new QHBoxLayout(w);
+    hl->setContentsMargins(4, 8, 4, 12);
+    hl->setSpacing(18);
+    auto *pic = new QLabel(w);
+    pic->setObjectName("accountHeaderPicture");
+    pic->setFixedSize(pictureSize, pictureSize);
+    pic->setPixmap(UserAccount::avatar(pictureSize, m_dark));
+    pic->setStyleSheet("background: transparent; border: none;");
+    QString kinds = UserAccount::accountTypeLabel();
+    if (UserAccount::isAdministrator())
+        kinds += QStringLiteral("<br>Beheerder");
+    auto *txt = new QLabel(QString("<span style='font-size:18px;font-weight:600;'>%1</span><br>"
+                                   "<span style='color:#71717a;'>%2</span>")
+                               .arg(UserAccount::displayName().toHtmlEscaped(), kinds), w);
+    txt->setObjectName("accountHeaderName");
+    txt->setStyleSheet("background: transparent; border: none;");
+    hl->addWidget(pic);
+    hl->addWidget(txt, 1);
+    return w;
+}
+
 QWidget *SettingsApp::createUserInfoSubpage()
 {
     auto *page = new QWidget;
@@ -3962,7 +4000,37 @@ QWidget *SettingsApp::createUserInfoSubpage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(8);
 
-    vl->addWidget(makeInfoCard("Gebruikersnaam", qEnvironmentVariable("USER", "arento"), page));
+    vl->addWidget(makeAccountHeader(page, 120));
+
+    // "Uw foto aanpassen" like Windows: pick a picture from files
+    auto *photoCard = new QWidget(page);
+    photoCard->setObjectName("card");
+    auto *phl = new QHBoxLayout(photoCard);
+    phl->setContentsMargins(16, 12, 16, 12);
+    auto *photoLbl = new QLabel("<b>Een foto kiezen</b>", photoCard);
+    auto *browseBtn = new QPushButton("Bladeren naar bestanden", photoCard);
+    browseBtn->setObjectName("secondaryBtn");
+    browseBtn->setAccessibleName("Bladeren naar bestanden");
+    connect(browseBtn, &QPushButton::clicked, this, [this] {
+        const QString file = QFileDialog::getOpenFileName(this, "Een foto kiezen",
+            QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+            "Afbeeldingen (*.png *.jpg *.jpeg *.bmp *.gif *.webp)");
+        if (file.isEmpty()) return;
+        QString err;
+        if (!UserAccount::setPicture(file, &err)) {
+            QMessageBox::warning(this, "Accountfoto", err);
+            return;
+        }
+        refreshAccountPicture();
+        pushSubpage("Uw info", createUserInfoSubpage()); // redraw the big picture
+    });
+    phl->addWidget(photoLbl, 1);
+    phl->addWidget(browseBtn);
+    vl->addWidget(makeSectionLabel("Uw foto aanpassen", page));
+    vl->addWidget(photoCard);
+
+    vl->addWidget(makeSectionLabel("Accountgegevens", page));
+    vl->addWidget(makeInfoCard("Gebruikersnaam", UserAccount::userName(), page));
     vl->addWidget(makeInfoCard("Thuismap", QDir::homePath(), page));
     vl->addWidget(makeInfoCard("Groepen", runQuickCmd("id", {"-Gn"}).left(70), page));
     auto *pwBtn = new QPushButton("Linux-wachtwoord wijzigen in Terminal", page);

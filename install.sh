@@ -70,6 +70,7 @@ sudo install -m 755 session/arento-session /usr/local/bin/arento-session
 sudo install -m 644 session/arento.desktop /usr/share/xsessions/arento.desktop
 sudo install -m 644 assets/wallpaper.jpg /usr/local/share/arento/wallpaper.jpg
 sudo install -m 644 assets/arento-logo.svg /usr/local/share/arento/arento-logo.svg
+sudo install -m 644 assets/default-user.svg /usr/local/share/arento/default-user.svg
 sudo install -m 644 session/picom.conf /etc/xdg/arento/picom.conf
 sudo install -m 644 session/openbox-rc.xml /etc/xdg/arento/openbox/rc.xml
 sudo install -m 644 session/themerc /usr/share/themes/Arento-Dark/openbox-3/themerc

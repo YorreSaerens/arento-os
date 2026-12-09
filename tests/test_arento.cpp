@@ -79,6 +79,7 @@
 #include "taskview.h"
 #include "powermenus.h"
 #include "contextmenu.h"
+#include "useraccount.h"
 #include <QListWidget>
 #include <QTreeView>
 #include <QTreeWidget>
@@ -2280,6 +2281,60 @@ int main(int argc, char *argv[])
         const QStringList regrouped = ctxEx.groupedItemNames();
         ARENTO_ASSERT(regrouped.indexOf("b.txt") >= 0 && regrouped.indexOf("b.txt") < regrouped.indexOf("a.txt"),
                       "Verkenner: sorteren via de kolomkop van het splitpaneel herschikt de zichtbare groepering");
+    }
+
+    // ---- Account picture and full name (Windows: Start, Settings, lock screen) ----
+    {
+        ARENTO_ASSERT(UserAccount::chooseDisplayName("Jan de Vries", "Jan,,,", "jan") == "Jan de Vries"
+                          && UserAccount::chooseDisplayName("", "WinShell,,,", "winshell") == "WinShell"
+                          && UserAccount::chooseDisplayName("", "", "winshell") == "winshell",
+                      "Account: volledige naam uit AccountsService, anders GECOS, anders de inlognaam");
+        ARENTO_ASSERT(!UserAccount::displayName().isEmpty() && UserAccount::accountTypeLabel() == "Lokaal account",
+                      "Account: naam en 'Lokaal account'");
+
+        QTemporaryDir accTmp;
+        QDir(accTmp.path()).mkpath("skel");
+        QDir(accTmp.path()).mkpath("home");
+        QImage logo(16, 16, QImage::Format_ARGB32);
+        logo.fill(QColor("#d70a53"));
+        logo.save(accTmp.path() + "/skel/.face", "PNG");
+        QFile::copy(accTmp.path() + "/skel/.face", accTmp.path() + "/home/.face");
+        QImage mine(16, 16, QImage::Format_ARGB32);
+        mine.fill(QColor("#2b7cd3"));
+        mine.save(accTmp.path() + "/home/me.png", "PNG");
+        const QString skelDir = accTmp.path() + "/skel";
+        ARENTO_ASSERT(UserAccount::isSkeletonDefault(accTmp.path() + "/home/.face", skelDir)
+                          && !UserAccount::isSkeletonDefault(accTmp.path() + "/home/me.png", skelDir),
+                      "Account: een kopie van /etc/skel/.face (distributielogo) telt niet als gekozen foto");
+        const QString picked = UserAccount::pickPicture({accTmp.path() + "/home/.face", accTmp.path() + "/home/me.png"}, skelDir);
+        const QString none = UserAccount::pickPicture({accTmp.path() + "/home/.face", accTmp.path() + "/home/missing.png"}, skelDir);
+        ARENTO_ASSERT(picked == accTmp.path() + "/home/me.png" && none.isEmpty(),
+                      "Account: de eerste echte foto wordt gekozen, anders geen");
+
+        const QPixmap def = UserAccount::defaultAvatar(64, false);
+        const QImage defImg = def.toImage();
+        const QColor corner = defImg.pixelColor(1, 1);
+        const QColor edge = defImg.pixelColor(32, 4);
+        const QColor head = defImg.pixelColor(32, 22);
+        ARENTO_ASSERT(def.size() == QSize(64, 64) && corner.alpha() == 0 && edge.alpha() == 255
+                          && head.lightness() > edge.lightness(),
+                      "Account: standaard accountfoto is een grijze cirkel met een lichter silhouet");
+        const QPixmap round = UserAccount::circular(QPixmap::fromImage(mine), 40);
+        ARENTO_ASSERT(round.size() == QSize(40, 40) && round.toImage().pixelColor(0, 0).alpha() == 0
+                          && round.toImage().pixelColor(20, 20) == QColor("#2b7cd3"),
+                      "Account: een gekozen foto wordt rond bijgesneden");
+
+        StartMenu acctStart;
+        auto *startPic = acctStart.findChild<QLabel *>("startAccountPicture");
+        ARENTO_ASSERT(startPic && !startPic->pixmap().isNull() && startPic->text().isEmpty(),
+                      "Startmenu: accountfoto in plaats van een letter of logo");
+        SettingsApp acctSettings;
+        auto *setPic = acctSettings.findChild<QLabel *>("settingsAccountPicture");
+        auto *setName = acctSettings.findChild<QLabel *>("settingsAccountName");
+        ARENTO_ASSERT(setPic && !setPic->pixmap().isNull() && setName
+                          && setName->text().contains(UserAccount::displayName().toHtmlEscaped())
+                          && setName->text().contains("Lokaal account"),
+                      "Instellingen: accountfoto, volledige naam en 'Lokaal account' linksboven");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

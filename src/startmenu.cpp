@@ -1,4 +1,5 @@
 #include "startmenu.h"
+#include "useraccount.h"
 #include "icons.h"
 #include "acrylic.h"
 #include "appindex.h"
@@ -110,30 +111,6 @@ QString kindLabel(const UnifiedSearchHit &h)
     case UnifiedSearchHit::Web:          return QStringLiteral("Zoeken op internet");
     }
     return QString();
-}
-
-// ~/.face (or AccountsService icon) rendered as a circular avatar
-QPixmap userFacePixmap(int size)
-{
-    QStringList candidates = {QDir::homePath() + "/.face", QDir::homePath() + "/.face.icon"};
-    if (passwd *pw = getpwuid(getuid()))
-        candidates << QString("/var/lib/AccountsService/icons/%1").arg(QString::fromLocal8Bit(pw->pw_name));
-    for (const QString &path : candidates) {
-        if (!QFile::exists(path)) continue;
-        QPixmap src(path);
-        if (src.isNull()) continue;
-        src = src.scaled(size, size, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-        QPixmap out(size, size);
-        out.fill(Qt::transparent);
-        QPainter p(&out);
-        p.setRenderHint(QPainter::Antialiasing);
-        QPainterPath clip;
-        clip.addEllipse(0, 0, size, size);
-        p.setClipPath(clip);
-        p.drawPixmap((size - src.width()) / 2, (size - src.height()) / 2, src);
-        return out;
-    }
-    return QPixmap();
 }
 
 bool hasExecutable(const QString &name)
@@ -482,18 +459,15 @@ StartMenu::StartMenu(QWidget *parent)
     auto *fl = new QHBoxLayout(footer);
     fl->setContentsMargins(24, 0, 24, 0);
 
-    const QString userName = currentUserDisplayName();
+    // Windows 11: account picture (or the grey default silhouette) and the full name
+    const QString userName = UserAccount::displayName();
     auto *avatar = new QLabel(footer);
-    avatar->setFixedSize(30, 30);
+    avatar->setObjectName("startAccountPicture");
+    avatar->setFixedSize(32, 32);
     avatar->setAlignment(Qt::AlignCenter);
-    const QPixmap face = userFacePixmap(30);
-    if (!face.isNull()) {
-        avatar->setPixmap(face);
-        avatar->setStyleSheet("background: transparent;");
-    } else {
-        avatar->setText(userInitial(userName));
-        avatar->setStyleSheet("background: #d4d4d8; color: #1a1a1a; border-radius: 15px; font-weight: bold; font-size: 13px;");
-    }
+    avatar->setStyleSheet("background: transparent;");
+    avatar->setPixmap(UserAccount::avatar(32, m_dark));
+    m_accountPicture = avatar;
     auto *userBtn = new QPushButton(userName, footer);
     userBtn->setObjectName("footerBtn");
     userBtn->setFocusPolicy(Qt::NoFocus);
@@ -615,6 +589,8 @@ StartMenu::StartMenu(QWidget *parent)
 void StartMenu::setDarkTheme(bool dark)
 {
     m_dark = dark;
+    if (m_accountPicture)
+        m_accountPicture->setPixmap(UserAccount::avatar(32, dark));
     if (!m_mainPanel || !m_phonePanel)
         return;
     if (dark) {
@@ -876,21 +852,14 @@ void StartMenu::switchUser()
 
 QString StartMenu::currentUserDisplayName()
 {
-    if (passwd *pw = getpwuid(getuid())) {
-        const QString gecos = QString::fromLocal8Bit(pw->pw_gecos ? pw->pw_gecos : "");
-        const QString fullName = gecos.section(',', 0, 0).trimmed();
-        if (!fullName.isEmpty())
-            return fullName;
-        if (pw->pw_name && *pw->pw_name)
-            return QString::fromLocal8Bit(pw->pw_name);
-    }
-    const QString env = qEnvironmentVariable("USER");
-    return env.isEmpty() ? QStringLiteral("Gebruiker") : env;
+    return UserAccount::displayName();
 }
 
 QPixmap StartMenu::userFace(int size)
 {
-    return userFacePixmap(size);
+    // Only a picture the user chose (not the distribution's default logo)
+    const QString path = UserAccount::picturePath();
+    return path.isEmpty() ? QPixmap() : UserAccount::circular(QPixmap(path), size);
 }
 
 QString StartMenu::userInitial(const QString &displayName)

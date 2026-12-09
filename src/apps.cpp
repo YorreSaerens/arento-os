@@ -4,6 +4,7 @@
 #include "security.h"
 #include "printhelper.h"
 #include "startmenu.h"
+#include "useraccount.h"
 #include <QShortcut>
 #include <QKeySequence>
 #include <QVBoxLayout>
@@ -1262,19 +1263,14 @@ LockScreen::LockScreen(QWidget *parent)
     ll->setSpacing(12);
     ll->addStretch();
 
-    // Same account name and avatar as the Start menu (GECOS full name, ~/.face).
-    const QString displayName = StartMenu::currentUserDisplayName();
+    // Same account name and picture as Start and Settings
+    const QString displayName = UserAccount::displayName();
     auto *avatar = new QLabel(m_loginLayer);
     avatar->setFixedSize(112, 112);
     avatar->setAlignment(Qt::AlignCenter);
-    const QPixmap face = StartMenu::userFace(112);
-    if (!face.isNull()) {
-        avatar->setPixmap(face);
-        avatar->setStyleSheet("background: transparent;");
-    } else {
-        avatar->setText(StartMenu::userInitial(displayName));
-        avatar->setStyleSheet("background: rgba(255,255,255,40); color: white; border: 2px solid rgba(255,255,255,90); border-radius: 56px; font-size: 46px; font-weight: bold;");
-    }
+    // Picture or Windows' grey default silhouette (never the distribution logo)
+    avatar->setPixmap(UserAccount::avatar(112, true));
+    avatar->setStyleSheet("background: transparent;");
 
     auto *userLbl = new QLabel(displayName, m_loginLayer);
     userLbl->setAlignment(Qt::AlignCenter);

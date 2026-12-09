@@ -76,6 +76,7 @@ install -m 644 "${REPO_DIR}/session/themerc" "${PKG_ROOT}/usr/share/themes/Arent
 install -m 644 "${REPO_DIR}/session/themerc-light" "${PKG_ROOT}/usr/share/themes/Arento-Light/openbox-3/themerc"
 install -m 644 "${REPO_DIR}/assets/wallpaper.jpg" "${PKG_ROOT}/usr/local/share/arento/wallpaper.jpg"
 install -m 644 "${REPO_DIR}/assets/arento-logo.svg" "${PKG_ROOT}/usr/local/share/arento/arento-logo.svg"
+install -m 644 "${REPO_DIR}/assets/default-user.svg" "${PKG_ROOT}/usr/local/share/arento/default-user.svg"
 # Windows 11 typography: Selawik (SIL OFL 1.1), system-wide for GTK/Qt/greeter
 for f in selawk selawksl selawkl selawksb selawkb; do
     install -m 644 "${REPO_DIR}/assets/fonts/${f}.ttf" "${PKG_ROOT}/usr/share/fonts/truetype/arento/${f}.ttf"
