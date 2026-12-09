@@ -4,6 +4,7 @@
 #include <QString>
 #include <QPixmap>
 #include <QRect>
+#include <QHash>
 
 struct ExternalWindow
 {
@@ -36,7 +37,10 @@ public:
     void closeWindow(unsigned long xid) const;
     void minimizeAll();
     void snapWindow(unsigned long xid, const QRect &targetRect) const;
+    // Live preview of an app window. A window that cannot be grabbed right now (minimized)
+    // returns the last preview taken while it was visible, or an empty pixmap.
     QPixmap captureWindowThumbnail(unsigned long xid, const QSize &maxSize = QSize(220, 130)) const;
+    bool hasCachedThumbnail(unsigned long xid) const { return m_thumbCache.contains(xid); }
     unsigned long activeWindowXid() const { return m_lastActive; }
     QList<ExternalWindow> windows() const { return m_lastWindows; }
     // True when xid is a tracked (taskbar-eligible) external client window
@@ -51,5 +55,6 @@ private:
     struct Impl;
     Impl *d;
     QList<ExternalWindow> m_lastWindows;
+    mutable QHash<unsigned long, QPixmap> m_thumbCache; // last good preview per window (max 640x400)
     unsigned long m_lastActive = 0;
 };

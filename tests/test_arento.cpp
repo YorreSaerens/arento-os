@@ -76,6 +76,7 @@
 #include "fluentfont.h"
 #include <QAccessible>
 #include <QLabel>
+#include "taskview.h"
 #include "fluentcalendar.h"
 #include "icons.h"
 #include <QPushButton>
@@ -1819,6 +1820,104 @@ int main(int argc, char *argv[])
                           && QFile::exists(qEnvironmentVariable("XDG_DATA_HOME") + "/fonts/arento/selawk.ttf")
                           && qEnvironmentVariable("XDG_DATA_HOME").startsWith(QDir::homePath()),
                       "FluentFont::exportForSystem installeert Selawik + fontconfig-regel voor andere apps");
+    }
+
+    // ---------------- Alt+Tab / Task View cards ----------------
+    {
+        // Card size follows the window's aspect ratio, with Windows-like limits
+        const QSize wide = WindowThumbCard::cardSizeFor(QSize(1600, 900), 160);
+        const QSize tall = WindowThumbCard::cardSizeFor(QSize(400, 900), 160);
+        ARENTO_ASSERT(wide.height() == tall.height() && wide.width() > tall.width() && tall.width() >= 180,
+                      "WindowThumbCard: zelfde hoogte, breedte volgt de beeldverhouding (min. 180 px)");
+
+        // Layout: one centered row when it fits, wrapping when it does not, never overlapping
+        const QList<QSize> three{QSize(300, 200), QSize(200, 200), QSize(300, 200)};
+        const QList<QRect> row = layoutThumbCards(three, QRect(0, 0, 1200, 600), 16);
+        ARENTO_ASSERT(row.size() == 3 && row[0].top() == row[2].top()
+                          && row[0].left() == (1200 - (800 + 32)) / 2 && row[1].left() == row[0].right() + 17,
+                      "layoutThumbCards: één gecentreerde rij met vaste tussenruimte");
+        const QList<QRect> wrapped = layoutThumbCards(three, QRect(0, 0, 560, 600), 16);
+        ARENTO_ASSERT(wrapped[0].top() == wrapped[1].top() && wrapped[2].top() > wrapped[0].bottom()
+                          && !wrapped[0].intersects(wrapped[1]) && !wrapped[1].intersects(wrapped[2]),
+                      "layoutThumbCards: breekt af naar een tweede rij zonder overlap");
+
+        // Task View shrinks previews as more windows are open
+        const QRect area(0, 0, 1700, 700);
+        const int oneH = TaskViewOverlay::fitThumbHeight({QSize(1280, 800)}, area, 16);
+        QList<QSize> many;
+        for (int i = 0; i < 14; ++i) many << QSize(1280, 800);
+        const int manyH = TaskViewOverlay::fitThumbHeight(many, area, 16);
+        ARENTO_ASSERT(oneH == 260 && manyH < oneH && manyH >= 110,
+                      "Taakweergave: voorbeelden krimpen naarmate er meer vensters open zijn");
+
+        // Card interaction: click activates, the close button closes, a failed grab keeps the old preview
+        QPixmap shot(320, 200);
+        shot.fill(Qt::red);
+        SwitchItem item{QStringLiteral("x:42"), QStringLiteral("Kladblok"), WinIcons::notepad(16), shot, QSize(1280, 800)};
+        WindowThumbCard card(item, 160, true);
+        QString activatedKey, closedKey;
+        QObject::connect(&card, &WindowThumbCard::activated, [&](const QString &k) { activatedKey = k; });
+        QObject::connect(&card, &WindowThumbCard::closeRequested, [&](const QString &k) { closedKey = k; });
+        auto clickAt = [&](const QPoint &pt) {
+            QMouseEvent press(QEvent::MouseButtonPress, QPointF(pt), card.mapToGlobal(QPointF(pt)),
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease, QPointF(pt), card.mapToGlobal(QPointF(pt)),
+                                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(&card, &press);
+            QApplication::sendEvent(&card, &release);
+        };
+        clickAt(card.thumbRect().center());
+        ARENTO_ASSERT(activatedKey == "x:42" && closedKey.isEmpty(), "WindowThumbCard: klik op het voorbeeld activeert het venster");
+        card.setSelected(true);
+        clickAt(card.closeRect().center());
+        ARENTO_ASSERT(closedKey == "x:42", "WindowThumbCard: de sluitknop sluit het venster");
+        card.setThumb(QPixmap());
+        ARENTO_ASSERT(card.hasThumb() && !card.accessibleName().isEmpty(),
+                      "WindowThumbCard: houdt het laatste voorbeeld bij een mislukte opname en heeft een naam");
+
+        // Task View: keyboard navigation, Delete closes, Esc dismisses, empty state
+        TaskViewOverlay tv;
+        tv.resize(1600, 900);
+        QList<SwitchItem> items;
+        for (int i = 0; i < 3; ++i)
+            items << SwitchItem{QString("x:%1").arg(100 + i), QString("Venster %1").arg(i + 1), WinIcons::notepad(16),
+                                shot, QSize(1280, 800)};
+        tv.setItems(items, true);
+        ARENTO_ASSERT(tv.cards().size() == 3 && tv.selectedIndex() == 0 && tv.cards()[0]->isSelected(),
+                      "Taakweergave: één kaart per venster, eerste geselecteerd");
+        bool cardsInside = true;
+        for (auto *c : tv.cards())
+            cardsInside = cardsInside && tv.cardsArea().contains(c->geometry());
+        ARENTO_ASSERT(cardsInside, "Taakweergave: kaarten blijven binnen het vrije gebied boven de bureaubladbalk");
+        QString tvClosed, tvActivated;
+        bool tvDismissed = false;
+        QObject::connect(&tv, &TaskViewOverlay::closeRequested, [&](const QString &k) { tvClosed = k; });
+        QObject::connect(&tv, &TaskViewOverlay::activateRequested, [&](const QString &k) { tvActivated = k; });
+        QObject::connect(&tv, &TaskViewOverlay::dismissed, [&] { tvDismissed = true; });
+        auto key = [&](int k) {
+            QKeyEvent ev(QEvent::KeyPress, k, Qt::NoModifier);
+            QApplication::sendEvent(&tv, &ev);
+        };
+        key(Qt::Key_Right);
+        key(Qt::Key_Delete);
+        key(Qt::Key_Return);
+        ARENTO_ASSERT(tv.selectedIndex() == 1 && tvClosed == "x:101" && tvActivated == "x:101",
+                      "Taakweergave: pijltjes kiezen, Delete sluit, Enter opent het venster");
+        tv.show();
+        key(Qt::Key_Escape);
+        ARENTO_ASSERT(tvDismissed && !tv.isVisible(), "Taakweergave: Esc sluit de weergave");
+        tv.setItems({}, false);
+        ARENTO_ASSERT(tv.cards().isEmpty() && tv.selectedIndex() == -1,
+                      "Taakweergave: zonder vensters geen kaarten en geen selectie");
+
+        AcrylicPanel panel(false);
+        panel.resize(120, 80);
+        QImage panelImg(panel.size(), QImage::Format_ARGB32_Premultiplied);
+        panelImg.fill(Qt::transparent);
+        panel.render(&panelImg, QPoint(), QRegion(), QWidget::DrawChildren);
+        ARENTO_ASSERT(blurredScreenBackdrop(QRect()).isNull() && !panel.hasBackdrop()
+                          && qAlpha(panelImg.pixel(60, 40)) >= 250,
+                      "AcrylicPanel: zonder vervaagde achtergrond bijna ondoorzichtig (geen doorschijnende apps)");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

@@ -281,6 +281,24 @@ void X11WindowTracker::poll()
         }
     }
 
+    if (activeXid != m_lastActive && m_lastActive != 0) {
+        for (const auto &ew : result) {
+            if (ew.xid == m_lastActive && !ew.minimized) {
+                captureWindowThumbnail(ew.xid, QSize(1, 1));
+                break;
+            }
+        }
+    }
+    if (!m_thumbCache.isEmpty()) {
+        for (auto it = m_thumbCache.begin(); it != m_thumbCache.end();) {
+            bool alive = false;
+            for (const auto &ew : result) {
+                if (ew.xid == it.key()) { alive = true; break; }
+            }
+            it = alive ? std::next(it) : m_thumbCache.erase(it);
+        }
+    }
+
     if (result != m_lastWindows || activeXid != m_lastActive) {
         m_lastWindows = result;
         m_lastActive = activeXid;
@@ -297,6 +315,7 @@ void X11WindowTracker::toggleWindow(unsigned long xid)
     const Window w = static_cast<Window>(xid);
     const bool isHidden = hasAtom(d->display, w, d->netWmState, d->netWmStateHidden);
     if (xid == m_lastActive && !isHidden) {
+        captureWindowThumbnail(xid, QSize(1, 1));
         XIconifyWindow(d->display, w, DefaultScreen(d->display));
         XFlush(d->display);
         return;
@@ -338,6 +357,7 @@ void X11WindowTracker::minimizeWindow(unsigned long xid)
 {
     if (!d->display || xid == 0)
         return;
+    captureWindowThumbnail(xid, QSize(1, 1));
     ScopedX11ErrorGuard guard(d->display);
     XIconifyWindow(d->display, static_cast<Window>(xid), DefaultScreen(d->display));
     XFlush(d->display);
@@ -376,6 +396,10 @@ void X11WindowTracker::minimizeAll()
 {
     if (!d->display)
         return;
+    for (const auto &ew : m_lastWindows) {
+        if (!ew.minimized)
+            captureWindowThumbnail(ew.xid, QSize(1, 1)); // keep a preview for Alt+Tab / Task View
+    }
     ScopedX11ErrorGuard guard(d->display);
     for (const auto &ew : m_lastWindows) {
         if (!ew.minimized)
@@ -429,10 +453,24 @@ QPixmap X11WindowTracker::captureWindowThumbnail(unsigned long xid, const QSize 
 {
     if (xid == 0)
         return QPixmap();
-    if (auto *scr = QGuiApplication::primaryScreen()) {
-        QPixmap pm = scr->grabWindow(static_cast<WId>(xid));
-        if (!pm.isNull())
-            return pm.scaled(maxSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    // Minimized windows are unmapped and cannot be grabbed: use the cached preview
+    bool minimized = false;
+    for (const auto &ew : m_lastWindows) {
+        if (ew.xid == xid) { minimized = ew.minimized; break; }
     }
-    return QPixmap();
+    if (!minimized) {
+        if (auto *scr = QGuiApplication::primaryScreen()) {
+            const QPixmap pm = scr->grabWindow(static_cast<WId>(xid));
+            if (!pm.isNull() && pm.width() > 1 && pm.height() > 1) {
+                m_thumbCache.insert(xid, pm.width() > 640 || pm.height() > 400
+                                             ? pm.scaled(640, 400, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                                             : pm);
+                return pm.scaled(maxSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            }
+        }
+    }
+    const QPixmap cached = m_thumbCache.value(xid);
+    if (cached.isNull())
+        return QPixmap();
+    return cached.scaled(maxSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 }

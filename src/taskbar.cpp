@@ -1039,6 +1039,11 @@ void Taskbar::setDarkTheme(bool dark)
     for (auto *b : m_internalAppButtons) b->setDark(dark);
 }
 
+QIcon taskbarIconForWindow(const QString &mappedAppId, const QString &wmClass, const QString &title)
+{
+    return mappedAppId.isEmpty() ? resolveExternalAppIcon(wmClass) : iconForInternalApp(mappedAppId, title);
+}
+
 void Taskbar::setExternalWindows(const QList<ExternalWindow> &windows, unsigned long activeXid)
 {
     m_allExternalWindows = windows;
