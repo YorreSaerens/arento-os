@@ -26,6 +26,9 @@ class SnapAssistOverlay;
 class ExternalSnapFlyout;
 class SnapDividerHandle;
 class DesktopSwitchHud;
+class TaskViewOverlay;
+class WindowThumbCard;
+struct SwitchItem;
 class GestureEngine;
 class ScreenShareBorderOverlay;
 class DbusNotificationServer;
@@ -68,6 +71,12 @@ private:
     void toggleQuickSettings();
     void toggleCalendar();
     void showTaskView();
+    void closeTaskView();
+    QList<SwitchItem> buildSwitchItems(const QStringList &keys, const QSize &thumbMax) const;
+    QPixmap switchThumb(const QString &key, const QSize &thumbMax) const;
+    void activateSwitchKey(const QString &key);
+    void closeSwitchKey(const QString &key);
+    void buildAltTabOverlay();
     void switchVirtualDesktop(int desktopIndex);
     void rebuildVirtualDesktopBar();
     void setWallpaperForDesktop(int desktopIndex, const QString &imagePath);
@@ -195,7 +204,9 @@ private:
     QWidget *m_altTabOverlay = nullptr;
     int m_altTabIdx = 0;
     QStringList m_altTabKeys;               // "i:<winId>" or "x:<xid>"
-    QList<QWidget *> m_altTabCards;
+    QList<WindowThumbCard *> m_altTabCards;
+    int m_altTabTicks = 0;
+    TaskViewOverlay *m_taskView = nullptr;
     QTimer *m_altTabPoll = nullptr;
     QStringList m_focusHistory;             // MRU, most recent first
     QString m_lastStrutKey;
