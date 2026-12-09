@@ -34,7 +34,8 @@ XErrorHandler g_prevX11Handler = nullptr;
 
 int scopedX11ErrorHandler(Display *dpy, XErrorEvent *ev)
 {
-    if (dpy == g_guardedDisplay && ev && (ev->error_code == BadWindow || ev->error_code == BadDrawable))
+    if (dpy == g_guardedDisplay && ev && (ev->error_code == BadWindow || ev->error_code == BadDrawable
+                                               || ev->error_code == BadMatch))
         return 0; // Ignore transient BadWindow/BadDrawable when an external app closes mid-poll
     if (g_prevX11Handler)
         return g_prevX11Handler(dpy, ev);
@@ -458,19 +459,56 @@ QPixmap X11WindowTracker::captureWindowThumbnail(unsigned long xid, const QSize 
     for (const auto &ew : m_lastWindows) {
         if (ew.xid == xid) { minimized = ew.minimized; break; }
     }
-    if (!minimized) {
-        if (auto *scr = QGuiApplication::primaryScreen()) {
-            const QPixmap pm = scr->grabWindow(static_cast<WId>(xid));
-            if (!pm.isNull() && pm.width() > 1 && pm.height() > 1) {
-                m_thumbCache.insert(xid, pm.width() > 640 || pm.height() > 400
-                                             ? pm.scaled(640, 400, Qt::KeepAspectRatio, Qt::SmoothTransformation)
-                                             : pm);
-                return pm.scaled(maxSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            }
+    // Read the client window itself, never the screen: QScreen::grabWindow() copies
+    // screen pixels for root-depth windows, so a covering overlay (Task View) would end
+    // up in the preview. Without a compositor an obscured window has no own pixels, so
+    // then no new picture is taken while an Arento overlay is up.
+    if (!minimized && (m_liveCaptureAllowed || compositorActive())) {
+        const QImage img = grabClientImage(xid);
+        if (!img.isNull() && img.width() > 1 && img.height() > 1) {
+            const QPixmap pm = QPixmap::fromImage(img.width() > 640 || img.height() > 400
+                                                      ? img.scaled(640, 400, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                                                      : img);
+            m_thumbCache.insert(xid, pm);
+            return pm.scaled(maxSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
         }
     }
     const QPixmap cached = m_thumbCache.value(xid);
     if (cached.isNull())
         return QPixmap();
     return cached.scaled(maxSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+}
+
+bool X11WindowTracker::compositorActive() const
+{
+    if (!d->display)
+        return false;
+    const QByteArray sel = "_NET_WM_CM_S" + QByteArray::number(DefaultScreen(d->display));
+    const Atom a = XInternAtom(d->display, sel.constData(), False);
+    return a != None && XGetSelectionOwner(d->display, a) != None;
+}
+
+QImage X11WindowTracker::grabClientImage(unsigned long xid) const
+{
+    if (!d->display || xid == 0)
+        return QImage();
+    ScopedX11ErrorGuard guard(d->display);
+    const Window w = static_cast<Window>(xid);
+    XWindowAttributes wa;
+    std::memset(&wa, 0, sizeof(wa));
+    if (!XGetWindowAttributes(d->display, w, &wa) || wa.map_state != IsViewable
+        || wa.width < 2 || wa.height < 2)
+        return QImage();
+    XImage *img = XGetImage(d->display, w, 0, 0, static_cast<unsigned>(wa.width),
+                            static_cast<unsigned>(wa.height), AllPlanes, ZPixmap);
+    if (!img)
+        return QImage();
+    QImage out;
+    if (img->bits_per_pixel == 32 && img->data) {
+        const QImage::Format fmt = wa.depth == 32 ? QImage::Format_ARGB32_Premultiplied : QImage::Format_RGB32;
+        out = QImage(reinterpret_cast<const uchar *>(img->data), img->width, img->height,
+                     img->bytes_per_line, fmt).copy();
+    }
+    XDestroyImage(img);
+    return out;
 }

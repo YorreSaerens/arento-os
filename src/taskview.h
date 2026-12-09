@@ -8,6 +8,7 @@
 
 class QTimer;
 class QLabel;
+class QScrollArea;
 
 // One open window as shown by Alt+Tab and Task View.
 struct SwitchItem
@@ -44,8 +45,10 @@ public:
 signals:
     void activated(const QString &key);
     void closeRequested(const QString &key);
+    void contextMenuRequested(const QString &key, const QPoint &globalPos);
 
 protected:
+    void contextMenuEvent(QContextMenuEvent *e) override;
     void paintEvent(QPaintEvent *e) override;
     void enterEvent(QEnterEvent *e) override;
     void leaveEvent(QEvent *e) override;
@@ -85,7 +88,13 @@ private:
 };
 
 // Centered rows of cards, wrapped at maxWidth. Returns one rect per size, relative to area.
+// When the rows are taller than the area they start at its top (the caller scrolls).
 QList<QRect> layoutThumbCards(const QList<QSize> &sizes, const QRect &area, int spacing);
+
+// Largest preview height (multiple of 10, minH..maxH) whose card layout fits the area;
+// minH when even that does not fit (the caller then scrolls).
+int fitThumbHeightIn(const QList<QSize> &aspects, const QRect &area, int spacing, int maxH, int minH);
+bool thumbLayoutFits(const QList<QSize> &aspects, const QRect &area, int spacing, int thumbH);
 
 // Full-screen Task View (Win+Tab): every open window as a live card above all apps,
 // with the virtual-desktop strip at the bottom.
@@ -106,6 +115,9 @@ public:
     void setSelectedIndex(int idx);
     int thumbHeight() const { return m_thumbH; }
     QRect cardsArea() const;
+    // True when the cards do not fit even at the smallest preview size: the grid scrolls.
+    bool isScrollable() const;
+    QScrollArea *scrollArea() const { return m_scroll; }
 
     // Supplies fresh previews while the overlay is open (key, max size).
     std::function<QPixmap(const QString &, const QSize &)> thumbProvider;
@@ -116,6 +128,7 @@ public:
 signals:
     void activateRequested(const QString &key);
     void closeRequested(const QString &key);
+    void contextMenuRequested(const QString &key, const QPoint &globalPos);
     void dismissed();
 
 protected:
@@ -134,6 +147,8 @@ private:
     QPointer<QWidget> m_bottom;
     QPixmap m_backdrop;
     QLabel *m_empty = nullptr;
+    QScrollArea *m_scroll = nullptr;
+    QWidget *m_content = nullptr;
     QTimer *m_refresh = nullptr;
     int m_sel = -1;
     int m_thumbH = 200;
