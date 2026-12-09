@@ -12,6 +12,9 @@ class QHBoxLayout;
 class TaskbarAppButton;
 class QDateTime;
 
+// Icon the taskbar shows for an app window (built-in app id, else WM_CLASS lookup).
+QIcon taskbarIconForWindow(const QString &mappedAppId, const QString &wmClass, const QString &title);
+
 class Taskbar : public QWidget
 {
     Q_OBJECT
