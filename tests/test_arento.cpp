@@ -77,6 +77,9 @@
 #include <QAccessible>
 #include <QLabel>
 #include "taskview.h"
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QContextMenuEvent>
 #include "fluentcalendar.h"
 #include "icons.h"
 #include <QPushButton>
@@ -1887,7 +1890,7 @@ int main(int argc, char *argv[])
                       "Taakweergave: één kaart per venster, eerste geselecteerd");
         bool cardsInside = true;
         for (auto *c : tv.cards())
-            cardsInside = cardsInside && tv.cardsArea().contains(c->geometry());
+            cardsInside = cardsInside && tv.cardsArea().contains(QRect(c->mapTo(&tv, QPoint(0, 0)), c->size()));
         ARENTO_ASSERT(cardsInside, "Taakweergave: kaarten blijven binnen het vrije gebied boven de bureaubladbalk");
         QString tvClosed, tvActivated;
         bool tvDismissed = false;
@@ -1909,6 +1912,35 @@ int main(int argc, char *argv[])
         tv.setItems({}, false);
         ARENTO_ASSERT(tv.cards().isEmpty() && tv.selectedIndex() == -1,
                       "Taakweergave: zonder vensters geen kaarten en geen selectie");
+
+        // Too many windows for even the smallest previews: the grid scrolls, selection stays in view
+        TaskViewOverlay crowded;
+        crowded.resize(1024, 720);
+        QList<SwitchItem> lots;
+        for (int i = 0; i < 40; ++i)
+            lots << SwitchItem{QString("x:%1").arg(500 + i), QString("App %1").arg(i), WinIcons::notepad(16),
+                               QPixmap(), QSize(1280, 800)};
+        crowded.setItems(lots, true);
+        crowded.show();
+        ARENTO_ASSERT(crowded.isScrollable() && crowded.thumbHeight() == 110,
+                      "Taakweergave: bij heel veel vensters wordt het raster scrollbaar i.p.v. onder de balk te lopen");
+        crowded.setSelectedIndex(39);
+        QWidget *vp = crowded.scrollArea()->viewport();
+        const QRect lastInView(crowded.cards().last()->mapTo(vp, QPoint(0, 0)), crowded.cards().last()->size());
+        ARENTO_ASSERT(crowded.scrollArea()->verticalScrollBar()->value() > 0 && vp->rect().contains(lastInView),
+                      "Taakweergave: toetsenbordselectie scrollt de kaart in beeld");
+        crowded.hide();
+        ARENTO_ASSERT(fitThumbHeightIn({QSize(1280, 800)}, QRect(0, 0, 1600, 900), 4, 160, 90) == 160
+                          && fitThumbHeightIn(QList<QSize>(60, QSize(1280, 800)), QRect(0, 0, 1200, 600), 4, 160, 90) == 90,
+                      "Alt+Tab: voorbeelden krimpen tot 90 px voordat het paneel scrollt");
+
+        // Right-click on a card asks for its menu (sticky / move for built-in windows)
+        QString menuKey;
+        QObject::connect(&card, &WindowThumbCard::contextMenuRequested,
+                         [&](const QString &k, const QPoint &) { menuKey = k; });
+        QContextMenuEvent ctx(QContextMenuEvent::Mouse, QPoint(10, 10), card.mapToGlobal(QPoint(10, 10)));
+        QApplication::sendEvent(&card, &ctx);
+        ARENTO_ASSERT(menuKey == "x:42", "WindowThumbCard: rechtermuisklik vraagt het kaartmenu op");
 
         AcrylicPanel panel(false);
         panel.resize(120, 80);

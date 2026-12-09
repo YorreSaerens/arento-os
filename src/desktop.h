@@ -72,6 +72,10 @@ private:
     void toggleCalendar();
     void showTaskView();
     void closeTaskView();
+    QRect taskViewArea() const;
+    void refreshTaskViewItems();
+    void showSwitchCardMenu(const QString &key, const QPoint &globalPos);
+    void updateLiveCapturePolicy();
     QList<SwitchItem> buildSwitchItems(const QStringList &keys, const QSize &thumbMax) const;
     QPixmap switchThumb(const QString &key, const QSize &thumbMax) const;
     void activateSwitchKey(const QString &key);
@@ -207,6 +211,9 @@ private:
     QList<WindowThumbCard *> m_altTabCards;
     int m_altTabTicks = 0;
     TaskViewOverlay *m_taskView = nullptr;
+    QSet<QString> m_pendingCloseKeys;  // closed from Task View, hidden until confirmed
+    bool m_closingFromSwitcher = false;
+    class QScrollArea *m_altTabScroll = nullptr;
     QTimer *m_altTabPoll = nullptr;
     QStringList m_focusHistory;             // MRU, most recent first
     QString m_lastStrutKey;

@@ -11,6 +11,9 @@
 #include <QtMath>
 #include <QGuiApplication>
 #include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QContextMenuEvent>
 
 namespace {
 constexpr int kPad = 8;        // inner padding of a card
@@ -155,6 +158,12 @@ void WindowThumbCard::paintEvent(QPaintEvent *)
     p.setPen(QPen(m_dark ? QColor(255, 255, 255, 28) : QColor(0, 0, 0, 24), 1));
     p.setBrush(Qt::NoBrush);
     p.drawRoundedRect(QRectF(tr).adjusted(0.5, 0.5, -0.5, -0.5), 4, 4);
+}
+
+void WindowThumbCard::contextMenuEvent(QContextMenuEvent *e)
+{
+    emit contextMenuRequested(m_item.key, e->globalPos());
+    e->accept();
 }
 
 void WindowThumbCard::enterEvent(QEnterEvent *e)
@@ -337,6 +346,21 @@ TaskViewOverlay::TaskViewOverlay(QWidget *parent)
     setFocusPolicy(Qt::StrongFocus);
     setAccessibleName(QStringLiteral("Taakweergave"));
 
+    // Cards live in a transparent scroll area: with very many windows the grid scrolls
+    // instead of running under the desktop strip
+    m_scroll = new QScrollArea(this);
+    m_scroll->setFrameShape(QFrame::NoFrame);
+    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_scroll->setFocusPolicy(Qt::NoFocus);
+    m_scroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
+    m_scroll->viewport()->setAutoFillBackground(false);
+    m_content = new QWidget;
+    // No WA_TranslucentBackground on a child: it punches a hole through the acrylic backdrop
+    m_content->setAutoFillBackground(false);
+    m_scroll->viewport()->setStyleSheet(QStringLiteral("background: transparent;"));
+    m_scroll->setWidget(m_content);
+    m_scroll->setWidgetResizable(false);
+
     m_empty = new QLabel(QStringLiteral("Geen geopende vensters"), this);
     m_empty->setAlignment(Qt::AlignCenter);
     m_empty->hide();
@@ -353,20 +377,30 @@ QRect TaskViewOverlay::cardsArea() const
     return QRect(side, 56, qMax(0, width() - 2 * side), qMax(0, height() - 56 - bottom - 32));
 }
 
-int TaskViewOverlay::fitThumbHeight(const QList<QSize> &aspects, const QRect &area, int spacing)
+bool thumbLayoutFits(const QList<QSize> &aspects, const QRect &area, int spacing, int thumbH)
 {
-    for (int h = 260; h > 110; h -= 10) {
-        QList<QSize> sizes;
-        for (const QSize &a : aspects)
-            sizes << WindowThumbCard::cardSizeFor(a, h);
-        const QList<QRect> rects = layoutThumbCards(sizes, area, spacing);
-        int bottom = area.top();
-        for (const QRect &r : rects)
-            bottom = qMax(bottom, r.bottom());
-        if (bottom <= area.bottom())
+    QList<QSize> sizes;
+    for (const QSize &a : aspects)
+        sizes << WindowThumbCard::cardSizeFor(a, thumbH);
+    const QList<QRect> rects = layoutThumbCards(sizes, area, spacing);
+    int bottom = area.top();
+    for (const QRect &r : rects)
+        bottom = qMax(bottom, r.bottom());
+    return bottom <= area.bottom();
+}
+
+int fitThumbHeightIn(const QList<QSize> &aspects, const QRect &area, int spacing, int maxH, int minH)
+{
+    for (int h = maxH; h > minH; h -= 10) {
+        if (thumbLayoutFits(aspects, area, spacing, h))
             return h;
     }
-    return 110;
+    return minH;
+}
+
+int TaskViewOverlay::fitThumbHeight(const QList<QSize> &aspects, const QRect &area, int spacing)
+{
+    return fitThumbHeightIn(aspects, area, spacing, 260, 110);
 }
 
 void TaskViewOverlay::setItems(const QList<SwitchItem> &items, bool dark)
@@ -395,10 +429,11 @@ void TaskViewOverlay::rebuildCards()
         aspects << it.aspect;
     m_thumbH = fitThumbHeight(aspects, cardsArea(), 16);
     for (int i = 0; i < m_items.size(); ++i) {
-        auto *card = new WindowThumbCard(m_items.at(i), m_thumbH, m_dark, this);
+        auto *card = new WindowThumbCard(m_items.at(i), m_thumbH, m_dark, m_content);
         card->setSelected(i == m_sel);
         connect(card, &WindowThumbCard::activated, this, &TaskViewOverlay::activateRequested);
         connect(card, &WindowThumbCard::closeRequested, this, &TaskViewOverlay::closeRequested);
+        connect(card, &WindowThumbCard::contextMenuRequested, this, &TaskViewOverlay::contextMenuRequested);
         card->show();
         m_cards << card;
     }
@@ -411,7 +446,26 @@ void TaskViewOverlay::relayout()
     for (auto *c : m_cards)
         sizes << c->size();
     const QRect area = cardsArea();
-    const QList<QRect> rects = layoutThumbCards(sizes, area, 16);
+    m_scroll->setGeometry(area);
+    // Lay out in scroll-content coordinates; leave room for the scroll bar when needed
+    const int sbW = 14;
+    QRect local(0, 0, area.width(), area.height());
+    QList<QRect> rects = layoutThumbCards(sizes, local, 16);
+    int bottom = 0;
+    for (const QRect &r : rects)
+        bottom = qMax(bottom, r.bottom() + 1);
+    if (bottom > area.height()) {
+        local = QRect(0, 8, qMax(0, area.width() - sbW), area.height());
+        rects = layoutThumbCards(sizes, local, 16);
+        bottom = 0;
+        for (const QRect &r : rects)
+            bottom = qMax(bottom, r.bottom() + 1);
+        m_content->resize(area.width() - sbW, bottom + 16);
+        m_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    } else {
+        m_content->resize(area.width(), area.height());
+        m_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    }
     for (int i = 0; i < m_cards.size() && i < rects.size(); ++i)
         m_cards.at(i)->setGeometry(rects.at(i));
     m_empty->setGeometry(area);
@@ -441,6 +495,12 @@ void TaskViewOverlay::setSelectedIndex(int idx)
     m_sel = qBound(0, idx, int(m_cards.size()) - 1);
     for (int i = 0; i < m_cards.size(); ++i)
         m_cards.at(i)->setSelected(i == m_sel);
+    m_scroll->ensureWidgetVisible(m_cards.at(m_sel), 0, 16); // keyboard selection stays in view
+}
+
+bool TaskViewOverlay::isScrollable() const
+{
+    return m_content->height() > m_scroll->height();
 }
 
 void TaskViewOverlay::open(const QRect &area)

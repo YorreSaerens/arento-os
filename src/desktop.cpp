@@ -1876,6 +1876,8 @@ void Desktop::placeChildren()
     if (m_quickSettings)
         placePopup(m_quickSettings, QPoint(width() - m_quickSettings->width() - 12,
                                            height() - h - m_quickSettings->height() - 10));
+    if (m_taskView && m_taskView->isVisible())
+        m_taskView->setGeometry(taskViewArea());
     if (m_calendarPopup) {
         m_calendarPopup->fitToHeight(height() - h - 20); // never taller than the work area
         placePopup(m_calendarPopup, QPoint(width() - m_calendarPopup->width() - 12,
@@ -2166,7 +2168,8 @@ void Desktop::closeWindow(int id)
         m_focusHistory.removeAll(QString("i:%1").arg(id));
         win->animateClose([win] { win->deleteLater(); });
         // Like Windows: focus moves to the next window in MRU order when that is a built-in one
-        if (wasActive && !m_focusHistory.isEmpty() && m_focusHistory.first().startsWith("i:")) {
+        if (wasActive && !m_closingFromSwitcher && !m_focusHistory.isEmpty()
+            && m_focusHistory.first().startsWith("i:")) {
             const int next = m_focusHistory.first().mid(2).toInt();
             if (auto *nw = m_windows.value(next, nullptr)) {
                 if (nw->isVisible())
@@ -2270,30 +2273,91 @@ void Desktop::showTaskView()
             activateSwitchKey(key);
         });
         connect(m_taskView, &TaskViewOverlay::closeRequested, this, [this](const QString &key) {
+            // Hide the card at once; an app may refuse to close ("Save changes?"), so the
+            // card comes back when the window is still there a moment later
+            m_pendingCloseKeys.insert(key);
             closeSwitchKey(key);
-            // The X11 list updates on the next poll; drop the card right away
-            QStringList keys = buildSwitchList();
-            keys.removeAll(key);
-            m_taskView->setItems(buildSwitchItems(keys, QSize(640, 400)), m_dark);
+            refreshTaskViewItems();
+            QTimer::singleShot(1500, this, [this, key] {
+                m_pendingCloseKeys.remove(key);
+                refreshTaskViewItems();
+            });
         });
+        connect(m_taskView, &TaskViewOverlay::contextMenuRequested, this, &Desktop::showSwitchCardMenu);
         connect(m_taskView, &TaskViewOverlay::dismissed, this, [this] {
             if (m_vdeskBar) m_vdeskBar->hide();
+            updateLiveCapturePolicy();
         });
     }
 
-    // Task View covers every app window but leaves the taskbar visible
-    QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen();
-    QRect area = scr ? scr->geometry() : geometry();
-    if (m_taskbar && m_taskbar->isVisible())
-        area.setBottom(area.bottom() - m_taskbar->height());
-
-    m_taskView->open(area);
+    // Previews are taken before the overlay covers the screen
+    m_pendingCloseKeys.clear();
+    const QList<SwitchItem> items = buildSwitchItems(buildSwitchList(), QSize(640, 400));
+    m_taskView->open(taskViewArea());
+    updateLiveCapturePolicy();
     if (QSettings("Arento", "ArentoOS").value("multitasking/virtualDesktops", true).toBool()) {
         rebuildVirtualDesktopBar(); // parents itself into the Task View while it is open
     } else if (m_vdeskBar) {
         m_vdeskBar->hide();
     }
-    m_taskView->setItems(buildSwitchItems(buildSwitchList(), QSize(640, 400)), m_dark);
+    m_taskView->setItems(items, m_dark);
+}
+
+QRect Desktop::taskViewArea() const
+{
+    // Task View covers every app window but leaves the taskbar visible
+    QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen();
+    QRect area = scr ? scr->geometry() : geometry();
+    if (m_taskbar && m_taskbar->isVisible())
+        area.setBottom(area.bottom() - m_taskbar->height());
+    return area;
+}
+
+void Desktop::refreshTaskViewItems()
+{
+    if (!m_taskView || !m_taskView->isVisible())
+        return;
+    QStringList keys = buildSwitchList();
+    for (const QString &k : std::as_const(m_pendingCloseKeys))
+        keys.removeAll(k);
+    m_taskView->setItems(buildSwitchItems(keys, QSize(640, 400)), m_dark);
+}
+
+void Desktop::updateLiveCapturePolicy()
+{
+    if (!m_x11)
+        return;
+    const bool overlayUp = (m_taskView && m_taskView->isVisible())
+                           || (m_altTabOverlay && m_altTabOverlay->isVisible());
+    m_x11->setLiveCaptureAllowed(!overlayUp);
+}
+
+void Desktop::showSwitchCardMenu(const QString &key, const QPoint &globalPos)
+{
+    // Built-in windows keep the options of the old window chips; app windows have none
+    if (!key.startsWith(QLatin1String("i:")))
+        return;
+    const int wid = key.mid(2).toInt();
+    if (!m_windows.contains(wid))
+        return;
+    QMenu m(m_taskView);
+    auto *st = m.addAction(QStringLiteral("Dit venster op alle bureaubladen tonen"));
+    st->setCheckable(true);
+    st->setChecked(m_stickyAllDesktops.contains(wid));
+    connect(st, &QAction::triggered, this, [this, wid] { toggleWindowOnAllDesktops(wid); });
+    for (int dsk = 0; dsk < m_desktopCount; ++dsk) {
+        if (dsk == m_windowDesktop.value(wid, 0))
+            continue;
+        m.addAction(QStringLiteral("Verplaatsen naar Bureaublad %1").arg(dsk + 1), this,
+                    [this, wid, dsk] { moveWindowToDesktop(wid, dsk); });
+    }
+    m.addSeparator();
+    m.addAction(QStringLiteral("Sluiten"), this, [this, key] { emit m_taskView->closeRequested(key); });
+    m.exec(globalPos);
+    if (m_taskView && m_taskView->isVisible()) {
+        m_taskView->grabKeyboard(); // the menu took the keyboard grab
+        refreshTaskViewItems();
+    }
 }
 
 void Desktop::closeTaskView()
@@ -2365,8 +2429,10 @@ void Desktop::activateSwitchKey(const QString &key)
 void Desktop::closeSwitchKey(const QString &key)
 {
     if (key.startsWith(QLatin1String("i:"))) {
-        if (auto *win = m_windows.value(key.mid(2).toInt(), nullptr))
-            win->close();
+        // No automatic focus hand-over: activating a window would close the switcher
+        m_closingFromSwitcher = true;
+        closeWindow(key.mid(2).toInt());
+        m_closingFromSwitcher = false;
     } else if (key.startsWith(QLatin1String("x:")) && m_x11) {
         m_x11->closeWindow(key.mid(2).toULong());
     }
@@ -2804,6 +2870,7 @@ void Desktop::buildAltTabOverlay()
         m_altTabOverlay = nullptr;
     }
     m_altTabCards.clear();
+    m_altTabScroll = nullptr;
     const QList<SwitchItem> items = buildSwitchItems(m_altTabKeys, QSize(640, 400));
     // Keys whose window vanished are dropped so indices match the cards
     QStringList keys;
@@ -2831,12 +2898,32 @@ void Desktop::buildAltTabOverlay()
     frame->setObjectName("altTab");
 
     const QRect screenRect = QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry() : geometry();
-    // Windows 11: previews ~160 px high, rows wrap at ~85% of the screen width
-    const int thumbH = screenRect.height() >= 900 ? 160 : 130;
+    // Windows 11: previews ~160 px high, rows wrap at ~85% of the screen width; the panel
+    // never grows past ~85% of the screen height (smaller previews first, then it scrolls)
     const int maxW = int(screenRect.width() * 0.85) - 32;
+    const int maxH = int(screenRect.height() * 0.85) - 32;
+    QList<QSize> aspects;
+    for (const auto &it : items)
+        aspects << it.aspect;
+    const int baseH = screenRect.height() >= 900 ? 160 : 130;
+    const int thumbH = fitThumbHeightIn(aspects, QRect(0, 0, maxW, maxH), 4, baseH, 90);
+    const bool scroll = !thumbLayoutFits(aspects, QRect(0, 0, maxW, maxH), 4, thumbH);
+
+    m_altTabScroll = new QScrollArea(frame);
+    m_altTabScroll->setFrameShape(QFrame::NoFrame);
+    m_altTabScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_altTabScroll->setVerticalScrollBarPolicy(scroll ? Qt::ScrollBarAlwaysOn : Qt::ScrollBarAlwaysOff);
+    m_altTabScroll->setFocusPolicy(Qt::NoFocus);
+    m_altTabScroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
+    m_altTabScroll->viewport()->setAutoFillBackground(false);
+    auto *content = new QWidget;
+    content->setAutoFillBackground(false);
+    m_altTabScroll->viewport()->setStyleSheet(QStringLiteral("background: transparent;"));
+    m_altTabScroll->setWidget(content);
+
     QList<QSize> sizes;
     for (int i = 0; i < items.size(); ++i) {
-        auto *card = new WindowThumbCard(items.at(i), thumbH, m_dark, frame);
+        auto *card = new WindowThumbCard(items.at(i), thumbH, m_dark, content);
         card->setSelected(i == m_altTabIdx);
         connect(card, &WindowThumbCard::activated, this, [this](const QString &key) {
             m_altTabIdx = qMax(0, m_altTabKeys.indexOf(key));
@@ -2852,6 +2939,8 @@ void Desktop::buildAltTabOverlay()
             }
             if (idx >= 0 && idx < m_altTabIdx)
                 --m_altTabIdx;
+            // Keep the index valid right away: Alt may be released before the rebuild runs
+            m_altTabIdx = qBound(0, m_altTabIdx, int(m_altTabKeys.size()) - 1);
             QTimer::singleShot(0, this, [this] { if (m_altTabOverlay) buildAltTabOverlay(); });
         });
         sizes << card->size();
@@ -2860,30 +2949,34 @@ void Desktop::buildAltTabOverlay()
     int rowW = 0;
     for (const QSize &s : sizes)
         rowW += s.width() + 4;
-    const QRect area(16, 16, qMin(maxW, qMax(0, rowW - 4)), 10000);
+    const int sbW = scroll ? 14 : 0;
+    const QRect area(0, 0, qMin(maxW - sbW, qMax(0, rowW - 4)), 100000);
     const QList<QRect> rects = layoutThumbCards(sizes, area, 4);
     QRect bounds;
-    for (int i = 0; i < rects.size(); ++i) {
-        m_altTabCards.at(i)->setGeometry(rects.at(i));
+    for (int i = 0; i < rects.size(); ++i)
         bounds = bounds.united(rects.at(i));
-    }
-    // layoutThumbCards centers vertically in the (huge) area: shift everything up
-    const int dy = bounds.top() - 16;
-    for (auto *c : m_altTabCards)
-        c->move(c->x(), c->y() - dy);
-    bounds.translate(0, -dy);
-    frame->setGeometry(0, 0, bounds.right() + 17, bounds.bottom() + 17);
+    // layoutThumbCards centers vertically in the (huge) area: shift everything to the top
+    for (int i = 0; i < rects.size(); ++i)
+        m_altTabCards.at(i)->setGeometry(rects.at(i).translated(-bounds.left(), -bounds.top()));
+    content->resize(bounds.width(), bounds.height());
+    const QSize view(bounds.width() + sbW, qMin(bounds.height(), maxH));
+    m_altTabScroll->setGeometry(16, 16, view.width(), view.height());
+    frame->setGeometry(0, 0, view.width() + 32, view.height() + 32);
     m_altTabOverlay->resize(frame->size());
     m_altTabOverlay->move(screenRect.center() - QPoint(m_altTabOverlay->width() / 2, m_altTabOverlay->height() / 2));
     frame->setBackdrop(blurredScreenBackdrop(m_altTabOverlay->geometry()));
     m_altTabOverlay->show();
     m_altTabOverlay->raise();
+    updateAltTabSelection();
+    updateLiveCapturePolicy();
 }
 
 void Desktop::updateAltTabSelection()
 {
     for (int i = 0; i < m_altTabCards.size(); ++i)
         m_altTabCards.at(i)->setSelected(i == m_altTabIdx);
+    if (m_altTabScroll && m_altTabIdx >= 0 && m_altTabIdx < m_altTabCards.size())
+        m_altTabScroll->ensureWidgetVisible(m_altTabCards.at(m_altTabIdx), 0, 8);
 }
 
 void Desktop::cancelAltTab()
@@ -2891,11 +2984,13 @@ void Desktop::cancelAltTab()
     if (m_altTabPoll) m_altTabPoll->stop();
     m_altTabCards.clear();
     m_altTabKeys.clear();
+    m_altTabScroll = nullptr;
     if (m_altTabOverlay) {
         m_altTabOverlay->hide();
         m_altTabOverlay->deleteLater();
         m_altTabOverlay = nullptr;
     }
+    updateLiveCapturePolicy();
 }
 
 void Desktop::commitAltTab()

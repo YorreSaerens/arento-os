@@ -3,6 +3,7 @@
 #include <QList>
 #include <QString>
 #include <QPixmap>
+#include <QImage>
 #include <QRect>
 #include <QHash>
 
@@ -41,6 +42,12 @@ public:
     // returns the last preview taken while it was visible, or an empty pixmap.
     QPixmap captureWindowThumbnail(unsigned long xid, const QSize &maxSize = QSize(220, 130)) const;
     bool hasCachedThumbnail(unsigned long xid) const { return m_thumbCache.contains(xid); }
+    // Previews read the window's own contents (XGetImage on the client window), which is
+    // only exact when a compositor keeps every window's pixels offscreen.
+    bool compositorActive() const;
+    // false: never take a new picture now (an Arento overlay covers the screen and no
+    // compositor runs), only return the cached preview
+    void setLiveCaptureAllowed(bool allowed) { m_liveCaptureAllowed = allowed; }
     unsigned long activeWindowXid() const { return m_lastActive; }
     QList<ExternalWindow> windows() const { return m_lastWindows; }
     // True when xid is a tracked (taskbar-eligible) external client window
@@ -56,5 +63,7 @@ private:
     Impl *d;
     QList<ExternalWindow> m_lastWindows;
     mutable QHash<unsigned long, QPixmap> m_thumbCache; // last good preview per window (max 640x400)
+    bool m_liveCaptureAllowed = true;
+    QImage grabClientImage(unsigned long xid) const;
     unsigned long m_lastActive = 0;
 };
