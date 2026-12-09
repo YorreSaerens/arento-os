@@ -2337,6 +2337,34 @@ int main(int argc, char *argv[])
                       "Instellingen: accountfoto, volledige naam en 'Lokaal account' linksboven");
     }
 
+    // ---- Account picture: save keeps the old one on failure, Settings refreshes in place ----
+    {
+        QTemporaryDir picHome;
+        const QByteArray oldHome = qgetenv("HOME");
+        qputenv("HOME", picHome.path().toLocal8Bit());
+        QImage first(20, 10, QImage::Format_ARGB32);
+        first.fill(QColor("#2b7cd3"));
+        first.save(picHome.path() + "/first.png", "PNG");
+        QString picErr;
+        const bool savedFirst = UserAccount::setPicture(picHome.path() + "/first.png", &picErr);
+        const QImage faceImg(picHome.path() + "/.face");
+        const bool notImage = !UserAccount::setPicture(picHome.path() + "/missing.png", &picErr);
+        const QImage stillFace(picHome.path() + "/.face");
+        ARENTO_ASSERT(QFileInfo(picHome.path() + "/.face.icon").isSymLink()
+                          && faceImg.width() == faceImg.height() && notImage && !stillFace.isNull()
+                          && faceImg.pixelColor(5, 5) == QColor("#2b7cd3"),
+                      "Accountfoto: vierkant opgeslagen in ~/.face; een mislukte keuze laat de oude foto staan");
+        (void)savedFirst; // AccountsService may refuse in CI: the local copy is what matters here
+        qputenv("HOME", oldHome);
+
+        SettingsApp picSettings;
+        picSettings.openPage("yourinfo");
+        const int headers = picSettings.findChildren<QLabel *>("accountHeaderPicture").size();
+        const QStringList infoCrumb = picSettings.breadcrumb();
+        ARENTO_ASSERT(headers >= 1 && infoCrumb.size() == 2 && infoCrumb.last() == "Uw info",
+                      "Instellingen: Accounts > Uw info met grote accountfoto");
+    }
+
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
     return 0;
 }

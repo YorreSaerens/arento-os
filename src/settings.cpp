@@ -717,6 +717,11 @@ void SettingsApp::openPage(const QString &page)
     } else if (key == QLatin1String("taskbar")) {
         showSection(4);
         pushSubpage("Taakbalk", createTaskbarSubpage());
+    } else if (key == QLatin1String("accounts")) {
+        showSection(6);
+    } else if (key == QLatin1String("yourinfo")) {
+        showSection(6);
+        pushSubpage("Uw info", createUserInfoSubpage());
     }
 }
 
@@ -734,6 +739,8 @@ void SettingsApp::refreshAccountPicture()
 {
     if (m_accountPicture)
         m_accountPicture->setPixmap(UserAccount::avatar(m_accountPicture->width(), m_dark));
+    for (QLabel *pic : findChildren<QLabel *>("accountHeaderPicture"))
+        pic->setPixmap(UserAccount::avatar(pic->width(), m_dark));
 }
 
 void SettingsApp::setDarkTheme(bool dark)
@@ -4017,12 +4024,9 @@ QWidget *SettingsApp::createUserInfoSubpage()
             "Afbeeldingen (*.png *.jpg *.jpeg *.bmp *.gif *.webp)");
         if (file.isEmpty()) return;
         QString err;
-        if (!UserAccount::setPicture(file, &err)) {
+        if (!UserAccount::setPicture(file, &err))
             QMessageBox::warning(this, "Accountfoto", err);
-            return;
-        }
-        refreshAccountPicture();
-        pushSubpage("Uw info", createUserInfoSubpage()); // redraw the big picture
+        refreshAccountPicture(); // sidebar and the big pictures on this page, in place
     });
     phl->addWidget(photoLbl, 1);
     phl->addWidget(browseBtn);

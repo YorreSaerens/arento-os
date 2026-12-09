@@ -15,7 +15,7 @@ class SettingsApp : public QWidget
 public:
     explicit SettingsApp(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
-    // Jump straight to a page: display, sound, personalization, network, taskbar
+    // Jump straight to a page: display, sound, personalization, network, taskbar, accounts, yourinfo
     void openPage(const QString &page);
     QStringList breadcrumb() const; // titles of the page path shown, e.g. Systeem > Beeldscherm
     QWidget *takeHeaderBar();

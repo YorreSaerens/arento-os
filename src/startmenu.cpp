@@ -653,6 +653,9 @@ void StartMenu::focusSearch()
 void StartMenu::showEvent(QShowEvent *e)
 {
     QWidget::showEvent(e);
+    // A picture chosen in Settings (another process) shows the next time Start opens
+    if (m_accountPicture)
+        m_accountPicture->setPixmap(UserAccount::avatar(32, m_dark));
     // Windows 11: Start always opens clean with the caret in the search box, so typing
     // right away searches. Re-apply after the event loop in case the WM activates late.
     focusSearch();

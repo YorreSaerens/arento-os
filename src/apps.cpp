@@ -1266,6 +1266,7 @@ LockScreen::LockScreen(QWidget *parent)
     // Same account name and picture as Start and Settings
     const QString displayName = UserAccount::displayName();
     auto *avatar = new QLabel(m_loginLayer);
+    m_accountPicture = avatar;
     avatar->setFixedSize(112, 112);
     avatar->setAlignment(Qt::AlignCenter);
     // Picture or Windows' grey default silhouette (never the distribution logo)
@@ -1355,6 +1356,9 @@ bool LockScreen::lockStatePending()
 
 void LockScreen::engage(const QRect &geometry)
 {
+    // Current account picture each time the screen locks (it may have changed in Settings)
+    if (m_accountPicture)
+        m_accountPicture->setPixmap(UserAccount::avatar(112, true));
     // Persist the locked state first: if the shell crashes or is killed while
     // locked, the session watchdog restarts it and Desktop re-locks at startup.
     QFile marker(lockStatePath());

@@ -3,11 +3,13 @@
 #include <QCryptographicHash>
 #include <QDBusConnection>
 #include <QDBusInterface>
+#include <QDBusMessage>
 #include <QDBusReply>
 #include <QDBusObjectPath>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QImage>
 #include <QPainter>
 #include <QPainterPath>
@@ -205,16 +207,28 @@ bool setPicture(const QString &imagePath, QString *error)
     const QImage square = img.copy((img.width() - side) / 2, (img.height() - side) / 2, side, side)
                               .scaled(448, 448, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     const QString face = QDir::homePath() + "/.face";
-    QFile::remove(QDir::homePath() + "/.face.icon");
-    QFile::remove(face);
-    if (!square.save(face, "PNG")) {
+    // Write to a temporary file and swap it in only when complete: a full disk keeps the old picture
+    QSaveFile out(face);
+    if (!out.open(QIODevice::WriteOnly) || !square.save(&out, "PNG") || !out.commit()) {
         if (error) *error = QStringLiteral("De foto kon niet worden opgeslagen.");
         return false;
     }
-    QFile::link(face, QDir::homePath() + "/.face.icon");
+    const QString icon = QDir::homePath() + "/.face.icon";
+    if (QFileInfo(icon).symLinkTarget() != QFileInfo(face).absoluteFilePath()) {
+        QFile::remove(icon);
+        QFile::link(face, icon);
+    }
+    // AccountsService feeds the sign-in screen; its IconFile also wins in picturePath()
     QScopedPointer<QDBusInterface> u(accountsUser());
-    if (u)
-        u->call("SetIconFile", face); // greeter and other users' lists; may need no extra rights
+    if (u) {
+        const QDBusMessage reply = u->call("SetIconFile", face);
+        if (reply.type() == QDBusMessage::ErrorMessage) {
+            if (error)
+                *error = QStringLiteral("De foto is opgeslagen, maar het aanmeldscherm kon niet worden bijgewerkt (%1).")
+                             .arg(reply.errorMessage());
+            return false;
+        }
+    }
     return true;
 }
 
