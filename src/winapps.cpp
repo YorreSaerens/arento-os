@@ -41,6 +41,20 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QMenuBar>
+#include <QMenu>
+#include <QAction>
+#include <QToolButton>
+#include <QFontDialog>
+#include <QFontDatabase>
+#include <QTextDocument>
+#include <QTextCursor>
+#include <QTextBlock>
+#include <QEnterEvent>
+#include <QShowEvent>
+#include "fluentfont.h"
+#include "winwindow.h"
+#include "appprocess.h"
 #include <cmath>
 
 // ============================================================================
@@ -343,128 +357,232 @@ void SnippingToolApp::setDarkTheme(bool dark)
 }
 
 // ============================================================================
-// 3. NotepadAppV2 (Windows 11 Tabbed Notepad + Auto-Save + Find/Replace + MD)
+// 3. NotepadAppV2 (Windows 11 Notepad: tabs in the title bar, menu bar,
+//    borderless editor, status bar + Auto-Save session + Find/Replace + MD)
 // ============================================================================
+namespace {
+
+// Tab close button like Windows 11 Notepad: a small grey "x", or a dot for a
+// document with unsaved changes until the pointer hovers it.
+class NotepadTabCloseButton : public QToolButton
+{
+public:
+    explicit NotepadTabCloseButton(QWidget *parent = nullptr)
+        : QToolButton(parent)
+    {
+        setObjectName(QStringLiteral("npTabClose"));
+        setFixedSize(20, 20);
+        setFocusPolicy(Qt::NoFocus);
+        setAutoRaise(true);
+        setToolTip(QStringLiteral("Tabblad sluiten (Ctrl+W)"));
+        setAccessibleName(QStringLiteral("Tabblad sluiten"));
+        refresh();
+    }
+
+    void setModified(bool modified)
+    {
+        m_modified = modified;
+        setProperty("modified", modified);
+        refresh();
+    }
+
+protected:
+    void enterEvent(QEnterEvent *e) override
+    {
+        m_hovered = true;
+        refresh();
+        QToolButton::enterEvent(e);
+    }
+
+    void leaveEvent(QEvent *e) override
+    {
+        m_hovered = false;
+        refresh();
+        QToolButton::leaveEvent(e);
+    }
+
+private:
+    void refresh()
+    {
+        setText((m_modified && !m_hovered) ? QStringLiteral("●") : QStringLiteral("✕"));
+    }
+
+    bool m_modified = false;
+    bool m_hovered = false;
+};
+
+QString notepadTabStripStyle(bool dark, bool inTitleBar)
+{
+    const QString stripBg = inTitleBar ? QStringLiteral("transparent") : (dark ? QStringLiteral("#202020") : QStringLiteral("#f3f3f3"));
+    const QString text = dark ? QStringLiteral("#ffffff") : QStringLiteral("#1a1a1a");
+    const QString dim = dark ? QStringLiteral("#c5c5c5") : QStringLiteral("#5f5f5f");
+    const QString selected = dark ? QStringLiteral("#2c2c2c") : QStringLiteral("#fbfbfb");
+    const QString hover = dark ? QStringLiteral("rgba(255,255,255,15)") : QStringLiteral("rgba(0,0,0,10)");
+    const QString press = dark ? QStringLiteral("rgba(255,255,255,24)") : QStringLiteral("rgba(0,0,0,16)");
+    return QStringLiteral(
+               "QWidget#npTabStrip { background: %1; }"
+               "QTabBar#npTabBar { background: transparent; border: none; }"
+               "QTabBar#npTabBar::tab { background: transparent; color: %2; border: none;"
+               " border-top-left-radius: 8px; border-top-right-radius: 8px;"
+               " padding: 0px 6px 0px 12px; margin-right: 2px; height: 34px; min-width: 110px; font-size: 12px; }"
+               "QTabBar#npTabBar::tab:selected { background: %4; }"
+               "QTabBar#npTabBar::tab:hover:!selected { background: %5; }"
+               "QToolButton#npTabClose { background: transparent; border: none; border-radius: 4px;"
+               " color: %3; font-size: 10px; padding: 0px; }"
+               "QToolButton#npTabClose:hover { background: %5; color: %2; }"
+               "QToolButton#npTabClose:pressed { background: %6; }"
+               "QToolButton#npNewTab { background: transparent; border: none; border-radius: 4px; color: %2; font-size: 16px; }"
+               "QToolButton#npNewTab:hover { background: %5; }"
+               "QToolButton#npNewTab:pressed { background: %6; }")
+        .arg(stripBg, text, dim, selected, hover, press);
+}
+
+} // namespace
+
 NotepadAppV2::NotepadAppV2(QWidget *parent)
     : QWidget(parent)
 {
     setWindowTitle("Kladblok");
     resize(820, 560);
 
+    // Windows 11 Notepad uses Consolas 11; keep a generic monospace font elsewhere.
+    if (QFontDatabase::families().contains(QStringLiteral("Consolas"))) {
+        m_baseFont = QFont(QStringLiteral("Consolas"), 11);
+    } else {
+        m_baseFont = QFont(QStringLiteral("monospace"));
+        m_baseFont.setStyleHint(QFont::Monospace);
+        m_baseFont.setPointSize(10);
+    }
+
     auto *vl = new QVBoxLayout(this);
     vl->setContentsMargins(0, 0, 0, 0);
     vl->setSpacing(0);
 
-    // Top toolbar
-    auto *bar = new QWidget(this);
-    bar->setObjectName("npBar");
-    bar->setFixedHeight(40);
-    auto *hl = new QHBoxLayout(bar);
-    hl->setContentsMargins(10, 4, 10, 4);
-    hl->setSpacing(6);
-    auto *btnNew = new QPushButton("+ Tab", bar);
-    auto *btnOpen = new QPushButton("Openen", bar);
-    auto *btnSave = new QPushButton("Opslaan", bar);
-    auto *btnFind = new QPushButton("Zoeken (Ctrl+F)", bar);
-    auto *btnPrint = new QPushButton("Afdrukken… (Ctrl+P)", bar);
-    btnPrint->setToolTip("Huidig tabblad afdrukken (Ctrl+Shift+P: afdrukvoorbeeld)");
-    auto *btnMd = new QPushButton("Markdown-voorbeeld", bar);
-    btnMd->setCheckable(true);
-    for (auto *b : {btnNew, btnOpen, btnSave, btnFind, btnPrint, btnMd})
-        b->setFocusPolicy(Qt::NoFocus);
-    hl->addWidget(btnNew);
-    hl->addWidget(btnOpen);
-    hl->addWidget(btnSave);
-    hl->addWidget(btnFind);
-    hl->addWidget(btnPrint);
-    hl->addStretch();
-    hl->addWidget(btnMd);
+    // Tab strip: moves into the WinWindow title bar when hosted in one (see showEvent)
+    m_tabStrip = new QWidget(this);
+    m_tabStrip->setObjectName("npTabStrip");
+    m_tabStrip->setMinimumHeight(40);
+    auto *tl = new QHBoxLayout(m_tabStrip.data());
+    tl->setContentsMargins(8, 0, 8, 0);
+    tl->setSpacing(4);
+    m_tabBar = new QTabBar(m_tabStrip.data());
+    m_tabBar->setObjectName("npTabBar");
+    m_tabBar->setDrawBase(false);
+    m_tabBar->setExpanding(false);
+    m_tabBar->setMovable(true);
+    m_tabBar->setDocumentMode(true);
+    m_tabBar->setElideMode(Qt::ElideRight);
+    m_tabBar->setUsesScrollButtons(true);
+    m_tabBar->setFocusPolicy(Qt::NoFocus);
+    auto *newTabBtn = new QToolButton(m_tabStrip.data());
+    newTabBtn->setObjectName("npNewTab");
+    newTabBtn->setFixedSize(32, 32);
+    newTabBtn->setFocusPolicy(Qt::NoFocus);
+    newTabBtn->setToolTip("Nieuw tabblad (Ctrl+T)");
+    newTabBtn->setAccessibleName("Nieuw tabblad");
+    if (!FluentFont::tag(newTabBtn, QStringLiteral("add"), 14))
+        newTabBtn->setText("+");
+    tl->addWidget(m_tabBar.data(), 0, Qt::AlignBottom);
+    tl->addWidget(newTabBtn, 0, Qt::AlignVCenter);
+    tl->addStretch(1);
+    connect(newTabBtn, &QToolButton::clicked, this, [this] { addNewTab(); });
+    connect(m_tabBar.data(), &QTabBar::currentChanged, this, [this](int idx) {
+        if (QWidget *page = pageAt(idx))
+            m_pages->setCurrentWidget(page);
+        updateStatusBar();
+    });
+
+    // Classic menu bar (Bestand / Bewerken / Weergeven) with the gear at the far right
+    buildMenuBar();
 
     // Inline Find & Replace bar
     m_findBar = new QWidget(this);
-    m_findBar->setObjectName("npBar");
+    m_findBar->setObjectName("npFindBar");
     auto *fl = new QHBoxLayout(m_findBar);
     fl->setContentsMargins(10, 6, 10, 6);
     fl->setSpacing(6);
     m_findEdit = new QLineEdit(m_findBar);
-    m_findEdit->setPlaceholderText("Zoeken...");
+    m_findEdit->setPlaceholderText("Zoeken");
     m_replaceEdit = new QLineEdit(m_findBar);
-    m_replaceEdit->setPlaceholderText("Vervangen door...");
+    m_replaceEdit->setPlaceholderText("Vervangen door");
+    auto *btnPrev = new QPushButton("Vorige", m_findBar);
     auto *btnNext = new QPushButton("Volgende", m_findBar);
     auto *btnRep = new QPushButton("Alles vervangen", m_findBar);
-    auto *btnCloseFind = new QPushButton("\u2715", m_findBar);
+    btnRep->setObjectName("npReplaceAll");
+    auto *btnCloseFind = new QPushButton("✕", m_findBar);
     btnCloseFind->setFixedSize(26, 26);
+    btnCloseFind->setToolTip("Sluiten");
     fl->addWidget(m_findEdit, 1);
     fl->addWidget(m_replaceEdit, 1);
+    fl->addWidget(btnPrev);
     fl->addWidget(btnNext);
     fl->addWidget(btnRep);
     fl->addWidget(btnCloseFind);
     m_findBar->hide();
 
-    m_tabs = new QTabWidget(this);
-    m_tabs->setTabsClosable(true);
-    m_tabs->setMovable(true);
-    m_tabs->setDocumentMode(true);
-    connect(m_tabs, &QTabWidget::tabCloseRequested, this, [this](int idx) {
-        if (m_tabs->count() > 1) {
-            m_tabs->widget(idx)->deleteLater();
-            m_tabs->removeTab(idx);
-            saveSession();
-        }
-    });
-    connect(m_tabs, &QTabWidget::currentChanged, this, [this] { updateStatusBar(); });
+    m_pages = new QStackedWidget(this);
+    m_pages->setObjectName("npPages");
 
-    m_status = new QLabel("Regel 1, Kol 1  •  0 woorden  •  0 tekens  •  UTF-8", this);
-    m_status->setObjectName("npStatus");
+    // Status bar: "Rg 1, Kol 1 | 0 tekens" left, "100% | Unix (LF) | UTF-8" right
+    m_statusBar = new QWidget(this);
+    m_statusBar->setObjectName("npStatusBar");
+    m_statusBar->setFixedHeight(28);
+    auto *sl = new QHBoxLayout(m_statusBar);
+    sl->setContentsMargins(14, 0, 14, 0);
+    sl->setSpacing(12);
+    auto mkStatusLabel = [this](const QString &name, const QString &text) {
+        auto *l = new QLabel(text, m_statusBar);
+        l->setObjectName(name);
+        return l;
+    };
+    auto mkStatusSep = [this] {
+        auto *s = new QWidget(m_statusBar);
+        s->setObjectName("npStatusSep");
+        s->setFixedSize(1, 16);
+        return s;
+    };
+    m_posLabel = mkStatusLabel("npPos", "Rg 1, Kol 1");
+    m_countLabel = mkStatusLabel("npCount", "0 tekens");
+    m_zoomLabel = mkStatusLabel("npZoom", "100%");
+    m_eolLabel = mkStatusLabel("npEol", "Unix (LF)");
+    m_encLabel = mkStatusLabel("npEncoding", "UTF-8");
+    sl->addWidget(m_posLabel);
+    sl->addWidget(mkStatusSep());
+    sl->addWidget(m_countLabel);
+    sl->addStretch(1);
+    sl->addWidget(m_zoomLabel);
+    sl->addWidget(mkStatusSep());
+    sl->addWidget(m_eolLabel);
+    sl->addWidget(mkStatusSep());
+    sl->addWidget(m_encLabel);
 
-    vl->addWidget(bar);
+    vl->addWidget(m_tabStrip.data());
+    vl->addWidget(m_menuBar);
     vl->addWidget(m_findBar);
-    vl->addWidget(m_tabs, 1);
-    vl->addWidget(m_status);
+    vl->addWidget(m_pages, 1);
+    vl->addWidget(m_statusBar);
 
-    connect(btnNew, &QPushButton::clicked, this, [this] { addNewTab(); });
-    connect(btnOpen, &QPushButton::clicked, this, [this] {
-        const QString p = QFileDialog::getOpenFileName(this, "Bestand openen", QDir::homePath());
-        if (!p.isEmpty()) openFile(p);
-    });
-    connect(btnSave, &QPushButton::clicked, this, [this] { saveCurrentTab(false); });
-    connect(btnFind, &QPushButton::clicked, this, [this] {
-        m_findBar->setVisible(!m_findBar->isVisible());
-        if (m_findBar->isVisible()) m_findEdit->setFocus();
-    });
     connect(btnCloseFind, &QPushButton::clicked, m_findBar, &QWidget::hide);
-    connect(btnPrint, &QPushButton::clicked, this, [this] { printCurrentTab(false); });
-    auto *scPrint = new QShortcut(QKeySequence::Print, this);
-    scPrint->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(scPrint, &QShortcut::activated, this, [this] { printCurrentTab(false); });
-    auto *scPreview = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), this);
-    scPreview->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(scPreview, &QShortcut::activated, this, [this] { printCurrentTab(true); });
-    connect(btnMd, &QPushButton::toggled, this, [this](bool on) {
-        m_mdPreview = on;
-        toggleMarkdownPreview();
-    });
-    connect(btnNext, &QPushButton::clicked, this, [this] {
-        if (auto *sp = qobject_cast<QSplitter *>(m_tabs->currentWidget())) {
-            if (auto *ed = qobject_cast<QPlainTextEdit *>(sp->widget(0)))
-                ed->find(m_findEdit->text());
-        }
-    });
+    connect(btnNext, &QPushButton::clicked, this, [this] { findInCurrent(false); });
+    connect(btnPrev, &QPushButton::clicked, this, [this] { findInCurrent(true); });
+    connect(m_findEdit, &QLineEdit::returnPressed, this, [this] { findInCurrent(false); });
     connect(btnRep, &QPushButton::clicked, this, [this] {
         const QString needle = m_findEdit->text();
         if (needle.isEmpty()) return;
-        if (auto *sp = qobject_cast<QSplitter *>(m_tabs->currentWidget())) {
-            if (auto *ed = qobject_cast<QPlainTextEdit *>(sp->widget(0))) {
-                QString txt = ed->toPlainText();
-                txt.replace(needle, m_replaceEdit->text());
-                ed->setPlainText(txt);
-            }
+        if (QPlainTextEdit *ed = currentEditor()) {
+            QString txt = ed->toPlainText();
+            txt.replace(needle, m_replaceEdit->text());
+            ed->setPlainText(txt);
+            ed->document()->setModified(true);
         }
     });
+    auto *scPreview = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), this);
+    scPreview->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(scPreview, &QShortcut::activated, this, [this] { printCurrentTab(true); });
 
     loadSession();
-    if (m_tabs->count() == 0)
-        addNewTab("Welkom.md", "# Kladblok v2 in Arento OS\n\n- **Tabbladen** (`Ctrl+T` / `Ctrl+W`)\n- **Automatisch opslaan** van je sessie\n- **Zoeken & Vervangen** (`Ctrl+F`)\n- **Markdown-voorbeeld** (klik rechtsboven!)\n");
+    if (m_tabBar->count() == 0)
+        addNewTab("Welkom.md", "# Kladblok v2 in Arento OS\n\n- **Tabbladen** (`Ctrl+T` / `Ctrl+W`)\n- **Automatisch opslaan** van je sessie\n- **Zoeken & Vervangen** (`Ctrl+F` / `Ctrl+H`)\n- **Markdown-voorbeeld** (Weergeven > Markdown-voorbeeld)\n");
     setDarkTheme(false);
 }
 
@@ -473,87 +591,360 @@ NotepadAppV2::~NotepadAppV2()
     saveSession();
 }
 
-void NotepadAppV2::addNewTab(const QString &title, const QString &content, const QString &filePath)
+void NotepadAppV2::buildMenuBar()
 {
-    auto *split = new QSplitter(Qt::Horizontal, m_tabs);
+    m_menuBar = new QMenuBar(this);
+    m_menuBar->setObjectName("npMenuBar");
+    m_menuBar->setNativeMenuBar(false);
+
+    // Shortcuts only fire inside this Notepad (several can be open in one shell window)
+    auto mk = [this](QMenu *menu, const QString &text, const QKeySequence &keys) {
+        QAction *a = menu->addAction(text);
+        if (!keys.isEmpty()) {
+            a->setShortcut(keys);
+            a->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+            this->addAction(a);
+        }
+        return a;
+    };
+
+    // Bestand
+    QMenu *file = m_menuBar->addMenu("Bestand");
+    file->setObjectName("npMenuBestand");
+    QAction *newTab = mk(file, "Nieuw tabblad", QKeySequence(Qt::CTRL | Qt::Key_N));
+    newTab->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_N), QKeySequence(Qt::CTRL | Qt::Key_T)});
+    connect(newTab, &QAction::triggered, this, [this] { addNewTab(); });
+    connect(mk(file, "Nieuw venster", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N)), &QAction::triggered, this, [this] {
+        if (AppProcess::launch(QStringLiteral("notepad")))
+            return;
+        auto *w = new NotepadAppV2;
+        w->setAttribute(Qt::WA_DeleteOnClose);
+        w->setDarkTheme(m_dark);
+        w->show();
+    });
+    connect(mk(file, "Openen…", QKeySequence(Qt::CTRL | Qt::Key_O)), &QAction::triggered, this, [this] {
+        const QString p = QFileDialog::getOpenFileName(this, "Openen", QDir::homePath());
+        if (!p.isEmpty()) openFile(p);
+    });
+    connect(mk(file, "Opslaan", QKeySequence(Qt::CTRL | Qt::Key_S)), &QAction::triggered, this, [this] { saveCurrentTab(false); });
+    connect(mk(file, "Opslaan als…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S)), &QAction::triggered, this, [this] { saveCurrentTab(true); });
+    connect(mk(file, "Alles opslaan", QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_S)), &QAction::triggered, this, [this] { saveAllTabs(); });
+    file->addSeparator();
+    QAction *pageSetup = mk(file, "Pagina-instelling", QKeySequence());
+    pageSetup->setEnabled(false); // no page setup dialog yet; the print dialog has the options
+    connect(mk(file, "Afdrukken…", QKeySequence(Qt::CTRL | Qt::Key_P)), &QAction::triggered, this, [this] { printCurrentTab(false); });
+    file->addSeparator();
+    connect(mk(file, "Tabblad sluiten", QKeySequence(Qt::CTRL | Qt::Key_W)), &QAction::triggered, this, [this] { closeTab(m_tabBar->currentIndex()); });
+    connect(mk(file, "Venster sluiten", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_W)), &QAction::triggered, this, [this] { closeWindow(); });
+    connect(mk(file, "Afsluiten", QKeySequence()), &QAction::triggered, this, [this] { closeWindow(); });
+
+    // Bewerken
+    QMenu *edit = m_menuBar->addMenu("Bewerken");
+    edit->setObjectName("npMenuBewerken");
+    connect(mk(edit, "Ongedaan maken", QKeySequence(Qt::CTRL | Qt::Key_Z)), &QAction::triggered, this, [this] {
+        if (QPlainTextEdit *ed = currentEditor()) ed->undo();
+    });
+    edit->addSeparator();
+    connect(mk(edit, "Knippen", QKeySequence(Qt::CTRL | Qt::Key_X)), &QAction::triggered, this, [this] {
+        if (QPlainTextEdit *ed = currentEditor()) ed->cut();
+    });
+    connect(mk(edit, "Kopiëren", QKeySequence(Qt::CTRL | Qt::Key_C)), &QAction::triggered, this, [this] {
+        if (QPlainTextEdit *ed = currentEditor()) ed->copy();
+    });
+    connect(mk(edit, "Plakken", QKeySequence(Qt::CTRL | Qt::Key_V)), &QAction::triggered, this, [this] {
+        if (QPlainTextEdit *ed = currentEditor()) ed->paste();
+    });
+    connect(mk(edit, "Verwijderen", QKeySequence(QKeyCombination(Qt::Key_Delete))), &QAction::triggered, this, [this] {
+        if (QPlainTextEdit *ed = currentEditor()) {
+            QTextCursor c = ed->textCursor();
+            if (c.hasSelection())
+                c.removeSelectedText();
+            else
+                c.deleteChar();
+            ed->setTextCursor(c);
+        }
+    });
+    edit->addSeparator();
+    connect(mk(edit, "Zoeken", QKeySequence(Qt::CTRL | Qt::Key_F)), &QAction::triggered, this, [this] { showFindBar(false); });
+    connect(mk(edit, "Volgende zoeken", QKeySequence(QKeyCombination(Qt::Key_F3))), &QAction::triggered, this, [this] { findInCurrent(false); });
+    connect(mk(edit, "Vorige zoeken", QKeySequence(Qt::SHIFT | Qt::Key_F3)), &QAction::triggered, this, [this] { findInCurrent(true); });
+    connect(mk(edit, "Vervangen", QKeySequence(Qt::CTRL | Qt::Key_H)), &QAction::triggered, this, [this] { showFindBar(true); });
+    connect(mk(edit, "Ga naar", QKeySequence(Qt::CTRL | Qt::Key_G)), &QAction::triggered, this, [this] { goToLine(); });
+    edit->addSeparator();
+    connect(mk(edit, "Alles selecteren", QKeySequence(Qt::CTRL | Qt::Key_A)), &QAction::triggered, this, [this] {
+        if (QPlainTextEdit *ed = currentEditor()) ed->selectAll();
+    });
+    connect(mk(edit, "Tijd/datum", QKeySequence(QKeyCombination(Qt::Key_F5))), &QAction::triggered, this, [this] { insertTimeDate(); });
+    edit->addSeparator();
+    QAction *fontAct = mk(edit, "Lettertype", QKeySequence());
+    connect(fontAct, &QAction::triggered, this, [this] { chooseFont(); });
+
+    // Weergeven
+    QMenu *view = m_menuBar->addMenu("Weergeven");
+    view->setObjectName("npMenuWeergeven");
+    QMenu *zoom = view->addMenu("Zoomen");
+    zoom->setObjectName("npMenuZoom");
+    QAction *zoomIn = mk(zoom, "Inzoomen", QKeySequence(Qt::CTRL | Qt::Key_Plus));
+    zoomIn->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Plus), QKeySequence(Qt::CTRL | Qt::Key_Equal)});
+    connect(zoomIn, &QAction::triggered, this, [this] { setZoom(m_zoom + 10); });
+    connect(mk(zoom, "Uitzoomen", QKeySequence(Qt::CTRL | Qt::Key_Minus)), &QAction::triggered, this, [this] { setZoom(m_zoom - 10); });
+    connect(mk(zoom, "Standaardzoom herstellen", QKeySequence(Qt::CTRL | Qt::Key_0)), &QAction::triggered, this, [this] { setZoom(100); });
+    QAction *statusAct = mk(view, "Statusbalk", QKeySequence());
+    statusAct->setObjectName("npActStatusBar");
+    statusAct->setCheckable(true);
+    statusAct->setChecked(true);
+    connect(statusAct, &QAction::toggled, this, [this](bool on) { m_statusBar->setVisible(on); });
+    QAction *wrapAct = mk(view, "Automatische terugloop", QKeySequence());
+    wrapAct->setObjectName("npActWordWrap");
+    wrapAct->setCheckable(true);
+    wrapAct->setChecked(m_wordWrap);
+    connect(wrapAct, &QAction::toggled, this, [this](bool on) { setWordWrap(on); });
+    QAction *mdAct = mk(view, "Markdown-voorbeeld", QKeySequence());
+    mdAct->setObjectName("npActMarkdown");
+    mdAct->setCheckable(true);
+    connect(mdAct, &QAction::toggled, this, [this](bool on) {
+        m_mdPreview = on;
+        toggleMarkdownPreview();
+    });
+
+    // Gear "Instellingen" at the far right of the menu bar
+    auto *gear = new QToolButton(m_menuBar);
+    gear->setObjectName("npSettingsBtn");
+    gear->setFixedSize(36, 30);
+    gear->setFocusPolicy(Qt::NoFocus);
+    gear->setToolTip("Instellingen");
+    gear->setAccessibleName("Instellingen");
+    gear->setPopupMode(QToolButton::InstantPopup);
+    if (!FluentFont::tag(gear, QStringLiteral("settings"), 16))
+        gear->setText("⚙");
+    auto *gearMenu = new QMenu(gear);
+    gearMenu->setObjectName("npSettingsMenu");
+    connect(gearMenu->addAction("Lettertype…"), &QAction::triggered, this, [this] { chooseFont(); });
+    gearMenu->addSeparator();
+    gearMenu->addAction(wrapAct);
+    gearMenu->addAction(statusAct);
+    gearMenu->addAction(mdAct);
+    gear->setMenu(gearMenu);
+    m_menuBar->setCornerWidget(gear, Qt::TopRightCorner);
+}
+
+int NotepadAppV2::tabCount() const
+{
+    return m_tabBar ? m_tabBar->count() : 0;
+}
+
+QWidget *NotepadAppV2::pageAt(int index) const
+{
+    if (!m_tabBar || index < 0 || index >= m_tabBar->count())
+        return nullptr;
+    return m_tabBar->tabData(index).value<QWidget *>();
+}
+
+QPlainTextEdit *NotepadAppV2::editorAt(int index) const
+{
+    if (auto *sp = qobject_cast<QSplitter *>(pageAt(index)))
+        return qobject_cast<QPlainTextEdit *>(sp->widget(0));
+    return nullptr;
+}
+
+QPlainTextEdit *NotepadAppV2::currentEditor() const
+{
+    return m_tabBar ? editorAt(m_tabBar->currentIndex()) : nullptr;
+}
+
+int NotepadAppV2::indexOfEditor(const QPlainTextEdit *ed) const
+{
+    if (!m_tabBar)
+        return -1;
+    for (int i = 0; i < m_tabBar->count(); ++i) {
+        if (editorAt(i) == ed)
+            return i;
+    }
+    return -1;
+}
+
+void NotepadAppV2::addNewTab(const QString &title, const QString &content, const QString &filePath, bool crlf)
+{
+    auto *split = new QSplitter(Qt::Horizontal, m_pages);
+    split->setObjectName("npPage");
+    split->setProperty("npTitle", title);
+    split->setHandleWidth(1);
     auto *ed = new QPlainTextEdit(split);
+    ed->setObjectName("npEditor");
+    ed->setFrameShape(QFrame::NoFrame);
+    ed->setLineWrapMode(m_wordWrap ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
     ed->setPlainText(content);
+    ed->document()->setModified(false);
     ed->setProperty("filePath", filePath);
+    ed->setProperty("crlf", crlf);
     auto *preview = new QTextBrowser(split);
+    preview->setObjectName("npPreview");
+    preview->setFrameShape(QFrame::NoFrame);
     preview->setMarkdown(content);
     preview->setVisible(m_mdPreview);
     split->addWidget(ed);
     split->addWidget(preview);
     split->setSizes({420, 380});
+    m_pages->addWidget(split);
 
     connect(ed, &QPlainTextEdit::textChanged, this, [this, ed, preview] {
         if (preview->isVisible())
             preview->setMarkdown(ed->toPlainText());
-        updateStatusBar();
+        if (ed == currentEditor())
+            updateStatusBar();
     });
-    connect(ed, &QPlainTextEdit::cursorPositionChanged, this, &NotepadAppV2::updateStatusBar);
+    connect(ed, &QPlainTextEdit::cursorPositionChanged, this, [this, ed] {
+        if (ed == currentEditor())
+            updateStatusBar();
+    });
+    connect(ed->document(), &QTextDocument::modificationChanged, this, [this, ed] {
+        updateTabIndicator(indexOfEditor(ed));
+    });
 
-    const int idx = m_tabs->addTab(split, title);
-    m_tabs->setCurrentIndex(idx);
+    const int idx = m_tabBar->addTab(title);
+    m_tabBar->setTabData(idx, QVariant::fromValue<QWidget *>(split));
+    m_tabBar->setTabToolTip(idx, filePath.isEmpty() ? title : filePath);
+    auto *closeBtn = new NotepadTabCloseButton(m_tabBar.data());
+    m_tabBar->setTabButton(idx, QTabBar::RightSide, closeBtn);
+    connect(closeBtn, &QToolButton::clicked, this, [this, closeBtn] {
+        for (int i = 0; i < m_tabBar->count(); ++i) {
+            if (m_tabBar->tabButton(i, QTabBar::RightSide) == closeBtn) {
+                closeTab(i);
+                return;
+            }
+        }
+    });
+    m_tabBar->setCurrentIndex(idx);
+    m_pages->setCurrentWidget(split);
+    applyEditorFont();
     updateStatusBar();
+}
+
+void NotepadAppV2::updateTabIndicator(int index)
+{
+    QPlainTextEdit *ed = editorAt(index);
+    if (!ed)
+        return;
+    QWidget *btn = m_tabBar->tabButton(index, QTabBar::RightSide);
+    if (btn && btn->objectName() == QLatin1String("npTabClose"))
+        static_cast<NotepadTabCloseButton *>(btn)->setModified(ed->document()->isModified());
+}
+
+void NotepadAppV2::closeTab(int index)
+{
+    if (index < 0 || index >= m_tabBar->count())
+        return;
+    // Closing the last tab leaves an empty document behind instead of an empty window
+    if (m_tabBar->count() == 1)
+        addNewTab();
+    QWidget *page = pageAt(index);
+    m_tabBar->removeTab(index);
+    if (page) {
+        m_pages->removeWidget(page);
+        page->deleteLater();
+    }
+    saveSession();
+    updateStatusBar();
+}
+
+void NotepadAppV2::closeWindow()
+{
+    if (auto *win = qobject_cast<WinWindow *>(parentWidget())) {
+        if (win->isStandalone())
+            win->close();
+        else
+            emit win->closeRequested(win->id());
+        return;
+    }
+    if (isWindow())
+        close();
 }
 
 void NotepadAppV2::openFile(const QString &path)
 {
     QFile f(path);
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return;
-    addNewTab(QFileInfo(path).fileName(), QString::fromUtf8(f.readAll()), path);
+    if (!f.open(QIODevice::ReadOnly)) return;
+    QString txt = QString::fromUtf8(f.readAll());
+    const bool crlf = txt.contains(QLatin1String("\r\n"));
+    txt.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+    addNewTab(QFileInfo(path).fileName(), txt, path, crlf);
+}
+
+bool NotepadAppV2::saveTab(int index, bool saveAs)
+{
+    QPlainTextEdit *ed = editorAt(index);
+    if (!ed) return false;
+    QString path = ed->property("filePath").toString();
+    if (saveAs || path.isEmpty()) {
+        path = QFileDialog::getSaveFileName(this, "Opslaan als", path.isEmpty() ? QDir::homePath() + "/document.txt" : path);
+        if (path.isEmpty()) return false;
+        ed->setProperty("filePath", path);
+        m_tabBar->setTabText(index, QFileInfo(path).fileName());
+        m_tabBar->setTabToolTip(index, path);
+        if (QWidget *page = pageAt(index))
+            page->setProperty("npTitle", QFileInfo(path).fileName());
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) return false;
+    QString txt = ed->toPlainText();
+    txt.replace("\r\n", "\n");
+    if (ed->property("crlf").toBool()) txt.replace("\n", "\r\n");
+    f.write(txt.toUtf8());
+    ed->document()->setModified(false);
+    updateStatusBar();
+    return true;
 }
 
 void NotepadAppV2::saveCurrentTab(bool saveAs)
 {
-    auto *sp = qobject_cast<QSplitter *>(m_tabs->currentWidget());
-    if (!sp) return;
-    auto *ed = qobject_cast<QPlainTextEdit *>(sp->widget(0));
-    if (!ed) return;
-    QString path = ed->property("filePath").toString();
-    if (saveAs || path.isEmpty()) {
-        path = QFileDialog::getSaveFileName(this, "Opslaan als", QDir::homePath() + "/document.txt");
-        if (path.isEmpty()) return;
-        ed->setProperty("filePath", path);
-        m_tabs->setTabText(m_tabs->currentIndex(), QFileInfo(path).fileName());
-    }
-    QFile f(path);
-    if (f.open(QIODevice::WriteOnly)) {
-        QString txt = ed->toPlainText();
-        txt.replace("\r\n", "\n");
-        if (m_useCrlf) txt.replace("\n", "\r\n");
-        f.write(txt.toUtf8());
-        m_status->setText(QString("Opgeslagen (%1, UTF-8): %2").arg(m_useCrlf ? "CRLF" : "LF", path));
+    saveTab(m_tabBar->currentIndex(), saveAs);
+    saveSession();
+}
+
+void NotepadAppV2::saveAllTabs()
+{
+    for (int i = 0; i < m_tabBar->count(); ++i) {
+        QPlainTextEdit *ed = editorAt(i);
+        if (ed && ed->document()->isModified())
+            saveTab(i, false);
     }
     saveSession();
 }
 
 void NotepadAppV2::printCurrentTab(bool preview)
 {
-    auto *sp = qobject_cast<QSplitter *>(m_tabs->currentWidget());
-    if (!sp) return;
-    auto *ed = qobject_cast<QPlainTextEdit *>(sp->widget(0));
+    QPlainTextEdit *ed = currentEditor();
     if (!ed) return;
-    const QString title = m_tabs->tabText(m_tabs->currentIndex());
+    const QString title = m_tabBar->tabText(m_tabBar->currentIndex());
     ed->ensurePolished();
-    if (ArentoPrint::printText(this, ed->toPlainText(), ed->font(), title, preview) && !preview)
-        m_status->setText("Afgedrukt: " + title);
+    ArentoPrint::printText(this, ed->toPlainText(), ed->font(), title, preview);
 }
 
 void NotepadAppV2::saveSession()
 {
+    // Pages in tab order. When the tab strip lived in a WinWindow title bar, that bar is
+    // destroyed before this widget: then fall back to the pages, which carry their title.
+    QList<QWidget *> pages;
+    if (m_tabBar) {
+        for (int i = 0; i < m_tabBar->count(); ++i)
+            pages.append(pageAt(i));
+    } else {
+        for (int i = 0; i < m_pages->count(); ++i)
+            pages.append(m_pages->widget(i));
+    }
     QJsonArray arr;
-    for (int i = 0; i < m_tabs->count(); ++i) {
-        if (auto *sp = qobject_cast<QSplitter *>(m_tabs->widget(i))) {
-            if (auto *ed = qobject_cast<QPlainTextEdit *>(sp->widget(0))) {
-                QJsonObject o;
-                o["title"] = m_tabs->tabText(i);
-                o["text"] = ed->toPlainText();
-                o["path"] = ed->property("filePath").toString();
-                arr.append(o);
-            }
-        }
+    for (QWidget *page : pages) {
+        auto *sp = qobject_cast<QSplitter *>(page);
+        auto *ed = sp ? qobject_cast<QPlainTextEdit *>(sp->widget(0)) : nullptr;
+        if (!ed)
+            continue;
+        QJsonObject o;
+        o["title"] = page->property("npTitle").toString();
+        o["text"] = ed->toPlainText();
+        o["path"] = ed->property("filePath").toString();
+        o["crlf"] = ed->property("crlf").toBool();
+        o["modified"] = ed->document()->isModified();
+        arr.append(o);
     }
     const QString dir = QDir::homePath() + "/.config/arento";
     QDir().mkpath(dir);
@@ -569,14 +960,18 @@ void NotepadAppV2::loadSession()
     const auto arr = QJsonDocument::fromJson(f.readAll()).array();
     for (const auto &v : arr) {
         const auto o = v.toObject();
-        addNewTab(o["title"].toString("Naamloos"), o["text"].toString(), o["path"].toString());
+        addNewTab(o["title"].toString("Naamloos"), o["text"].toString(), o["path"].toString(), o["crlf"].toBool());
+        if (o["modified"].toBool()) {
+            if (QPlainTextEdit *ed = currentEditor())
+                ed->document()->setModified(true);
+        }
     }
 }
 
 void NotepadAppV2::toggleMarkdownPreview()
 {
-    for (int i = 0; i < m_tabs->count(); ++i) {
-        if (auto *sp = qobject_cast<QSplitter *>(m_tabs->widget(i))) {
+    for (int i = 0; i < m_tabBar->count(); ++i) {
+        if (auto *sp = qobject_cast<QSplitter *>(pageAt(i))) {
             auto *ed = qobject_cast<QPlainTextEdit *>(sp->widget(0));
             auto *pv = qobject_cast<QTextBrowser *>(sp->widget(1));
             if (ed && pv) {
@@ -589,50 +984,188 @@ void NotepadAppV2::toggleMarkdownPreview()
 
 void NotepadAppV2::updateStatusBar()
 {
-    auto *sp = qobject_cast<QSplitter *>(m_tabs->currentWidget());
-    if (!sp) return;
-    auto *ed = qobject_cast<QPlainTextEdit *>(sp->widget(0));
+    QPlainTextEdit *ed = currentEditor();
     if (!ed) return;
     const QTextCursor c = ed->textCursor();
-    const QString txt = ed->toPlainText();
-    const int words = txt.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts).size();
-    m_status->setText(QString("Regel %1, Kol %2   •   %3 woorden   •   %4 tekens   •   UTF-8")
-        .arg(c.blockNumber() + 1).arg(c.columnNumber() + 1).arg(words).arg(txt.size()));
+    const int chars = qMax(0, ed->document()->characterCount() - 1);
+    const int selected = c.selectionEnd() - c.selectionStart();
+    m_posLabel->setText(QString("Rg %1, Kol %2").arg(c.blockNumber() + 1).arg(c.positionInBlock() + 1));
+    if (selected > 0)
+        m_countLabel->setText(QString("%1 van %2 tekens").arg(selected).arg(chars));
+    else if (chars == 1)
+        m_countLabel->setText(QStringLiteral("1 teken"));
+    else
+        m_countLabel->setText(QString::number(chars) + QStringLiteral(" tekens"));
+    m_eolLabel->setText(ed->property("crlf").toBool() ? QStringLiteral("Windows (CRLF)") : QStringLiteral("Unix (LF)"));
+    m_encLabel->setText(QStringLiteral("UTF-8"));
+    const int idx = m_tabBar->currentIndex();
+    if (idx >= 0)
+        setWindowTitle(m_tabBar->tabText(idx) + QStringLiteral(" - Kladblok"));
 }
 
-void NotepadAppV2::keyPressEvent(QKeyEvent *e)
+void NotepadAppV2::showFindBar(bool withReplace)
 {
-    if (e->modifiers() == Qt::ControlModifier) {
-        if (e->key() == Qt::Key_T) { addNewTab(); return; }
-        if (e->key() == Qt::Key_W && m_tabs->count() > 1) { m_tabs->removeTab(m_tabs->currentIndex()); return; }
-        if (e->key() == Qt::Key_S) { saveCurrentTab(false); return; }
-        if (e->key() == Qt::Key_F || e->key() == Qt::Key_H) {
-            m_findBar->show();
-            m_findEdit->setFocus();
-            return;
-        }
+    m_replaceEdit->setVisible(withReplace);
+    if (auto *rep = m_findBar->findChild<QPushButton *>("npReplaceAll"))
+        rep->setVisible(withReplace);
+    m_findBar->show();
+    if (QPlainTextEdit *ed = currentEditor()) {
+        const QString sel = ed->textCursor().selectedText();
+        if (!sel.isEmpty() && !sel.contains(QChar::ParagraphSeparator))
+            m_findEdit->setText(sel);
     }
-    QWidget::keyPressEvent(e);
+    m_findEdit->setFocus();
+    m_findEdit->selectAll();
+}
+
+void NotepadAppV2::findInCurrent(bool backward)
+{
+    QPlainTextEdit *ed = currentEditor();
+    if (!ed) return;
+    const QString needle = m_findEdit->text();
+    if (needle.isEmpty()) {
+        showFindBar(m_replaceEdit->isVisible());
+        return;
+    }
+    QTextDocument::FindFlags flags;
+    if (backward)
+        flags |= QTextDocument::FindBackward;
+    if (ed->find(needle, flags))
+        return;
+    // Wrap around like Windows Notepad
+    QTextCursor c = ed->textCursor();
+    c.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
+    ed->setTextCursor(c);
+    ed->find(needle, flags);
+}
+
+void NotepadAppV2::goToLine()
+{
+    QPlainTextEdit *ed = currentEditor();
+    if (!ed) return;
+    bool ok = false;
+    const int lines = qMax(1, ed->document()->blockCount());
+    const int line = QInputDialog::getInt(this, "Ga naar regel", "Regelnummer:",
+                                          ed->textCursor().blockNumber() + 1, 1, lines, 1, &ok);
+    if (!ok) return;
+    QTextCursor c(ed->document()->findBlockByNumber(line - 1));
+    ed->setTextCursor(c);
+    ed->centerCursor();
+    ed->setFocus();
+}
+
+void NotepadAppV2::insertTimeDate()
+{
+    // Windows Notepad (nl-NL) inserts "HH:mm d-M-yyyy"
+    if (QPlainTextEdit *ed = currentEditor())
+        ed->insertPlainText(QDateTime::currentDateTime().toString(QStringLiteral("HH:mm d-M-yyyy")));
+}
+
+void NotepadAppV2::chooseFont()
+{
+    bool ok = false;
+    const QFont f = QFontDialog::getFont(&ok, m_baseFont, this, "Lettertype");
+    if (!ok) return;
+    m_baseFont = f;
+    applyEditorFont();
+}
+
+void NotepadAppV2::setZoom(int percent)
+{
+    m_zoom = qBound(10, percent, 500);
+    applyEditorFont();
+}
+
+void NotepadAppV2::applyEditorFont()
+{
+    QFont f = m_baseFont;
+    const qreal base = m_baseFont.pointSizeF() > 0 ? m_baseFont.pointSizeF() : 11.0;
+    f.setPointSizeF(qMax<qreal>(1.0, base * m_zoom / 100.0));
+    for (int i = 0; i < m_tabBar->count(); ++i) {
+        if (QPlainTextEdit *ed = editorAt(i))
+            ed->setFont(f);
+    }
+    m_zoomLabel->setText(QString::number(m_zoom) + QLatin1Char('%'));
+}
+
+void NotepadAppV2::setWordWrap(bool on)
+{
+    m_wordWrap = on;
+    for (int i = 0; i < m_tabBar->count(); ++i) {
+        if (QPlainTextEdit *ed = editorAt(i))
+            ed->setLineWrapMode(on ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
+    }
+}
+
+void NotepadAppV2::showEvent(QShowEvent *e)
+{
+    QWidget::showEvent(e);
+    embedTabStripInTitleBar();
+}
+
+void NotepadAppV2::embedTabStripInTitleBar()
+{
+    // Windows 11 Notepad draws its tabs in the title bar
+    if (m_tabStripEmbedded || !m_tabStrip)
+        return;
+    auto *win = qobject_cast<WinWindow *>(parentWidget());
+    if (!win || win->contentWidget() != this)
+        return;
+    m_tabStripEmbedded = true;
+    if (layout())
+        layout()->removeWidget(m_tabStrip.data());
+    win->setTitleBarContent(m_tabStrip.data());
+    m_tabStrip->setMinimumHeight(0);
+    m_tabStrip->show();
+    setDarkTheme(m_dark);
 }
 
 void NotepadAppV2::setDarkTheme(bool dark)
 {
     m_dark = dark;
-    setStyleSheet(dark
-        ? "NotepadAppV2 { background: #191919; color: #f3f3f3; }"
-          "QWidget#npBar { background: #222226; border-bottom: 1px solid #33333a; }"
-          "QPlainTextEdit, QTextBrowser { background: #1c1c20; color: #f3f3f3; border: none; font-family: monospace; font-size: 13px; padding: 12px; }"
-          "QLineEdit { background: #18181b; color: white; border: 1px solid #40404a; border-radius: 5px; padding: 4px 8px; }"
-          "QPushButton { background: transparent; color: #f3f3f3; border: 1px solid #3f3f48; border-radius: 5px; padding: 4px 10px; font-size: 12px; }"
-          "QPushButton:checked { background: #0067c0; color: white; border-color: #0067c0; }"
-          "QLabel#npStatus { background: #222226; color: #a1a1aa; padding: 5px 14px; font-size: 11px; border-top: 1px solid #33333a; }"
-        : "NotepadAppV2 { background: #ffffff; color: #1a1a1a; }"
-          "QWidget#npBar { background: #f8f9fb; border-bottom: 1px solid #e5e7eb; }"
-          "QPlainTextEdit, QTextBrowser { background: #ffffff; color: #1a1a1a; border: none; font-family: monospace; font-size: 13px; padding: 12px; }"
-          "QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 5px; padding: 4px 8px; }"
-          "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 5px; padding: 4px 10px; font-size: 12px; }"
-          "QPushButton:checked { background: #0067c0; color: white; border-color: #0067c0; }"
-          "QLabel#npStatus { background: #f8f9fb; color: #52525b; padding: 5px 14px; font-size: 11px; border-top: 1px solid #e5e7eb; }");
+    const QString surface = dark ? QStringLiteral("#2c2c2c") : QStringLiteral("#fbfbfb");
+    const QString editorBg = dark ? QStringLiteral("#272727") : QStringLiteral("#ffffff");
+    const QString text = dark ? QStringLiteral("#ffffff") : QStringLiteral("#1a1a1a");
+    const QString line = dark ? QStringLiteral("#3a3a3a") : QStringLiteral("#e5e5e5");
+    const QString hover = dark ? QStringLiteral("rgba(255,255,255,15)") : QStringLiteral("rgba(0,0,0,10)");
+    const QString menuBg = dark ? QStringLiteral("#2c2c2c") : QStringLiteral("#f9f9f9");
+    const QString disabled = dark ? QStringLiteral("#7a7a7a") : QStringLiteral("#a0a0a0");
+    const QString inputBg = dark ? QStringLiteral("#1f1f1f") : QStringLiteral("#ffffff");
+    const QString inputBorder = dark ? QStringLiteral("#454545") : QStringLiteral("#d4d4d8");
+    const QString accent = dark ? QStringLiteral("#60cdff") : QStringLiteral("#0067c0");
+    setStyleSheet(QStringLiteral(
+                      "NotepadAppV2 { background: %2; color: %3; }"
+                      "QMenuBar#npMenuBar { background: %1; color: %3; border: none; padding: 2px 6px; font-size: 13px; }"
+                      "QMenuBar#npMenuBar::item { background: transparent; padding: 6px 10px; border-radius: 4px; }"
+                      "QMenuBar#npMenuBar::item:selected, QMenuBar#npMenuBar::item:pressed { background: %5; }"
+                      "QMenu { background: %6; color: %3; border: 1px solid %4; border-radius: 8px; padding: 4px; }"
+                      "QMenu::item { background: transparent; padding: 6px 28px 6px 14px; border-radius: 4px; }"
+                      "QMenu::item:selected { background: %5; color: %3; }"
+                      "QMenu::item:disabled { color: %7; }"
+                      "QMenu::separator { height: 1px; background: %4; margin: 4px 8px; }"
+                      "QToolButton#npSettingsBtn { background: transparent; border: none; border-radius: 4px; }"
+                      "QToolButton#npSettingsBtn:hover { background: %5; }"
+                      "QToolButton#npSettingsBtn::menu-indicator { image: none; width: 0px; }"
+                      "QPlainTextEdit#npEditor, QTextBrowser#npPreview { background: %2; color: %3; border: none; padding: 6px 10px; }"
+                      "QSplitter#npPage::handle { background: %4; }"
+                      "QWidget#npFindBar { background: %1; border-bottom: 1px solid %4; }"
+                      "QWidget#npFindBar QLineEdit { background: %8; color: %3; border: 1px solid %9; border-radius: 4px; padding: 4px 8px; }"
+                      "QWidget#npFindBar QPushButton { background: %8; color: %3; border: 1px solid %9; border-radius: 4px; padding: 4px 10px; font-size: 12px; }"
+                      "QWidget#npFindBar QPushButton:hover { background: %5; }"
+                      "QWidget#npStatusBar { background: %1; border-top: 1px solid %4; }"
+                      "QWidget#npStatusBar QLabel { color: %3; font-size: 12px; background: transparent; }"
+                      "QWidget#npStatusSep { background: %4; }")
+                      .arg(surface, editorBg, text, line, hover, menuBg, disabled, inputBg, inputBorder)
+                  + QStringLiteral(
+                      "QPlainTextEdit#npEditor, QTextBrowser#npPreview { selection-background-color: %1; selection-color: %2; }"
+                      "QWidget#npFindBar QLineEdit { border-bottom: 2px solid %1; }")
+                      .arg(accent, dark ? QStringLiteral("#000000") : QStringLiteral("#ffffff")));
+    // The tab strip may live in the WinWindow title bar, outside this widget's style sheet
+    FluentFont::retint(this, dark);
+    if (m_tabStrip) {
+        m_tabStrip->setStyleSheet(notepadTabStripStyle(dark, m_tabStripEmbedded));
+        FluentFont::retint(m_tabStrip.data(), dark);
+    }
 }
 
 // ============================================================================

@@ -1620,6 +1620,113 @@ int main(int argc, char *argv[])
     }
 
     {
+        // Kladblok zoals Windows 11 Kladblok: menubalk, tabbladen met stip, statusbalk
+        NotepadAppV2 npWin;
+        QMenu *npFile = npWin.findChild<QMenu *>("npMenuBestand");
+        QMenu *npEdit = npWin.findChild<QMenu *>("npMenuBewerken");
+        QMenu *npView = npWin.findChild<QMenu *>("npMenuWeergeven");
+        const bool npMenusOk = npFile && npEdit && npView
+                               && npFile->title() == QLatin1String("Bestand")
+                               && npEdit->title() == QLatin1String("Bewerken")
+                               && npView->title() == QLatin1String("Weergeven")
+                               && npFile->parentWidget() && npFile->parentWidget()->inherits("QMenuBar");
+        bool npHasOldButtons = false;
+        for (QPushButton *b : npWin.findChildren<QPushButton *>()) {
+            const QString t = b->text();
+            if (t == QLatin1String("Opslaan") || t == QLatin1String("Openen") || t == QLatin1String("+ Tab")
+                || t == QLatin1String("Markdown-voorbeeld") || t.startsWith(QLatin1String("Zoeken (")) || t.startsWith(QLatin1String("Afdrukken")))
+                npHasOldButtons = true;
+        }
+        ARENTO_ASSERT(npMenusOk && !npHasOldButtons,
+                      "Kladblok: menubalk Bestand/Bewerken/Weergeven in plaats van een rij knoppen");
+
+        QStringList npActionTexts;
+        QAction *npNewTab = nullptr;
+        QAction *npZoomIn = nullptr;
+        for (QAction *a : npWin.findChildren<QAction *>()) {
+            npActionTexts << a->text();
+            if (a->text() == QLatin1String("Nieuw tabblad")) npNewTab = a;
+            if (a->text() == QLatin1String("Inzoomen")) npZoomIn = a;
+        }
+        ARENTO_ASSERT(npActionTexts.contains("Alles opslaan") && npActionTexts.contains("Tijd/datum")
+                          && npActionTexts.contains("Ga naar") && npActionTexts.contains("Vervangen")
+                          && npActionTexts.contains("Automatische terugloop") && npActionTexts.contains("Statusbalk")
+                          && npActionTexts.contains("Markdown-voorbeeld") && npWin.findChild<QToolButton *>("npSettingsBtn"),
+                      "Kladblok: Windows 11-menu-items en de knop Instellingen rechts in de menubalk");
+
+        QTabBar *npTabs = npWin.findChild<QTabBar *>("npTabBar");
+        QLabel *npPos = npWin.findChild<QLabel *>("npPos");
+        QLabel *npCount = npWin.findChild<QLabel *>("npCount");
+        QLabel *npZoom = npWin.findChild<QLabel *>("npZoom");
+        QLabel *npEol = npWin.findChild<QLabel *>("npEol");
+        QLabel *npEnc = npWin.findChild<QLabel *>("npEncoding");
+        const int npTabsBefore = npWin.tabCount();
+        if (npNewTab) npNewTab->trigger();
+        ARENTO_ASSERT(npTabs && npNewTab && npWin.tabCount() == npTabsBefore + 1
+                          && npPos && npPos->text() == QLatin1String("Rg 1, Kol 1")
+                          && npCount && npCount->text() == QLatin1String("0 tekens")
+                          && npZoom && npZoom->text() == QLatin1String("100%")
+                          && npEol && npEol->text() == QLatin1String("Unix (LF)")
+                          && npEnc && npEnc->text() == QLatin1String("UTF-8"),
+                      "Kladblok: statusbalk Rg 1, Kol 1 | 0 tekens | 100% | Unix (LF) | UTF-8");
+
+        const int npCur = npTabs->currentIndex();
+        QWidget *npPage = npTabs->tabData(npCur).value<QWidget *>();
+        QWidget *npEd = npPage ? npPage->findChild<QWidget *>("npEditor") : nullptr;
+        const bool npTyped = npEd && QMetaObject::invokeMethod(npEd, "insertPlainText", Q_ARG(QString, QStringLiteral("Hallo")));
+        auto *npClose = qobject_cast<QToolButton *>(npTabs->tabButton(npCur, QTabBar::RightSide));
+        const QString npDot = QString(QChar(0x25CF));
+        ARENTO_ASSERT(npTyped && npPos->text() == QLatin1String("Rg 1, Kol 6") && npCount->text() == QLatin1String("5 tekens")
+                          && npClose && npClose->property("modified").toBool() && npClose->text() == npDot,
+                      "Kladblok: gewijzigd tabblad toont een stip in plaats van het kruisje");
+
+        if (npZoomIn) npZoomIn->trigger();
+        ARENTO_ASSERT(npZoomIn && npWin.zoomPercent() == 110 && npZoom->text() == QLatin1String("110%"),
+                      "Kladblok: Weergeven > Zoomen > Inzoomen werkt de zoomfactor in de statusbalk bij");
+
+        QTemporaryDir npDir;
+        const QString npCrlfPath = npDir.path() + "/crlf.txt";
+        {
+            QFile f(npCrlfPath);
+            if (f.open(QIODevice::WriteOnly))
+                f.write("regel 1\r\nregel 2\r\n");
+        }
+        npWin.openFile(npCrlfPath);
+        ARENTO_ASSERT(npEol->text() == QLatin1String("Windows (CRLF)") && npWin.windowTitle() == QLatin1String("crlf.txt - Kladblok"),
+                      "Kladblok: statusbalk toont Windows (CRLF) voor een CRLF-bestand en de titel volgt het tabblad");
+
+        auto *npHosted = new NotepadAppV2;
+        WinWindow npHost(77, "Kladblok", npHosted);
+        npHost.show();
+        QWidget *npStrip = npHost.findChild<QWidget *>("npTabStrip");
+        ARENTO_ASSERT(npStrip && !npHosted->isAncestorOf(npStrip) && npHost.isAncestorOf(npStrip),
+                      "Kladblok: tabbladen staan in de titelbalk van het venster");
+        npHost.hide();
+
+        // Meldingencentrum zoals Windows 11: geen wereldklokken en geen snelle afspraak
+        NotificationCalendarPopup ncPop;
+        bool ncHasClocks = false;
+        bool ncHasQuickAdd = false;
+        for (QWidget *w : ncPop.findChildren<QWidget *>()) {
+            if (w->property("text").toString().contains(QLatin1String("Londen")))
+                ncHasClocks = true;
+            if (w->property("placeholderText").toString().startsWith(QLatin1String("Snel afspraak toevoegen")))
+                ncHasQuickAdd = true;
+        }
+        QPushButton *ncDnd = ncPop.findChild<QPushButton *>("dndBtn");
+        QPushButton *ncFocus = ncPop.findChild<QPushButton *>("focusBtn");
+        QLabel *ncEmpty = ncPop.findChild<QLabel *>("notifEmpty");
+        QWidget *ncCal = ncPop.findChild<QWidget *>("calCard");
+        ARENTO_ASSERT(!ncHasClocks && !ncHasQuickAdd,
+                      "Meldingencentrum: geen wereldklokken en geen rij 'Snel afspraak toevoegen'");
+        ARENTO_ASSERT(ncDnd && ncDnd->text() == QLatin1String("Niet storen") && ncDnd->isCheckable()
+                          && ncFocus && ncFocus->text().contains(QLatin1String("Focus"))
+                          && ncEmpty && ncEmpty->text() == QLatin1String("Geen nieuwe meldingen")
+                          && ncCal && ncCal->sizeHint().height() < 480,
+                      "Meldingencentrum: Niet storen-knop, lege status en compacte kalenderkaart met Focus-rij");
+    }
+
+    {
         // Idle policy: screen off / lock thresholds, inhibitors, lock screen blanking.
         const qint64 min = 60 * 1000;
         const auto early = IdleWatcher::evaluate(9 * min, 10, 15, false, false);
@@ -1762,10 +1869,10 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(flyout.height() == NotificationCalendarPopup::kNaturalHeight && !flyout.calendarCollapsed(),
                       "Meldingencentrum: volledige hoogte met kalender op een groot scherm");
         flyout.fitToHeight(720 - 48 - 20);
-        ARENTO_ASSERT(flyout.height() == 652 && !flyout.calendarCollapsed(),
+        ARENTO_ASSERT(flyout.height() <= 652 && flyout.height() == NotificationCalendarPopup::kNaturalHeight && !flyout.calendarCollapsed(),
                       "Meldingencentrum: past binnen 1280x720 zonder buiten beeld te vallen");
-        flyout.fitToHeight(560);
-        ARENTO_ASSERT(flyout.height() == 560 && flyout.calendarCollapsed(),
+        flyout.fitToHeight(480);
+        ARENTO_ASSERT(flyout.height() == 480 && flyout.calendarCollapsed(),
                       "Meldingencentrum: op een te laag scherm vouwt de maandweergave automatisch in");
         flyout.fitToHeight(NotificationCalendarPopup::kNaturalHeight);
         ARENTO_ASSERT(!flyout.calendarCollapsed(), "Meldingencentrum: kalender komt terug als er weer ruimte is");
