@@ -1767,8 +1767,11 @@ int main(int argc, char *argv[])
             QTabBar *npNestTabs = npNested->findChild<QTabBar *>("npTabBar");
             QWidget *npNestPage = npNestTabs ? npNestTabs->tabData(npNestTabs->currentIndex()).value<QWidget *>() : nullptr;
             auto *npNestEd = npNestPage ? npNestPage->findChild<QPlainTextEdit *>("npEditor") : nullptr;
-            if (npNestEd)
+            if (npNestEd) {
+                // The session of the previous test may have restored text into this tab
+                npNestEd->setPlainText(QString());
                 npNestEd->insertPlainText(QStringLiteral("Niet zomaar sluiten"));
+            }
             const bool npNestNested = npNested->parentWidget() != &npNestHost && npNestHost.tabCount() == 2;
             NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Cancel);
             if (npNestCloseWin) npNestCloseWin->trigger();
