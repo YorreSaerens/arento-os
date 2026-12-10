@@ -22,6 +22,7 @@ class QTabBar;
 class QMenuBar;
 class QPlainTextEdit;
 class QShowEvent;
+class QEvent;
 
 // 1. Fullscreen Snipping Region Overlay (Win+Shift+S)
 class SnipOverlay : public QWidget
@@ -87,14 +88,23 @@ public:
     int tabCount() const;
     int zoomPercent() const { return m_zoom; }
 
+    // Test hook: anything but Ask answers the "save changes?" prompt without a dialog and
+    // suppresses all modal dialogs (error boxes, the save-as file dialog counts as cancelled).
+    enum class UnsavedAnswer { Ask, Save, Discard, Cancel };
+    static void setUnsavedAnswerForTests(UnsavedAnswer answer);
+
 protected:
     void showEvent(QShowEvent *e) override;
+    bool event(QEvent *e) override;
 
 private:
     void buildMenuBar();
     void addNewTab(const QString &title = "Naamloos", const QString &content = QString(),
                    const QString &filePath = QString(), bool crlf = false);
     void closeTab(int index);
+    bool maybeSaveTab(int index);
+    void syncPageOrder();
+    void restoreTabStrip();
     void closeWindow();
     bool saveTab(int index, bool saveAs);
     void saveCurrentTab(bool saveAs = false);
@@ -138,6 +148,7 @@ private:
     bool m_dark = false;
     bool m_mdPreview = false;
     bool m_tabStripEmbedded = false;
+    static UnsavedAnswer s_unsavedAnswer;
 };
 
 // 4. Rekenmachine v2 (Standaard, Wetenschappelijk, Programmeur HEX/DEC/OCT/BIN, Eenheden & Datum)

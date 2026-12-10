@@ -33,6 +33,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
+#include <QEvent>
+#include <QPointer>
 #include <QDateTime>
 #include <QTimer>
 #include <QProcess>
@@ -439,6 +442,13 @@ QString notepadTabStripStyle(bool dark, bool inTitleBar)
 
 } // namespace
 
+NotepadAppV2::UnsavedAnswer NotepadAppV2::s_unsavedAnswer = NotepadAppV2::UnsavedAnswer::Ask;
+
+void NotepadAppV2::setUnsavedAnswerForTests(UnsavedAnswer answer)
+{
+    s_unsavedAnswer = answer;
+}
+
 NotepadAppV2::NotepadAppV2(QWidget *parent)
     : QWidget(parent)
 {
@@ -491,6 +501,8 @@ NotepadAppV2::NotepadAppV2(QWidget *parent)
             m_pages->setCurrentWidget(page);
         updateStatusBar();
     });
+    // Keep the page stack in tab order: saveSession() falls back to it once the tab bar is gone
+    connect(m_tabBar.data(), &QTabBar::tabMoved, this, [this](int, int) { syncPageOrder(); });
 
     // Classic menu bar (Bestand / Bewerken / Weergeven) with the gear at the far right
     buildMenuBar();
@@ -581,7 +593,7 @@ NotepadAppV2::NotepadAppV2(QWidget *parent)
     connect(scPreview, &QShortcut::activated, this, [this] { printCurrentTab(true); });
 
     loadSession();
-    if (m_tabBar->count() == 0)
+    if (tabCount() == 0)
         addNewTab("Welkom.md", "# Kladblok v2 in Arento OS\n\n- **Tabbladen** (`Ctrl+T` / `Ctrl+W`)\n- **Automatisch opslaan** van je sessie\n- **Zoeken & Vervangen** (`Ctrl+F` / `Ctrl+H`)\n- **Markdown-voorbeeld** (Weergeven > Markdown-voorbeeld)\n");
     setDarkTheme(false);
 }
@@ -634,7 +646,10 @@ void NotepadAppV2::buildMenuBar()
     pageSetup->setEnabled(false); // no page setup dialog yet; the print dialog has the options
     connect(mk(file, "Afdrukken…", QKeySequence(Qt::CTRL | Qt::Key_P)), &QAction::triggered, this, [this] { printCurrentTab(false); });
     file->addSeparator();
-    connect(mk(file, "Tabblad sluiten", QKeySequence(Qt::CTRL | Qt::Key_W)), &QAction::triggered, this, [this] { closeTab(m_tabBar->currentIndex()); });
+    connect(mk(file, "Tabblad sluiten", QKeySequence(Qt::CTRL | Qt::Key_W)), &QAction::triggered, this, [this] {
+        if (m_tabBar)
+            closeTab(m_tabBar->currentIndex());
+    });
     connect(mk(file, "Venster sluiten", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_W)), &QAction::triggered, this, [this] { closeWindow(); });
     connect(mk(file, "Afsluiten", QKeySequence()), &QAction::triggered, this, [this] { closeWindow(); });
 
@@ -765,6 +780,8 @@ int NotepadAppV2::indexOfEditor(const QPlainTextEdit *ed) const
 
 void NotepadAppV2::addNewTab(const QString &title, const QString &content, const QString &filePath, bool crlf)
 {
+    if (!m_tabBar)
+        return; // tab strip already destroyed together with a title bar: nothing to show it in
     auto *split = new QSplitter(Qt::Horizontal, m_pages);
     split->setObjectName("npPage");
     split->setProperty("npTitle", title);
@@ -807,7 +824,7 @@ void NotepadAppV2::addNewTab(const QString &title, const QString &content, const
     auto *closeBtn = new NotepadTabCloseButton(m_tabBar.data());
     m_tabBar->setTabButton(idx, QTabBar::RightSide, closeBtn);
     connect(closeBtn, &QToolButton::clicked, this, [this, closeBtn] {
-        for (int i = 0; i < m_tabBar->count(); ++i) {
+        for (int i = 0; m_tabBar && i < m_tabBar->count(); ++i) {
             if (m_tabBar->tabButton(i, QTabBar::RightSide) == closeBtn) {
                 closeTab(i);
                 return;
@@ -823,28 +840,95 @@ void NotepadAppV2::addNewTab(const QString &title, const QString &content, const
 void NotepadAppV2::updateTabIndicator(int index)
 {
     QPlainTextEdit *ed = editorAt(index);
-    if (!ed)
+    if (!ed || !m_tabBar)
         return;
     QWidget *btn = m_tabBar->tabButton(index, QTabBar::RightSide);
     if (btn && btn->objectName() == QLatin1String("npTabClose"))
         static_cast<NotepadTabCloseButton *>(btn)->setModified(ed->document()->isModified());
 }
 
+bool NotepadAppV2::maybeSaveTab(int index)
+{
+    // Like Windows 11 Notepad: ask before a tab with unsaved changes disappears
+    QPointer<QPlainTextEdit> ed = editorAt(index);
+    if (!ed || !m_tabBar || !ed->document()->isModified())
+        return true;
+    UnsavedAnswer answer = s_unsavedAnswer;
+    if (answer == UnsavedAnswer::Ask) {
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::NoIcon);
+        box.setWindowTitle(QStringLiteral("Kladblok"));
+        box.setText(QStringLiteral("Wilt u de wijzigingen in %1 opslaan?").arg(m_tabBar->tabText(index)));
+        QPushButton *saveBtn = box.addButton(QStringLiteral("Opslaan"), QMessageBox::AcceptRole);
+        QPushButton *discardBtn = box.addButton(QStringLiteral("Niet opslaan"), QMessageBox::DestructiveRole);
+        QPushButton *cancelBtn = box.addButton(QStringLiteral("Annuleren"), QMessageBox::RejectRole);
+        box.setDefaultButton(saveBtn);
+        box.setEscapeButton(cancelBtn);
+        box.exec();
+        const QAbstractButton *clicked = box.clickedButton();
+        if (clicked == saveBtn)
+            answer = UnsavedAnswer::Save;
+        else if (clicked == discardBtn)
+            answer = UnsavedAnswer::Discard;
+        else
+            answer = UnsavedAnswer::Cancel;
+    }
+    if (answer == UnsavedAnswer::Discard)
+        return true;
+    if (answer == UnsavedAnswer::Cancel || !ed)
+        return false;
+    // The tab may have moved while the dialog was open
+    const int current = indexOfEditor(ed.data());
+    return current >= 0 && saveTab(current, false);
+}
+
 void NotepadAppV2::closeTab(int index)
 {
-    if (index < 0 || index >= m_tabBar->count())
+    if (!m_tabBar || index < 0 || index >= m_tabBar->count())
+        return;
+    QPointer<QWidget> page = pageAt(index);
+    // Keep the document when the user cancels or saving fails
+    if (!maybeSaveTab(index) || !m_tabBar || !page)
+        return;
+    index = m_tabBar->count();
+    for (int i = 0; i < m_tabBar->count(); ++i) {
+        if (pageAt(i) == page.data()) {
+            index = i;
+            break;
+        }
+    }
+    if (index >= m_tabBar->count())
         return;
     // Closing the last tab leaves an empty document behind instead of an empty window
     if (m_tabBar->count() == 1)
         addNewTab();
-    QWidget *page = pageAt(index);
     m_tabBar->removeTab(index);
-    if (page) {
-        m_pages->removeWidget(page);
-        page->deleteLater();
-    }
+    m_pages->removeWidget(page.data());
+    page->deleteLater();
     saveSession();
     updateStatusBar();
+}
+
+void NotepadAppV2::syncPageOrder()
+{
+    if (!m_tabBar)
+        return;
+    // Reorder the page stack to match the tab bar without losing the editor focus
+    QPointer<QWidget> focus = QApplication::focusWidget();
+    for (int i = 0; i < m_tabBar->count(); ++i) {
+        QWidget *page = pageAt(i);
+        if (!page)
+            continue;
+        const int at = m_pages->indexOf(page);
+        if (at >= 0 && at != i) {
+            m_pages->removeWidget(page);
+            m_pages->insertWidget(i, page);
+        }
+    }
+    if (QWidget *cur = pageAt(m_tabBar->currentIndex()))
+        m_pages->setCurrentWidget(cur);
+    if (focus && isAncestorOf(focus.data()) && focus->isVisible())
+        focus->setFocus();
 }
 
 void NotepadAppV2::closeWindow()
@@ -872,24 +956,51 @@ void NotepadAppV2::openFile(const QString &path)
 
 bool NotepadAppV2::saveTab(int index, bool saveAs)
 {
-    QPlainTextEdit *ed = editorAt(index);
-    if (!ed) return false;
-    QString path = ed->property("filePath").toString();
+    QPointer<QPlainTextEdit> ed = editorAt(index);
+    if (!ed || !m_tabBar) return false;
+    const bool dialogsAllowed = s_unsavedAnswer == UnsavedAnswer::Ask;
+    const QString oldPath = ed->property("filePath").toString();
+    QString path = oldPath;
     if (saveAs || path.isEmpty()) {
+        if (!dialogsAllowed)
+            return false; // tests: a save-as dialog counts as cancelled
         path = QFileDialog::getSaveFileName(this, "Opslaan als", path.isEmpty() ? QDir::homePath() + "/document.txt" : path);
-        if (path.isEmpty()) return false;
-        ed->setProperty("filePath", path);
-        m_tabBar->setTabText(index, QFileInfo(path).fileName());
-        m_tabBar->setTabToolTip(index, path);
-        if (QWidget *page = pageAt(index))
-            page->setProperty("npTitle", QFileInfo(path).fileName());
+        if (path.isEmpty() || !ed || !m_tabBar) return false;
+        index = indexOfEditor(ed.data());
+        if (index < 0) return false;
     }
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly)) return false;
     QString txt = ed->toPlainText();
     txt.replace("\r\n", "\n");
     if (ed->property("crlf").toBool()) txt.replace("\n", "\r\n");
-    f.write(txt.toUtf8());
+    const QByteArray data = txt.toUtf8();
+    // QSaveFile only replaces the file once everything is written: no half-written documents
+    QSaveFile f(path);
+    bool ok = f.open(QIODevice::WriteOnly);
+    if (ok)
+        ok = f.write(data) == data.size();
+    if (ok)
+        ok = f.commit();
+    else
+        f.cancelWriting();
+    if (!ok) {
+        // Keep the modified state (and the old path) so nothing looks saved that is not
+        const QString reason = f.errorString();
+        if (dialogsAllowed)
+            QMessageBox::warning(this, QStringLiteral("Kladblok"),
+                                 QStringLiteral("Kan %1 niet opslaan.\n\n%2").arg(QDir::toNativeSeparators(path), reason));
+        return false;
+    }
+    if (!ed || !m_tabBar) return true;
+    if (path != oldPath) {
+        index = indexOfEditor(ed.data());
+        ed->setProperty("filePath", path);
+        if (index >= 0) {
+            m_tabBar->setTabText(index, QFileInfo(path).fileName());
+            m_tabBar->setTabToolTip(index, path);
+            if (QWidget *page = pageAt(index))
+                page->setProperty("npTitle", QFileInfo(path).fileName());
+        }
+    }
     ed->document()->setModified(false);
     updateStatusBar();
     return true;
@@ -897,13 +1008,14 @@ bool NotepadAppV2::saveTab(int index, bool saveAs)
 
 void NotepadAppV2::saveCurrentTab(bool saveAs)
 {
+    if (!m_tabBar) return;
     saveTab(m_tabBar->currentIndex(), saveAs);
     saveSession();
 }
 
 void NotepadAppV2::saveAllTabs()
 {
-    for (int i = 0; i < m_tabBar->count(); ++i) {
+    for (int i = 0; m_tabBar && i < m_tabBar->count(); ++i) {
         QPlainTextEdit *ed = editorAt(i);
         if (ed && ed->document()->isModified())
             saveTab(i, false);
@@ -914,7 +1026,7 @@ void NotepadAppV2::saveAllTabs()
 void NotepadAppV2::printCurrentTab(bool preview)
 {
     QPlainTextEdit *ed = currentEditor();
-    if (!ed) return;
+    if (!ed || !m_tabBar) return;
     const QString title = m_tabBar->tabText(m_tabBar->currentIndex());
     ed->ensurePolished();
     ArentoPrint::printText(this, ed->toPlainText(), ed->font(), title, preview);
@@ -970,7 +1082,7 @@ void NotepadAppV2::loadSession()
 
 void NotepadAppV2::toggleMarkdownPreview()
 {
-    for (int i = 0; i < m_tabBar->count(); ++i) {
+    for (int i = 0; i < tabCount(); ++i) {
         if (auto *sp = qobject_cast<QSplitter *>(pageAt(i))) {
             auto *ed = qobject_cast<QPlainTextEdit *>(sp->widget(0));
             auto *pv = qobject_cast<QTextBrowser *>(sp->widget(1));
@@ -998,7 +1110,7 @@ void NotepadAppV2::updateStatusBar()
         m_countLabel->setText(QString::number(chars) + QStringLiteral(" tekens"));
     m_eolLabel->setText(ed->property("crlf").toBool() ? QStringLiteral("Windows (CRLF)") : QStringLiteral("Unix (LF)"));
     m_encLabel->setText(QStringLiteral("UTF-8"));
-    const int idx = m_tabBar->currentIndex();
+    const int idx = m_tabBar ? m_tabBar->currentIndex() : -1;
     if (idx >= 0)
         setWindowTitle(m_tabBar->tabText(idx) + QStringLiteral(" - Kladblok"));
 }
@@ -1081,7 +1193,7 @@ void NotepadAppV2::applyEditorFont()
     QFont f = m_baseFont;
     const qreal base = m_baseFont.pointSizeF() > 0 ? m_baseFont.pointSizeF() : 11.0;
     f.setPointSizeF(qMax<qreal>(1.0, base * m_zoom / 100.0));
-    for (int i = 0; i < m_tabBar->count(); ++i) {
+    for (int i = 0; i < tabCount(); ++i) {
         if (QPlainTextEdit *ed = editorAt(i))
             ed->setFont(f);
     }
@@ -1091,7 +1203,7 @@ void NotepadAppV2::applyEditorFont()
 void NotepadAppV2::setWordWrap(bool on)
 {
     m_wordWrap = on;
-    for (int i = 0; i < m_tabBar->count(); ++i) {
+    for (int i = 0; i < tabCount(); ++i) {
         if (QPlainTextEdit *ed = editorAt(i))
             ed->setLineWrapMode(on ? QPlainTextEdit::WidgetWidth : QPlainTextEdit::NoWrap);
     }
@@ -1103,13 +1215,43 @@ void NotepadAppV2::showEvent(QShowEvent *e)
     embedTabStripInTitleBar();
 }
 
+bool NotepadAppV2::event(QEvent *e)
+{
+    // "Samenvoegen als tabblad" moves this widget out of its WinWindow and deletes that window
+    // together with its title bar: take the tab strip back before it is destroyed.
+    if (e->type() == QEvent::ParentAboutToChange)
+        restoreTabStrip();
+    return QWidget::event(e); // re-embedding happens in showEvent once the new host is known
+}
+
+void NotepadAppV2::restoreTabStrip()
+{
+    if (!m_tabStripEmbedded || !m_tabStrip)
+        return;
+    m_tabStripEmbedded = false;
+    QWidget *titleBar = m_tabStrip->parentWidget();
+    // Reparenting removes the strip from the title bar layout (QLayout handles ChildRemoved)
+    m_tabStrip->setParent(this);
+    if (titleBar) {
+        // The title bar hid its own caption for the strip; show it again
+        if (auto *caption = titleBar->findChild<QLabel *>(QStringLiteral("titleLabel"), Qt::FindDirectChildrenOnly))
+            caption->show();
+    }
+    if (auto *vl = qobject_cast<QVBoxLayout *>(layout()))
+        vl->insertWidget(0, m_tabStrip.data());
+    m_tabStrip->setMinimumHeight(40);
+    m_tabStrip->show();
+    setDarkTheme(m_dark);
+}
+
 void NotepadAppV2::embedTabStripInTitleBar()
 {
     // Windows 11 Notepad draws its tabs in the title bar
     if (m_tabStripEmbedded || !m_tabStrip)
         return;
+    // Only when this Notepad is the sole content of its window (not one tab of a merged window)
     auto *win = qobject_cast<WinWindow *>(parentWidget());
-    if (!win || win->contentWidget() != this)
+    if (!win || win->contentWidget() != this || win->tabCount() != 1)
         return;
     m_tabStripEmbedded = true;
     if (layout())

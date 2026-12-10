@@ -63,6 +63,11 @@
 #include "shellipc.h"
 #include "winapps.h"
 #include <QFile>
+#include <QPlainTextEdit>
+#include <QTextDocument>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QJsonObject>
 #include "idlelock.h"
 #include <QKeyEvent>
 #include <QEventLoop>
@@ -1702,6 +1707,114 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(npStrip && !npHosted->isAncestorOf(npStrip) && npHost.isAncestorOf(npStrip),
                       "Kladblok: tabbladen staan in de titelbalk van het venster");
         npHost.hide();
+
+        // Kladblok: geen modale dialogen in de tests (antwoord op "Wijzigingen opslaan?")
+        NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Save);
+        {
+            NotepadAppV2 npSave;
+            QAction *npSaveAct = nullptr;
+            QAction *npCloseAct = nullptr;
+            QAction *npNewAct = nullptr;
+            for (QAction *a : npSave.findChildren<QAction *>()) {
+                if (a->text() == QLatin1String("Opslaan")) npSaveAct = a;
+                if (a->text() == QLatin1String("Tabblad sluiten")) npCloseAct = a;
+                if (a->text() == QLatin1String("Nieuw tabblad")) npNewAct = a;
+            }
+            QTabBar *npSaveTabs = npSave.findChild<QTabBar *>("npTabBar");
+            if (npNewAct) npNewAct->trigger();
+            QPlainTextEdit *npSaveEd = nullptr;
+            if (npSaveTabs) {
+                QWidget *pg = npSaveTabs->tabData(npSaveTabs->currentIndex()).value<QWidget *>();
+                npSaveEd = pg ? pg->findChild<QPlainTextEdit *>("npEditor") : nullptr;
+            }
+            const QString npDirPath = npDir.path() + "/een-map";
+            QDir().mkpath(npDirPath);
+            if (npSaveEd) {
+                npSaveEd->setProperty("filePath", npDirPath); // a directory: writing must fail
+                npSaveEd->insertPlainText(QStringLiteral("Niet kwijtraken"));
+            }
+            if (npSaveAct) npSaveAct->trigger();
+            ARENTO_ASSERT(npSaveAct && npSaveEd && npSaveEd->document()->isModified() && QFileInfo(npDirPath).isDir(),
+                          "Kladblok: mislukt opslaan laat het document als gewijzigd staan");
+
+            const int npSaveCount = npSave.tabCount();
+            if (npCloseAct) npCloseAct->trigger();
+            ARENTO_ASSERT(npCloseAct && npSave.tabCount() == npSaveCount && npSaveTabs
+                              && npSaveTabs->tabData(npSaveTabs->currentIndex()).value<QWidget *>()
+                              && npSaveEd->toPlainText() == QLatin1String("Niet kwijtraken"),
+                          "Kladblok: tabblad met wijzigingen blijft open als opslaan mislukt");
+
+            NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Cancel);
+            if (npCloseAct) npCloseAct->trigger();
+            const bool npKeptOnCancel = npSave.tabCount() == npSaveCount;
+            NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Discard);
+            if (npCloseAct) npCloseAct->trigger();
+            ARENTO_ASSERT(npKeptOnCancel && npSave.tabCount() == npSaveCount - 1,
+                          "Kladblok: Annuleren houdt het tabblad open, Niet opslaan sluit het");
+        }
+
+        {
+            // Tab order survives a moved tab, also when the title bar (with the tab bar) goes first
+            const QString npFirst = npDir.path() + "/volgorde-eerste.txt";
+            const QString npSecond = npDir.path() + "/volgorde-tweede.txt";
+            for (const QString &p : {npFirst, npSecond}) {
+                QFile f(p);
+                if (f.open(QIODevice::WriteOnly))
+                    f.write("x\n");
+            }
+            auto *npOrder = new NotepadAppV2;
+            auto *npOrderHost = new WinWindow(79, "Kladblok", npOrder);
+            npOrderHost->show();
+            npOrder->openFile(npFirst);
+            npOrder->openFile(npSecond);
+            QTabBar *npOrderTabs = npOrderHost->findChild<QTabBar *>("npTabBar");
+            int npIdxFirst = -1;
+            int npIdxSecond = -1;
+            for (int i = 0; npOrderTabs && i < npOrderTabs->count(); ++i) {
+                if (npOrderTabs->tabText(i) == QLatin1String("volgorde-eerste.txt")) npIdxFirst = i;
+                if (npOrderTabs->tabText(i) == QLatin1String("volgorde-tweede.txt")) npIdxSecond = i;
+            }
+            const bool npOrderFound = npOrderTabs && npIdxFirst >= 0 && npIdxSecond > npIdxFirst;
+            if (npOrderFound)
+                npOrderTabs->moveTab(npIdxSecond, npIdxFirst);
+            delete npOrderHost; // destroys the title bar before the Notepad: saveSession() uses the page stack
+            QFile npSession(QDir::homePath() + "/.config/arento/notepad_session.json");
+            QStringList npTitles;
+            if (npSession.open(QIODevice::ReadOnly)) {
+                const QJsonArray arr = QJsonDocument::fromJson(npSession.readAll()).array();
+                for (const auto &v : arr)
+                    npTitles << v.toObject().value(QStringLiteral("title")).toString();
+            }
+            const int npPosFirst = npTitles.indexOf(QStringLiteral("volgorde-eerste.txt"));
+            const int npPosSecond = npTitles.indexOf(QStringLiteral("volgorde-tweede.txt"));
+            ARENTO_ASSERT(npOrderFound && npPosSecond >= 0 && npPosFirst > npPosSecond,
+                          "Kladblok: verplaatste tabbladen behouden hun volgorde in de sessie");
+        }
+
+        {
+            // "Samenvoegen als tabblad": the Notepad leaves its WinWindow, which is deleted
+            auto *npMergeHostContent = new QWidget;
+            WinWindow npMergeHost(81, "Verkenner", npMergeHostContent);
+            auto *npMerged = new NotepadAppV2;
+            auto *npMergedWin = new WinWindow(80, "Kladblok", npMerged);
+            npMergedWin->show();
+            const bool npWasEmbedded = npMergedWin->findChild<QWidget *>("npTabStrip") != nullptr
+                                       && !npMerged->findChild<QWidget *>("npTabStrip");
+            npMergeHost.addTabbedContent(npMergedWin->title(), npMergedWin->contentWidget());
+            npMergedWin->hide();
+            delete npMergedWin;
+            QWidget *npMergedStrip = npMerged->findChild<QWidget *>("npTabStrip");
+            QAction *npMergedNew = nullptr;
+            for (QAction *a : npMerged->findChildren<QAction *>()) {
+                if (a->text() == QLatin1String("Nieuw tabblad")) npMergedNew = a;
+            }
+            const int npMergedBefore = npMerged->tabCount();
+            if (npMergedNew) npMergedNew->trigger();
+            ARENTO_ASSERT(npWasEmbedded && npMergedStrip && npMerged->isAncestorOf(npMergedStrip)
+                              && npMergedNew && npMergedBefore > 0 && npMerged->tabCount() == npMergedBefore + 1,
+                          "Kladblok: tabbladen overleven Samenvoegen als tabblad en Nieuw tabblad werkt nog");
+        }
+        NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Ask);
 
         // Meldingencentrum zoals Windows 11: geen wereldklokken en geen snelle afspraak
         NotificationCalendarPopup ncPop;
