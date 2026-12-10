@@ -2359,6 +2359,10 @@ int main(int argc, char *argv[])
                           && faceImg.width() == faceImg.height() && notImage && !stillFace.isNull()
                           && faceImg.pixelColor(5, 5) == QColor("#2b7cd3"),
                       "Accountfoto: vierkant opgeslagen in ~/.face; een mislukte keuze laat de oude foto staan");
+        const QFileDevice::Permissions facePerms = QFileInfo(picHome.path() + "/.face").permissions();
+        ARENTO_ASSERT(facePerms.testFlag(QFileDevice::ReadOther) && facePerms.testFlag(QFileDevice::ReadGroup)
+                          && !facePerms.testFlag(QFileDevice::WriteOther),
+                      "Accountfoto: ~/.face blijft leesbaar voor het aanmeldscherm (0644)");
         const QImage originalAfter(picHome.path() + "/original.png");
         ARENTO_ASSERT(savedFirst && !QFileInfo(picHome.path() + "/.face").isSymLink()
                           && originalAfter.size() == QSize(30, 30) && originalAfter.pixelColor(3, 3) == QColor("#e81123"),

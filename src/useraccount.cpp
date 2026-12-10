@@ -216,6 +216,10 @@ bool setPicture(const QString &imagePath, QString *error)
     QTemporaryFile tmp(QDir::homePath() + "/.face-XXXXXX");
     bool written = tmp.open() && square.save(&tmp, "PNG") && tmp.flush();
     tmp.close();
+    // QTemporaryFile is 0600; the greeter (LightDM) must be able to read ~/.face like before
+    if (written)
+        written = tmp.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                     | QFileDevice::ReadGroup | QFileDevice::ReadOther);
     if (written)
         written = ::rename(QFile::encodeName(tmp.fileName()).constData(), QFile::encodeName(face).constData()) == 0;
     if (!written) {
