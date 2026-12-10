@@ -186,6 +186,17 @@ private:
     QTabBar *m_tabs;
     QPointer<QWidget> m_tabStrip;
     bool m_tabStripInTitleBar = false;
+    // WinWindow title bar geometry recorded before setTitleBarContent(), restored on reclaim
+    struct SavedTitleBar {
+        QPointer<QWidget> bar;
+        bool valid = false;
+        int minHeight = 0;
+        int maxHeight = 0;
+        bool hasMargins = false;
+        QMargins margins;
+        QList<QPair<QPointer<QWidget>, QPair<QSize, QSize>>> buttons; // button, (min, max)
+    };
+    SavedTitleBar m_savedTitleBar;
     bool m_thisPcExpanded = true;
     QList<TabState> m_tabStates;
     QFileSystemModel *m_model;

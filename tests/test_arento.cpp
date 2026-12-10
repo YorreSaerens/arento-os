@@ -2376,6 +2376,9 @@ int main(int argc, char *argv[])
                       "Verkenner: zonder WinWindow blijven de tabbladen bovenaan in het eigen venster");
         auto *hostedEx = new Explorer(QDir::homePath());
         WinWindow hostWin(7, "Verkenner", hostedEx);
+        auto *hostTitleBar = hostWin.findChild<QWidget *>("titleBar", Qt::FindDirectChildrenOnly);
+        const int titleBarMinBefore = hostTitleBar ? hostTitleBar->minimumHeight() : -1;
+        const int titleBarMaxBefore = hostTitleBar ? hostTitleBar->maximumHeight() : -1;
         const bool tabsEmbedded = hostedEx->embedTabStripInTitleBar();
         ARENTO_ASSERT(tabsEmbedded && hostedEx->tabStripInTitleBar()
                           && hostWin.findChild<QWidget *>("tabStrip") != nullptr
@@ -2387,6 +2390,12 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(!hostedEx->tabStripInTitleBar() && hostedEx->findChild<QWidget *>("tabStrip") != nullptr
                           && !hostedEx->embedTabStripInTitleBar(),
                       "Verkenner: met tabbladen in het venster staan de verkennertabbladen weer in de verkenner");
+        auto *hostTitleLabel = hostTitleBar
+            ? hostTitleBar->findChild<QLabel *>("titleLabel", Qt::FindDirectChildrenOnly) : nullptr;
+        ARENTO_ASSERT(hostTitleLabel && !hostTitleLabel->isHidden()
+                          && hostTitleBar->minimumHeight() == titleBarMinBefore
+                          && hostTitleBar->maximumHeight() == titleBarMaxBefore,
+                      "Verkenner: na het terugnemen van de tabbladen toont de titelbalk weer de venstertitel");
 
         // Merged as a tab into another window: the old window (and its title bar) is deleted
         auto *guestEx = new Explorer(QDir::homePath());
