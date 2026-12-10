@@ -93,6 +93,10 @@ private:
     void setNightLight(bool on);
     // Windows 11 tile pages: 3x2 tiles per page, page dots on the right
     void showTilePage(int index);
+    // Tile page that contains widget (a tile or its ">" part), or -1
+    int tilePageOf(const QWidget *widget) const;
+    // Keyboard focus to the page dot of index (focusDot) or the first tile on that page
+    void focusTilePage(int index, bool focusDot);
     void refreshBattery();
     // Main page height follows the media card; subpages may need more room
     void fitHeightToPage();
@@ -113,6 +117,8 @@ private:
     QLabel *m_mediaSub = nullptr;
     QString m_activeMediaService;
     bool m_dark = false;
+    // True while the tile pages are rebuilt: focus events from dying tiles are ignored
+    bool m_rebuildingTiles = false;
 };
 
 class NotificationCalendarPopup : public QWidget

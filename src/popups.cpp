@@ -460,7 +460,12 @@ QString quickSettingsStyle(bool dark)
         "  background: {accentHover}; border-color: {accentHover}; }"
         "QPushButton#qsArrow[active=\"true\"] { border-left: 1px solid {accentDivider}; }"
         "QPushButton#qsPageDot { background: {dot}; border: none; border-radius: 3px; margin: 4px; }"
-        "QPushButton#qsPageDot[current=\"true\"] { background: {dotCurrent}; }");
+        "QPushButton#qsPageDot[current=\"true\"] { background: {dotCurrent}; }"
+        // Keyboard focus: 2 px rounded focus rectangle like Windows 11. Tiles and dots use
+        // Qt::TabFocus, so a mouse click never shows the ring.
+        "QPushButton#qsTile:focus, QPushButton#qsArrow:focus { border: 2px solid {focusRing}; }"
+        "QPushButton#qsTile[split=\"true\"]:focus { border-right: none; }"
+        "QPushButton#qsPageDot:focus { border: 2px solid {focusRing}; border-radius: 5px; margin: 2px; }");
     const QList<QPair<QString, QString>> vars = {
         {QStringLiteral("{text}"), dark ? QStringLiteral("#ffffff") : QStringLiteral("#1a1a1a")},
         {QStringLiteral("{footerBg}"), dark ? QStringLiteral("#1c1c1c") : QStringLiteral("#e9e9e9")},
@@ -477,6 +482,7 @@ QString quickSettingsStyle(bool dark)
         {QStringLiteral("{accent}"), dark ? QStringLiteral("#60cdff") : QStringLiteral("#005fb8")},
         {QStringLiteral("{dotCurrent}"), dark ? QStringLiteral("#ffffff") : QStringLiteral("#1a1a1a")},
         {QStringLiteral("{dot}"), dark ? QStringLiteral("#7a7a7a") : QStringLiteral("#9a9a9a")},
+        {QStringLiteral("{focusRing}"), dark ? QStringLiteral("#ffffff") : QStringLiteral("#000000")},
     };
     for (const auto &v : vars)
         css.replace(v.first, v.second);
@@ -619,7 +625,76 @@ bool QuickSettingsPopup::eventFilter(QObject *watched, QEvent *event)
             return true;
         }
     }
+    // Keyboard access to the tile pages (tiles, ">" parts and page dots are filtered)
+    auto *button = qobject_cast<QPushButton *>(watched);
+    if (button && m_gridPages && !m_rebuildingTiles) {
+        const bool isDot = button->objectName() == QLatin1String("qsPageDot");
+        const int tilePage = isDot ? -1 : tilePageOf(button);
+        if (tilePage >= 0 && event->type() == QEvent::FocusIn) {
+            // A tile on a hidden page received focus: show that page
+            if (tilePage != m_gridPages->currentIndex())
+                showTilePage(tilePage);
+        } else if ((isDot || tilePage >= 0) && event->type() == QEvent::KeyPress) {
+            const auto *ke = static_cast<QKeyEvent *>(event);
+            const int current = m_gridPages->currentIndex();
+            int target = current;
+            switch (ke->key()) {
+            case Qt::Key_PageUp:
+                target = current - 1;
+                break;
+            case Qt::Key_PageDown:
+                target = current + 1;
+                break;
+            case Qt::Key_Up:
+            case Qt::Key_Left:
+                if (isDot)
+                    target = current - 1;
+                break;
+            case Qt::Key_Down:
+            case Qt::Key_Right:
+                if (isDot)
+                    target = current + 1;
+                break;
+            default:
+                break;
+            }
+            if (target != current && target >= 0 && target < m_gridPages->count()) {
+                showTilePage(target);
+                focusTilePage(target, isDot);
+                return true;
+            }
+        }
+    }
     return QWidget::eventFilter(watched, event);
+}
+
+int QuickSettingsPopup::tilePageOf(const QWidget *widget) const
+{
+    if (!m_gridPages)
+        return -1;
+    for (const QWidget *w = widget; w; w = w->parentWidget()) {
+        if (w->parentWidget() == m_gridPages)
+            return m_gridPages->indexOf(w);
+    }
+    return -1;
+}
+
+void QuickSettingsPopup::focusTilePage(int index, bool focusDot)
+{
+    if (focusDot && m_pageDotsBox) {
+        const auto dots = m_pageDotsBox->findChildren<QPushButton *>(QStringLiteral("qsPageDot"));
+        for (QPushButton *d : dots) {
+            if (d->property("pageIndex").toInt() == index) {
+                d->setFocus(Qt::TabFocusReason);
+                return;
+            }
+        }
+    }
+    if (QWidget *page = m_gridPages ? m_gridPages->widget(index) : nullptr) {
+        const auto tiles = page->findChildren<QPushButton *>(QStringLiteral("qsTile"));
+        if (!tiles.isEmpty())
+            tiles.first()->setFocus(Qt::TabFocusReason);
+    }
 }
 
 void QuickSettingsPopup::showTilePage(int index)
@@ -952,6 +1027,8 @@ void QuickSettingsPopup::refreshWifiList()
             vl2->addWidget(lbl);
         }
         vl2->addStretch();
+        // The page has no scroll area: grow the popup now that the list is filled
+        self->fitHeightToPage();
     });
 }
 
@@ -988,6 +1065,8 @@ void QuickSettingsPopup::refreshBluetoothList()
         vl->addWidget(lbl);
     }
     vl->addStretch();
+    // Also needed when the list is refreshed while the page is already open
+    fitHeightToPage();
 }
 
 QWidget *QuickSettingsPopup::buildWifiSubpage()
@@ -1273,6 +1352,7 @@ void QuickSettingsPopup::rebuildScrollableTiles()
     if (!m_gridPages)
         return;
     const int previousPage = qMax(0, m_gridPages->currentIndex());
+    m_rebuildingTiles = true;
     // Drop the old pages right away (no deleteLater: stale tiles must not linger as children).
     // Never called from a tile's own click handler, only from the editor page and theme changes.
     while (m_gridPages->count() > 0) {
@@ -1300,7 +1380,9 @@ void QuickSettingsPopup::rebuildScrollableTiles()
         btn->setObjectName("qsTile");
         btn->setFixedHeight(kQsTileHeight);
         btn->setIconSize(QSize(16, 16));
-        btn->setFocusPolicy(Qt::NoFocus);
+        // Reachable with Tab (not by mouse click, so the focus ring only shows for keyboard use)
+        btn->setFocusPolicy(Qt::TabFocus);
+        btn->installEventFilter(this);
         btn->setAccessibleName(caption);
         btn->setToolTip(caption);
         btn->setProperty("tileId", id);
@@ -1313,7 +1395,8 @@ void QuickSettingsPopup::rebuildScrollableTiles()
             arr = new QPushButton(QStringLiteral("\u203A"), wrap);
             arr->setObjectName("qsArrow");
             arr->setFixedSize(kQsArrowWidth, kQsTileHeight);
-            arr->setFocusPolicy(Qt::NoFocus);
+            arr->setFocusPolicy(Qt::TabFocus);
+            arr->installEventFilter(this);
             arr->setAccessibleName(QStringLiteral("%1 beheren").arg(caption));
             arr->setToolTip(QStringLiteral("%1 beheren").arg(caption));
             connect(arr, &QPushButton::clicked, this, [this, subPageIdx] {
@@ -1432,7 +1515,9 @@ void QuickSettingsPopup::rebuildScrollableTiles()
             auto *dot = new QPushButton(m_pageDotsBox);
             dot->setObjectName("qsPageDot");
             dot->setFixedSize(14, 14);
-            dot->setFocusPolicy(Qt::NoFocus);
+            // Keyboard users switch tile pages with the dots (Tab, then Space/arrow keys)
+            dot->setFocusPolicy(Qt::TabFocus);
+            dot->installEventFilter(this);
             dot->setProperty("pageIndex", i);
             dot->setProperty("current", false);
             dot->setAccessibleName(QStringLiteral("Pagina %1 van %2").arg(i + 1).arg(pages));
@@ -1442,6 +1527,7 @@ void QuickSettingsPopup::rebuildScrollableTiles()
         dl->addStretch(1);
         m_pageDotsBox->setVisible(pages > 1);
     }
+    m_rebuildingTiles = false;
     showTilePage(qMin(previousPage, qMax(0, pages - 1)));
 }
 
@@ -1500,6 +1586,8 @@ void QuickSettingsPopup::refreshVpnList()
         vl->addWidget(lbl);
     }
     vl->addStretch();
+    // Also needed after the delayed refresh that follows a connect/disconnect
+    fitHeightToPage();
 }
 
 QWidget *QuickSettingsPopup::buildTileEditorSubpage()

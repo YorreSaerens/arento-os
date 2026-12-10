@@ -2551,6 +2551,34 @@ int main(int argc, char *argv[])
                       "Snelle instellingen: voettekst met batterij links, potlood en tandwiel rechts");
         ARENTO_ASSERT(baQs.height() <= 400 && baQs.width() == 376,
                       "Snelle instellingen: compact Windows 11-formaat");
+
+        // Keyboard access: tiles and page dots are reachable with Tab
+        const auto baKbDots = baQs.findChildren<QPushButton *>("qsPageDot");
+        bool baKbFocusOk = !baKbDots.isEmpty();
+        for (QPushButton *d : baKbDots)
+            baKbFocusOk = baKbFocusOk && d->focusPolicy() == Qt::TabFocus;
+        const auto baKbTiles = baQs.findChildren<QPushButton *>("qsTile");
+        for (QPushButton *t : baKbTiles)
+            baKbFocusOk = baKbFocusOk && t->focusPolicy() == Qt::TabFocus;
+        ARENTO_ASSERT(baKbFocusOk, "Snelle instellingen: paginapuntjes en tegels hebben focusPolicy TabFocus");
+
+        // PageDown on the first page dot switches to tile page 2
+        QPushButton *baKbFirstDot = nullptr;
+        for (QPushButton *d : baKbDots) {
+            if (d->property("pageIndex").toInt() == 0) { baKbFirstDot = d; break; }
+        }
+        bool baKbPageSwitched = baKbDots.size() <= 1; // nothing to switch with a single page
+        if (baKbFirstDot && baKbDots.size() > 1) {
+            baKbFirstDot->click(); // start on page 1
+            QKeyEvent baKbPgDn(QEvent::KeyPress, Qt::Key_PageDown, Qt::NoModifier);
+            QApplication::sendEvent(baKbFirstDot, &baKbPgDn);
+            for (QPushButton *d : baKbDots) {
+                if (d->property("pageIndex").toInt() == 1)
+                    baKbPageSwitched = d->property("current").toBool();
+            }
+            baKbFirstDot->click(); // back to page 1
+        }
+        ARENTO_ASSERT(baKbPageSwitched, "Snelle instellingen: PageDown op een paginapuntje toont tegelpagina 2");
         baQs.hide();
     }
 
