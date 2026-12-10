@@ -66,6 +66,8 @@
 #include "idlelock.h"
 #include <QKeyEvent>
 #include <QEventLoop>
+#include <QElapsedTimer>
+#include <QStackedWidget>
 #include <QPainter>
 #include <QMessageBox>
 #include <QMenu>
@@ -2579,6 +2581,39 @@ int main(int argc, char *argv[])
             baKbFirstDot->click(); // back to page 1
         }
         ARENTO_ASSERT(baKbPageSwitched, "Snelle instellingen: PageDown op een paginapuntje toont tegelpagina 2");
+
+        // Wi-Fi subpage: after the (async) scan fills the list on the visible page, the popup
+        // must be tall enough for all rows (they used to be measured while still hidden)
+        QPushButton *baWifiArrow = nullptr;
+        for (QPushButton *t : baQs.findChildren<QPushButton *>("qsTile")) {
+            if (t->property("tileId").toString() == QLatin1String("wifi") && t->parentWidget())
+                baWifiArrow = t->parentWidget()->findChild<QPushButton *>("qsArrow");
+        }
+        const auto baStacks = baQs.findChildren<QStackedWidget *>(QString(), Qt::FindDirectChildrenOnly);
+        QStackedWidget *baMainStack = baStacks.isEmpty() ? nullptr : baStacks.first();
+        bool baWifiFits = false;
+        if (baWifiArrow && baMainStack) {
+            baWifiArrow->click();
+            auto baScanPending = [&baQs] {
+                for (QLabel *l : baQs.findChildren<QLabel *>()) {
+                    // Taken out of the layout (and deleteLater'd) once the scan result arrived
+                    QLayout *pl = l->parentWidget() ? l->parentWidget()->layout() : nullptr;
+                    if (l->text().contains(QLatin1String("netwerken scannen")) && pl && pl->indexOf(l) >= 0)
+                        return true;
+                }
+                return false;
+            };
+            QElapsedTimer baWifiTimer;
+            baWifiTimer.start();
+            while (baScanPending() && baWifiTimer.elapsed() < 5000)
+                QApplication::processEvents(QEventLoop::AllEvents, 50);
+            QApplication::processEvents(); // queued child shows, deferred deletes
+            QWidget *baWifiPage = baMainStack->currentWidget();
+            baWifiFits = baMainStack->currentIndex() == 1 && baWifiPage
+                         && baQs.height() >= baWifiPage->minimumSizeHint().height();
+            baQs.resetToMain();
+        }
+        ARENTO_ASSERT(baWifiFits, "Snelle instellingen: Wi-Fi-pagina groeit mee met de gescande lijst");
         baQs.hide();
     }
 

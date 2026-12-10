@@ -735,6 +735,9 @@ void QuickSettingsPopup::fitHeightToPage()
         if (m_mediaCard && !m_mediaCard->isHidden())
             h += m_mediaCard->sizeHint().height() + kQsBodySpacing;
     } else if (page) {
+        // Settle the page layout first so freshly added (and explicitly shown) rows count
+        if (QLayout *pl = page->layout())
+            pl->activate();
         h = qMax(h, page->minimumSizeHint().height() + 2);
     }
     if (h == height())
@@ -976,6 +979,22 @@ void QuickSettingsPopup::setNightLight(bool on)
         QString("OUT=$(xrandr --query | awk '/ connected/{print $1; exit}'); [ -n \"$OUT\" ] && xrandr --output \"$OUT\" --gamma %1").arg(gamma)});
 }
 
+// Widgets added to a layout of a visible parent are only shown via a queued call, so until
+// then they are hidden and minimumSizeHint() ignores them. Show the rows now (unless one was
+// hidden on purpose) and activate the list layout, so fitHeightToPage() measures the real list.
+static void showListRowsNow(QWidget *box)
+{
+    QLayout *l = box ? box->layout() : nullptr;
+    if (!l)
+        return;
+    for (int i = 0; i < l->count(); ++i) {
+        QWidget *w = l->itemAt(i)->widget();
+        if (w && !w->testAttribute(Qt::WA_WState_ExplicitShowHide))
+            w->show();
+    }
+    l->activate();
+}
+
 void QuickSettingsPopup::refreshWifiList()
 {
     if (!m_wifiListBox)
@@ -1028,6 +1047,7 @@ void QuickSettingsPopup::refreshWifiList()
         }
         vl2->addStretch();
         // The page has no scroll area: grow the popup now that the list is filled
+        showListRowsNow(safeBox);
         self->fitHeightToPage();
     });
 }
@@ -1066,6 +1086,7 @@ void QuickSettingsPopup::refreshBluetoothList()
     }
     vl->addStretch();
     // Also needed when the list is refreshed while the page is already open
+    showListRowsNow(m_btListBox);
     fitHeightToPage();
 }
 
@@ -1587,6 +1608,7 @@ void QuickSettingsPopup::refreshVpnList()
     }
     vl->addStretch();
     // Also needed after the delayed refresh that follows a connect/disconnect
+    showListRowsNow(m_vpnListBox);
     fitHeightToPage();
 }
 
