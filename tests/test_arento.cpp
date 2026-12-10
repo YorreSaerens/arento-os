@@ -2378,6 +2378,182 @@ int main(int argc, char *argv[])
                       "Instellingen: Accounts > Uw info met grote accountfoto");
     }
 
+    {
+        // Block A: Windows 11 neutral Mica title bars + app icon, neutral taskbar, paged Quick Settings tiles
+        auto baNeutral = [](const QColor &c) {
+            const int hi = qMax(c.red(), qMax(c.green(), c.blue()));
+            const int lo = qMin(c.red(), qMin(c.green(), c.blue()));
+            return hi - lo <= 6;
+        };
+        auto baNear = [](const QColor &a, const QColor &b) {
+            return qAbs(a.red() - b.red()) <= 8 && qAbs(a.green() - b.green()) <= 8 && qAbs(a.blue() - b.blue()) <= 8;
+        };
+
+        auto *baContent = new QWidget;
+        WinWindow baWin(301, "Kladblok", baContent);
+        baWin.resize(640, 400);
+        baWin.setDarkTheme(false);
+        baWin.toggleMaximize(); // no work area: stays in place, drops the shadow effect for grab()
+        baWin.show();
+        QApplication::processEvents();
+        const QImage baLightImg = baWin.grab().toImage();
+        const QColor baLightTitle = baLightImg.pixelColor(baLightImg.width() / 2, 12);
+        ARENTO_ASSERT(baNeutral(baLightTitle) && baLightTitle.red() >= 235,
+                      "WinWindow: lichte titelbalk is neutraal Mica-grijs (geen blauwe tint)");
+        const QColor baLightClient = baLightImg.pixelColor(baLightImg.width() / 2, baLightImg.height() - 6);
+        ARENTO_ASSERT(baNeutral(baLightClient) && baLightClient.red() >= 240,
+                      "WinWindow: lichte clientruimte is neutraal (#f9f9f9)");
+
+        baWin.setDarkTheme(true);
+        QApplication::processEvents();
+        const QImage baDarkImg = baWin.grab().toImage();
+        const QColor baDarkTitle = baDarkImg.pixelColor(baDarkImg.width() / 2, 12);
+        ARENTO_ASSERT(baNeutral(baDarkTitle) && baDarkTitle.red() <= 48,
+                      "WinWindow: donkere titelbalk is neutraal (#202020)");
+        const QColor baActiveBar = baWin.titleBarColor();
+        baWin.setActive(false);
+        const QColor baInactiveBar = baWin.titleBarColor();
+        ARENTO_ASSERT(baNeutral(baInactiveBar) && baInactiveBar != baActiveBar,
+                      "WinWindow: inactieve titelbalk is lichter/grijzer en blijft neutraal");
+        baWin.setActive(true);
+        baWin.setDarkTheme(false);
+
+        auto *baCaptionClose = baWin.findChild<QPushButton *>("closeBtn");
+        const QSize baCloseSize = baCaptionClose ? baCaptionClose->size() : QSize();
+        ARENTO_ASSERT(baCloseSize == QSize(46, 32),
+                      "WinWindow: bijschriftknoppen zijn 46x32 zoals Windows 11");
+
+        auto *baIconLabel = baWin.findChild<QLabel *>("titleIcon");
+        const bool baIconHiddenBefore = baIconLabel && baIconLabel->isHidden();
+        baWin.setTitleIcon(WinIcons::notepad(32));
+        const bool baIconShown = baIconLabel && !baIconLabel->isHidden() && !baIconLabel->pixmap().isNull();
+        ARENTO_ASSERT(baIconHiddenBefore && baIconShown && !baWin.titleIcon().isNull(),
+                      "WinWindow::setTitleIcon toont het 16px app-pictogram links van de titel");
+
+        auto *baAutoContent = new QWidget;
+        WinWindow baAutoWin(302, "Rekenmachine", baAutoContent);
+        baAutoWin.setProperty("arentoAppId", QStringLiteral("calculator"));
+        auto *baAutoIcon = baAutoWin.findChild<QLabel *>("titleIcon");
+        ARENTO_ASSERT(!baAutoWin.titleIcon().isNull() && baAutoIcon && !baAutoIcon->isHidden(),
+                      "WinWindow pakt het app-pictogram automatisch op via de arentoAppId-eigenschap");
+        baAutoWin.setTitleBarContent(new QWidget);
+        ARENTO_ASSERT(baAutoIcon->isHidden(),
+                      "WinWindow verbergt het app-pictogram bij eigen titelbalkinhoud (Verkenner-tabbladen)");
+        baWin.hide();
+
+        const QColor baBarLight = Taskbar::surfaceColor(false);
+        const QColor baBarDark = Taskbar::surfaceColor(true);
+        ARENTO_ASSERT(baNeutral(baBarLight) && baBarLight.red() >= 0xe8 && baNeutral(baBarDark) && baBarDark.red() <= 0x24,
+                      "Taakbalk is neutraal lichtgrijs/donkergrijs, niet blauw");
+
+        QuickSettingsPopup baQs;
+        baQs.setDarkTheme(false);
+        baQs.show();
+        QApplication::processEvents();
+        int baVisibleVBars = 0;
+        const auto baBars = baQs.findChildren<QScrollBar *>();
+        for (QScrollBar *sb : baBars) {
+            if (sb->orientation() == Qt::Vertical && sb->isVisible())
+                ++baVisibleVBars;
+        }
+        ARENTO_ASSERT(baVisibleVBars == 0, "Snelle instellingen: geen zichtbare schuifbalk bij de tegels");
+
+        const int baTileCount = baQs.visibleTileIds().size();
+        const int baPages = baQs.findChildren<QWidget *>("qsTilePage").size();
+        const int baExpectedPages = (baTileCount + 5) / 6;
+        auto *baDots = baQs.findChild<QWidget *>("qsPageDots");
+        const bool baDotsOk = baDots && (baDots->isVisible() == (baPages > 1));
+        ARENTO_ASSERT(baPages == baExpectedPages && baDotsOk,
+                      "Snelle instellingen: pagina's van 3x2 tegels met paginapuntjes");
+
+        auto *baPagesWidget = baQs.findChild<QWidget *>("qsTilePages");
+        int baVisibleTiles = 0;
+        bool baAllInside = baPagesWidget != nullptr;
+        const auto baWraps = baQs.findChildren<QWidget *>("qsTileWrap");
+        for (QWidget *w : baWraps) {
+            if (!w->isVisible() || !baPagesWidget)
+                continue;
+            ++baVisibleTiles;
+            const int bottom = w->mapTo(baPagesWidget, QPoint(0, w->height())).y();
+            if (bottom > baPagesWidget->height())
+                baAllInside = false;
+        }
+        ARENTO_ASSERT(baVisibleTiles >= 1 && baVisibleTiles <= 6 && baAllInside,
+                      "Snelle instellingen: maximaal 6 tegels per pagina, geen afgesneden derde rij");
+
+        auto findActiveTile = [](QWidget *root) -> QPushButton * {
+            const auto tiles = root->findChildren<QPushButton *>("qsTile");
+            for (QPushButton *t : tiles) {
+                if (t->isVisible() && t->property("active").toBool())
+                    return t;
+            }
+            return nullptr;
+        };
+        QPushButton *baActive = findActiveTile(&baQs);
+        QColor baActiveFill;
+        if (baActive) {
+            const QImage img = baActive->grab().toImage();
+            baActiveFill = img.pixelColor(6, img.height() / 2);
+        }
+        ARENTO_ASSERT(baActive && baNear(baActiveFill, QColor("#005fb8")),
+                      "Snelle instellingen: actieve tegel is gevuld met de accentkleur (#005fb8)");
+
+        QPushButton *baInactive = nullptr;
+        const auto baAllTiles = baQs.findChildren<QPushButton *>("qsTile");
+        for (QPushButton *t : baAllTiles) {
+            if (t->isVisible() && !t->property("active").toBool()) { baInactive = t; break; }
+        }
+        QColor baInactiveFill;
+        if (baInactive) {
+            const QImage img = baInactive->grab().toImage();
+            baInactiveFill = img.pixelColor(6, img.height() / 2);
+        }
+        ARENTO_ASSERT(baInactive && baNeutral(baInactiveFill) && baInactiveFill.red() >= 240,
+                      "Snelle instellingen: inactieve tegel is een gevulde lichte rechthoek (#fbfbfb)");
+
+        // "Mobiele hotspot" has no system side effect: toggle it and check the state survives a theme rebuild
+        QPushButton *baHotspot = nullptr;
+        for (QPushButton *t : baAllTiles) {
+            if (t->property("tileId").toString() == QLatin1String("hotspot")) { baHotspot = t; break; }
+        }
+        const bool baHotspotBefore = baHotspot && baHotspot->property("active").toBool();
+        if (baHotspot)
+            baHotspot->click();
+        baQs.setDarkTheme(true);
+        QApplication::processEvents();
+        bool baHotspotAfter = baHotspotBefore;
+        const auto baDarkTiles = baQs.findChildren<QPushButton *>("qsTile");
+        for (QPushButton *t : baDarkTiles) {
+            if (t->property("tileId").toString() == QLatin1String("hotspot"))
+                baHotspotAfter = t->property("active").toBool();
+        }
+        ARENTO_ASSERT(baHotspot && baHotspotAfter != baHotspotBefore,
+                      "Snelle instellingen: tegelstatus blijft behouden na wisselen van thema");
+
+        QPushButton *baDarkActive = findActiveTile(&baQs);
+        QColor baDarkFill;
+        if (baDarkActive) {
+            const QImage img = baDarkActive->grab().toImage();
+            baDarkFill = img.pixelColor(6, img.height() / 2);
+        }
+        ARENTO_ASSERT(baDarkActive && baNear(baDarkFill, QColor("#60cdff")),
+                      "Snelle instellingen: actieve tegel in donker thema is #60cdff");
+        if (baHotspot) {
+            for (QPushButton *t : baQs.findChildren<QPushButton *>("qsTile")) {
+                if (t->property("tileId").toString() == QLatin1String("hotspot") && t->property("active").toBool() != baHotspotBefore)
+                    t->click(); // restore
+            }
+        }
+
+        const int baFooterBtns = baQs.findChildren<QPushButton *>("qsFooterBtn").size();
+        auto *baBattery = baQs.findChild<QPushButton *>("qsBattery");
+        ARENTO_ASSERT(baFooterBtns == 2 && baBattery != nullptr,
+                      "Snelle instellingen: voettekst met batterij links, potlood en tandwiel rechts");
+        ARENTO_ASSERT(baQs.height() <= 400 && baQs.width() == 376,
+                      "Snelle instellingen: compact Windows 11-formaat");
+        baQs.hide();
+    }
+
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
     return 0;
 }

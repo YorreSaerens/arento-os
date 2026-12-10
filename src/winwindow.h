@@ -1,5 +1,7 @@
 #pragma once
 #include <QWidget>
+#include <QColor>
+#include <QIcon>
 #include <QPoint>
 #include <QRect>
 #include <QElapsedTimer>
@@ -39,6 +41,15 @@ public:
     QWidget *contentWidget() const { return m_content; }
     void setTitleBarContent(QWidget *customWidget);
     void setTitle(const QString &title);
+    // 16 px app icon left of the title (Windows 11). Windows opened by the shell pick it up
+    // automatically from their "arentoAppId" property, standalone apps from the app icon.
+    void setTitleIcon(const QIcon &icon);
+    QIcon titleIcon() const { return m_titleIcon; }
+    // Neutral Windows 11 Mica colours of the title bar and the client area (light/dark, active/inactive)
+    QColor titleBarColor() const;
+    QColor clientAreaColor() const;
+    static constexpr int kTitleBarHeight = 32;
+    static constexpr int kCaptionButtonWidth = 46;
     void setActive(bool active);
     // Keyboard focus: give the content (preferably its text editor/input) focus, restoring the last
     // focused child when the window is re-activated.
@@ -92,6 +103,7 @@ signals:
     void tabMergeRequested(int id);
 
 protected:
+    bool event(QEvent *e) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
     void paintEvent(QPaintEvent *e) override;
     void moveEvent(QMoveEvent *e) override;
@@ -112,6 +124,9 @@ private:
     };
 
     void applyStyle();
+    void applyTitleIcon(const QIcon &icon);
+    void paintCaptionButton(QPushButton *btn);
+    QColor titleTextColor() const;
     void syncElevationShadow();
     int hitTestEdges(const QPoint &localPos) const;
     void updateCursorForEdges(int edges);
@@ -156,4 +171,8 @@ private:
     bool m_standalone = false;
     bool m_pendingSystemMove = false;
     QPointer<QWidget> m_lastFocus;
+    QLabel *m_iconLabel = nullptr;
+    QIcon m_titleIcon;
+    bool m_explicitIcon = false;      // set via setTitleIcon(): never replaced automatically
+    bool m_customTitleContent = false; // setTitleBarContent() (Explorer tabs, Settings header)
 };

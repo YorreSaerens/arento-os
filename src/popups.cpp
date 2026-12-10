@@ -50,6 +50,7 @@
 #include <QUrl>
 #include <QRegularExpression>
 #include <QPainter>
+#include <QWheelEvent>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusInterface>
@@ -415,31 +416,121 @@ QWidget *makeSubHeader(const QString &title, QStackedWidget *stack, QWidget *par
 } // namespace
 
 // ============================================================================
-// 1. QuickSettingsPopup (Exact Windows 11 Light Mode + Page 1/2 + 5 subpages)
+// 1. QuickSettingsPopup (Windows 11 quick settings: paged 3x2 tiles + subpages)
 // ============================================================================
+namespace {
+
+constexpr int kQsWidth = 376;
+constexpr int kQsBaseHeight = 324;   // main page without the media card
+constexpr int kQsBodySpacing = 12;
+constexpr int kQsTilesPerPage = 6;   // 3 columns x 2 rows, like Windows 11
+constexpr int kQsTileWidth = 104;
+constexpr int kQsTileHeight = 48;
+constexpr int kQsArrowWidth = 32;
+constexpr int kQsTileSpacing = 8;
+constexpr int kQsTilePageHeight = 150;
+
+// All Quick Settings colours in one place (Windows 11 light / dark).
+QString quickSettingsStyle(bool dark)
+{
+    QString css = QStringLiteral(
+        "QWidget#qsRoot { background: transparent; border: none; }"
+        "QLabel { color: {text}; background: transparent; }"
+        "QLabel#qsTileLabel { font-size: 12px; }"
+        "QWidget#qsFooter { background-color: {footerBg}; border-top: 1px solid {footerLine};"
+        "  border-bottom-left-radius: 7px; border-bottom-right-radius: 7px; }"
+        "QPushButton#qsLink { color: {text}; background: transparent; border: none; font-size: 12px;"
+        "  padding: 6px 8px; border-radius: 4px; text-align: left; }"
+        "QPushButton#qsLink:hover { background: {hover}; }"
+        "QPushButton#qsFooterBtn, QPushButton#qsBattery, QPushButton#qsMixer { color: {text}; background: transparent;"
+        "  border: none; border-radius: 4px; font-size: 12px; padding: 0px 6px; }"
+        "QPushButton#qsFooterBtn:hover, QPushButton#qsBattery:hover, QPushButton#qsMixer:hover { background: {hover}; }"
+        "QPushButton#qsTile { background: {tileBg}; color: {text}; border: 1px solid {tileBorder};"
+        "  border-bottom-color: {tileBorderBottom}; border-radius: 5px; }"
+        "QPushButton#qsTile:hover { background: {tileHover}; }"
+        "QPushButton#qsTile[split=\"true\"] { border-right: none; border-top-right-radius: 0px; border-bottom-right-radius: 0px; }"
+        "QPushButton#qsArrow { background: {tileBg}; color: {text}; border: 1px solid {tileBorder};"
+        "  border-bottom-color: {tileBorderBottom}; border-left: 1px solid {divider};"
+        "  border-top-left-radius: 0px; border-bottom-left-radius: 0px;"
+        "  border-top-right-radius: 5px; border-bottom-right-radius: 5px; font-size: 16px; padding-bottom: 2px; }"
+        "QPushButton#qsArrow:hover { background: {tileHover}; }"
+        "QPushButton#qsTile[active=\"true\"], QPushButton#qsArrow[active=\"true\"] {"
+        "  background: {accent}; color: {accentText}; border-color: {accent}; }"
+        "QPushButton#qsTile[active=\"true\"]:hover, QPushButton#qsArrow[active=\"true\"]:hover {"
+        "  background: {accentHover}; border-color: {accentHover}; }"
+        "QPushButton#qsArrow[active=\"true\"] { border-left: 1px solid {accentDivider}; }"
+        "QPushButton#qsPageDot { background: {dot}; border: none; border-radius: 3px; margin: 4px; }"
+        "QPushButton#qsPageDot[current=\"true\"] { background: {dotCurrent}; }");
+    const QList<QPair<QString, QString>> vars = {
+        {QStringLiteral("{text}"), dark ? QStringLiteral("#ffffff") : QStringLiteral("#1a1a1a")},
+        {QStringLiteral("{footerBg}"), dark ? QStringLiteral("#1c1c1c") : QStringLiteral("#e9e9e9")},
+        {QStringLiteral("{footerLine}"), dark ? QStringLiteral("#2e2e2e") : QStringLiteral("#dcdcdc")},
+        {QStringLiteral("{hover}"), dark ? QStringLiteral("rgba(255,255,255,15)") : QStringLiteral("rgba(0,0,0,10)")},
+        {QStringLiteral("{tileBg}"), dark ? QStringLiteral("#2d2d2d") : QStringLiteral("#fbfbfb")},
+        {QStringLiteral("{tileHover}"), dark ? QStringLiteral("#353535") : QStringLiteral("#f5f5f5")},
+        {QStringLiteral("{tileBorder}"), dark ? QStringLiteral("#3a3a3a") : QStringLiteral("#e5e5e5")},
+        {QStringLiteral("{tileBorderBottom}"), dark ? QStringLiteral("#333333") : QStringLiteral("#d0d0d0")},
+        {QStringLiteral("{divider}"), dark ? QStringLiteral("#424242") : QStringLiteral("#e0e0e0")},
+        {QStringLiteral("{accentHover}"), dark ? QStringLiteral("#5ab9e6") : QStringLiteral("#1a6fbf")},
+        {QStringLiteral("{accentText}"), dark ? QStringLiteral("#000000") : QStringLiteral("#ffffff")},
+        {QStringLiteral("{accentDivider}"), dark ? QStringLiteral("rgba(0,0,0,60)") : QStringLiteral("rgba(255,255,255,90)")},
+        {QStringLiteral("{accent}"), dark ? QStringLiteral("#60cdff") : QStringLiteral("#005fb8")},
+        {QStringLiteral("{dotCurrent}"), dark ? QStringLiteral("#ffffff") : QStringLiteral("#1a1a1a")},
+        {QStringLiteral("{dot}"), dark ? QStringLiteral("#7a7a7a") : QStringLiteral("#9a9a9a")},
+    };
+    for (const auto &v : vars)
+        css.replace(v.first, v.second);
+    return css;
+}
+
+// Icon ink on a quick settings tile: white/black on the accent, normal text colour otherwise.
+QColor quickTileInk(bool active, bool dark)
+{
+    if (active)
+        return dark ? QColor("#000000") : QColor("#ffffff");
+    return dark ? QColor("#ffffff") : QColor("#1a1a1a");
+}
+
+// Charge of the system battery in percent, or -1 when there is none (desktop PC / VM).
+int readBatteryPercent()
+{
+    const QDir psDir(QStringLiteral("/sys/class/power_supply"));
+    const QStringList entries = psDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &entry : entries) {
+        auto readValue = [&psDir, &entry](const QString &name) {
+            QFile f(psDir.filePath(entry + QLatin1Char('/') + name));
+            if (!f.open(QIODevice::ReadOnly))
+                return QString();
+            return QString::fromUtf8(f.readAll()).trimmed();
+        };
+        if (readValue(QStringLiteral("type")) != QLatin1String("Battery"))
+            continue;
+        // Mice and keyboards report scope "Device"; only the system battery counts
+        if (readValue(QStringLiteral("scope")) == QLatin1String("Device"))
+            continue;
+        bool ok = false;
+        const int pct = readValue(QStringLiteral("capacity")).toInt(&ok);
+        if (ok)
+            return qBound(0, pct, 100);
+    }
+    return -1;
+}
+
+} // namespace
+
 QuickSettingsPopup::QuickSettingsPopup(QWidget *parent)
     : QWidget(parent)
     , m_stack(new QStackedWidget(this))
     , m_gridPages(new QStackedWidget(this))
 {
-    setFixedSize(376, 396);
+    setFixedSize(kQsWidth, kQsBaseHeight);
     setAttribute(Qt::WA_StyledBackground, true);
     setObjectName("qsRoot");
-    setStyleSheet(
-        "QWidget#qsRoot { background-color: rgba(238, 238, 241, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
-        "QLabel { color: #1a1a1a; background: transparent; }"
-        "QWidget#qsFooter { background-color: #e3e3e7; border-top: 1px solid #d4d4d8; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
-        "QPushButton#qsLink { color: #1a1a1a; background: transparent; border: none; font-size: 12px; padding: 6px 8px; border-radius: 6px; text-align: left; }"
-        "QPushButton#qsLink:hover { background: rgba(0,0,0,10); }"
-        "QPushButton#qsTile[active='true'] { background: #0067c0; color: white; border: none; border-radius: 6px; font-size: 13px; font-weight: bold; }"
-        "QPushButton#qsTile[active='true']:hover { background: #1975c5; }"
-        "QPushButton#qsTile[active='false'] { background: #fbfbfb; color: #1a1a1a; border: 1px solid #d8d8dc; border-radius: 6px; font-size: 13px; }"
-        "QPushButton#qsTile[active='false']:hover { background: #f2f2f5; }"
-        "QPushButton#qsArrow { background: #fbfbfb; color: #1a1a1a; border: 1px solid #d8d8dc; border-left: none; border-top-right-radius: 6px; border-bottom-right-radius: 6px; font-size: 13px; }"
-        "QPushButton#qsArrow:hover { background: #efefef; }");
+    setStyleSheet(quickSettingsStyle(false));
 
     auto *outer = new QVBoxLayout(this);
-    outer->setContentsMargins(0, 0, 0, 0);
+    // 1 px inset keeps the hairline border visible around the footer
+    outer->setContentsMargins(1, 1, 1, 1);
     outer->setSpacing(0);
 
     m_stack->addWidget(buildMainPage());             // 0
@@ -452,12 +543,18 @@ QuickSettingsPopup::QuickSettingsPopup(QWidget *parent)
     m_stack->addWidget(buildTileEditorSubpage());    // 7
 
     outer->addWidget(m_stack, 1);
+    connect(m_stack, &QStackedWidget::currentChanged, this, [this](int) { fitHeightToPage(); });
+    refreshBattery();
+    FluentFont::retint(this, m_dark);
+    fitHeightToPage();
 }
 
 void QuickSettingsPopup::resetToMain()
 {
     m_stack->setCurrentIndex(0);
     refreshMediaControls();
+    refreshBattery();
+    fitHeightToPage();
     // Re-read the real volume (async, never blocks showing the popup)
     if (auto *vol = findChild<QSlider *>("qsVolumeSlider")) {
         if (SystemVolume::availableTool() != SystemVolume::Tool::None) {
@@ -503,8 +600,75 @@ bool QuickSettingsPopup::moveTile(const QString &id, int delta)
 
 void QuickSettingsPopup::paintEvent(QPaintEvent *)
 {
+    // Windows 11 flyout: neutral (untinted) surface, 8 px corners, hairline border
     QPainter p(this);
-    Acrylic::paintSurface(p, this, rect(), 12, m_dark, false);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(QPen(m_dark ? QColor(255, 255, 255, 26) : QColor(0, 0, 0, 30), 1.0));
+    p.setBrush(m_dark ? QColor(0x24, 0x24, 0x24) : QColor(0xf2, 0xf2, 0xf2));
+    p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0);
+}
+
+bool QuickSettingsPopup::eventFilter(QObject *watched, QEvent *event)
+{
+    // Mouse wheel over the tiles flips between tile pages (like Windows 11)
+    if (watched == m_gridPages && event->type() == QEvent::Wheel && m_gridPages->count() > 1) {
+        const auto *we = static_cast<QWheelEvent *>(event);
+        const int dy = we->angleDelta().y();
+        if (dy != 0) {
+            showTilePage(m_gridPages->currentIndex() + (dy < 0 ? 1 : -1));
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void QuickSettingsPopup::showTilePage(int index)
+{
+    if (!m_gridPages || m_gridPages->count() == 0)
+        return;
+    const int idx = qBound(0, index, m_gridPages->count() - 1);
+    m_gridPages->setCurrentIndex(idx);
+    if (!m_pageDotsBox)
+        return;
+    const auto dots = m_pageDotsBox->findChildren<QPushButton *>(QStringLiteral("qsPageDot"));
+    for (QPushButton *d : dots) {
+        d->setProperty("current", d->property("pageIndex").toInt() == idx);
+        d->style()->unpolish(d);
+        d->style()->polish(d);
+        d->update();
+    }
+}
+
+void QuickSettingsPopup::refreshBattery()
+{
+    if (!m_batteryBtn)
+        return;
+    const int pct = readBatteryPercent();
+    m_batteryBtn->setVisible(pct >= 0);
+    if (pct < 0)
+        return;
+    m_batteryBtn->setText(QStringLiteral(" %1%").arg(pct));
+    m_batteryBtn->setAccessibleName(QStringLiteral("Batterij: %1%").arg(pct));
+    m_batteryBtn->setToolTip(QStringLiteral("Batterij: %1%").arg(pct));
+}
+
+void QuickSettingsPopup::fitHeightToPage()
+{
+    QWidget *page = m_stack ? m_stack->currentWidget() : nullptr;
+    int h = kQsBaseHeight;
+    if (page && m_stack->currentIndex() == 0) {
+        if (m_mediaCard && !m_mediaCard->isHidden())
+            h += m_mediaCard->sizeHint().height() + kQsBodySpacing;
+    } else if (page) {
+        h = qMax(h, page->minimumSizeHint().height() + 2);
+    }
+    if (h == height())
+        return;
+    // Grow upwards: the popup sits right above the taskbar
+    const int bottom = y() + height();
+    setFixedHeight(h);
+    if (isVisible())
+        move(x(), bottom - h);
 }
 
 void QuickSettingsPopup::refreshMediaControls()
@@ -524,6 +688,7 @@ void QuickSettingsPopup::refreshMediaControls()
     }
     if (m_activeMediaService.isEmpty()) {
         m_mediaCard->hide();
+        fitHeightToPage();
         return;
     }
     QDBusInterface props(m_activeMediaService, "/org/mpris/MediaPlayer2",
@@ -542,6 +707,7 @@ void QuickSettingsPopup::refreshMediaControls()
     m_mediaTitle->setText("<b>" + title.left(34) + "</b>");
     m_mediaSub->setText(artist.left(38));
     m_mediaCard->show();
+    fitHeightToPage();
 }
 
 QWidget *QuickSettingsPopup::buildMainPage()
@@ -553,8 +719,8 @@ QWidget *QuickSettingsPopup::buildMainPage()
 
     auto *body = new QWidget(page);
     auto *bl = new QVBoxLayout(body);
-    bl->setContentsMargins(16, 14, 10, 12);
-    bl->setSpacing(12);
+    bl->setContentsMargins(16, 16, 12, 14);
+    bl->setSpacing(kQsBodySpacing);
 
     // Live MPRIS2 Media Controls Card (shown automatically when Spotify / Zen / VLC plays)
     m_mediaCard = new QWidget(body);
@@ -593,54 +759,8 @@ QWidget *QuickSettingsPopup::buildMainPage()
     m_mediaCard->hide();
     bl->addWidget(m_mediaCard);
 
-    auto makeSplitTile = [&](std::function<QIcon(int, const QColor &)> iconFn, const QString &caption, bool initialOn, int subPageIdx, QWidget *parent, std::function<void(bool)> onToggle = nullptr) {
-        auto *wrap = new QWidget(parent);
-        auto *vl = new QVBoxLayout(wrap);
-        vl->setContentsMargins(0, 0, 0, 0);
-        vl->setSpacing(5);
-
-        auto *row = new QHBoxLayout;
-        row->setSpacing(0);
-        auto *mainBtn = new QPushButton(wrap);
-        mainBtn->setObjectName("qsTile");
-        mainBtn->setFixedHeight(46);
-        mainBtn->setIconSize(QSize(20, 20));
-        mainBtn->setFocusPolicy(Qt::NoFocus);
-        mainBtn->setProperty("active", initialOn);
-        mainBtn->setIcon(iconFn(20, initialOn ? QColor("#ffffff") : QColor("#1a1a1a")));
-        connect(mainBtn, &QPushButton::clicked, wrap, [mainBtn, iconFn, onToggle] {
-            const bool next = !mainBtn->property("active").toBool();
-            mainBtn->setProperty("active", next);
-            mainBtn->setIcon(iconFn(20, next ? QColor("#ffffff") : QColor("#1a1a1a")));
-            mainBtn->style()->unpolish(mainBtn);
-            mainBtn->style()->polish(mainBtn);
-            if (onToggle)
-                onToggle(next);
-        });
-        row->addWidget(mainBtn, 1);
-
-        if (subPageIdx > 0) {
-            auto *arr = new QPushButton("\u203A", wrap);
-            arr->setObjectName("qsArrow");
-            arr->setFixedSize(28, 46);
-            arr->setFocusPolicy(Qt::NoFocus);
-            connect(arr, &QPushButton::clicked, this, [this, subPageIdx] {
-                if (subPageIdx == 1) refreshWifiList();
-                if (subPageIdx == 2) refreshBluetoothList();
-                m_stack->setCurrentIndex(subPageIdx);
-            });
-            row->addWidget(arr);
-        }
-
-        auto *lbl = new QLabel(caption, wrap);
-        lbl->setAlignment(Qt::AlignCenter);
-        lbl->setStyleSheet("color: #1a1a1a; font-size: 11px;");
-        vl->addLayout(row);
-        vl->addWidget(lbl);
-        return wrap;
-    };
-
-    // Windows 11 24H2 Scrollable Quick Settings Tile Grid (customizable order + add/remove + VPN + Live Captions)
+    // Windows 11 24H2 tile grid: pages of 3x2 tiles (customizable order + add/remove + VPN +
+    // Live Captions), page dots on the right, no scrollbar
     const QStringList defaultOrder = {
         "wifi", "bluetooth", "airplane", "nightlight", "hotspot", "accessibility",
         "captions", "vpn", "share", "display", "project", "power"
@@ -652,32 +772,36 @@ QWidget *QuickSettingsPopup::buildMainPage()
     }
     m_hiddenTiles = qsCfg.value("quicksettings/hiddenTiles").toStringList();
 
-    auto *tileScroll = new QScrollArea(body);
-    tileScroll->setWidgetResizable(true);
-    tileScroll->setFrameShape(QFrame::NoFrame);
-    tileScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    tileScroll->setFixedHeight(176);
-    tileScroll->setStyleSheet("QScrollArea { background: transparent; }");
-    m_tileGridHost = new QWidget(tileScroll);
-    m_tileGridHost->setStyleSheet("background: transparent;");
-    tileScroll->setWidget(m_tileGridHost);
+    auto *tileArea = new QWidget(body);
+    tileArea->setObjectName("qsTileArea");
+    auto *tal = new QHBoxLayout(tileArea);
+    tal->setContentsMargins(0, 0, 0, 0);
+    tal->setSpacing(4);
+    m_gridPages->setParent(tileArea);
+    m_gridPages->setObjectName("qsTilePages");
+    m_gridPages->setFixedHeight(kQsTilePageHeight);
+    m_gridPages->installEventFilter(this);
+    tal->addWidget(m_gridPages, 1);
+    m_pageDotsBox = new QWidget(tileArea);
+    m_pageDotsBox->setObjectName("qsPageDots");
+    m_pageDotsBox->setFixedWidth(14);
+    QSizePolicy dotsPolicy = m_pageDotsBox->sizePolicy();
+    dotsPolicy.setRetainSizeWhenHidden(true);
+    m_pageDotsBox->setSizePolicy(dotsPolicy);
+    tal->addWidget(m_pageDotsBox);
     rebuildScrollableTiles();
-    bl->addWidget(tileScroll);
-    (void)makeSplitTile;
+    bl->addWidget(tileArea);
+    bl->addSpacing(4);
 
-    // Volume slider + Sound output mixer button (>) — exact match to desktop screenshot 2
-    auto *volRow = new QHBoxLayout;
-    auto *volIco = new QLabel(body);
-    volIco->setPixmap(WinIcons::volume(18).pixmap(18, 18));
-    auto *volSlider = new QSlider(Qt::Horizontal, body);
     // Brightness slider (systemd-logind SetBrightness D-Bus + xrandr fallback)
     auto *brRow = new QHBoxLayout;
     brRow->setSpacing(8);
-    auto *brIco = new QLabel("\u2600", body);
-    brIco->setFixedWidth(22);
+    auto *brIco = new QLabel("☀", body);
+    brIco->setFixedSize(22, 32);
     brIco->setAlignment(Qt::AlignCenter);
     FluentFont::tag(brIco, QStringLiteral("brightness"), 18);
     auto *brSlider = new QSlider(Qt::Horizontal, body);
+    brSlider->setObjectName("qsBrightnessSlider");
     brSlider->setRange(15, 100);
     brSlider->setValue(QSettings("Arento", "ArentoOS").value("display/brightness", 100).toInt());
     brSlider->setAccessibleName("Schermhelderheid");
@@ -687,61 +811,81 @@ QWidget *QuickSettingsPopup::buildMainPage()
     });
     brRow->addWidget(brIco);
     brRow->addWidget(brSlider, 1);
+    brRow->addSpacing(44 + 8); // line up with the volume slider (mixer button on its right)
     bl->addLayout(brRow);
 
+    // Volume slider + sound output button (>)
+    auto *volRow = new QHBoxLayout;
+    volRow->setSpacing(8);
+    auto *volIco = new QLabel(body);
+    volIco->setFixedSize(22, 32);
+    volIco->setAlignment(Qt::AlignCenter);
+    volIco->setPixmap(WinIcons::volume(18).pixmap(18, 18));
+    FluentFont::tag(volIco, QStringLiteral("volume"), 18);
+    auto *volSlider = new QSlider(Qt::Horizontal, body);
     volSlider->setRange(0, 100);
     volSlider->setAccessibleName("Volume");
     volSlider->setObjectName("qsVolumeSlider");
     SystemVolume::bindSlider(volSlider);
-    auto *mixerBtn = new QPushButton(" \u203A", body);
+    auto *mixerBtn = new QPushButton(" ›", body);
+    mixerBtn->setObjectName("qsMixer");
     mixerBtn->setIcon(WinIcons::soundMixer(18));
-    mixerBtn->setIconSize(QSize(18, 18));
-    mixerBtn->setFixedSize(44, 28);
+    mixerBtn->setIconSize(QSize(16, 16));
+    FluentFont::tag(mixerBtn, QStringLiteral("sound_mixer"), 16);
+    mixerBtn->setFixedSize(44, 32);
     mixerBtn->setFocusPolicy(Qt::NoFocus);
+    mixerBtn->setAccessibleName("Geluidsuitvoer kiezen");
     mixerBtn->setToolTip("Geluidsuitvoer kiezen (Win+Ctrl+V)");
-    mixerBtn->setStyleSheet("QPushButton { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; font-size: 13px; }"
-                            "QPushButton:hover { background: rgba(0,0,0,12); }");
     connect(mixerBtn, &QPushButton::clicked, this, [this] { refreshSoundMixer(); m_stack->setCurrentIndex(5); });
     volRow->addWidget(volIco);
     volRow->addWidget(volSlider, 1);
     volRow->addWidget(mixerBtn);
     bl->addLayout(volRow);
+    bl->addStretch(1);
 
-    // Footer bar (Settings gear on right — exact match to screenshot 2)
+    // Footer bar: battery percentage on the left, edit (pencil) and settings (gear) on the right
     auto *footer = new QWidget(page);
     footer->setObjectName("qsFooter");
-    footer->setFixedHeight(46);
+    footer->setFixedHeight(48);
     auto *fl = new QHBoxLayout(footer);
-    fl->setContentsMargins(16, 0, 12, 0);
-    auto *reorderBtn = new QPushButton("\u270E Tegels bewerken", footer);
-    reorderBtn->setObjectName("qsLink");
+    fl->setContentsMargins(12, 0, 12, 0);
+    fl->setSpacing(4);
+
+    m_batteryBtn = new QPushButton(footer);
+    m_batteryBtn->setObjectName("qsBattery");
+    m_batteryBtn->setFocusPolicy(Qt::NoFocus);
+    m_batteryBtn->setFixedHeight(34);
+    m_batteryBtn->setIcon(WinIcons::battery(16));
+    m_batteryBtn->setIconSize(QSize(16, 16));
+    FluentFont::tag(m_batteryBtn, QStringLiteral("battery"), 16);
+    m_batteryBtn->hide();
+    connect(m_batteryBtn, &QPushButton::clicked, this, [this] { m_stack->setCurrentIndex(4); });
+    fl->addWidget(m_batteryBtn);
+    fl->addStretch();
+
+    auto *reorderBtn = new QPushButton(footer);
+    reorderBtn->setObjectName("qsFooterBtn");
     reorderBtn->setFocusPolicy(Qt::NoFocus);
-    // Windows 11: only a pencil icon, next to the settings gear on the right
+    reorderBtn->setFixedSize(34, 34);
     reorderBtn->setAccessibleName("Snelle instellingen bewerken");
-    const bool pencilIcon = FluentFont::tag(reorderBtn, QStringLiteral("edit"), 16);
-    if (pencilIcon) {
-        reorderBtn->setText(QString());
-        reorderBtn->setFixedSize(34, 34);
-    }
-    reorderBtn->setToolTip("Tegels toevoegen, verwijderen en herschikken (Windows 11 24H2)");
+    reorderBtn->setToolTip("Snelle instellingen bewerken");
+    // Without the icon font the pencil falls back to a text glyph
+    if (!FluentFont::tag(reorderBtn, QStringLiteral("edit"), 16))
+        reorderBtn->setText(QStringLiteral("✎"));
     connect(reorderBtn, &QPushButton::clicked, this, [this] {
         m_stack->setCurrentIndex(7);
     });
-    if (!pencilIcon)
-        fl->addWidget(reorderBtn);
-    fl->addStretch();
-    if (pencilIcon)
-        fl->addWidget(reorderBtn);
+    fl->addWidget(reorderBtn);
+
     auto *gear = new QPushButton(footer);
+    gear->setObjectName("qsFooterBtn");
     gear->setIcon(WinIcons::settings(18));
-    gear->setIconSize(QSize(18, 18));
+    gear->setIconSize(QSize(16, 16));
     FluentFont::tag(gear, QStringLiteral("settings"), 16);
     gear->setAccessibleName("Alle instellingen");
     gear->setToolTip("Alle instellingen");
     gear->setFixedSize(34, 34);
     gear->setFocusPolicy(Qt::NoFocus);
-    gear->setStyleSheet("QPushButton { background: transparent; border: none; border-radius: 6px; }"
-                        "QPushButton:hover { background: rgba(0,0,0,12); }");
     connect(gear, &QPushButton::clicked, this, &QuickSettingsPopup::openSettingsRequested);
     fl->addWidget(gear);
 
@@ -1126,49 +1270,52 @@ void QuickSettingsPopup::refreshSoundMixer()
 
 void QuickSettingsPopup::rebuildScrollableTiles()
 {
-    if (!m_tileGridHost) return;
-    if (m_tileGridHost->layout()) {
-        QLayoutItem *it;
-        while ((it = m_tileGridHost->layout()->takeAt(0)) != nullptr) {
-            if (it->widget()) it->widget()->deleteLater();
-            delete it;
-        }
-        delete m_tileGridHost->layout();
+    if (!m_gridPages)
+        return;
+    const int previousPage = qMax(0, m_gridPages->currentIndex());
+    // Drop the old pages right away (no deleteLater: stale tiles must not linger as children).
+    // Never called from a tile's own click handler, only from the editor page and theme changes.
+    while (m_gridPages->count() > 0) {
+        QWidget *old = m_gridPages->widget(0);
+        m_gridPages->removeWidget(old);
+        delete old;
     }
-    auto *g = new QGridLayout(m_tileGridHost);
-    g->setContentsMargins(0, 0, 4, 0);
-    g->setHorizontalSpacing(10);
-    g->setVerticalSpacing(10);
 
-    auto makeTile = [&](std::function<QIcon(int, const QColor &)> iconFn, const QString &caption,
-                        bool initialOn, int subPageIdx, std::function<void(bool)> onToggle = nullptr) -> QWidget * {
-        auto *wrap = new QWidget(m_tileGridHost);
+    auto makeTile = [this](QWidget *pageWidget, const QString &id,
+                           std::function<QIcon(int, const QColor &)> iconFn, const QString &caption,
+                           bool defaultOn, int subPageIdx, std::function<void(bool)> onToggle) -> QWidget * {
+        const bool on = m_tileActive.value(id, defaultOn);
+        auto *wrap = new QWidget(pageWidget);
+        wrap->setObjectName("qsTileWrap");
+        wrap->setFixedWidth(kQsTileWidth);
         auto *vl = new QVBoxLayout(wrap);
         vl->setContentsMargins(0, 0, 0, 0);
         vl->setSpacing(4);
         auto *row = new QHBoxLayout;
+        row->setContentsMargins(0, 0, 0, 0);
         row->setSpacing(0);
+
+        // Main (toggle) part of the tile
         auto *btn = new QPushButton(wrap);
         btn->setObjectName("qsTile");
-        btn->setFixedHeight(44);
-        btn->setIconSize(QSize(19, 19));
+        btn->setFixedHeight(kQsTileHeight);
+        btn->setIconSize(QSize(16, 16));
         btn->setFocusPolicy(Qt::NoFocus);
-        btn->setProperty("active", initialOn);
-        btn->setIcon(iconFn(19, initialOn ? QColor("#ffffff") : QColor("#1a1a1a")));
-        connect(btn, &QPushButton::clicked, wrap, [btn, iconFn, onToggle] {
-            const bool next = !btn->property("active").toBool();
-            btn->setProperty("active", next);
-            btn->setIcon(iconFn(19, next ? QColor("#ffffff") : QColor("#1a1a1a")));
-            btn->style()->unpolish(btn);
-            btn->style()->polish(btn);
-            if (onToggle) onToggle(next);
-        });
+        btn->setAccessibleName(caption);
+        btn->setToolTip(caption);
+        btn->setProperty("tileId", id);
+        btn->setProperty("split", subPageIdx > 0);
         row->addWidget(btn, 1);
+
+        // Optional ">" part that opens the tile's subpage
+        QPushButton *arr = nullptr;
         if (subPageIdx > 0) {
-            auto *arr = new QPushButton("\u203A", wrap);
+            arr = new QPushButton(QStringLiteral("\u203A"), wrap);
             arr->setObjectName("qsArrow");
-            arr->setFixedSize(26, 44);
+            arr->setFixedSize(kQsArrowWidth, kQsTileHeight);
             arr->setFocusPolicy(Qt::NoFocus);
+            arr->setAccessibleName(QStringLiteral("%1 beheren").arg(caption));
+            arr->setToolTip(QStringLiteral("%1 beheren").arg(caption));
             connect(arr, &QPushButton::clicked, this, [this, subPageIdx] {
                 if (subPageIdx == 1) refreshWifiList();
                 if (subPageIdx == 2) refreshBluetoothList();
@@ -1177,34 +1324,125 @@ void QuickSettingsPopup::rebuildScrollableTiles()
             });
             row->addWidget(arr);
         }
+
+        const bool dark = m_dark;
+        auto applyState = [btn, arr, iconFn, dark](bool active) {
+            btn->setProperty("active", active);
+            btn->setIcon(iconFn(16, quickTileInk(active, dark)));
+            btn->style()->unpolish(btn);
+            btn->style()->polish(btn);
+            btn->update();
+            if (arr) {
+                arr->setProperty("active", active);
+                arr->style()->unpolish(arr);
+                arr->style()->polish(arr);
+                arr->update();
+            }
+        };
+        applyState(on);
+        connect(btn, &QPushButton::clicked, wrap, [this, id, btn, applyState, onToggle] {
+            const bool next = !btn->property("active").toBool();
+            m_tileActive.insert(id, next);
+            applyState(next);
+            if (onToggle)
+                onToggle(next);
+        });
+
         auto *lbl = new QLabel(caption, wrap);
-        lbl->setAlignment(Qt::AlignCenter);
-        lbl->setStyleSheet("font-size: 11px;");
+        lbl->setObjectName("qsTileLabel");
+        lbl->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+        lbl->setFixedHeight(18);
         vl->addLayout(row);
         vl->addWidget(lbl);
         return wrap;
     };
 
-    int idx = 0;
+    QWidget *pageWidget = nullptr;
+    QGridLayout *grid = nullptr;
+    int slot = 0;
     for (const QString &id : visibleTileIds()) {
-        QWidget *w = nullptr;
-        if (id == "wifi") w = makeTile(WinIcons::network, "Wi-Fi", true, 1, [](bool on) { QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"}); });
-        else if (id == "bluetooth") w = makeTile(WinIcons::bluetooth, "Bluetooth", true, 2, [](bool on) { QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"}); });
-        else if (id == "airplane") w = makeTile(WinIcons::airplane, "Vliegtuigstand", false, 0, [](bool on) { QProcess::startDetached("nmcli", {"radio", "all", on ? "off" : "on"}); });
-        else if (id == "nightlight") w = makeTile(WinIcons::nightLight, "Nachtlamp", false, 0, [this](bool on) { setNightLight(on); });
-        else if (id == "hotspot") w = makeTile(WinIcons::hotspot, "Mobiele hotspot", false, 0);
-        else if (id == "accessibility") w = makeTile(WinIcons::accessibility, "Toegankelijkheid", false, 3);
-        else if (id == "captions") w = makeTile(WinIcons::captions, "Liveondertitels", false, 0, [this](bool on) { emit liveCaptionsToggled(on); });
-        else if (id == "vpn") w = makeTile(WinIcons::network, "VPN", false, 6, [](bool on) { Network::togglePrimaryVpn(on); });
-        else if (id == "share") w = makeTile(WinIcons::share, "Scherm delen", false, 0, [this](bool) { emit screenShareRequested(); });
-        else if (id == "display") w = makeTile(WinIcons::castScreen, "Beeldscherm", true, 0);
-        else if (id == "project") w = makeTile(WinIcons::project, "Projecteren", false, 0);
-        else if (id == "power") w = makeTile(WinIcons::battery, "Energieverbruik", false, 4);
-        if (w) {
-            g->addWidget(w, idx / 3, idx % 3);
-            ++idx;
+        std::function<QIcon(int, const QColor &)> iconFn;
+        QString caption;
+        bool defaultOn = false;
+        int subPage = 0;
+        std::function<void(bool)> onToggle;
+        if (id == "wifi") {
+            iconFn = WinIcons::network; caption = "Wi-Fi"; defaultOn = true; subPage = 1;
+            onToggle = [](bool on) { QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"}); };
+        } else if (id == "bluetooth") {
+            iconFn = WinIcons::bluetooth; caption = "Bluetooth"; defaultOn = true; subPage = 2;
+            onToggle = [](bool on) { QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"}); };
+        } else if (id == "airplane") {
+            iconFn = WinIcons::airplane; caption = "Vliegtuigstand";
+            onToggle = [](bool on) { QProcess::startDetached("nmcli", {"radio", "all", on ? "off" : "on"}); };
+        } else if (id == "nightlight") {
+            iconFn = WinIcons::nightLight; caption = "Nachtlamp";
+            onToggle = [this](bool on) { setNightLight(on); };
+        } else if (id == "hotspot") {
+            iconFn = WinIcons::hotspot; caption = "Mobiele hotspot";
+        } else if (id == "accessibility") {
+            iconFn = WinIcons::accessibility; caption = "Toegankelijkheid"; subPage = 3;
+        } else if (id == "captions") {
+            iconFn = WinIcons::captions; caption = "Liveondertitels";
+            onToggle = [this](bool on) { emit liveCaptionsToggled(on); };
+        } else if (id == "vpn") {
+            iconFn = WinIcons::network; caption = "VPN"; subPage = 6;
+            onToggle = [](bool on) { Network::togglePrimaryVpn(on); };
+        } else if (id == "share") {
+            iconFn = WinIcons::share; caption = "Scherm delen";
+            onToggle = [this](bool) { emit screenShareRequested(); };
+        } else if (id == "display") {
+            iconFn = WinIcons::castScreen; caption = "Beeldscherm"; defaultOn = true;
+        } else if (id == "project") {
+            iconFn = WinIcons::project; caption = "Projecteren";
+        } else if (id == "power") {
+            iconFn = WinIcons::battery; caption = "Energieverbruik"; subPage = 4;
+        } else {
+            continue; // unknown id (e.g. from an older settings file)
         }
+
+        if (!pageWidget || slot == kQsTilesPerPage) {
+            pageWidget = new QWidget(m_gridPages);
+            pageWidget->setObjectName("qsTilePage");
+            grid = new QGridLayout(pageWidget);
+            grid->setContentsMargins(0, 0, 0, 0);
+            grid->setHorizontalSpacing(kQsTileSpacing);
+            grid->setVerticalSpacing(10);
+            grid->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+            m_gridPages->addWidget(pageWidget);
+            slot = 0;
+        }
+        grid->addWidget(makeTile(pageWidget, id, iconFn, caption, defaultOn, subPage, onToggle),
+                        slot / 3, slot % 3);
+        ++slot;
     }
+
+    // Page dots (only with more than one page)
+    const int pages = m_gridPages->count();
+    if (m_pageDotsBox) {
+        const auto oldDots = m_pageDotsBox->findChildren<QPushButton *>();
+        for (QPushButton *d : oldDots)
+            delete d;
+        delete m_pageDotsBox->layout();
+        auto *dl = new QVBoxLayout(m_pageDotsBox);
+        dl->setContentsMargins(0, 0, 0, 0);
+        dl->setSpacing(0);
+        dl->addStretch(1);
+        for (int i = 0; i < pages; ++i) {
+            auto *dot = new QPushButton(m_pageDotsBox);
+            dot->setObjectName("qsPageDot");
+            dot->setFixedSize(14, 14);
+            dot->setFocusPolicy(Qt::NoFocus);
+            dot->setProperty("pageIndex", i);
+            dot->setProperty("current", false);
+            dot->setAccessibleName(QStringLiteral("Pagina %1 van %2").arg(i + 1).arg(pages));
+            connect(dot, &QPushButton::clicked, this, [this, i] { showTilePage(i); });
+            dl->addWidget(dot, 0, Qt::AlignHCenter);
+        }
+        dl->addStretch(1);
+        m_pageDotsBox->setVisible(pages > 1);
+    }
+    showTilePage(qMin(previousPage, qMax(0, pages - 1)));
 }
 
 QWidget *QuickSettingsPopup::buildVpnSubpage()
@@ -2516,33 +2754,11 @@ void WidgetsPopup::rebuildBoard()
 void QuickSettingsPopup::setDarkTheme(bool dark)
 {
     m_dark = dark;
+    setStyleSheet(quickSettingsStyle(dark));
+    // Tile icons are tinted per state and theme (white/black on the accent)
+    rebuildScrollableTiles();
     FluentFont::retint(this, dark);
-    if (dark) {
-        setStyleSheet(
-            "QWidget#qsRoot { background-color: transparent; border: none; border-radius: 12px; }"
-            "QLabel { color: #f3f3f3; background: transparent; }"
-            "QWidget#qsFooter { background-color: #1c1c20; border-top: 1px solid #303036; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
-            "QPushButton#qsLink { color: #f3f3f3; background: transparent; border: none; font-size: 12px; padding: 6px 8px; border-radius: 6px; text-align: left; }"
-            "QPushButton#qsLink:hover { background: rgba(255,255,255,14); }"
-            "QPushButton#qsTile[active='true'] { background: #60cdff; color: #000000; border: none; border-radius: 6px; font-size: 13px; font-weight: bold; }"
-            "QPushButton#qsTile[active='false'] { background: #2d2d32; color: #f3f3f3; border: 1px solid #3f3f46; border-radius: 6px; font-size: 13px; }"
-            "QPushButton#qsTile[active='false']:hover { background: #383840; }"
-            "QPushButton#qsArrow { background: #2d2d32; color: #f3f3f3; border: 1px solid #3f3f46; border-left: none; border-top-right-radius: 6px; border-bottom-right-radius: 6px; font-size: 13px; }"
-            "QPushButton#qsArrow:hover { background: #383840; }");
-    } else {
-        setStyleSheet(
-            "QWidget#qsRoot { background-color: transparent; border: none; border-radius: 12px; }"
-            "QLabel { color: #1a1a1a; background: transparent; }"
-            "QWidget#qsFooter { background-color: #e3e3e7; border-top: 1px solid #d4d4d8; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
-            "QPushButton#qsLink { color: #1a1a1a; background: transparent; border: none; font-size: 12px; padding: 6px 8px; border-radius: 6px; text-align: left; }"
-            "QPushButton#qsLink:hover { background: rgba(0,0,0,10); }"
-            "QPushButton#qsTile[active='true'] { background: #0067c0; color: white; border: none; border-radius: 6px; font-size: 13px; font-weight: bold; }"
-            "QPushButton#qsTile[active='true']:hover { background: #1975c5; }"
-            "QPushButton#qsTile[active='false'] { background: #fbfbfb; color: #1a1a1a; border: 1px solid #d8d8dc; border-radius: 6px; font-size: 13px; }"
-            "QPushButton#qsTile[active='false']:hover { background: #f2f2f5; }"
-            "QPushButton#qsArrow { background: #fbfbfb; color: #1a1a1a; border: 1px solid #d8d8dc; border-left: none; border-top-right-radius: 6px; border-bottom-right-radius: 6px; font-size: 13px; }"
-            "QPushButton#qsArrow:hover { background: #efefef; }");
-    }
+    update();
 }
 
 void NotificationCalendarPopup::setDarkTheme(bool dark)
