@@ -88,6 +88,7 @@
 #include <QFileSystemModel>
 #include <QHeaderView>
 #include <QItemSelectionModel>
+#include <QLayout>
 #include <QComboBox>
 #include <QMenu>
 #include <QPushButton>
