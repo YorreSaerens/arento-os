@@ -76,6 +76,7 @@
 #include "fluentfont.h"
 #include <QAccessible>
 #include <QLabel>
+#include <QHash>
 #include "taskview.h"
 #include "powermenus.h"
 #include "contextmenu.h"
@@ -2304,15 +2305,25 @@ int main(int argc, char *argv[])
                           && lookEx.windowTitle().startsWith("Start"),
                       "Verkenner: de startpagina heet Start (tabblad en venstertitel), niet Thuis");
 
-        const QStringList navItems = lookEx.navigationItemTexts();
+        // Check rows by their target, so volume labels of the test machine (e.g. a disk
+        // labelled "Thuis") cannot break the test
+        const QList<QPair<QString, QString>> navRows = lookEx.navigationItems();
+        QHash<QString, QString> navTargetByText;
         bool navHasLinux = false;
-        for (const QString &t : navItems) {
-            if (t.contains(QLatin1Char('/')) || t.contains("GVFS") || t.contains("Thuis"))
+        bool homeRowIsStart = false;
+        for (const auto &row : navRows) {
+            navTargetByText.insert(row.first, row.second);
+            // Raw mount paths as text, or GVFS mounts (they belong on the Netwerk page)
+            if (row.first.startsWith(QLatin1Char('/')) || row.first == row.second
+                || row.second.contains(QLatin1String("/gvfs")))
                 navHasLinux = true;
+            if (row.second == QDir::homePath() && row.first == "Start")
+                homeRowIsStart = true;
         }
-        ARENTO_ASSERT(!navHasLinux && navItems.contains("Start") && navItems.contains("Galerij")
-                          && navItems.contains("Deze pc") && navItems.contains("Netwerk")
-                          && navItems.contains("Lokale schijf (C:)"),
+        const QString networkTarget = navTargetByText.value("Netwerk");
+        ARENTO_ASSERT(!navHasLinux && homeRowIsStart && navTargetByText.contains("Galerij")
+                          && navTargetByText.contains("Deze pc") && !networkTarget.isEmpty()
+                          && navTargetByText.value("Lokale schijf (C:)") == "/",
                       "Verkenner: navigatievenster zonder Linux-paden of GVFS, met Start, Deze pc, Lokale schijf (C:) en Netwerk");
 
         QStringList cmdNames;
@@ -2350,6 +2361,16 @@ int main(int argc, char *argv[])
         }
         ARENTO_ASSERT(detailsToggleWorks,
                       "Verkenner: statusbalk heeft de weergaveknoppen Details en Grote pictogrammen");
+        if (viewToggles.size() == 2 && !networkTarget.isEmpty()) {
+            lookEx.navigateToPath(networkTarget);
+            const bool offOnNetwork = !viewToggles.first()->isEnabled() && !viewToggles.first()->isChecked()
+                && !viewToggles.last()->isEnabled() && !viewToggles.last()->isChecked();
+            lookEx.navigateToPath(QDir::homePath());
+            const bool backInFolder = viewToggles.first()->isEnabled() && viewToggles.first()->isChecked()
+                && viewToggles.last()->isEnabled() && !viewToggles.last()->isChecked();
+            ARENTO_ASSERT(offOnNetwork && backInFolder,
+                          "Verkenner: weergaveknoppen staan uit op Netwerk en volgen weer de weergave in een map");
+        }
 
         ARENTO_ASSERT(!lookEx.tabStripInTitleBar() && lookEx.findChild<QWidget *>("tabStrip") != nullptr,
                       "Verkenner: zonder WinWindow blijven de tabbladen bovenaan in het eigen venster");
@@ -2360,6 +2381,23 @@ int main(int argc, char *argv[])
                           && hostWin.findChild<QWidget *>("tabStrip") != nullptr
                           && hostedEx->findChild<QWidget *>("tabStrip") == nullptr && hostedEx->tabCount() == 1,
                       "Verkenner: de tabbladen staan in de titelbalk van het venster (WinWindow)");
+
+        // The window gets tabbed content: the strip returns to Explorer and stays there
+        hostWin.addTabbedContent("Ander venster", new QWidget);
+        ARENTO_ASSERT(!hostedEx->tabStripInTitleBar() && hostedEx->findChild<QWidget *>("tabStrip") != nullptr
+                          && !hostedEx->embedTabStripInTitleBar(),
+                      "Verkenner: met tabbladen in het venster staan de verkennertabbladen weer in de verkenner");
+
+        // Merged as a tab into another window: the old window (and its title bar) is deleted
+        auto *guestEx = new Explorer(QDir::homePath());
+        auto *guestWin = new WinWindow(8, "Verkenner", guestEx);
+        const bool guestEmbedded = guestEx->embedTabStripInTitleBar();
+        WinWindow mergeHost(9, "Host", new QWidget);
+        mergeHost.addTabbedContent(guestWin->title(), guestWin->contentWidget());
+        delete guestWin;
+        ARENTO_ASSERT(guestEmbedded && !guestEx->tabStripInTitleBar()
+                          && guestEx->findChild<QWidget *>("tabStrip") != nullptr,
+                      "Verkenner: samengevoegd als tabblad neemt de verkenner zijn tabbladstrook mee");
     }
 
     // ---- Account picture and full name (Windows: Start, Settings, lock screen) ----

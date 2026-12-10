@@ -78,12 +78,15 @@ public:
 
     // Windows 11 look: the tab strip lives in the title bar of the hosting WinWindow
     // (in the shell and as a standalone process). Without a WinWindow it stays on top
-    // of Explorer's own layout. Called automatically on first show.
+    // of Explorer's own layout. Called automatically on show. Only embeds while Explorer is
+    // the sole, direct content of its WinWindow (not a tab of a tabbed window).
     bool embedTabStripInTitleBar();
     bool tabStripInTitleBar() const { return m_tabStripInTitleBar; }
     QString currentTabTitle() const;
     // Visible texts of the navigation pane (separators skipped)
     QStringList navigationItemTexts() const;
+    // (text, target) of every navigation row, in order (separators skipped)
+    QList<QPair<QString, QString>> navigationItems() const;
     // Texts of the command bar's "..." (Meer weergeven) menu, submenus by title, without shortcuts
     QStringList moreMenuActionTexts();
     // The home page is called "Start" in Windows 11 nl-NL (settings keys stay unchanged)
@@ -100,6 +103,7 @@ signals:
     void detachTabRequested(const QString &path);
 
 protected:
+    bool event(QEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void showEvent(QShowEvent *event) override;
@@ -169,6 +173,8 @@ private:
     void populateMoreMenu(QMenu *menu);
     void addGroupBySubmenu(QMenu *menu);
     void applyTabStripStyle();
+    // Move the tab strip from the title bar back to the top of Explorer's own layout
+    void reclaimTabStrip();
     void syncViewToggles();
     void updateButtons();
     void updateStatus();

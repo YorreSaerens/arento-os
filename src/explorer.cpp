@@ -42,6 +42,7 @@
 #include <QToolButton>
 #include <QStyledItemDelegate>
 #include <QShowEvent>
+#include <QShortcut>
 #include "winwindow.h"
 #include <QMenu>
 #include <QDialog>
@@ -1010,8 +1011,14 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         tile->setFixedSize(104, 72);
         tile->setFocusPolicy(Qt::NoFocus);
         tile->setAutoRaise(true);
-        connect(tile, &QToolButton::clicked, this, [this, folderPath] {
-            QDir().mkpath(folderPath);
+        connect(tile, &QToolButton::clicked, this, [this, folderPath, title = qf.first] {
+            // Open an existing folder directly; create a missing one first and stop on failure
+            if (!QFileInfo(folderPath).isDir() && (folderPath.isEmpty() || !QDir().mkpath(folderPath))) {
+                QMessageBox::warning(this, title,
+                                     QStringLiteral("De map '%1' bestaat niet en kan niet worden gemaakt.")
+                                         .arg(QDir::toNativeSeparators(folderPath)));
+                return;
+            }
             navigate(folderPath);
         });
         quickRow->addWidget(tile);
@@ -1173,6 +1180,17 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     connect(m_forward, &QPushButton::clicked, this, &Explorer::goForward);
     connect(m_up, &QPushButton::clicked, this, &Explorer::goUp);
     connect(m_refresh, &QPushButton::clicked, this, &Explorer::refreshView);
+    // Keyboard navigation advertised in the tooltips (F5 is handled in keyPressEvent)
+    const QList<QPair<QKeySequence, void (Explorer::*)()>> navShortcuts = {
+        {QKeySequence(Qt::ALT | Qt::Key_Left), &Explorer::goBack},
+        {QKeySequence(Qt::ALT | Qt::Key_Right), &Explorer::goForward},
+        {QKeySequence(Qt::ALT | Qt::Key_Up), &Explorer::goUp},
+    };
+    for (const auto &ns : navShortcuts) {
+        auto *sc = new QShortcut(ns.first, this);
+        sc->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(sc, &QShortcut::activated, this, ns.second);
+    }
     connect(m_pathEdit, &QLineEdit::returnPressed, this, [this] {
         const QString target = m_pathEdit->text().trimmed();
         m_pathStack->setCurrentIndex(0);
@@ -1237,17 +1255,46 @@ void Explorer::showEvent(QShowEvent *event)
         embedTabStripInTitleBar();
 }
 
+bool Explorer::event(QEvent *event)
+{
+    // Before (and after) Explorer moves to another parent, e.g. when its window is merged as a
+    // tab into another window ("Samenvoegen als tabblad") or gets tabbed content itself, the tab
+    // strip must leave the old title bar: that title bar may be deleted with its window, or
+    // would keep showing Explorer's tabs while another tab is active.
+    if (event->type() == QEvent::ParentAboutToChange || event->type() == QEvent::ParentChange)
+        reclaimTabStrip();
+    return QWidget::event(event);
+}
+
+void Explorer::reclaimTabStrip()
+{
+    if (!m_tabStripInTitleBar)
+        return;
+    m_tabStripInTitleBar = false;
+    if (!m_tabStrip)
+        return;
+    if (QWidget *oldHost = m_tabStrip->parentWidget()) {
+        if (QLayout *hostLayout = oldHost->layout())
+            hostLayout->removeWidget(m_tabStrip);
+    }
+    m_tabStrip->setParent(this);
+    m_tabStrip->setFixedHeight(40);
+    if (auto *vl = qobject_cast<QVBoxLayout *>(layout()))
+        vl->insertWidget(0, m_tabStrip);
+    applyTabStripStyle();
+    m_tabStrip->show();
+}
+
 bool Explorer::embedTabStripInTitleBar()
 {
     if (m_tabStripInTitleBar)
         return true;
     if (!m_tabStrip)
         return false;
-    // Only when Explorer is the window's own content (not a tab merged into another window)
-    WinWindow *frame = nullptr;
-    for (QWidget *w = parentWidget(); w && !frame; w = w->parentWidget())
-        frame = qobject_cast<WinWindow *>(w);
-    if (!frame || frame->contentWidget() != this)
+    // Only when Explorer is the sole, direct content of its window: not a tab merged into
+    // another window and not the first tab of a window that received tabbed content
+    auto *frame = qobject_cast<WinWindow *>(parentWidget());
+    if (!frame || frame->contentWidget() != this || frame->tabCount() > 1)
         return false;
     if (layout())
         layout()->removeWidget(m_tabStrip);
@@ -1273,6 +1320,17 @@ QStringList Explorer::navigationItemTexts() const
         const QListWidgetItem *it = m_places->item(i);
         if (!it->data(kNavSeparatorRole).toBool())
             out << it->text();
+    }
+    return out;
+}
+
+QList<QPair<QString, QString>> Explorer::navigationItems() const
+{
+    QList<QPair<QString, QString>> out;
+    for (int i = 0; i < m_places->count(); ++i) {
+        const QListWidgetItem *it = m_places->item(i);
+        if (!it->data(kNavSeparatorRole).toBool())
+            out.append({it->text(), it->data(Qt::UserRole).toString()});
     }
     return out;
 }
@@ -1338,10 +1396,16 @@ void Explorer::applyTabStripStyle()
 
 void Explorer::syncViewToggles()
 {
-    if (m_viewDetailsBtn)
-        m_viewDetailsBtn->setChecked(m_viewMode == 3);
-    if (m_viewTilesBtn)
-        m_viewTilesBtn->setChecked(m_viewMode == 0);
+    // Deze pc, Galerij, Netwerk and tag pages have no file view: nothing to toggle there
+    const bool fileView = !isVirtualUri(m_currentPath);
+    if (m_viewDetailsBtn) {
+        m_viewDetailsBtn->setEnabled(fileView);
+        m_viewDetailsBtn->setChecked(fileView && m_viewMode == 3);
+    }
+    if (m_viewTilesBtn) {
+        m_viewTilesBtn->setEnabled(fileView);
+        m_viewTilesBtn->setChecked(fileView && m_viewMode == 0);
+    }
 }
 
 void Explorer::addGroupBySubmenu(QMenu *menu)
@@ -1744,11 +1808,9 @@ void Explorer::rebuildPlaces()
             addPlace(driveDisplayName(v.mountPoint, v.label, mounts), WinIcons::diskDrive(16), v.mountPoint, 1);
     }
 
-    // Netwerk with live GVFS/GIO shares (SMB, SFTP, WebDAV, ...); adding one goes via its context menu
+    // Netwerk; mounted GVFS/GIO shares are listed on the Netwerk page itself, adding one goes
+    // via this row's context menu
     addPlace("Netwerk", WinIcons::network(16, accent), kNetworkUri, 0);
-    const QString gvfsDir = QString("/run/user/%1/gvfs").arg(static_cast<int>(getuid()));
-    for (const QFileInfo &fi : QDir(gvfsDir).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
-        addPlace(prettyGvfsName(fi.fileName()), WinIcons::network(16, accent), fi.absoluteFilePath(), 1);
     addSeparator();
 
     // File tags & colour labels
@@ -2543,6 +2605,7 @@ void Explorer::navigate(const QString &path, bool addToHistory)
     m_tabs->setTabToolTip(ti, name);
     m_searchEdit->setPlaceholderText(QString("Zoeken in %1").arg(name));
     setWindowTitle(QString("%1 \u2014 Verkenner").arg(name));
+    syncViewToggles();
     updateButtons();
     updateStatus();
     updateDetailsPane();
