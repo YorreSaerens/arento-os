@@ -86,6 +86,13 @@ install -d -m 755 config/includes.chroot/usr/local/bin \
 
 install -m 755 "${REPO_DIR}/build-iso-bin/arento" config/includes.chroot/usr/local/bin/arento
 install -m 644 "${REPO_DIR}/assets/wallpaper.jpg" config/includes.chroot/usr/local/share/arento/wallpaper.jpg
+# Blurred, darkened copy of the wallpaper for the LightDM greeter (Windows 11
+# sign-in look). ImageMagick when it is available, otherwise a plain copy.
+ARENTO_IM="$(command -v magick || command -v convert || true)"
+if [ -z "${ARENTO_IM}" ] || ! "${ARENTO_IM}" "${REPO_DIR}/assets/wallpaper.jpg" -resize 25% -blur 0x10 -resize 400% \
+        -fill black -colorize 30% -quality 90 config/includes.chroot/usr/local/share/arento/wallpaper-blur.jpg 2>/dev/null; then
+    install -m 644 "${REPO_DIR}/assets/wallpaper.jpg" config/includes.chroot/usr/local/share/arento/wallpaper-blur.jpg
+fi
 install -m 755 "${REPO_DIR}/session/arento-session" config/includes.chroot/usr/local/bin/arento-session
 install -m 644 "${REPO_DIR}/session/arento.desktop" config/includes.chroot/usr/share/xsessions/arento.desktop
 install -m 644 "${REPO_DIR}/assets/arento-logo.svg" config/includes.chroot/usr/local/share/arento/arento-logo.svg

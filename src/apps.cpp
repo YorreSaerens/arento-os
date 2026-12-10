@@ -46,6 +46,19 @@
 #include <QDateTime>
 #include <QTimeZone>
 #include <QTransform>
+#include <QApplication>
+#include <QToolButton>
+#include <QMenu>
+#include <QAction>
+#include <QPropertyAnimation>
+#include <QEasingCurve>
+#include <QKeyEvent>
+#include <QWheelEvent>
+#include <QResizeEvent>
+#include <QImage>
+#include <QPalette>
+#include <QTime>
+#include "fluentfont.h"
 #include <memory>
 
 // ============================================================================
@@ -1169,6 +1182,94 @@ void StoreApp::rebuildCards()
 // ============================================================================
 // 5. LockScreen (Windows 11 Vergrendel- & Aanmeldscherm, Win+L)
 // ============================================================================
+namespace {
+
+// Stylesheet for lock-screen text in Selawik (Segoe UI metrics) at a pixel size.
+QString lockTextStyle(int px, int weight, const QString &color = QStringLiteral("white"))
+{
+    QString css = QString("color: %1; background: transparent; font-size: %2px; font-weight: %3;")
+                      .arg(color)
+                      .arg(px)
+                      .arg(weight);
+    const QString family = FluentFont::uiFamily();
+    if (!family.isEmpty())
+        css += QString(" font-family: '%1';").arg(family);
+    return css;
+}
+
+// "wifi", "ethernet" or an empty string when no non-loopback interface is up.
+QString lockNetworkKind()
+{
+    const QDir net(QStringLiteral("/sys/class/net"));
+    QString kind;
+    for (const QString &ifc : net.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (ifc == QLatin1String("lo"))
+            continue;
+        QFile state(net.filePath(ifc + "/operstate"));
+        if (!state.open(QIODevice::ReadOnly) || state.readAll().trimmed() != "up")
+            continue;
+        if (QFileInfo::exists(net.filePath(ifc + "/wireless")))
+            return QStringLiteral("wifi");
+        kind = QStringLiteral("ethernet");
+    }
+    return kind;
+}
+
+// Battery charge in percent, or -1 when the machine has no battery.
+int lockBatteryPercent()
+{
+    const QDir ps(QStringLiteral("/sys/class/power_supply"));
+    for (const QString &e : ps.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (!e.startsWith(QLatin1String("BAT")))
+            continue;
+        QFile cf(ps.filePath(e + "/capacity"));
+        if (cf.open(QIODevice::ReadOnly)) {
+            bool ok = false;
+            const int pct = QString::fromUtf8(cf.readAll()).trimmed().toInt(&ok);
+            if (ok)
+                return pct;
+        }
+    }
+    return -1;
+}
+
+// A PIN (salted hash, or a legacy plain-text value awaiting migration) exists.
+bool lockPinConfigured()
+{
+    return Security::hasPinConfigured()
+           || !QSettings("Arento", "ArentoOS").value("security/pin").toString().isEmpty();
+}
+
+// Cheap, strong blur for the sign-in backdrop: shrink hard, then enlarge in
+// two smooth steps so the bilinear filter leaves no visible blocks.
+QPixmap lockBlurred(const QPixmap &src)
+{
+    if (src.isNull())
+        return src;
+    const QSize full = src.size();
+    const QSize tiny(qMax(1, full.width() / 40), qMax(1, full.height() / 40));
+    const QSize mid(qMax(1, full.width() / 8), qMax(1, full.height() / 8));
+    QImage img = src.toImage().scaled(tiny, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    img = img.scaled(mid, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    img = img.scaled(full, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    return QPixmap::fromImage(img);
+}
+
+const char *const kLockMenuStyle =
+    "QMenu { background: #2c2c2c; color: white; border: 1px solid rgba(255,255,255,30); border-radius: 8px; padding: 4px; }"
+    "QMenu::item { padding: 7px 32px 7px 14px; border-radius: 4px; font-size: 14px; }"
+    "QMenu::item:selected { background: rgba(255,255,255,24); }"
+    "QMenu::item:disabled { color: rgba(255,255,255,120); }";
+
+const char *const kLockIconButtonStyle =
+    "QToolButton { background: transparent; border: 1px solid transparent; border-radius: 4px; }"
+    "QToolButton:hover { background: rgba(255,255,255,26); }"
+    "QToolButton:pressed { background: rgba(255,255,255,16); }"
+    "QToolButton:checked { background: rgba(255,255,255,18); border: 1px solid rgba(255,255,255,140); }"
+    "QToolButton::menu-indicator { image: none; width: 0px; }";
+
+} // namespace
+
 LockScreen::LockScreen(QWidget *parent)
     : QWidget(parent)
 {
@@ -1178,157 +1279,282 @@ LockScreen::LockScreen(QWidget *parent)
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
                    | Qt::X11BypassWindowManagerHint);
     setFocusPolicy(Qt::StrongFocus);
-    auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(0, 0, 0, 0);
 
-    // Stage 0: Huge Windows 11 Clock + Date
+    // ---- Stage 1 (underneath): sign-in on the blurred wallpaper ----------
+    // Both stages are positioned by resizeEvent(); the lock stage lies on top
+    // and slides up to reveal the sign-in stage, as in Windows 11.
+    m_loginLayer = new QWidget(this);
+    m_loginLayer->setObjectName("lockSignInStage");
+    auto *ll = new QVBoxLayout(m_loginLayer);
+    ll->setContentsMargins(24, 24, 24, 20);
+    ll->setSpacing(0);
+    ll->addStretch(5);
+
+    // Same account name and picture as Start and Settings
+    auto *avatar = new QLabel(m_loginLayer);
+    m_accountPicture = avatar;
+    avatar->setFixedSize(192, 192);
+    avatar->setAlignment(Qt::AlignCenter);
+    // Picture or Windows' grey default silhouette (never the distribution logo)
+    avatar->setPixmap(UserAccount::avatar(192, true));
+    avatar->setStyleSheet("background: transparent;");
+
+    auto *userLbl = new QLabel(UserAccount::displayName(), m_loginLayer);
+    userLbl->setObjectName("lockUserName");
+    userLbl->setAlignment(Qt::AlignCenter);
+    userLbl->setStyleSheet(lockTextStyle(28, 600));
+
+    // Password box: 300 px, 4 px corners, dark translucent fill; the reveal
+    // (eye) and submit (arrow) buttons sit inside the field on the right.
+    m_passEdit = new QLineEdit(m_loginLayer);
+    m_passEdit->setObjectName("lockPassword");
+    m_passEdit->setEchoMode(QLineEdit::Password);
+    m_passEdit->setFixedSize(300, 36);
+    m_passEdit->setTextMargins(0, 0, 66, 0);
+    m_passEdit->setStyleSheet(
+        "QLineEdit#lockPassword { background: rgba(0,0,0,110); color: white; "
+        "border: 1px solid rgba(255,255,255,46); border-bottom: 1px solid rgba(255,255,255,150); "
+        "border-radius: 4px; padding-left: 10px; font-size: 15px; selection-background-color: #0067c0; }"
+        "QLineEdit#lockPassword:focus { border-bottom: 2px solid #60cdff; }"
+        "QLineEdit#lockPassword:disabled { color: rgba(255,255,255,120); }");
+    {
+        QPalette pal = m_passEdit->palette();
+        pal.setColor(QPalette::PlaceholderText, QColor(255, 255, 255, 175));
+        m_passEdit->setPalette(pal);
+    }
+    const QString innerBtnStyle =
+        "QToolButton { background: transparent; border: none; border-radius: 3px; }"
+        "QToolButton:hover { background: rgba(255,255,255,30); }"
+        "QToolButton:pressed { background: rgba(255,255,255,18); }";
+    m_revealBtn = new QToolButton(m_passEdit);
+    m_revealBtn->setObjectName("lockRevealButton");
+    m_revealBtn->setToolTip("Wachtwoord weergeven");
+    m_revealBtn->setIcon(WinIcons::fluentGlyph("eye", 16, Qt::white));
+    m_revealBtn->setIconSize(QSize(16, 16));
+    m_revealBtn->setGeometry(300 - 66, 3, 30, 30);
+    m_revealBtn->setFocusPolicy(Qt::NoFocus);
+    m_revealBtn->setCursor(Qt::ArrowCursor);
+    m_revealBtn->setStyleSheet(innerBtnStyle);
+    m_revealBtn->hide();
+    m_submitBtn = new QToolButton(m_passEdit);
+    m_submitBtn->setObjectName("lockSubmitButton");
+    m_submitBtn->setToolTip("Verzenden");
+    m_submitBtn->setIcon(WinIcons::fluentGlyph("forward", 16, Qt::white));
+    m_submitBtn->setIconSize(QSize(16, 16));
+    m_submitBtn->setGeometry(300 - 34, 3, 30, 30);
+    m_submitBtn->setFocusPolicy(Qt::NoFocus);
+    m_submitBtn->setCursor(Qt::ArrowCursor);
+    m_submitBtn->setStyleSheet(innerBtnStyle);
+
+    // Windows: "Het wachtwoord is onjuist. Probeer het opnieuw." + OK, in place of the box
+    m_errorPanel = new QWidget(m_loginLayer);
+    m_errorPanel->setObjectName("lockErrorPanel");
+    auto *epl = new QVBoxLayout(m_errorPanel);
+    epl->setContentsMargins(0, 0, 0, 0);
+    epl->setSpacing(18);
+    m_errLbl = new QLabel(m_errorPanel);
+    m_errLbl->setObjectName("lockErrorText");
+    m_errLbl->setAlignment(Qt::AlignCenter);
+    m_errLbl->setWordWrap(true);
+    m_errLbl->setFixedWidth(320);
+    m_errLbl->setStyleSheet(lockTextStyle(15, 400));
+    m_errOk = new QPushButton("OK", m_errorPanel);
+    m_errOk->setObjectName("lockErrorOk");
+    m_errOk->setFixedSize(120, 32);
+    m_errOk->setStyleSheet(
+        "QPushButton#lockErrorOk { background: rgba(255,255,255,40); color: white; border: 1px solid rgba(255,255,255,60); "
+        "border-radius: 4px; font-size: 14px; }"
+        "QPushButton#lockErrorOk:hover { background: rgba(255,255,255,58); }"
+        "QPushButton#lockErrorOk:focus { border: 2px solid white; }"
+        "QPushButton#lockErrorOk:disabled { color: rgba(255,255,255,110); background: rgba(255,255,255,20); }");
+    epl->addWidget(m_errLbl, 0, Qt::AlignHCenter);
+    epl->addWidget(m_errOk, 0, Qt::AlignHCenter);
+    m_errorPanel->hide();
+
+    m_busyLbl = new QLabel(m_loginLayer);
+    m_busyLbl->setObjectName("lockBusyText");
+    m_busyLbl->setAlignment(Qt::AlignCenter);
+    m_busyLbl->setStyleSheet(lockTextStyle(15, 400));
+
+    // "Aanmeldingsopties": expands to one icon per sign-in method
+    m_optionsLink = new QPushButton("Aanmeldingsopties", m_loginLayer);
+    m_optionsLink->setObjectName("lockSignInOptions");
+    m_optionsLink->setFocusPolicy(Qt::TabFocus);
+    m_optionsLink->setCursor(Qt::PointingHandCursor);
+    m_optionsLink->setStyleSheet(
+        QString("QPushButton#lockSignInOptions { border: none; padding: 4px 6px; %1 }"
+                "QPushButton#lockSignInOptions:hover { text-decoration: underline; }")
+            .arg(lockTextStyle(14, 400)));
+
+    m_optionsRow = new QWidget(m_loginLayer);
+    m_optionsRow->setObjectName("lockSignInOptionsRow");
+    auto *orl = new QHBoxLayout(m_optionsRow);
+    orl->setContentsMargins(0, 0, 0, 0);
+    orl->setSpacing(8);
+    auto makeOption = [this](const QString &name, const QString &glyph, const QString &tip) {
+        auto *b = new QToolButton(m_optionsRow);
+        b->setObjectName(name);
+        b->setCheckable(true);
+        b->setAutoExclusive(true);
+        b->setToolTip(tip);
+        b->setIcon(WinIcons::fluentGlyph(glyph, 20, Qt::white));
+        b->setIconSize(QSize(20, 20));
+        b->setFixedSize(40, 40);
+        b->setFocusPolicy(Qt::TabFocus);
+        b->setStyleSheet(kLockIconButtonStyle);
+        return b;
+    };
+    m_optPin = makeOption("lockOptionPin", "apps", "Pincode");
+    m_optPassword = makeOption("lockOptionPassword", "key", "Wachtwoord");
+    orl->addWidget(m_optPin);
+    orl->addWidget(m_optPassword);
+    m_optionsRow->hide();
+
+    ll->addWidget(avatar, 0, Qt::AlignHCenter);
+    ll->addSpacing(16);
+    ll->addWidget(userLbl);
+    ll->addSpacing(22);
+    ll->addWidget(m_passEdit, 0, Qt::AlignHCenter);
+    ll->addWidget(m_errorPanel, 0, Qt::AlignHCenter);
+    ll->addSpacing(8);
+    ll->addWidget(m_busyLbl);
+    ll->addSpacing(8);
+    ll->addWidget(m_optionsLink, 0, Qt::AlignHCenter);
+    ll->addSpacing(6);
+    ll->addWidget(m_optionsRow, 0, Qt::AlignHCenter);
+    ll->addStretch(6);
+
+    // Bottom-right, exactly like Windows: network, accessibility, power
+    auto *cornerRow = new QHBoxLayout();
+    cornerRow->setSpacing(4);
+    cornerRow->addStretch();
+    auto makeCornerButton = [this](const QString &name, const QString &glyph, const QString &tip) {
+        auto *b = new QToolButton(m_loginLayer);
+        b->setObjectName(name);
+        b->setToolTip(tip);
+        b->setIcon(WinIcons::fluentGlyph(glyph, 20, Qt::white));
+        b->setIconSize(QSize(20, 20));
+        b->setFixedSize(40, 40);
+        b->setFocusPolicy(Qt::TabFocus);
+        b->setPopupMode(QToolButton::InstantPopup);
+        b->setStyleSheet(kLockIconButtonStyle);
+        return b;
+    };
+    m_netBtn = makeCornerButton("lockNetworkButton", "wifi", "Netwerk");
+    auto *netMenu = new QMenu(m_netBtn);
+    netMenu->setStyleSheet(kLockMenuStyle);
+    connect(netMenu, &QMenu::aboutToShow, this, [netMenu] {
+        netMenu->clear();
+        const QString kind = lockNetworkKind();
+        QAction *st = netMenu->addAction(kind.isEmpty() ? "Niet verbonden"
+                                         : kind == QLatin1String("wifi") ? "Verbonden via wifi"
+                                                                         : "Verbonden via ethernet");
+        st->setEnabled(false);
+    });
+    m_netBtn->setMenu(netMenu);
+
+    auto *a11yBtn = makeCornerButton("lockAccessibilityButton", "accessibility", "Toegankelijkheid");
+    auto *a11yMenu = new QMenu(a11yBtn);
+    a11yMenu->setStyleSheet(kLockMenuStyle);
+    QAction *magAct = a11yMenu->addAction("Vergrootglas");
+    connect(magAct, &QAction::triggered, this, [this] {
+        if (!m_magnifier)
+            m_magnifier = new MagnifierOverlay(this);
+        m_magnifier->toggleOpen();
+        keepOnTop();
+    });
+    QAction *oskAct = a11yMenu->addAction("Schermtoetsenbord");
+    connect(oskAct, &QAction::triggered, this, [this] {
+        if (!m_osk)
+            m_osk = new OnScreenKeyboard(this);
+        m_osk->toggleOpen(size());
+        keepOnTop();
+        if (m_passEdit->isVisible() && m_passEdit->isEnabled())
+            m_passEdit->setFocus();
+    });
+    QAction *narratorAct = a11yMenu->addAction("Verteller");
+    narratorAct->setCheckable(true);
+    narratorAct->setChecked(QSettings("Arento", "ArentoOS").value("accessibility/screenReader", false).toBool());
+    connect(narratorAct, &QAction::toggled, this, [](bool on) { Accessibility::setScreenReader(on); });
+    a11yBtn->setMenu(a11yMenu);
+
+    // Same power actions as the old text buttons, plus sleep (Windows order)
+    auto *powerBtn = makeCornerButton("lockPowerButton", "power", "Energie");
+    auto *powerMenu = new QMenu(powerBtn);
+    powerMenu->setStyleSheet(kLockMenuStyle);
+    connect(powerMenu->addAction("Slaapstand"), &QAction::triggered, this,
+            [] { QProcess::startDetached("systemctl", {"suspend"}); });
+    connect(powerMenu->addAction("Afsluiten"), &QAction::triggered, this,
+            [] { QProcess::startDetached("systemctl", {"poweroff"}); });
+    connect(powerMenu->addAction("Opnieuw opstarten"), &QAction::triggered, this,
+            [] { QProcess::startDetached("systemctl", {"reboot"}); });
+    powerBtn->setMenu(powerMenu);
+
+    cornerRow->addWidget(m_netBtn);
+    cornerRow->addWidget(a11yBtn);
+    cornerRow->addWidget(powerBtn);
+    ll->addLayout(cornerRow);
+
+    // ---- Stage 0 (on top): lock screen, clock + date on the wallpaper ----
     m_clockLayer = new QWidget(this);
+    m_clockLayer->setObjectName("lockClockStage");
+    m_clockLayer->installEventFilter(this); // paints the (sharp) wallpaper
     auto *cl = new QVBoxLayout(m_clockLayer);
-    cl->setContentsMargins(40, 90, 40, 40);
-    cl->setSpacing(6);
+    cl->setContentsMargins(24, 24, 28, 22);
+    cl->setSpacing(0);
+    cl->addStretch(2);
 
     m_bigTime = new QLabel(m_clockLayer);
+    m_bigTime->setObjectName("lockClock");
     m_bigTime->setAlignment(Qt::AlignCenter);
-    m_bigTime->setStyleSheet("color: white; font-size: 76px; font-weight: bold; background: transparent;");
+    m_bigTime->setStyleSheet(lockTextStyle(104, 600));
 
     m_bigDate = new QLabel(m_clockLayer);
+    m_bigDate->setObjectName("lockDate");
     m_bigDate->setAlignment(Qt::AlignCenter);
-    m_bigDate->setStyleSheet("color: rgba(255,255,255,230); font-size: 22px; background: transparent;");
-
-    auto *hint = new QLabel("Klik of druk op een toets om aan te melden", m_clockLayer);
-    hint->setAlignment(Qt::AlignCenter);
-    hint->setStyleSheet("color: rgba(255,255,255,180); font-size: 13px; background: transparent;");
+    m_bigDate->setStyleSheet(lockTextStyle(22, 400));
 
     cl->addWidget(m_bigTime);
     cl->addWidget(m_bigDate);
-    cl->addStretch();
+    cl->addStretch(5);
 
-    // Windows 11 24H2/25H2 Lock Screen Widgets Row (Weer, Agenda, Media, Batterij, Meldingen)
-    auto *widRow = new QHBoxLayout();
-    widRow->setSpacing(12);
-    widRow->addStretch();
-    auto makeLockCard = [&](const QString &title, QLabel **bodyOut = nullptr) -> QWidget * {
-        auto *card = new QWidget(m_clockLayer);
-        card->setFixedSize(166, 86);
-        card->setStyleSheet(
-            "QWidget { background: rgba(24,24,30,175); border: 1px solid rgba(255,255,255,48); border-radius: 12px; }"
-            "QLabel { color: white; border: none; background: transparent; }"
-            "QPushButton { color: white; background: rgba(255,255,255,24); border: none; border-radius: 6px; padding: 3px 8px; }");
-        auto *vl = new QVBoxLayout(card);
-        vl->setContentsMargins(12, 8, 12, 8);
-        vl->setSpacing(3);
-        auto *tl = new QLabel("<b>" + title + "</b>", card);
-        tl->setStyleSheet("font-size: 11px; color: rgba(255,255,255,210);");
-        vl->addWidget(tl);
-        if (bodyOut) {
-            *bodyOut = new QLabel("", card);
-            (*bodyOut)->setWordWrap(true);
-            (*bodyOut)->setStyleSheet("font-size: 11px; color: white;");
-            vl->addWidget(*bodyOut, 1);
-        }
-        m_widgetCards << card;
-        return card;
-    };
+    // Small status icons bottom-right (network; battery only when present)
+    auto *statusRow = new QHBoxLayout();
+    statusRow->setSpacing(18);
+    statusRow->addStretch();
+    m_lockNetIcon = new QLabel(m_clockLayer);
+    m_lockNetIcon->setObjectName("lockStatusNetwork");
+    m_lockNetIcon->setStyleSheet("background: transparent;");
+    m_lockBatIcon = new QLabel(m_clockLayer);
+    m_lockBatIcon->setObjectName("lockStatusBattery");
+    m_lockBatIcon->setStyleSheet("background: transparent;");
+    statusRow->addWidget(m_lockNetIcon);
+    statusRow->addWidget(m_lockBatIcon);
+    cl->addLayout(statusRow);
 
-    widRow->addWidget(makeLockCard("Weer", &m_lockWeatherLbl));
-    widRow->addWidget(makeLockCard("Agenda", &m_lockAgendaLbl));
-
-    // Media control card (Prev / Play-Pause / Next)
-    QWidget *medCard = makeLockCard("Media");
-    if (auto *mvl = qobject_cast<QVBoxLayout *>(medCard->layout())) {
-        auto *mr = new QHBoxLayout;
-        mr->setSpacing(6);
-        auto *bp = new QPushButton("\u23EE", medCard);
-        auto *bt = new QPushButton("\u23EF", medCard);
-        auto *bn = new QPushButton("\u23ED", medCard);
-        connect(bp, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"previous"}); });
-        connect(bt, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"play-pause"}); });
-        connect(bn, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"next"}); });
-        mr->addWidget(bp); mr->addWidget(bt); mr->addWidget(bn);
-        mvl->addLayout(mr);
-    }
-    widRow->addWidget(medCard);
-    widRow->addWidget(makeLockCard("Batterij", &m_lockBatLbl));
-    widRow->addWidget(makeLockCard("Meldingen", &m_lockNotifLbl));
-    widRow->addStretch();
-    cl->addLayout(widRow);
-    cl->addSpacing(12);
-    cl->addWidget(hint);
-    refreshLockWidgets();
-
-    // Stage 1: Windows 11 Sign-In Screen
-    m_loginLayer = new QWidget(this);
-    auto *ll = new QVBoxLayout(m_loginLayer);
-    ll->setContentsMargins(40, 40, 40, 28);
-    ll->setSpacing(12);
-    ll->addStretch();
-
-    // Same account name and picture as Start and Settings
-    const QString displayName = UserAccount::displayName();
-    auto *avatar = new QLabel(m_loginLayer);
-    m_accountPicture = avatar;
-    avatar->setFixedSize(112, 112);
-    avatar->setAlignment(Qt::AlignCenter);
-    // Picture or Windows' grey default silhouette (never the distribution logo)
-    avatar->setPixmap(UserAccount::avatar(112, true));
-    avatar->setStyleSheet("background: transparent;");
-
-    auto *userLbl = new QLabel(displayName, m_loginLayer);
-    userLbl->setAlignment(Qt::AlignCenter);
-    userLbl->setStyleSheet("color: white; font-size: 24px; font-weight: bold; background: transparent;");
-
-    auto *pwRow = new QHBoxLayout();
-    pwRow->addStretch();
-    m_passEdit = new QLineEdit(m_loginLayer);
-    m_passEdit->setEchoMode(QLineEdit::Password);
-    m_passEdit->setPlaceholderText("Pincode of wachtwoord (Enter om te openen)");
-    m_passEdit->setFixedSize(260, 38);
-    m_passEdit->setStyleSheet(
-        "QLineEdit { background: rgba(24,24,28,210); color: white; border: 1px solid rgba(255,255,255,90); "
-        "border-bottom: 2px solid #60cdff; border-radius: 6px; padding: 6px 12px; font-size: 13px; }");
-    auto *goBtn = new QPushButton("\u2192", m_loginLayer);
-    goBtn->setFixedSize(38, 38);
-    goBtn->setStyleSheet(
-        "QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; font-size: 16px; font-weight: bold; }"
-        "QPushButton:hover { background: #1975c5; }");
-    pwRow->addWidget(m_passEdit);
-    pwRow->addSpacing(6);
-    pwRow->addWidget(goBtn);
-    pwRow->addStretch();
-
-    m_errLbl = new QLabel("", m_loginLayer);
-    m_errLbl->setAlignment(Qt::AlignCenter);
-    m_errLbl->setStyleSheet("color: #fca5a5; font-size: 12px; background: transparent;");
-
-    auto *bottomRow = new QHBoxLayout();
-    bottomRow->addStretch();
-    auto *backBtn = new QPushButton("Terug", m_loginLayer);
-    auto *rebootBtn = new QPushButton("Opnieuw opstarten", m_loginLayer);
-    auto *offBtn = new QPushButton("Afsluiten", m_loginLayer);
-    for (auto *b : {backBtn, rebootBtn, offBtn}) {
-        b->setFocusPolicy(Qt::NoFocus);
-        b->setStyleSheet("QPushButton { background: rgba(255,255,255,26); color: white; border: 1px solid rgba(255,255,255,50); border-radius: 6px; padding: 6px 12px; font-size: 12px; }"
-                         "QPushButton:hover { background: rgba(255,255,255,44); }");
-        bottomRow->addWidget(b);
-    }
-
-    ll->addWidget(avatar, 0, Qt::AlignHCenter);
-    ll->addWidget(userLbl);
-    ll->addSpacing(4);
-    ll->addLayout(pwRow);
-    ll->addWidget(m_errLbl);
-    ll->addStretch();
-    ll->addLayout(bottomRow);
-
-    root->addWidget(m_clockLayer);
-    root->addWidget(m_loginLayer);
-    m_loginLayer->hide();
+    m_slideAnim = new QPropertyAnimation(m_clockLayer, "pos", this);
+    m_slideAnim->setDuration(250);
+    m_slideAnim->setEasingCurve(QEasingCurve::OutCubic);
+    connect(m_slideAnim, &QPropertyAnimation::finished, this, [this] {
+        if (m_inLogin)
+            m_clockLayer->hide();
+    });
 
     connect(m_passEdit, &QLineEdit::returnPressed, this, &LockScreen::tryUnlock);
-    connect(goBtn, &QPushButton::clicked, this, &LockScreen::tryUnlock);
-    connect(backBtn, &QPushButton::clicked, this, &LockScreen::resetToClock);
-    connect(rebootBtn, &QPushButton::clicked, this, [] { QProcess::startDetached("systemctl", {"reboot"}); });
-    connect(offBtn, &QPushButton::clicked, this, [] { QProcess::startDetached("systemctl", {"poweroff"}); });
+    connect(m_submitBtn, &QToolButton::clicked, this, &LockScreen::tryUnlock);
+    connect(m_passEdit, &QLineEdit::textChanged, this, [this](const QString &t) {
+        m_revealBtn->setVisible(!t.isEmpty());
+    });
+    // Windows' eye button reveals the password only while it is held down
+    connect(m_revealBtn, &QToolButton::pressed, this, [this] { m_passEdit->setEchoMode(QLineEdit::Normal); });
+    connect(m_revealBtn, &QToolButton::released, this, [this] { m_passEdit->setEchoMode(QLineEdit::Password); });
+    connect(m_errOk, &QPushButton::clicked, this, &LockScreen::clearError);
+    connect(m_optionsLink, &QPushButton::clicked, this, [this] {
+        m_optPin->setVisible(lockPinConfigured());
+        m_optionsRow->setVisible(m_optionsRow->isHidden());
+    });
+    connect(m_optPin, &QToolButton::clicked, this, [this] { setPinMode(true); });
+    connect(m_optPassword, &QToolButton::clicked, this, [this] { setPinMode(false); });
 
     auto *t = new QTimer(this);
     auto updClock = [this] {
@@ -1337,8 +1563,21 @@ LockScreen::LockScreen(QWidget *parent)
         m_bigDate->setText(QLocale().toString(now, "dddd d MMMM"));
     };
     connect(t, &QTimer::timeout, this, updClock);
+    connect(t, &QTimer::timeout, this, [this] {
+        // Status icons change rarely: refresh every 30 s
+        if (QTime::currentTime().second() % 30 == 0)
+            refreshStatusIcons();
+    });
     t->start(1000);
     updClock();
+    setPinMode(lockPinConfigured());
+    refreshStatusIcons();
+}
+
+QString LockScreen::incorrectMessage(bool pin)
+{
+    return pin ? QStringLiteral("De pincode is onjuist. Probeer het opnieuw.")
+               : QStringLiteral("Het wachtwoord is onjuist. Probeer het opnieuw.");
 }
 
 QString LockScreen::lockStatePath()
@@ -1358,7 +1597,7 @@ void LockScreen::engage(const QRect &geometry)
 {
     // Current account picture each time the screen locks (it may have changed in Settings)
     if (m_accountPicture)
-        m_accountPicture->setPixmap(UserAccount::avatar(112, true));
+        m_accountPicture->setPixmap(UserAccount::avatar(192, true));
     // Persist the locked state first: if the shell crashes or is killed while
     // locked, the session watchdog restarts it and Desktop re-locks at startup.
     QFile marker(lockStatePath());
@@ -1381,9 +1620,18 @@ void LockScreen::engage(const QRect &geometry)
     m_guardTimer->start();
 }
 
+bool LockScreen::accessibilityToolOpen() const
+{
+    return (m_magnifier && m_magnifier->isVisible()) || (m_osk && m_osk->isVisible());
+}
+
 void LockScreen::keepOnTop()
 {
     if (!m_engaged)
+        return;
+    // A menu of the sign-in screen (power, accessibility, network) holds its
+    // own grab; re-grabbing or raising now would close it under the pointer.
+    if (QApplication::activePopupWidget())
         return;
     if (!isVisible())
         show();
@@ -1391,63 +1639,98 @@ void LockScreen::keepOnTop()
     activateWindow();
     // Retry the grabs every tick: they fail while another client (a menu, a
     // drag) still holds a grab, and Openbox/global hotkeys must not see keys.
+    // The pointer is released while the magnifier or the on-screen keyboard
+    // is open, so they can be used; the keyboard stays grabbed.
+    const bool toolOpen = accessibilityToolOpen();
     if (QWindow *w = windowHandle()) {
         w->setKeyboardGrabEnabled(true);
-        w->setMouseGrabEnabled(true);
+        w->setMouseGrabEnabled(!toolOpen);
     }
-    if (m_inLogin && !m_passEdit->hasFocus())
-        m_passEdit->setFocus();
+    if (m_magnifier && m_magnifier->isVisible())
+        m_magnifier->raise();
+    if (m_osk && m_osk->isVisible())
+        m_osk->raise();
+    if (m_inLogin) {
+        QWidget *fw = QApplication::focusWidget();
+        if (!fw || !isAncestorOf(fw)) {
+            if (!m_errorPanel->isHidden())
+                m_errOk->setFocus();
+            else
+                m_passEdit->setFocus();
+        }
+    }
 }
 
 void LockScreen::setWallpaper(const QPixmap &wp, const QString &bgHex)
 {
     m_wallpaper = wp;
     m_bgHex = bgHex;
+    m_sharpBackdrop = QPixmap();
+    m_blurBackdrop = QPixmap();
+    m_backdropSize = QSize();
     update();
+    m_clockLayer->update();
+}
+
+void LockScreen::ensureBackdrops()
+{
+    const QSize sz(qMax(1, width()), qMax(1, height()));
+    if (m_backdropSize == sz && !m_sharpBackdrop.isNull())
+        return;
+    m_backdropSize = sz;
+    QPixmap sharp(sz);
+    {
+        QPainter p(&sharp);
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        if (!m_wallpaper.isNull()) {
+            const QPixmap scaled = m_wallpaper.scaled(sz, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+            p.drawPixmap((sz.width() - scaled.width()) / 2, (sz.height() - scaled.height()) / 2, scaled);
+        } else {
+            const QColor base(m_bgHex);
+            QRadialGradient bg(sz.width() * 0.5, sz.height() * 0.45, qMax(sz.width(), sz.height()) * 0.85);
+            bg.setColorAt(0.0, base.lighter(130));
+            bg.setColorAt(1.0, base.darker(260));
+            p.fillRect(QRect(QPoint(0, 0), sz), bg);
+        }
+    }
+    m_sharpBackdrop = sharp;
+    m_blurBackdrop = lockBlurred(sharp);
 }
 
 void LockScreen::resetToClock()
 {
     m_inLogin = false;
-    m_errLbl->clear();
+    m_slideAnim->stop();
+    clearError();
     m_passEdit->clear();
-    m_loginLayer->hide();
+    m_passEdit->setEchoMode(QLineEdit::Password);
+    m_busyLbl->clear();
+    m_optionsRow->hide();
+    m_clockLayer->setGeometry(0, 0, width(), height());
     m_clockLayer->show();
-    refreshLockWidgets();
+    m_clockLayer->raise();
+    refreshStatusIcons();
     update();
     setFocus();
 }
 
-void LockScreen::setNotificationPreview(const QString &summary)
+void LockScreen::refreshStatusIcons()
 {
-    if (m_lockNotifLbl)
-        m_lockNotifLbl->setText(summary.isEmpty() ? "Geen nieuwe meldingen" : summary.left(48));
-}
+    const QString kind = lockNetworkKind();
+    const QString netGlyph = kind.isEmpty() ? QStringLiteral("globe") : kind;
+    const QString netTip = kind.isEmpty() ? QStringLiteral("Niet verbonden")
+                                          : QStringLiteral("Verbonden met internet");
+    m_lockNetIcon->setPixmap(WinIcons::fluentGlyph(netGlyph, 20, Qt::white).pixmap(20, 20));
+    m_lockNetIcon->setToolTip(netTip);
+    m_netBtn->setIcon(WinIcons::fluentGlyph(netGlyph, 20, Qt::white));
+    m_netBtn->setToolTip(netTip);
 
-void LockScreen::refreshLockWidgets()
-{
-    if (m_lockWeatherLbl)
-        m_lockWeatherLbl->setText("6°C • Bewolkt\nBelgië");
-    if (m_lockAgendaLbl) {
-        const QString todayKey = QDate::currentDate().toString("yyyyMMdd");
-        const QStringList evs = QSettings("Arento", "ArentoOS").value("calendar/events_" + todayKey).toStringList();
-        m_lockAgendaLbl->setText(evs.isEmpty() ? "Geen afspraken\nvandaag" : evs.first().left(44));
+    const int pct = lockBatteryPercent();
+    m_lockBatIcon->setVisible(pct >= 0);
+    if (pct >= 0) {
+        m_lockBatIcon->setPixmap(WinIcons::fluentGlyph("battery", 20, Qt::white).pixmap(20, 20));
+        m_lockBatIcon->setToolTip(QString("%1% resterend").arg(pct));
     }
-    if (m_lockBatLbl) {
-        QString bat = "Netstroom • 100%";
-        QDir ps("/sys/class/power_supply");
-        for (const QString &e : ps.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-            if (!e.startsWith("BAT")) continue;
-            QFile cf(ps.filePath(e + "/capacity"));
-            if (cf.open(QIODevice::ReadOnly)) {
-                bat = QString("%1% batterij").arg(QString::fromUtf8(cf.readAll()).trimmed());
-                break;
-            }
-        }
-        m_lockBatLbl->setText(bat);
-    }
-    if (m_lockNotifLbl && m_lockNotifLbl->text().isEmpty())
-        m_lockNotifLbl->setText("Geen nieuwe meldingen");
 }
 
 // ============================================================================
@@ -1571,12 +1854,46 @@ void FluentRunDialog::paintEvent(QPaintEvent *)
 
 void LockScreen::showSignIn()
 {
+    if (m_inLogin)
+        return;
     m_inLogin = true;
-    m_clockLayer->hide();
-    m_loginLayer->show();
+    clearError();
     m_passEdit->clear();
+    m_optionsRow->hide();
+    setPinMode(lockPinConfigured());
+    m_loginLayer->show();
+    // Windows 11: the lock stage slides up and uncovers the sign-in stage
+    m_slideAnim->stop();
+    m_clockLayer->show();
+    m_clockLayer->raise();
+    m_slideAnim->setStartValue(m_clockLayer->pos());
+    m_slideAnim->setEndValue(QPoint(0, -qMax(1, height())));
+    m_slideAnim->start();
     update();
-    m_passEdit->setFocus();
+    if (m_passEdit->isEnabled())
+        m_passEdit->setFocus();
+}
+
+void LockScreen::setPinMode(bool pin)
+{
+    m_pinMode = pin;
+    m_passEdit->setPlaceholderText(pin ? "Pincode" : "Wachtwoord");
+    m_optPin->setVisible(lockPinConfigured());
+    m_optPin->setChecked(pin);
+    m_optPassword->setChecked(!pin);
+    m_passEdit->clear();
+    if (m_inLogin && m_passEdit->isVisible() && m_passEdit->isEnabled())
+        m_passEdit->setFocus();
+}
+
+void LockScreen::clearError()
+{
+    m_errorPanel->hide();
+    m_errLbl->clear();
+    m_passEdit->show();
+    m_optionsLink->show();
+    if (m_inLogin && m_passEdit->isEnabled())
+        m_passEdit->setFocus();
 }
 
 static QString findUnixChkpwd()
@@ -1590,14 +1907,13 @@ static QString findUnixChkpwd()
 
 void LockScreen::tryUnlock()
 {
-    if (m_checking)
+    if (m_checking || !m_passEdit->isEnabled())
         return;
 
     // PIN is stored as a salted hash (security/pinHash); a legacy plain-text PIN is verified once and migrated
     const QString entered = m_passEdit->text();
     QSettings pinCfg("Arento", "ArentoOS");
     const QString legacyPin = pinCfg.value("security/pin").toString();
-    bool pinWasConfigured = false;
     if (Security::hasPinConfigured() || !legacyPin.isEmpty()) {
         bool pinOk = false;
         if (Security::hasPinConfigured()) {
@@ -1613,14 +1929,15 @@ void LockScreen::tryUnlock()
         }
         // Like Windows ("Aanmeldingsopties"): the account password always works too,
         // so a forgotten PIN never locks the user out of their own session.
-        pinWasConfigured = true;
     }
+    const bool pinMessage = m_pinMode && lockPinConfigured();
 
     // No PIN: check the account password. unix_chkpwd is the setuid helper
     // from Linux-PAM that verifies the calling user's own password, so the
-    // shell never needs to read /etc/shadow.
+    // shell never needs to read /etc/shadow. An empty entry is rejected with
+    // the same wording as a wrong one, as Windows does.
     if (entered.isEmpty()) {
-        rejectAttempt(pinWasConfigured ? "Voer je pincode of wachtwoord in." : "Voer je wachtwoord in.");
+        rejectAttempt(incorrectMessage(pinMessage));
         return;
     }
     const QString helper = findUnixChkpwd();
@@ -1636,24 +1953,25 @@ void LockScreen::tryUnlock()
 
     m_checking = true;
     m_passEdit->setEnabled(false);
-    m_errLbl->setText("Bezig met controleren...");
+    m_busyLbl->setText("Welkom");
 
     auto *proc = new QProcess(this);
-    connect(proc, &QProcess::finished, this, [this, proc, pinWasConfigured](int code, QProcess::ExitStatus st) {
+    connect(proc, &QProcess::finished, this, [this, proc, pinMessage](int code, QProcess::ExitStatus st) {
         proc->deleteLater();
         m_checking = false;
+        m_busyLbl->clear();
         m_passEdit->setEnabled(true);
         if (st == QProcess::NormalExit && code == 0)
             finishUnlock();
         else
-            rejectAttempt(pinWasConfigured ? "Onjuiste pincode of wachtwoord. Probeer het opnieuw."
-                                           : "Onjuist wachtwoord. Probeer het opnieuw.");
+            rejectAttempt(incorrectMessage(pinMessage));
     });
     connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
         if (err != QProcess::FailedToStart)
             return;
         proc->deleteLater();
         m_checking = false;
+        m_busyLbl->clear();
         m_passEdit->setEnabled(true);
         rejectAttempt("Wachtwoordcontrole kon niet starten.");
     });
@@ -1667,20 +1985,33 @@ void LockScreen::tryUnlock()
 
 void LockScreen::rejectAttempt(const QString &message)
 {
+    m_busyLbl->clear();
     m_passEdit->clear();
+    m_passEdit->setEchoMode(QLineEdit::Password);
     ++m_failedAttempts;
+    // Windows replaces the box by the message and an OK button
+    m_passEdit->hide();
+    m_optionsLink->hide();
+    m_optionsRow->hide();
     m_errLbl->setText(message);
+    m_errorPanel->show();
     // Slow down guessing: after 3 failures wait 2 s, 4 s, ... up to 30 s.
     if (m_failedAttempts >= 3) {
         const int waitMs = qMin(30000, 2000 * (m_failedAttempts - 2));
         m_passEdit->setEnabled(false);
+        m_errOk->setEnabled(false);
         m_errLbl->setText(message + QString(" Wacht %1 seconden.").arg(waitMs / 1000));
         QTimer::singleShot(waitMs, this, [this] {
             m_passEdit->setEnabled(true);
-            m_passEdit->setFocus();
+            m_errOk->setEnabled(true);
+            if (!m_errorPanel->isHidden())
+                m_errOk->setFocus();
+            else
+                m_passEdit->setFocus();
         });
     } else {
-        m_passEdit->setFocus();
+        m_errOk->setEnabled(true);
+        m_errOk->setFocus();
     }
 }
 
@@ -1702,25 +2033,46 @@ void LockScreen::finishUnlock()
     }
     QFile::remove(lockStatePath());
     m_passEdit->clear();
+    m_passEdit->setEchoMode(QLineEdit::Password);
+    if (m_magnifier && m_magnifier->isVisible())
+        m_magnifier->toggleOpen();
+    if (m_osk && m_osk->isVisible())
+        m_osk->hide();
     hide();
     emit unlocked();
 }
 
 void LockScreen::paintEvent(QPaintEvent *)
 {
+    // Sign-in stage: blurred, darkened wallpaper (acrylic-like)
+    ensureBackdrops();
     QPainter p(this);
-    p.setRenderHint(QPainter::SmoothPixmapTransform);
-    if (!m_wallpaper.isNull()) {
-        const QPixmap scaled = m_wallpaper.scaled(size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-        p.drawPixmap((width() - scaled.width()) / 2, (height() - scaled.height()) / 2, scaled);
-    } else {
-        const QColor base(m_bgHex);
-        QRadialGradient bg(width() * 0.5, height() * 0.45, qMax(width(), height()) * 0.85);
-        bg.setColorAt(0.0, base.lighter(130));
-        bg.setColorAt(1.0, base.darker(260));
-        p.fillRect(rect(), bg);
+    p.drawPixmap(0, 0, m_blurBackdrop);
+    p.fillRect(rect(), QColor(0, 0, 0, 100));
+}
+
+bool LockScreen::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_clockLayer && event->type() == QEvent::Paint) {
+        // Lock stage: the sharp wallpaper, slightly dimmed; it moves with the
+        // layer while it slides up.
+        ensureBackdrops();
+        QPainter p(m_clockLayer);
+        p.drawPixmap(0, 0, m_sharpBackdrop);
+        p.fillRect(m_clockLayer->rect(), QColor(0, 0, 0, 46));
+        return true;
     }
-    p.fillRect(rect(), m_inLogin ? QColor(12, 16, 26, 155) : QColor(12, 16, 26, 75));
+    return QWidget::eventFilter(watched, event);
+}
+
+void LockScreen::resizeEvent(QResizeEvent *e)
+{
+    QWidget::resizeEvent(e);
+    m_loginLayer->setGeometry(rect());
+    m_slideAnim->stop();
+    m_clockLayer->setGeometry(0, m_inLogin ? -height() : 0, width(), height());
+    if (m_inLogin)
+        m_clockLayer->hide();
 }
 
 void LockScreen::mousePressEvent(QMouseEvent *e)
@@ -1733,11 +2085,30 @@ void LockScreen::mousePressEvent(QMouseEvent *e)
     QWidget::mousePressEvent(e);
 }
 
+void LockScreen::wheelEvent(QWheelEvent *e)
+{
+    if (!m_inLogin && e->angleDelta().y() != 0) {
+        showSignIn();
+        e->accept();
+        return;
+    }
+    QWidget::wheelEvent(e);
+}
+
 void LockScreen::keyPressEvent(QKeyEvent *e)
 {
     if (!m_inLogin) {
+        // Like Windows, a typed character already goes into the box
+        const QString typed = e->text();
         showSignIn();
+        if (typed.size() == 1 && typed.at(0).isPrint() && !typed.at(0).isSpace() && m_passEdit->isEnabled())
+            m_passEdit->setText(typed);
         e->accept();
+        return;
+    }
+    const bool confirmKey = e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter || e->key() == Qt::Key_Escape;
+    if (!m_errorPanel->isHidden() && confirmKey && m_errOk->isEnabled()) {
+        clearError();
         return;
     }
     if (e->key() == Qt::Key_Escape) {

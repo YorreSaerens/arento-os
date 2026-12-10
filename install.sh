@@ -69,6 +69,13 @@ sudo install -m 755 build/arento /usr/local/bin/arento
 sudo install -m 755 session/arento-session /usr/local/bin/arento-session
 sudo install -m 644 session/arento.desktop /usr/share/xsessions/arento.desktop
 sudo install -m 644 assets/wallpaper.jpg /usr/local/share/arento/wallpaper.jpg
+# Blurred, darkened copy of the wallpaper for the LightDM greeter (Windows 11
+# sign-in look). ImageMagick when it is available, otherwise a plain copy.
+ARENTO_IM="$(command -v magick || command -v convert || true)"
+if [ -z "${ARENTO_IM}" ] || ! sudo "${ARENTO_IM}" assets/wallpaper.jpg -resize 25% -blur 0x10 -resize 400% \
+        -fill black -colorize 30% -quality 90 /usr/local/share/arento/wallpaper-blur.jpg 2>/dev/null; then
+    sudo install -m 644 assets/wallpaper.jpg /usr/local/share/arento/wallpaper-blur.jpg
+fi
 sudo install -m 644 assets/arento-logo.svg /usr/local/share/arento/arento-logo.svg
 sudo install -m 644 assets/default-user.svg /usr/local/share/arento/default-user.svg
 sudo install -m 644 session/picom.conf /etc/xdg/arento/picom.conf

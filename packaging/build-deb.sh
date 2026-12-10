@@ -75,6 +75,13 @@ install -m 644 "${REPO_DIR}/session/openbox-rc.xml" "${PKG_ROOT}/etc/xdg/arento/
 install -m 644 "${REPO_DIR}/session/themerc" "${PKG_ROOT}/usr/share/themes/Arento-Dark/openbox-3/themerc"
 install -m 644 "${REPO_DIR}/session/themerc-light" "${PKG_ROOT}/usr/share/themes/Arento-Light/openbox-3/themerc"
 install -m 644 "${REPO_DIR}/assets/wallpaper.jpg" "${PKG_ROOT}/usr/local/share/arento/wallpaper.jpg"
+# Blurred, darkened copy of the wallpaper for the LightDM greeter (Windows 11
+# sign-in look). ImageMagick when it is available, otherwise a plain copy.
+ARENTO_IM="$(command -v magick || command -v convert || true)"
+if [ -z "${ARENTO_IM}" ] || ! "${ARENTO_IM}" "${REPO_DIR}/assets/wallpaper.jpg" -resize 25% -blur 0x10 -resize 400% \
+        -fill black -colorize 30% -quality 90 "${PKG_ROOT}/usr/local/share/arento/wallpaper-blur.jpg" 2>/dev/null; then
+    install -m 644 "${REPO_DIR}/assets/wallpaper.jpg" "${PKG_ROOT}/usr/local/share/arento/wallpaper-blur.jpg"
+fi
 install -m 644 "${REPO_DIR}/assets/arento-logo.svg" "${PKG_ROOT}/usr/local/share/arento/arento-logo.svg"
 install -m 644 "${REPO_DIR}/assets/default-user.svg" "${PKG_ROOT}/usr/local/share/arento/default-user.svg"
 # Windows 11 typography: Selawik (SIL OFL 1.1), system-wide for GTK/Qt/greeter
