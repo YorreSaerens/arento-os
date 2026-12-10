@@ -1711,6 +1711,78 @@ int main(int argc, char *argv[])
         // Kladblok: geen modale dialogen in de tests (antwoord op "Wijzigingen opslaan?")
         NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Save);
         {
+            // Older sessions have no "modified" field: unsaved text must not look saved
+            const QString npSamePath = npDir.path() + "/sessie-zelfde.txt";
+            {
+                QFile f(npSamePath);
+                if (f.open(QIODevice::WriteOnly))
+                    f.write("gelijk\r\n");
+            }
+            QJsonArray npLegacy;
+            npLegacy.append(QJsonObject{{"title", "Naamloos"}, {"text", "Oude tekst"}, {"path", ""}});
+            npLegacy.append(QJsonObject{{"title", "sessie-zelfde.txt"}, {"text", "gelijk\n"}, {"path", npSamePath}});
+            npLegacy.append(QJsonObject{{"title", "weg.txt"}, {"text", "kwijt"}, {"path", npDir.path() + "/bestaat-niet.txt"}});
+            npLegacy.append(QJsonObject{{"title", "Leeg"}, {"text", ""}, {"path", ""}});
+            npLegacy.append(QJsonObject{{"title", "Nieuw"}, {"text", "nieuw formaat"}, {"path", ""}, {"modified", false}});
+            const QString npSessionDir = QDir::homePath() + "/.config/arento";
+            QDir().mkpath(npSessionDir);
+            {
+                QFile f(npSessionDir + "/notepad_session.json");
+                if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    f.write(QJsonDocument(npLegacy).toJson(QJsonDocument::Compact));
+            }
+            NotepadAppV2 npLegacyApp;
+            QTabBar *npLegacyTabs = npLegacyApp.findChild<QTabBar *>("npTabBar");
+            int npLegacyFound = 0;
+            bool npLegacyOk = npLegacyTabs != nullptr;
+            for (int i = 0; npLegacyTabs && i < npLegacyTabs->count(); ++i) {
+                QWidget *pg = npLegacyTabs->tabData(i).value<QWidget *>();
+                auto *ed = pg ? pg->findChild<QPlainTextEdit *>("npEditor") : nullptr;
+                if (!ed)
+                    continue;
+                const QString t = ed->toPlainText();
+                const bool mod = ed->document()->isModified();
+                if (t == QLatin1String("Oude tekst")) { ++npLegacyFound; npLegacyOk = npLegacyOk && mod; }
+                else if (t == QLatin1String("gelijk\n")) { ++npLegacyFound; npLegacyOk = npLegacyOk && !mod; }
+                else if (t == QLatin1String("kwijt")) { ++npLegacyFound; npLegacyOk = npLegacyOk && mod; }
+                else if (t.isEmpty()) { ++npLegacyFound; npLegacyOk = npLegacyOk && !mod; }
+                else if (t == QLatin1String("nieuw formaat")) { ++npLegacyFound; npLegacyOk = npLegacyOk && !mod; }
+            }
+            ARENTO_ASSERT(npLegacyOk && npLegacyFound == 5,
+                          "Kladblok: oude sessie zonder 'modified' herstelt naamloze tekst als gewijzigd");
+        }
+
+        {
+            // After "Samenvoegen als tabblad" Notepad sits in the tab container of a WinWindow
+            auto *npNestOther = new QWidget;
+            WinWindow npNestHost(82, "Verkenner", npNestOther);
+            QPointer<NotepadAppV2> npNested = new NotepadAppV2;
+            npNestHost.addTabbedContent(QStringLiteral("Kladblok"), npNested.data());
+            bool npNestCloseReq = false;
+            QObject::connect(&npNestHost, &WinWindow::closeRequested, &npNestHost, [&npNestCloseReq](int) { npNestCloseReq = true; });
+            QAction *npNestCloseWin = nullptr;
+            for (QAction *a : npNested->findChildren<QAction *>()) {
+                if (a->text() == QLatin1String("Venster sluiten")) npNestCloseWin = a;
+            }
+            QTabBar *npNestTabs = npNested->findChild<QTabBar *>("npTabBar");
+            QWidget *npNestPage = npNestTabs ? npNestTabs->tabData(npNestTabs->currentIndex()).value<QWidget *>() : nullptr;
+            auto *npNestEd = npNestPage ? npNestPage->findChild<QPlainTextEdit *>("npEditor") : nullptr;
+            if (npNestEd)
+                npNestEd->insertPlainText(QStringLiteral("Niet zomaar sluiten"));
+            const bool npNestNested = npNested->parentWidget() != &npNestHost && npNestHost.tabCount() == 2;
+            NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Cancel);
+            if (npNestCloseWin) npNestCloseWin->trigger();
+            const bool npNestKept = npNested && npNestHost.tabCount() == 2 && npNestEd
+                                    && npNestEd->toPlainText() == QLatin1String("Niet zomaar sluiten");
+            NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Discard);
+            if (npNestCloseWin) npNestCloseWin->trigger();
+            ARENTO_ASSERT(npNestCloseWin && npNestEd && npNestNested && npNestKept
+                              && npNestHost.tabCount() == 1 && !npNestCloseReq,
+                          "Kladblok: Venster sluiten werkt ook als tabblad in een samengevoegd venster (Annuleren breekt af)");
+            NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Save);
+        }
+
+        {
             NotepadAppV2 npSave;
             QAction *npSaveAct = nullptr;
             QAction *npCloseAct = nullptr;

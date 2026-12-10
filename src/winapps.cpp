@@ -650,8 +650,8 @@ void NotepadAppV2::buildMenuBar()
         if (m_tabBar)
             closeTab(m_tabBar->currentIndex());
     });
-    connect(mk(file, "Venster sluiten", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_W)), &QAction::triggered, this, [this] { closeWindow(); });
-    connect(mk(file, "Afsluiten", QKeySequence()), &QAction::triggered, this, [this] { closeWindow(); });
+    connect(mk(file, "Venster sluiten", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_W)), &QAction::triggered, this, [this] { closeWindow(false); });
+    connect(mk(file, "Afsluiten", QKeySequence()), &QAction::triggered, this, [this] { closeWindow(true); });
 
     // Bewerken
     QMenu *edit = m_menuBar->addMenu("Bewerken");
@@ -931,9 +931,66 @@ void NotepadAppV2::syncPageOrder()
         focus->setFocus();
 }
 
-void NotepadAppV2::closeWindow()
+bool NotepadAppV2::closeTabs(bool onlyModified)
 {
-    if (auto *win = qobject_cast<WinWindow *>(parentWidget())) {
+    // Back to front so the indices still to visit stay valid (closing the last tab appends a new one)
+    for (int i = m_tabBar ? m_tabBar->count() - 1 : -1; i >= 0; --i) {
+        if (!m_tabBar)
+            return false;
+        if (i >= m_tabBar->count())
+            continue;
+        QPlainTextEdit *ed = editorAt(i);
+        if (onlyModified && !(ed && ed->document()->isModified()))
+            continue;
+        QPointer<QWidget> page = pageAt(i);
+        if (!page)
+            continue;
+        closeTab(i);
+        if (!m_tabBar)
+            return false;
+        for (int j = 0; j < m_tabBar->count(); ++j) {
+            if (pageAt(j) == page.data())
+                return false; // Annuleren, or saving failed: keep everything open
+        }
+    }
+    return true;
+}
+
+void NotepadAppV2::closeWindow(bool quit)
+{
+    // Unsaved changes first: Annuleren (or a failed save) keeps the window open.
+    // "Venster sluiten" only drops the tabs with changes (after asking); the rest stays in the
+    // session. "Afsluiten" closes every tab.
+    if (!closeTabs(!quit))
+        return;
+    // After "Samenvoegen als tabblad" this widget lives in the tab container of the WinWindow
+    WinWindow *win = nullptr;
+    QTabWidget *hostTabs = nullptr;
+    int hostTabIndex = -1;
+    for (QWidget *p = parentWidget(); p; p = p->parentWidget()) {
+        if (auto *w = qobject_cast<WinWindow *>(p)) {
+            win = w;
+            break;
+        }
+        if (auto *tw = qobject_cast<QTabWidget *>(p)) {
+            if (!hostTabs) {
+                for (int i = 0; i < tw->count(); ++i) {
+                    QWidget *tabPage = tw->widget(i);
+                    if (tabPage && (tabPage == this || tabPage->isAncestorOf(this))) {
+                        hostTabs = tw;
+                        hostTabIndex = i;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (win) {
+        if (hostTabs && hostTabIndex >= 0 && hostTabs->count() > 1 && win->tabCount() > 1) {
+            // One tab among several: close only ours, like its close button in the tab strip
+            emit hostTabs->tabCloseRequested(hostTabIndex);
+            return;
+        }
         if (win->isStandalone())
             win->close();
         else
@@ -1072,8 +1129,26 @@ void NotepadAppV2::loadSession()
     const auto arr = QJsonDocument::fromJson(f.readAll()).array();
     for (const auto &v : arr) {
         const auto o = v.toObject();
-        addNewTab(o["title"].toString("Naamloos"), o["text"].toString(), o["path"].toString(), o["crlf"].toBool());
-        if (o["modified"].toBool()) {
+        const QString text = o["text"].toString();
+        const QString path = o["path"].toString();
+        addNewTab(o["title"].toString("Naamloos"), text, path, o["crlf"].toBool());
+        bool modified = o["modified"].toBool();
+        if (!o.contains(QStringLiteral("modified"))) {
+            // Older sessions did not store the modified state: never let unsaved text look saved
+            if (path.isEmpty()) {
+                modified = !text.isEmpty();
+            } else {
+                QFile disk(path);
+                if (disk.open(QIODevice::ReadOnly)) {
+                    QString onDisk = QString::fromUtf8(disk.readAll());
+                    onDisk.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+                    modified = onDisk != text;
+                } else {
+                    modified = true; // file missing or unreadable
+                }
+            }
+        }
+        if (modified) {
             if (QPlainTextEdit *ed = currentEditor())
                 ed->document()->setModified(true);
         }

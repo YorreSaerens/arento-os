@@ -105,7 +105,8 @@ private:
     bool maybeSaveTab(int index);
     void syncPageOrder();
     void restoreTabStrip();
-    void closeWindow();
+    bool closeTabs(bool onlyModified);
+    void closeWindow(bool quit);
     bool saveTab(int index, bool saveAs);
     void saveCurrentTab(bool saveAs = false);
     void saveAllTabs();
