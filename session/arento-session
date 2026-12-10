@@ -29,11 +29,42 @@ export XDG_CURRENT_DESKTOP=Arento
 export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-arento}"
 export GTK_CSD=1
 
+# ---------------------------------------------------------------------------
+# External apps look like Windows 11 apps (plan step 9)
+# - GTK 3/4: /etc/xdg/arento/gtk-{3,4}.0/settings.ini (Arento-Light GTK theme,
+#   Arento icons, Selawik 10, Win11 button order). ~/.config/gtk-*/settings.ini,
+#   written by the shell on a light/dark switch, still takes precedence.
+#   GTK_THEME is deliberately NOT exported: it would pin one variant and stop
+#   the live light/dark switch.
+# - Qt 5/6: the gtk3 platform theme (qt5-/qt6-gtk-platformtheme) gives external
+#   Qt apps the GTK palette, fonts, icons and file dialogs. Only exported when
+#   the plugin is installed; the shell itself drops it for its own QApplication.
+# - Cursor: Adwaita at 24 px (Win11-style cursor theme is future work).
+# ---------------------------------------------------------------------------
+case ":${XDG_CONFIG_DIRS:-/etc/xdg}:" in
+    *:/etc/xdg/arento:*) ;;
+    *) export XDG_CONFIG_DIRS="/etc/xdg/arento:${XDG_CONFIG_DIRS:-/etc/xdg}" ;;
+esac
+if [ -z "${QT_QPA_PLATFORMTHEME:-}" ]; then
+    for qpa in /usr/lib/*/qt6/plugins/platformthemes/libqgtk3.so \
+               /usr/lib/*/qt5/plugins/platformthemes/libqgtk3.so \
+               /usr/lib/qt6/plugins/platformthemes/libqgtk3.so \
+               /usr/lib/qt/plugins/platformthemes/libqgtk3.so; do
+        if [ -e "$qpa" ]; then
+            export QT_QPA_PLATFORMTHEME=gtk3
+            break
+        fi
+    done
+fi
+export XCURSOR_THEME="${XCURSOR_THEME:-Adwaita}"
+export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
+
 # Apply user-selected display language (from Settings -> Tijd en taal)
 # shellcheck disable=SC1091
 [ -f "$HOME/.config/arento/locale.env" ] && . "$HOME/.config/arento/locale.env"
 
-dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP LANG LC_ALL 2>/dev/null || true
+dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
+    XDG_CONFIG_DIRS QT_QPA_PLATFORMTHEME XCURSOR_THEME XCURSOR_SIZE LANG LC_ALL 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # Openbox

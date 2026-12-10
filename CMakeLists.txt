@@ -180,6 +180,12 @@ add_executable(test_arento tests/test_arento.cpp)
 target_link_libraries(test_arento PRIVATE arento_core)
 target_compile_options(test_arento PRIVATE -Wall -Wextra)
 add_test(NAME arento_ui_and_core_tests COMMAND test_arento)
+# Theme/packaging file check for the external-apps theme (needs only a POSIX sh)
+find_program(ARENTO_SH sh)
+if(ARENTO_SH)
+    add_test(NAME arento_theme_files
+             COMMAND ${ARENTO_SH} ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_theme_files.sh ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
 
 if(Qt6LinguistTools_FOUND)
     qt6_add_lrelease(arento

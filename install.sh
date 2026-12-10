@@ -75,6 +75,24 @@ sudo install -m 644 session/picom.conf /etc/xdg/arento/picom.conf
 sudo install -m 644 session/openbox-rc.xml /etc/xdg/arento/openbox/rc.xml
 sudo install -m 644 session/themerc /usr/share/themes/Arento-Dark/openbox-3/themerc
 sudo install -m 644 session/themerc-light /usr/share/themes/Arento-Light/openbox-3/themerc
+# Windows 11 look for external apps: GTK 3/4 theme, Openbox caption glyphs,
+# Arento icon theme, GTK settings defaults and GSettings overrides.
+for v in Light Dark; do
+    sudo install -D -m 644 "theme/gtk/Arento-${v}/index.theme" "/usr/share/themes/Arento-${v}/index.theme"
+    sudo install -D -m 644 "theme/gtk/Arento-${v}/gtk-3.0/gtk.css" "/usr/share/themes/Arento-${v}/gtk-3.0/gtk.css"
+    sudo install -D -m 644 "theme/gtk/Arento-${v}/gtk-4.0/gtk.css" "/usr/share/themes/Arento-${v}/gtk-4.0/gtk.css"
+    sudo install -m 644 theme/openbox/*.xbm "/usr/share/themes/Arento-${v}/openbox-3/"
+done
+sudo install -D -m 644 "theme/icons/Arento/index.theme" "/usr/share/icons/Arento/index.theme"
+for d in places mimetypes; do
+    sudo install -d -m 755 "/usr/share/icons/Arento/${d}/scalable"
+    sudo install -m 644 "theme/icons/Arento/${d}/scalable/"*.svg "/usr/share/icons/Arento/${d}/scalable/"
+done
+sudo install -D -m 644 "session/gtk-settings.ini" "/etc/xdg/arento/gtk-3.0/settings.ini"
+sudo install -D -m 644 "session/gtk-settings.ini" "/etc/xdg/arento/gtk-4.0/settings.ini"
+sudo install -D -m 644 "session/90_arento.gschema.override" \
+    "/usr/share/glib-2.0/schemas/90_arento.gschema.override"
+command -v glib-compile-schemas >/dev/null 2>&1 && sudo glib-compile-schemas /usr/share/glib-2.0/schemas || true
 sudo install -m 644 packaging/org.arento.policy /usr/share/polkit-1/actions/org.arento.policy
 sudo install -m 644 session/arento-shell.service /usr/lib/systemd/user/arento-shell.service
 # Bestandsassociaties voor ingebouwde apps (Kladblok, Foto's, Paint, Mediaspeler)
