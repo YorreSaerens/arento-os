@@ -35,6 +35,13 @@
 #include <QStandardPaths>
 #include <QPainterPath>
 #include <QFile>
+#include <QAction>
+#include <QGuiApplication>
+#include <QScreen>
+#include <QWheelEvent>
+#include <QLocale>
+#include <QSet>
+#include <algorithm>
 #include <functional>
 #include <pwd.h>
 #include <unistd.h>
@@ -50,6 +57,23 @@ static const StartAppMeta kDefaultStartApps[] = {
     {"Schijfbeheer", "disks"},      {"Camera",       "camera"},     {"Deze pc",      "thispc"},
     {"Prullenbak",   "trash"},      {"Meer apps",    "folder:more"},
 };
+
+constexpr int kPhonePanelWidth = 236;
+constexpr int kPinColumns = 6;
+constexpr int kTileWidth = 92;
+constexpr int kTileHeight = 78;
+constexpr int kTileSpacing = 2;
+
+// Windows 11 24H2 Start is ~642x726; shrink on small screens (48 px taskbar + margins)
+QSize startPanelSize()
+{
+    QSize avail(1920, 1080);
+    if (const QScreen *scr = QGuiApplication::primaryScreen())
+        avail = scr->availableGeometry().size();
+    const int w = qBound(480, avail.width() - 24, 642);
+    const int h = qBound(520, avail.height() - 48 - 24, 726);
+    return QSize(w, h);
+}
 
 QString labelForStartApp(const QString &id)
 {
@@ -127,7 +151,7 @@ public:
     {
         setAcceptDrops(true);
         setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-        setFixedSize(92, 74);
+        setFixedSize(kTileWidth, kTileHeight);
         setFocusPolicy(Qt::NoFocus);
         setContextMenuPolicy(Qt::CustomContextMenu);
     }
@@ -173,17 +197,18 @@ StartMenu::StartMenu(QWidget *parent)
     : QWidget(parent)
     , m_search(new QLineEdit(this))
 {
-    setFixedSize(880, 640);
     setAttribute(Qt::WA_TranslucentBackground);
+    const QSize panelSize = startPanelSize();
 
     auto *shellRow = new QHBoxLayout(this);
     shellRow->setContentsMargins(0, 0, 0, 0);
     shellRow->setSpacing(10);
 
-    // ---- LEFT MAIN START PANEL ----
+    // ---- MAIN START PANEL (Windows 11 24H2: one ~642x726 acrylic panel) ----
     m_mainPanel = new QWidget(this);
     auto *mainPanel = m_mainPanel;
     mainPanel->setObjectName("startMain");
+    mainPanel->setFixedSize(panelSize);
 
     auto *outer = new QVBoxLayout(mainPanel);
     outer->setContentsMargins(0, 0, 0, 0);
@@ -191,61 +216,94 @@ StartMenu::StartMenu(QWidget *parent)
 
     auto *body = new QWidget(mainPanel);
     auto *root = new QVBoxLayout(body);
-    root->setContentsMargins(24, 20, 24, 12);
-    root->setSpacing(12);
+    root->setContentsMargins(32, 24, 32, 12);
+    root->setSpacing(16);
 
     m_search->setParent(body);
+    m_search->setObjectName("startSearch");
     m_search->setPlaceholderText("Zoeken naar apps, instellingen en documenten");
+    m_search->setFixedHeight(36);
+    m_searchIcon = m_search->addAction(WinIcons::search(16), QLineEdit::LeadingPosition);
     root->addWidget(m_search);
     m_search->installEventFilter(this);
 
-    // Home page (Vastgemaakt / Aanbevolen / Alle) — swapped for the results page while searching
+    // Main page (Vastgemaakt / Aanbevolen) — swapped for "Alle apps" or the results page
     m_homePage = new QWidget(body);
+    m_homePage->setObjectName("startHomePage");
     auto *home = new QVBoxLayout(m_homePage);
     home->setContentsMargins(0, 0, 0, 0);
-    home->setSpacing(12);
+    home->setSpacing(8);
 
-    // Vastgemaakt header + Startmenu Layout selector (Standaard / Meer vastgemaakte items / Meer aanbevelingen / Geen aanbevelingen)
+    // "Vastgemaakt" header + "Alle apps >" button
     auto *pinHeader = new QHBoxLayout;
-    auto *pinnedLbl = new QLabel("<b>Vastgemaakt</b>", body);
-    pinnedLbl->setStyleSheet("font-size: 13px;");
-    auto *layoutBtn = new QPushButton("Indeling \u25BE", body);
-    layoutBtn->setObjectName("pillSmall");
-    layoutBtn->setFocusPolicy(Qt::NoFocus);
-    layoutBtn->setToolTip("Startmenu-lay-out kiezen");
-    connect(layoutBtn, &QPushButton::clicked, this, [this, layoutBtn] {
-        QMenu lm(layoutBtn);
-        lm.addAction("Standaard", this, [this] { setLayoutMode(LayoutMode::Standard); });
-        lm.addAction("Meer vastgemaakte items", this, [this] { setLayoutMode(LayoutMode::MorePins); });
-        lm.addAction("Meer aanbevelingen", this, [this] { setLayoutMode(LayoutMode::MoreRecommendations); });
-        lm.addAction("Aanbevelingen verbergen", this, [this] { setLayoutMode(LayoutMode::NoRecommendations); });
-        lm.exec(layoutBtn->mapToGlobal(QPoint(0, layoutBtn->height())));
-    });
+    pinHeader->setContentsMargins(0, 0, 0, 0);
+    auto *pinnedLbl = new QLabel("Vastgemaakt", m_homePage);
+    pinnedLbl->setObjectName("startSectionHeader");
+    auto *allAppsBtn = new QPushButton("Alle apps  \u203A", m_homePage);
+    allAppsBtn->setObjectName("startAllAppsBtn");
+    allAppsBtn->setFocusPolicy(Qt::NoFocus);
+    connect(allAppsBtn, &QPushButton::clicked, this, [this] { showAllApps(true); });
     pinHeader->addWidget(pinnedLbl);
     pinHeader->addStretch();
-    pinHeader->addWidget(layoutBtn);
+    pinHeader->addWidget(allAppsBtn);
     home->addLayout(pinHeader);
 
-    // Initialize pinned list & persisted layout mode
+    // Initialize pinned list & persisted layout mode (chosen via right-click on the pinned area)
     for (const auto &a : kDefaultStartApps)
         m_pinnedIds << QString::fromLatin1(a.id);
-    m_layoutMode = static_cast<LayoutMode>(
-        QSettings("Arento", "ArentoOS").value("startmenu/layoutMode", 0).toInt());
+    int storedMode = QSettings("Arento", "ArentoOS").value("startmenu/layoutMode", 0).toInt();
+    if (storedMode < 0 || storedMode > static_cast<int>(LayoutMode::NoRecommendations))
+        storedMode = 0;
+    m_layoutMode = static_cast<LayoutMode>(storedMode);
 
+    auto *pinRow = new QHBoxLayout;
+    pinRow->setContentsMargins(0, 0, 0, 0);
+    pinRow->setSpacing(4);
     m_pinnedHost = new QWidget(m_homePage);
-    home->addWidget(m_pinnedHost);
-    rebuildPinnedGrid();
+    m_pinnedHost->setObjectName("startPinnedGrid");
+    m_pinnedHost->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_pinnedHost->installEventFilter(this); // mouse wheel flips pinned pages
+    connect(m_pinnedHost, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        struct ModeItem { const char *label; LayoutMode mode; };
+        static const ModeItem kModes[] = {
+            {"Standaard", LayoutMode::Standard},
+            {"Meer vastgemaakte items", LayoutMode::MorePins},
+            {"Meer aanbevelingen", LayoutMode::MoreRecommendations},
+            {"Aanbevelingen verbergen", LayoutMode::NoRecommendations},
+        };
+        QMenu lm(this);
+        QMenu *layoutMenu = lm.addMenu("Lay-out");
+        for (const auto &mi : kModes) {
+            QAction *act = layoutMenu->addAction(QString::fromUtf8(mi.label));
+            act->setCheckable(true);
+            act->setChecked(m_layoutMode == mi.mode);
+            const LayoutMode mode = mi.mode;
+            connect(act, &QAction::triggered, this, [this, mode] { setLayoutMode(mode); });
+        }
+        lm.exec(m_pinnedHost->mapToGlobal(pos));
+    });
+    m_pinDots = new QWidget(m_homePage);
+    m_pinDots->setObjectName("startPinDots");
+    m_pinDots->setFixedWidth(12);
+    auto *dotsLayout = new QVBoxLayout(m_pinDots);
+    dotsLayout->setContentsMargins(0, 0, 0, 0);
+    dotsLayout->setSpacing(6);
+    pinRow->addWidget(m_pinnedHost, 1, Qt::AlignTop);
+    pinRow->addWidget(m_pinDots, 0, Qt::AlignVCenter);
+    home->addLayout(pinRow);
 
-    // Recent / Aanbevelingen container (can be resized or hidden via LayoutMode)
-    m_recSection = new QWidget(body);
+    // "Aanbevolen": 2 columns of recent files (icon, name, grey relative time)
+    m_recSection = new QWidget(m_homePage);
+    m_recSection->setObjectName("startRecommended");
     auto *recOuter = new QVBoxLayout(m_recSection);
-    recOuter->setContentsMargins(0, 0, 0, 0);
-    recOuter->setSpacing(6);
+    recOuter->setContentsMargins(0, 8, 0, 0);
+    recOuter->setSpacing(8);
     auto *recHeader = new QHBoxLayout;
-    auto *recLbl = new QLabel("<b>Recent &amp; Aanbevolen</b>", m_recSection);
-    recLbl->setStyleSheet("font-size: 13px;");
-    auto *moreBtn = new QPushButton("Alles weergeven  \u203A", m_recSection);
-    moreBtn->setObjectName("pillSmall");
+    recHeader->setContentsMargins(0, 0, 0, 0);
+    auto *recLbl = new QLabel("Aanbevolen", m_recSection);
+    recLbl->setObjectName("startSectionHeader");
+    auto *moreBtn = new QPushButton("Meer  \u203A", m_recSection);
+    moreBtn->setObjectName("startMoreBtn");
     moreBtn->setFocusPolicy(Qt::NoFocus);
     connect(moreBtn, &QPushButton::clicked, this, [this] {
         hide();
@@ -256,32 +314,55 @@ StartMenu::StartMenu(QWidget *parent)
     recHeader->addWidget(moreBtn);
     recOuter->addLayout(recHeader);
 
+    constexpr int kMaxRecommended = 8;
     auto *recGrid = new QGridLayout;
+    recGrid->setContentsMargins(0, 0, 0, 0);
     recGrid->setHorizontalSpacing(8);
     recGrid->setVerticalSpacing(4);
     QFileInfoList recentEntries;
-    for (const QString &rp : AppIndex::recentFiles(6))
+    for (const QString &rp : AppIndex::recentFiles(kMaxRecommended))
         recentEntries << QFileInfo(rp);
-    if (recentEntries.size() < 6) {
-        QDir home(QDir::homePath());
-        for (const QFileInfo &fi : home.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot, QDir::Time)) {
-            if (recentEntries.size() >= 6) break;
+    if (recentEntries.size() < kMaxRecommended) {
+        const QDir homeDir(QDir::homePath());
+        for (const QFileInfo &fi : homeDir.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot, QDir::Time)) {
+            if (recentEntries.size() >= kMaxRecommended) break;
             recentEntries << fi;
         }
     }
+    const QDateTime now = QDateTime::currentDateTime();
+    const int nameWidth = qMax(80, (panelSize.width() - 64 - 8) / 2 - 80);
     int rIdx = 0;
     for (const QFileInfo &fi : recentEntries) {
-        if (rIdx >= 6) break;
-        const QString shortName = QFontMetrics(font()).elidedText(fi.fileName(), Qt::ElideRight, 130);
-        auto *rb = new QPushButton(QString(" %1").arg(shortName), m_recSection);
-        rb->setIcon(fi.isDir() ? WinIcons::folder(20) : WinIcons::fileDoc(20));
-        rb->setIconSize(QSize(20, 20));
-        rb->setFixedHeight(38);
+        if (rIdx >= kMaxRecommended) break;
+        auto *rb = new QPushButton(m_recSection);
+        rb->setObjectName("startRecItem");
+        rb->setFixedHeight(52);
         rb->setFocusPolicy(Qt::NoFocus);
         rb->setToolTip(fi.absoluteFilePath());
-        rb->setStyleSheet(
-            "QPushButton { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; padding: 4px 8px; text-align: left; font-size: 11px; }"
-            "QPushButton:hover { background: rgba(0, 0, 0, 10); }");
+        auto *rl = new QHBoxLayout(rb);
+        rl->setContentsMargins(12, 6, 12, 6);
+        rl->setSpacing(12);
+        auto *ic = new QLabel(rb);
+        ic->setFixedSize(32, 32);
+        ic->setPixmap((fi.isDir() ? WinIcons::folder(32) : WinIcons::fileDoc(32)).pixmap(32, 32));
+        ic->setAttribute(Qt::WA_TransparentForMouseEvents);
+        auto *texts = new QVBoxLayout;
+        texts->setContentsMargins(0, 0, 0, 0);
+        texts->setSpacing(0);
+        auto *nameLbl = new QLabel(QFontMetrics(font()).elidedText(fi.fileName(), Qt::ElideRight, nameWidth), rb);
+        nameLbl->setObjectName("startRecName");
+        nameLbl->setTextFormat(Qt::PlainText);
+        nameLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
+        auto *subLbl = new QLabel(relativeTimeText(fi.lastModified(), now), rb);
+        subLbl->setObjectName("startRecSub");
+        subLbl->setTextFormat(Qt::PlainText);
+        subLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
+        texts->addStretch();
+        texts->addWidget(nameLbl);
+        texts->addWidget(subLbl);
+        texts->addStretch();
+        rl->addWidget(ic);
+        rl->addLayout(texts, 1);
         const QString fullPath = fi.absoluteFilePath();
         const bool isDir = fi.isDir();
         connect(rb, &QPushButton::clicked, this, [this, fullPath, isDir] {
@@ -289,89 +370,63 @@ StartMenu::StartMenu(QWidget *parent)
             if (isDir) emit openPathRequested(fullPath);
             else QProcess::startDetached("xdg-open", {fullPath});
         });
-        recGrid->addWidget(rb, rIdx / 3, rIdx % 3);
+        recGrid->addWidget(rb, rIdx / 2, rIdx % 2);
+        m_recItems << rb;
         ++rIdx;
     }
+    recGrid->setColumnStretch(0, 1);
+    recGrid->setColumnStretch(1, 1);
     recOuter->addLayout(recGrid);
-    m_recSection->setVisible(m_layoutMode != LayoutMode::NoRecommendations);
-    home->addWidget(m_recSection);
+    if (m_recItems.isEmpty()) {
+        auto *recEmpty = new QLabel("Je recente bestanden en nieuwe apps worden hier weergegeven.", m_recSection);
+        recEmpty->setObjectName("startRecEmpty");
+        recEmpty->setAlignment(Qt::AlignCenter);
+        recEmpty->setWordWrap(true);
+        recOuter->addWidget(recEmpty);
+    }
+    recOuter->addStretch();
+    home->addWidget(m_recSection, 1);
+    root->addWidget(m_homePage, 1);
 
-    // Alle (Weergave: Categorie / A-Z) row
+    // ---- "ALLE APPS" PAGE (A-Z list with letter headers, "< Terug" returns to the main page) ----
+    m_allAppsPage = new QWidget(body);
+    m_allAppsPage->setObjectName("startAllAppsPage");
+    auto *allLayout = new QVBoxLayout(m_allAppsPage);
+    allLayout->setContentsMargins(0, 0, 0, 0);
+    allLayout->setSpacing(8);
     auto *allHeader = new QHBoxLayout;
-    auto *allLbl = new QLabel("<b>Alle</b>", body);
-    allLbl->setStyleSheet("font-size: 13px;");
-    auto *catBtn = new QPushButton("Alle apps (A\u2013Z)  \u203A", body);
-    catBtn->setObjectName("pillSmall");
-    catBtn->setFocusPolicy(Qt::NoFocus);
-    connect(catBtn, &QPushButton::clicked, this, [this] {
-        hide();
-        QDialog dlg(window());
-        dlg.setWindowTitle("Alle geïnstalleerde apps (A–Z)");
-        dlg.resize(440, 520);
-        auto *vl = new QVBoxLayout(&dlg);
-        auto *filter = new QLineEdit(&dlg);
-        filter->setPlaceholderText("Filter geïnstalleerde Linux / Flatpak apps...");
-        vl->addWidget(filter);
-        auto *lw = new QListWidget(&dlg);
-        const auto apps = AppIndex::allApps();
-        auto fill = [&](const QString &q) {
-            lw->clear();
-            const QString ql = q.trimmed().toLower();
-            for (int i = 0; i < apps.size(); ++i) {
-                if (!ql.isEmpty() && !apps[i].name.toLower().contains(ql)) continue;
-                auto *it = new QListWidgetItem(AppIndex::iconForApp(apps[i], 20), apps[i].name, lw);
-                it->setData(Qt::UserRole, i);
-                lw->addItem(it);
-            }
-        };
-        connect(filter, &QLineEdit::textChanged, &dlg, fill);
-        connect(lw, &QListWidget::itemActivated, &dlg, [&](QListWidgetItem *it) {
-            const int idx = it->data(Qt::UserRole).toInt();
-            if (idx >= 0 && idx < apps.size()) AppIndex::launchApp(apps[idx]);
-            dlg.accept();
-        });
-        fill("");
-        vl->addWidget(lw, 1);
-        dlg.exec();
-    });
+    allHeader->setContentsMargins(0, 0, 0, 0);
+    auto *allLbl = new QLabel("Alle apps", m_allAppsPage);
+    allLbl->setObjectName("startSectionHeader");
+    auto *backBtn = new QPushButton("\u2039  Terug", m_allAppsPage);
+    backBtn->setObjectName("startBackBtn");
+    backBtn->setFocusPolicy(Qt::NoFocus);
+    connect(backBtn, &QPushButton::clicked, this, [this] { showAllApps(false); });
     allHeader->addWidget(allLbl);
     allHeader->addStretch();
-    allHeader->addWidget(catBtn);
-    home->addLayout(allHeader);
-
-    auto *catRow = new QHBoxLayout;
-    catRow->setSpacing(10);
-    struct Cat { const char *name; const char *app; QIcon ic1; QIcon ic2; };
-    const Cat cats[] = {
-        {"Internet",   "browser",  WinIcons::browser(22),  WinIcons::network(22)},
-        {"Systeem",    "settings", WinIcons::settings(22), WinIcons::terminal(22)},
-        {"Bestanden",  "explorer", WinIcons::explorer(22), WinIcons::thisPc(22)},
-        {"Tools",      "notepad",  WinIcons::taskView(22), WinIcons::trash(22)},
+    allHeader->addWidget(backBtn);
+    allLayout->addLayout(allHeader);
+    m_allAppsList = new QListWidget(m_allAppsPage);
+    m_allAppsList->setObjectName("startAllApps");
+    m_allAppsList->setFocusPolicy(Qt::NoFocus);
+    m_allAppsList->setIconSize(QSize(24, 24));
+    m_allAppsList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_allAppsList->setFrameShape(QFrame::NoFrame);
+    const auto launchListItem = [this](QListWidgetItem *it) {
+        if (!it) return;
+        const QString builtinId = it->data(Qt::UserRole).toString();
+        const int idx = it->data(Qt::UserRole + 1).toInt();
+        if (builtinId.isEmpty() && (idx < 0 || idx >= m_installedApps.size()))
+            return; // letter header
+        const DesktopAppEntry entry = builtinId.isEmpty() ? m_installedApps.at(idx) : DesktopAppEntry();
+        hide();
+        if (!builtinId.isEmpty()) emit openAppRequested(builtinId);
+        else AppIndex::launchApp(entry);
     };
-    for (const auto &c : cats) {
-        auto *card = new QPushButton(body);
-        card->setFixedSize(136, 72);
-        card->setFocusPolicy(Qt::NoFocus);
-        card->setStyleSheet("QPushButton { background: #f8f8fa; border: 1px solid #e2e2e6; border-radius: 8px; }"
-                            "QPushButton:hover { background: #ffffff; border: 1px solid #cfcfd6; }");
-        auto *cl = new QVBoxLayout(card);
-        cl->setContentsMargins(10, 8, 10, 6);
-        auto *icRow = new QHBoxLayout;
-        auto *i1 = new QLabel(card); i1->setPixmap(c.ic1.pixmap(22, 22)); i1->setAttribute(Qt::WA_TransparentForMouseEvents);
-        auto *i2 = new QLabel(card); i2->setPixmap(c.ic2.pixmap(22, 22)); i2->setAttribute(Qt::WA_TransparentForMouseEvents);
-        icRow->addWidget(i1); icRow->addWidget(i2); icRow->addStretch();
-        auto *nm = new QLabel(c.name, card);
-        nm->setStyleSheet("color: #3f3f46; font-size: 11px; background: transparent;");
-        nm->setAttribute(Qt::WA_TransparentForMouseEvents);
-        cl->addLayout(icRow);
-        cl->addWidget(nm);
-        const QString app = c.app;
-        connect(card, &QPushButton::clicked, this, [this, app] { hide(); emit openAppRequested(app); });
-        catRow->addWidget(card);
-    }
-    home->addLayout(catRow);
-    home->addStretch();
-    root->addWidget(m_homePage, 1);
+    connect(m_allAppsList, &QListWidget::itemClicked, this, launchListItem);
+    allLayout->addWidget(m_allAppsList, 1);
+    m_allAppsPage->hide();
+    root->addWidget(m_allAppsPage, 1);
 
     // ---- SEARCH RESULTS PAGE (same engine as the taskbar search: AppIndex::unifiedSearch) ----
     m_searchPage = new QWidget(body);
@@ -452,12 +507,13 @@ StartMenu::StartMenu(QWidget *parent)
     m_searchPage->hide();
     root->addWidget(m_searchPage, 1);
 
-    // Footer bar
+    // Footer band: account picture + name (left), power (right)
     auto *footer = new QWidget(mainPanel);
     footer->setObjectName("footerBar");
-    footer->setFixedHeight(52);
+    footer->setAttribute(Qt::WA_StyledBackground, true);
+    footer->setFixedHeight(64);
     auto *fl = new QHBoxLayout(footer);
-    fl->setContentsMargins(24, 0, 24, 0);
+    fl->setContentsMargins(40, 0, 32, 0);
 
     // Windows 11: account picture (or the grey default silhouette) and the full name
     const QString userName = UserAccount::displayName();
@@ -482,18 +538,22 @@ StartMenu::StartMenu(QWidget *parent)
         m.exec(userBtn->mapToGlobal(QPoint(0, -m.sizeHint().height() - 4)));
     });
 
-    auto *power = new QPushButton("\u23FB", footer);
-    power->setObjectName("footerBtn");
-    power->setFixedSize(36, 36);
+    m_powerBtn = new QPushButton(footer);
+    auto *power = m_powerBtn;
+    power->setObjectName("startPowerBtn");
+    power->setFixedSize(40, 40);
+    power->setIconSize(QSize(16, 16));
     power->setToolTip("Energie");
-    power->setStyleSheet("QPushButton { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; font-size: 18px; }"
-                         "QPushButton:hover { background: rgba(0, 0, 0, 14); }");
     power->setFocusPolicy(Qt::NoFocus);
     connect(power, &QPushButton::clicked, this, [this, power] {
         QMenu m(this);
-        m.setStyleSheet("QMenu { background: #f8f8fa; color: #1a1a1a; border: 1px solid #d4d4d4; border-radius: 8px; padding: 4px; }"
-                        "QMenu::item { padding: 8px 20px; border-radius: 4px; }"
-                        "QMenu::item:selected { background: #e5e5e9; }");
+        m.setStyleSheet(m_dark
+            ? "QMenu { background: #2c2c2c; color: #ffffff; border: 1px solid #3d3d3d; border-radius: 8px; padding: 4px; }"
+              "QMenu::item { padding: 8px 20px; border-radius: 4px; }"
+              "QMenu::item:selected { background: #383838; }"
+            : "QMenu { background: #f9f9f9; color: #1a1a1a; border: 1px solid #e0e0e0; border-radius: 8px; padding: 4px; }"
+              "QMenu::item { padding: 8px 20px; border-radius: 4px; }"
+              "QMenu::item:selected { background: #ebebeb; }");
         m.addAction("Vergrendelen (Win + L)", this, [this] { hide(); emit openAppRequested("lock"); });
         m.addAction("Gebruiker wisselen", this, [this] { switchUser(); });
         m.addAction("Afmelden", this, [this] { hide(); emit shutdownRequested(); });
@@ -515,7 +575,7 @@ StartMenu::StartMenu(QWidget *parent)
     });
 
     fl->addWidget(avatar);
-    fl->addSpacing(6);
+    fl->addSpacing(4);
     fl->addWidget(userBtn);
     fl->addStretch();
     fl->addWidget(power);
@@ -523,10 +583,12 @@ StartMenu::StartMenu(QWidget *parent)
     outer->addWidget(body, 1);
     outer->addWidget(footer);
 
-    // ---- RIGHT SIDE PANEL: "Je mobiele apparaat" ----
+    // ---- OPTIONAL RIGHT SIDE PANEL: "Je mobiele apparaat" (Phone Link) ----
+    // Windows only shows this when the Phone Link companion is switched on; off by default
+    // (setting startmenu/showPhoneLink).
     m_phonePanel = new QWidget(this);
     auto *phonePanel = m_phonePanel;
-    phonePanel->setFixedWidth(236);
+    phonePanel->setFixedWidth(kPhonePanelWidth);
     phonePanel->setObjectName("phonePanel");
     auto *pl = new QVBoxLayout(phonePanel);
     pl->setContentsMargins(18, 28, 18, 18);
@@ -579,9 +641,17 @@ StartMenu::StartMenu(QWidget *parent)
     pl->addLayout(btnRow);
     pl->addStretch();
 
-    shellRow->addWidget(mainPanel, 1);
-    shellRow->addWidget(phonePanel);
+    phonePanel->setFixedHeight(panelSize.height());
 
+    shellRow->addWidget(mainPanel);
+    shellRow->addWidget(phonePanel);
+    const bool phoneLink = isPhoneLinkPanelEnabled();
+    if (!phoneLink)
+        phonePanel->hide();
+    setFixedSize(panelSize.width() + (phoneLink ? shellRow->spacing() + kPhonePanelWidth : 0), panelSize.height());
+
+    rebuildPinnedGrid();
+    applyRecommendationLayout();
     connect(m_search, &QLineEdit::textChanged, this, &StartMenu::updateSearch);
     setDarkTheme(false);
 }
@@ -591,54 +661,94 @@ void StartMenu::setDarkTheme(bool dark)
     m_dark = dark;
     if (m_accountPicture)
         m_accountPicture->setPixmap(UserAccount::avatar(32, dark));
+    if (m_searchIcon)
+        m_searchIcon->setIcon(WinIcons::search(16, dark ? QColor("#d0d0d0") : QColor("#5d5d5d")));
+    if (m_powerBtn)
+        m_powerBtn->setIcon(WinIcons::fluentGlyph("power", 16, dark ? QColor("#ffffff") : QColor("#1a1a1a")));
     if (!m_mainPanel || !m_phonePanel)
         return;
     if (dark) {
         m_mainPanel->setStyleSheet(
-            "QWidget#startMain { background-color: transparent; border: none; border-radius: 12px; }"
-            "QLineEdit { background: #202020; color: #ffffff; border: 1px solid #404040; border-bottom: 2px solid #60cdff; border-radius: 17px; padding: 8px 16px; font-size: 13px; }"
-            "QLabel { color: #f3f3f3; background: transparent; }"
-            "QToolButton { color: #f3f3f3; background: transparent; border: none; border-radius: 6px; padding: 6px 2px; font-size: 11px; }"
-            "QToolButton:hover { background: rgba(255, 255, 255, 16); }"
-            "QPushButton#pillSmall { background: #2d2d2d; color: #f3f3f3; border: 1px solid #404040; border-radius: 5px; padding: 4px 10px; font-size: 11px; }"
-            "QPushButton#pillSmall:hover { background: #383838; }"
-            "QWidget#catCard { background: #2b2b2f; border: 1px solid #3c3c42; border-radius: 8px; }"
-            "QWidget#footerBar { background-color: #1c1c20; border-top: 1px solid #303036; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
-            "QPushButton#footerBtn { color: #f3f3f3; background: transparent; border: none; border-radius: 6px; padding: 6px 10px; font-size: 13px; }"
-            "QPushButton#footerBtn:hover { background: rgba(255, 255, 255, 16); }"
-            "QListWidget#startResults { background: transparent; color: #f3f3f3; border: none; font-size: 12px; outline: 0; }"
-            "QListWidget#startResults::item { border-radius: 6px; padding: 4px 6px; }"
+            "QWidget#startMain { background-color: transparent; border: none; }"
+            "QLineEdit#startSearch { background: #2c2c2c; color: #ffffff; border: 1px solid #383838; border-bottom: 1px solid #4a4a4a; border-radius: 18px; padding: 0px 14px 0px 4px; font-size: 13px; }"
+            "QLineEdit#startSearch:focus { border-bottom: 2px solid #60cdff; }"
+            "QLineEdit { background: #2c2c2c; color: #ffffff; border: 1px solid #383838; border-radius: 4px; padding: 4px 8px; }"
+            "QLabel { color: #ffffff; background: transparent; }"
+            "QLabel#startSectionHeader { font-size: 14px; font-weight: 600; }"
+            "QLabel#startRecName { font-size: 12px; }"
+            "QLabel#startRecSub, QLabel#startRecEmpty { color: #c5c5c5; font-size: 11px; }"
+            "QToolButton { color: #ffffff; background: transparent; border: none; border-radius: 4px; padding: 8px 2px 4px 2px; font-size: 12px; }"
+            "QToolButton:hover { background: rgba(255, 255, 255, 15); }"
+            "QToolButton:pressed { background: rgba(255, 255, 255, 10); }"
+            "QPushButton#startAllAppsBtn, QPushButton#startMoreBtn, QPushButton#startBackBtn { background: rgba(255, 255, 255, 15); color: #ffffff; border: 1px solid rgba(255, 255, 255, 18); border-radius: 4px; padding: 4px 10px; font-size: 12px; }"
+            "QPushButton#startAllAppsBtn:hover, QPushButton#startMoreBtn:hover, QPushButton#startBackBtn:hover { background: rgba(255, 255, 255, 22); }"
+            "QPushButton#pillSmall { background: rgba(255, 255, 255, 15); color: #ffffff; border: 1px solid rgba(255, 255, 255, 18); border-radius: 4px; padding: 4px 10px; font-size: 12px; }"
+            "QPushButton#pillSmall:hover { background: rgba(255, 255, 255, 22); }"
+            "QPushButton#startRecItem { background: transparent; border: none; border-radius: 4px; text-align: left; }"
+            "QPushButton#startRecItem:hover { background: rgba(255, 255, 255, 15); }"
+            "QPushButton#startPinDot { background: rgba(255, 255, 255, 90); border: none; border-radius: 3px; }"
+            "QPushButton#startPinDot:hover { background: rgba(255, 255, 255, 160); }"
+            "QPushButton#startPinDotActive { background: #ffffff; border: none; border-radius: 3px; }"
+            "QWidget#footerBar { background-color: rgba(0, 0, 0, 40); border-top: 1px solid rgba(255, 255, 255, 12); border-bottom-left-radius: 8px; border-bottom-right-radius: 8px; }"
+            "QPushButton#footerBtn { color: #ffffff; background: transparent; border: none; border-radius: 4px; padding: 6px 10px; font-size: 12px; }"
+            "QPushButton#footerBtn:hover { background: rgba(255, 255, 255, 15); }"
+            "QPushButton#startPowerBtn { background: transparent; border: none; border-radius: 4px; }"
+            "QPushButton#startPowerBtn:hover { background: rgba(255, 255, 255, 15); }"
+            "QListWidget#startResults { background: transparent; color: #ffffff; border: none; font-size: 12px; outline: 0; }"
+            "QListWidget#startResults::item { border-radius: 4px; padding: 4px 6px; }"
             "QListWidget#startResults::item:selected { background: rgba(255, 255, 255, 22); color: #ffffff; }"
-            "QWidget#startPreview { background: rgba(255, 255, 255, 10); border: 1px solid #3c3c42; border-radius: 10px; }"
-            "QPushButton#previewPrimary { background: #60cdff; color: #000000; border: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: bold; }");
+            "QListWidget#startAllApps { background: transparent; color: #ffffff; border: none; font-size: 12px; outline: 0; }"
+            "QListWidget#startAllApps::item { border-radius: 4px; padding: 2px 8px; }"
+            "QListWidget#startAllApps::item:hover { background: rgba(255, 255, 255, 15); }"
+            "QListWidget#startAllApps::item:selected { background: rgba(255, 255, 255, 22); color: #ffffff; }"
+            "QWidget#startPreview { background: rgba(255, 255, 255, 10); border: 1px solid rgba(255, 255, 255, 18); border-radius: 8px; }"
+            "QPushButton#previewPrimary { background: #60cdff; color: #000000; border: none; border-radius: 4px; padding: 7px 12px; font-size: 12px; font-weight: bold; }");
         m_phonePanel->setStyleSheet(
-            "QWidget#phonePanel { background-color: transparent; border: none; border-radius: 12px; }"
-            "QLabel { color: #f3f3f3; background: transparent; }"
-            "QPushButton { background: #2d2d2d; color: #f3f3f3; border: 1px solid #404040; border-radius: 6px; padding: 7px 10px; font-size: 12px; }"
-            "QPushButton:hover { background: #3a3a3a; }");
+            "QWidget#phonePanel { background-color: transparent; border: none; border-radius: 8px; }"
+            "QLabel { color: #ffffff; background: transparent; }"
+            "QPushButton { background: rgba(255, 255, 255, 15); color: #ffffff; border: 1px solid rgba(255, 255, 255, 18); border-radius: 4px; padding: 7px 10px; font-size: 12px; }"
+            "QPushButton:hover { background: rgba(255, 255, 255, 22); }");
     } else {
         m_mainPanel->setStyleSheet(
-            "QWidget#startMain { background-color: transparent; border: none; border-radius: 12px; }"
-            "QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d4; border-bottom: 2px solid #0067c0; border-radius: 17px; padding: 8px 16px; font-size: 13px; }"
+            "QWidget#startMain { background-color: transparent; border: none; }"
+            "QLineEdit#startSearch { background: #ffffff; color: #1a1a1a; border: 1px solid #e5e5e5; border-bottom: 1px solid #c4c4c4; border-radius: 18px; padding: 0px 14px 0px 4px; font-size: 13px; }"
+            "QLineEdit#startSearch:focus { border-bottom: 2px solid #0067c0; }"
+            "QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #e5e5e5; border-radius: 4px; padding: 4px 8px; }"
             "QLabel { color: #1a1a1a; background: transparent; }"
-            "QToolButton { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; padding: 6px 2px; font-size: 11px; }"
-            "QToolButton:hover { background: rgba(0, 0, 0, 12); }"
-            "QPushButton#pillSmall { background: #ffffff; color: #1a1a1a; border: 1px solid #d8d8d8; border-radius: 5px; padding: 4px 10px; font-size: 11px; }"
-            "QPushButton#pillSmall:hover { background: #f2f2f2; }"
-            "QWidget#catCard { background: #f7f7f9; border: 1px solid #e2e2e6; border-radius: 8px; }"
-            "QWidget#footerBar { background-color: #e6e6ea; border-top: 1px solid #d6d6dc; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
-            "QPushButton#footerBtn { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; padding: 6px 10px; font-size: 13px; }"
-            "QPushButton#footerBtn:hover { background: rgba(0, 0, 0, 12); }"
+            "QLabel#startSectionHeader { font-size: 14px; font-weight: 600; }"
+            "QLabel#startRecName { font-size: 12px; }"
+            "QLabel#startRecSub, QLabel#startRecEmpty { color: #616161; font-size: 11px; }"
+            "QToolButton { color: #1a1a1a; background: transparent; border: none; border-radius: 4px; padding: 8px 2px 4px 2px; font-size: 12px; }"
+            "QToolButton:hover { background: rgba(0, 0, 0, 10); }"
+            "QToolButton:pressed { background: rgba(0, 0, 0, 6); }"
+            "QPushButton#startAllAppsBtn, QPushButton#startMoreBtn, QPushButton#startBackBtn { background: rgba(255, 255, 255, 178); color: #1a1a1a; border: 1px solid rgba(0, 0, 0, 15); border-bottom: 1px solid rgba(0, 0, 0, 38); border-radius: 4px; padding: 4px 10px; font-size: 12px; }"
+            "QPushButton#startAllAppsBtn:hover, QPushButton#startMoreBtn:hover, QPushButton#startBackBtn:hover { background: rgba(249, 249, 249, 128); }"
+            "QPushButton#pillSmall { background: rgba(255, 255, 255, 178); color: #1a1a1a; border: 1px solid rgba(0, 0, 0, 15); border-bottom: 1px solid rgba(0, 0, 0, 38); border-radius: 4px; padding: 4px 10px; font-size: 12px; }"
+            "QPushButton#pillSmall:hover { background: rgba(249, 249, 249, 128); }"
+            "QPushButton#startRecItem { background: transparent; border: none; border-radius: 4px; text-align: left; }"
+            "QPushButton#startRecItem:hover { background: rgba(0, 0, 0, 10); }"
+            "QPushButton#startPinDot { background: rgba(0, 0, 0, 70); border: none; border-radius: 3px; }"
+            "QPushButton#startPinDot:hover { background: rgba(0, 0, 0, 130); }"
+            "QPushButton#startPinDotActive { background: #5d5d5d; border: none; border-radius: 3px; }"
+            "QWidget#footerBar { background-color: rgba(0, 0, 0, 8); border-top: 1px solid rgba(0, 0, 0, 15); border-bottom-left-radius: 8px; border-bottom-right-radius: 8px; }"
+            "QPushButton#footerBtn { color: #1a1a1a; background: transparent; border: none; border-radius: 4px; padding: 6px 10px; font-size: 12px; }"
+            "QPushButton#footerBtn:hover { background: rgba(0, 0, 0, 10); }"
+            "QPushButton#startPowerBtn { background: transparent; border: none; border-radius: 4px; }"
+            "QPushButton#startPowerBtn:hover { background: rgba(0, 0, 0, 10); }"
             "QListWidget#startResults { background: transparent; color: #1a1a1a; border: none; font-size: 12px; outline: 0; }"
-            "QListWidget#startResults::item { border-radius: 6px; padding: 4px 6px; }"
+            "QListWidget#startResults::item { border-radius: 4px; padding: 4px 6px; }"
             "QListWidget#startResults::item:selected { background: rgba(0, 0, 0, 14); color: #1a1a1a; }"
-            "QWidget#startPreview { background: rgba(255, 255, 255, 140); border: 1px solid #e2e2e6; border-radius: 10px; }"
-            "QPushButton#previewPrimary { background: #0067c0; color: #ffffff; border: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; font-weight: bold; }");
+            "QListWidget#startAllApps { background: transparent; color: #1a1a1a; border: none; font-size: 12px; outline: 0; }"
+            "QListWidget#startAllApps::item { border-radius: 4px; padding: 2px 8px; }"
+            "QListWidget#startAllApps::item:hover { background: rgba(0, 0, 0, 10); }"
+            "QListWidget#startAllApps::item:selected { background: rgba(0, 0, 0, 14); color: #1a1a1a; }"
+            "QWidget#startPreview { background: rgba(255, 255, 255, 140); border: 1px solid rgba(0, 0, 0, 15); border-radius: 8px; }"
+            "QPushButton#previewPrimary { background: #0067c0; color: #ffffff; border: none; border-radius: 4px; padding: 7px 12px; font-size: 12px; font-weight: bold; }");
         m_phonePanel->setStyleSheet(
-            "QWidget#phonePanel { background-color: transparent; border: none; border-radius: 12px; }"
+            "QWidget#phonePanel { background-color: transparent; border: none; border-radius: 8px; }"
             "QLabel { color: #1a1a1a; background: transparent; }"
-            "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d4; border-radius: 6px; padding: 7px 10px; font-size: 12px; }"
-            "QPushButton:hover { background: #f0f0f0; }");
+            "QPushButton { background: rgba(255, 255, 255, 178); color: #1a1a1a; border: 1px solid rgba(0, 0, 0, 15); border-radius: 4px; padding: 7px 10px; font-size: 12px; }"
+            "QPushButton:hover { background: rgba(249, 249, 249, 128); }");
     }
 }
 
@@ -670,14 +780,24 @@ void StartMenu::showEvent(QShowEvent *e)
 void StartMenu::hideEvent(QHideEvent *e)
 {
     QWidget::hideEvent(e);
+    // Windows 11: Start always reopens on the main page (first pinned page, no search)
+    m_allAppsShown = false;
     m_search->clear();
+    updatePages();
+    if (m_pinPage != 0)
+        setPinnedPage(0);
 }
 
 void StartMenu::keyPressEvent(QKeyEvent *e)
 {
     // Any printable key typed while Start is open starts a search
     if (e->key() == Qt::Key_Escape) {
-        hide();
+        if (m_allAppsShown) showAllApps(false);
+        else hide();
+        return;
+    }
+    if (!isSearchActive() && !m_allAppsShown && (e->key() == Qt::Key_PageDown || e->key() == Qt::Key_PageUp)) {
+        setPinnedPage(m_pinPage + (e->key() == Qt::Key_PageDown ? 1 : -1));
         return;
     }
     const QString txt = e->text();
@@ -691,13 +811,27 @@ void StartMenu::keyPressEvent(QKeyEvent *e)
 
 bool StartMenu::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_pinnedHost && event->type() == QEvent::Wheel) {
+        const int dy = static_cast<QWheelEvent *>(event)->angleDelta().y();
+        if (dy != 0)
+            setPinnedPage(m_pinPage + (dy < 0 ? 1 : -1));
+        return true;
+    }
     if (watched == m_search && event->type() == QEvent::KeyPress) {
         auto *ke = static_cast<QKeyEvent *>(event);
         switch (ke->key()) {
         case Qt::Key_Escape:
             if (!m_search->text().isEmpty()) m_search->clear();
+            else if (m_allAppsShown) showAllApps(false);
             else hide();
             return true;
+        case Qt::Key_PageDown:
+        case Qt::Key_PageUp:
+            if (!isSearchActive() && !m_allAppsShown) {
+                setPinnedPage(m_pinPage + (ke->key() == Qt::Key_PageDown ? 1 : -1));
+                return true;
+            }
+            break;
         case Qt::Key_Return:
         case Qt::Key_Enter:
             if (isSearchActive() && !m_hits.isEmpty()) {
@@ -737,8 +871,7 @@ void StartMenu::updateSearch(const QString &text)
 {
     const QString q = text.trimmed();
     const bool active = !q.isEmpty();
-    m_homePage->setVisible(!active);
-    m_searchPage->setVisible(active);
+    updatePages();
 
     m_hits = active ? AppIndex::unifiedSearch(q) : QList<UnifiedSearchHit>{};
     m_resultsList->blockSignals(true);
@@ -878,18 +1011,159 @@ void StartMenu::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     if (m_mainPanel && m_mainPanel->isVisible())
-        Acrylic::paintSurface(p, this, m_mainPanel->geometry(), 12, m_dark, false);
+        Acrylic::paintSurface(p, this, m_mainPanel->geometry(), 8, m_dark, false);
     if (m_phonePanel && m_phonePanel->isVisible())
-        Acrylic::paintSurface(p, this, m_phonePanel->geometry(), 12, m_dark, false);
+        Acrylic::paintSurface(p, this, m_phonePanel->geometry(), 8, m_dark, false);
 }
 
 void StartMenu::setLayoutMode(LayoutMode mode)
 {
     m_layoutMode = mode;
     QSettings("Arento", "ArentoOS").setValue("startmenu/layoutMode", static_cast<int>(mode));
-    if (m_recSection)
-        m_recSection->setVisible(mode != LayoutMode::NoRecommendations);
+    applyRecommendationLayout();
     rebuildPinnedGrid();
+}
+
+void StartMenu::applyRecommendationLayout()
+{
+    if (!m_recSection)
+        return;
+    m_recSection->setVisible(m_layoutMode != LayoutMode::NoRecommendations);
+    // Rows of two: Standaard 3, Meer vastgemaakte items 1, Meer aanbevelingen 4
+    const int visibleItems = m_layoutMode == LayoutMode::MorePins ? 2
+                           : m_layoutMode == LayoutMode::MoreRecommendations ? 8 : 6;
+    for (int i = 0; i < m_recItems.size(); ++i)
+        m_recItems.at(i)->setVisible(i < visibleItems);
+}
+
+void StartMenu::updatePages()
+{
+    const bool searching = isSearchActive();
+    if (m_homePage) m_homePage->setVisible(!searching && !m_allAppsShown);
+    if (m_allAppsPage) m_allAppsPage->setVisible(!searching && m_allAppsShown);
+    if (m_searchPage) m_searchPage->setVisible(searching);
+}
+
+void StartMenu::showAllApps(bool visible)
+{
+    if (visible && !m_allAppsBuilt)
+        rebuildAllAppsList();
+    m_allAppsShown = visible;
+    if (visible && isSearchActive())
+        m_search->clear(); // textChanged -> updateSearch -> updatePages
+    updatePages();
+    if (visible && m_allAppsList)
+        m_allAppsList->scrollToTop();
+}
+
+int StartMenu::allAppsCount() const
+{
+    if (!m_allAppsList)
+        return 0;
+    int n = 0;
+    for (int i = 0; i < m_allAppsList->count(); ++i) {
+        if (m_allAppsList->item(i)->flags().testFlag(Qt::ItemIsSelectable))
+            ++n;
+    }
+    return n;
+}
+
+void StartMenu::rebuildAllAppsList()
+{
+    if (!m_allAppsList)
+        return;
+    m_allAppsBuilt = true;
+    m_installedApps = AppIndex::allApps();
+
+    struct Row { QString name; QString builtinId; int installedIdx; };
+    QList<Row> rows;
+    QSet<QString> seen;
+    for (const BuiltinAppEntry &b : AppIndex::builtinApps()) {
+        const QString key = b.name.toLower();
+        if (key.isEmpty() || seen.contains(key)) continue;
+        seen.insert(key);
+        rows.append(Row{b.name, b.id, -1});
+    }
+    for (int i = 0; i < m_installedApps.size(); ++i) {
+        const QString key = m_installedApps.at(i).name.toLower();
+        if (key.isEmpty() || seen.contains(key)) continue;
+        seen.insert(key);
+        rows.append(Row{m_installedApps.at(i).name, QString(), i});
+    }
+    std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
+        return QString::localeAwareCompare(a.name.toLower(), b.name.toLower()) < 0;
+    });
+
+    m_allAppsList->clear();
+    QString currentGroup;
+    for (const Row &r : rows) {
+        const QChar first = r.name.at(0).toUpper();
+        const QString group = first.isLetter() ? QString(first) : QStringLiteral("#");
+        if (group != currentGroup) {
+            currentGroup = group;
+            auto *hdr = new QListWidgetItem(group, m_allAppsList);
+            hdr->setFlags(Qt::ItemIsEnabled); // letter header: not selectable
+            hdr->setData(Qt::UserRole + 1, -1);
+            QFont hf = hdr->font();
+            hf.setBold(true);
+            hdr->setFont(hf);
+            hdr->setSizeHint(QSize(0, 32));
+        }
+        const QIcon icon = r.builtinId.isEmpty() ? AppIndex::iconForApp(m_installedApps.at(r.installedIdx), 24)
+                                                 : iconForStartApp(r.builtinId, 24);
+        auto *it = new QListWidgetItem(icon, r.name, m_allAppsList);
+        it->setData(Qt::UserRole, r.builtinId);
+        it->setData(Qt::UserRole + 1, r.installedIdx);
+        it->setSizeHint(QSize(0, 40));
+    }
+}
+
+int StartMenu::pinsPerPage() const
+{
+    if (m_layoutMode == LayoutMode::MoreRecommendations) return 12;
+    if (m_layoutMode == LayoutMode::MorePins || m_layoutMode == LayoutMode::NoRecommendations) return 24;
+    return 18;
+}
+
+int StartMenu::pinnedPageCount() const
+{
+    const int per = pinsPerPage();
+    return qMax(1, (int(m_pinnedIds.size()) + per - 1) / per);
+}
+
+void StartMenu::setPinnedPage(int page)
+{
+    page = qBound(0, page, pinnedPageCount() - 1);
+    if (page == m_pinPage)
+        return;
+    m_pinPage = page;
+    rebuildPinnedGrid();
+}
+
+bool StartMenu::isPhoneLinkPanelEnabled() const
+{
+    return QSettings("Arento", "ArentoOS").value("startmenu/showPhoneLink", false).toBool();
+}
+
+QString StartMenu::relativeTimeText(const QDateTime &then, const QDateTime &now)
+{
+    if (!then.isValid() || !now.isValid())
+        return QString();
+    const qint64 secs = then.secsTo(now);
+    if (secs < 60)
+        return QStringLiteral("Zojuist");
+    if (secs < 3600)
+        return QStringLiteral("%1 min. geleden").arg(secs / 60);
+    if (then.date() == now.date())
+        return QStringLiteral("%1 uur geleden").arg(secs / 3600);
+    if (then.date() == now.date().addDays(-1))
+        return QStringLiteral("Gisteren om %1").arg(then.toString(QStringLiteral("HH:mm")));
+    const qint64 days = then.date().daysTo(now.date());
+    if (days < 7)
+        return QStringLiteral("%1 dagen geleden").arg(days);
+    const QLocale nl(QLocale::Dutch, QLocale::Netherlands);
+    return nl.toString(then.date(), then.date().year() == now.date().year() ? QStringLiteral("d MMM")
+                                                                            : QStringLiteral("d MMM yyyy"));
 }
 
 void StartMenu::unpinApp(const QString &appId)
@@ -986,7 +1260,10 @@ void StartMenu::rebuildPinnedGrid()
     if (m_pinnedHost->layout()) {
         QLayoutItem *it;
         while ((it = m_pinnedHost->layout()->takeAt(0)) != nullptr) {
-            if (it->widget()) it->widget()->deleteLater();
+            if (QWidget *old = it->widget()) {
+                old->hide();
+                old->deleteLater();
+            }
             delete it;
         }
         delete m_pinnedHost->layout();
@@ -994,14 +1271,20 @@ void StartMenu::rebuildPinnedGrid()
 
     auto *grid = new QGridLayout(m_pinnedHost);
     grid->setContentsMargins(0, 0, 0, 0);
-    grid->setHorizontalSpacing(6);
-    grid->setVerticalSpacing(6);
+    grid->setHorizontalSpacing(kTileSpacing);
+    grid->setVerticalSpacing(kTileSpacing);
+    grid->setAlignment(Qt::AlignLeft | Qt::AlignTop);
 
-    const int maxItems = (m_layoutMode == LayoutMode::MoreRecommendations) ? 12
-                       : (m_layoutMode == LayoutMode::MorePins || m_layoutMode == LayoutMode::NoRecommendations) ? 24 : 18;
-    int idx = 0;
-    for (const QString &id : m_pinnedIds) {
-        if (idx >= maxItems) break;
+    // One page of the pinned grid (6 columns; 18 items = 3 rows in the standard layout)
+    const int perPage = pinsPerPage();
+    const int pages = pinnedPageCount();
+    m_pinPage = qBound(0, m_pinPage, pages - 1);
+    const int rows = perPage / kPinColumns;
+    m_pinnedHost->setFixedHeight(rows * kTileHeight + (rows - 1) * kTileSpacing);
+    const int first = m_pinPage * perPage;
+    const int last = qMin(int(m_pinnedIds.size()), first + perPage);
+    for (int idx = 0; first + idx < last; ++idx) {
+        const QString id = m_pinnedIds.at(first + idx);
         const bool isUserFolder = id.startsWith("userfolder:");
         QString label = labelForStartApp(id);
         QIcon icon = iconForStartApp(id, 34);
@@ -1074,7 +1357,28 @@ void StartMenu::rebuildPinnedGrid()
             }
             m.exec(b->mapToGlobal(p));
         });
-        grid->addWidget(b, idx / 6, idx % 6);
-        ++idx;
+        grid->addWidget(b, idx / kPinColumns, idx % kPinColumns);
+    }
+
+    // Page dots on the right (Windows 11 pinned pager), only with more than one page
+    if (auto *dl = m_pinDots ? qobject_cast<QBoxLayout *>(m_pinDots->layout()) : nullptr) {
+        QLayoutItem *di;
+        while ((di = dl->takeAt(0)) != nullptr) {
+            if (QWidget *old = di->widget()) {
+                old->hide();
+                old->deleteLater();
+            }
+            delete di;
+        }
+        for (int pg = 0; pages > 1 && pg < pages; ++pg) {
+            auto *dot = new QPushButton(m_pinDots);
+            dot->setObjectName(pg == m_pinPage ? "startPinDotActive" : "startPinDot");
+            dot->setFixedSize(6, 6);
+            dot->setFocusPolicy(Qt::NoFocus);
+            dot->setToolTip(QStringLiteral("Pagina %1 van %2").arg(pg + 1).arg(pages));
+            connect(dot, &QPushButton::clicked, this, [this, pg] { setPinnedPage(pg); });
+            dl->addWidget(dot, 0, Qt::AlignHCenter);
+        }
+        m_pinDots->setVisible(pages > 1);
     }
 }

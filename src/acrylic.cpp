@@ -305,10 +305,11 @@ bool renderAllMicaPassesGpu(const QImage &blurredSmall, const QSize &desktopSize
         return QPixmap::fromImage(rendered.scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
     };
 
-    out.micaLight    = runPass(QColor(243, 243, 245), 0.82f, 1.25f, 0.018f, 2.2f);
-    out.micaDark     = runPass(QColor(32, 32, 36),    0.88f, 1.20f, 0.016f, 2.2f);
-    out.micaAltLight = runPass(QColor(232, 236, 242), 0.68f, 1.45f, 0.022f, 2.8f);
-    out.micaAltDark  = runPass(QColor(22, 24, 28),    0.76f, 1.40f, 0.020f, 2.8f);
+    // Neutral grey tints (Windows 11 Mica / Mica Alt are not blue-tinted)
+    out.micaLight    = runPass(QColor(243, 243, 243), 0.82f, 1.25f, 0.018f, 2.2f);
+    out.micaDark     = runPass(QColor(32, 32, 32),    0.88f, 1.20f, 0.016f, 2.2f);
+    out.micaAltLight = runPass(QColor(232, 232, 232), 0.68f, 1.45f, 0.022f, 2.8f);
+    out.micaAltDark  = runPass(QColor(24, 24, 24),    0.76f, 1.40f, 0.020f, 2.8f);
 
     gl->glDeleteTextures(1, &texId);
     ctx.doneCurrent();
@@ -353,16 +354,16 @@ void updateBackdrop(const QPixmap &wallpaper, const QColor &bgColor, const QSize
     c.gpuUsed = renderAllMicaPassesGpu(blurred, desktopSize, c);
     if (!c.gpuUsed) {
         c.micaLight = QPixmap::fromImage(
-            renderMicaCpu(blurred, QColor(243, 243, 245), 0.82f, 1.25f, 0.018f)
+            renderMicaCpu(blurred, QColor(243, 243, 243), 0.82f, 1.25f, 0.018f)
                 .scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
         c.micaDark = QPixmap::fromImage(
-            renderMicaCpu(blurred, QColor(32, 32, 36), 0.88f, 1.20f, 0.016f)
+            renderMicaCpu(blurred, QColor(32, 32, 32), 0.88f, 1.20f, 0.016f)
                 .scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
         c.micaAltLight = QPixmap::fromImage(
-            renderMicaCpu(blurred, QColor(232, 236, 242), 0.68f, 1.45f, 0.022f)
+            renderMicaCpu(blurred, QColor(232, 232, 232), 0.68f, 1.45f, 0.022f)
                 .scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
         c.micaAltDark = QPixmap::fromImage(
-            renderMicaCpu(blurred, QColor(22, 24, 28), 0.76f, 1.40f, 0.020f)
+            renderMicaCpu(blurred, QColor(24, 24, 24), 0.76f, 1.40f, 0.020f)
                 .scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
     }
 }
@@ -461,8 +462,20 @@ QString micaFragmentShaderSource()
 QColor flatFallbackColor(Material mat, bool dark)
 {
     if (mat == Material::MicaAlt)
-        return dark ? QColor(28, 28, 30) : QColor(232, 234, 238);
-    return dark ? QColor(32, 32, 34) : QColor(243, 243, 245);
+        return dark ? QColor(28, 28, 28) : QColor(232, 232, 232);
+    return dark ? QColor(32, 32, 32) : QColor(243, 243, 243);
+}
+
+QColor flyoutTint(bool dark)
+{
+    // Windows 11 acrylic flyout tint: neutral #fcfcfc (light) / #2c2c2c (dark)
+    return dark ? QColor(44, 44, 44) : QColor(252, 252, 252);
+}
+
+int flyoutTintAlpha(bool dark)
+{
+    // High tint opacity: Windows light flyouts read as almost opaque white-grey
+    return dark ? 222 : 236;
 }
 
 void paintMaterial(QPainter &p, const QWidget *widget, const QRect &rect, const SurfaceOptions &opts)
@@ -514,8 +527,9 @@ void paintMaterial(QPainter &p, const QWidget *widget, const QRect &rect, const 
             } else if (!c.blurredBase.isNull()) {
                 p.drawPixmap(rect, c.blurredBase, QRect(origin, rect.size()));
             }
-            const int tintAlpha = opts.tintAlpha >= 0 ? qBound(0, opts.tintAlpha, 255) : (opts.dark ? 196 : 204);
-            const QColor tint = opts.dark ? QColor(28, 28, 34, tintAlpha) : QColor(246, 248, 252, tintAlpha);
+            const int tintAlpha = opts.tintAlpha >= 0 ? qBound(0, opts.tintAlpha, 255) : flyoutTintAlpha(opts.dark);
+            QColor tint = flyoutTint(opts.dark);
+            tint.setAlpha(tintAlpha);
             p.fillRect(rect, tint);
             p.drawTiledPixmap(rect, buildNoiseTile(6));
         }
@@ -525,7 +539,7 @@ void paintMaterial(QPainter &p, const QWidget *widget, const QRect &rect, const 
     p.setClipping(false);
     const QColor border = opts.dark
                               ? QColor(255, 255, 255, opts.active ? 32 : 18)
-                              : QColor(0, 0, 0, opts.active ? 28 : 16);
+                              : QColor(0, 0, 0, opts.active ? 16 : 12); // ~rgba(0,0,0,0.06) flyout stroke
     p.setPen(QPen(border, 1));
     p.setBrush(Qt::NoBrush);
     if (opts.radius > 0)
@@ -550,7 +564,7 @@ void paintSurface(QPainter &p, const QWidget *widget, const QRect &rect,
 QColor micaTint(bool dark)
 {
     const QPixmap &bg = cache().blurredBase;
-    QColor base = dark ? QColor(28, 30, 36) : QColor(242, 246, 252);
+    QColor base = dark ? QColor(30, 30, 30) : QColor(243, 243, 243);
     if (!bg.isNull()) {
         const QImage tiny = bg.toImage().scaled(1, 1, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
         const QColor dom = tiny.pixelColor(0, 0);
@@ -567,7 +581,7 @@ QColor micaTint(bool dark)
 QColor micaAltTint(bool dark)
 {
     const QPixmap &bg = cache().blurredBase;
-    QColor base = dark ? QColor(20, 22, 28) : QColor(230, 236, 244);
+    QColor base = dark ? QColor(22, 22, 22) : QColor(232, 232, 232);
     if (!bg.isNull()) {
         const QImage tiny = bg.toImage().scaled(1, 1, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
         const QColor dom = tiny.pixelColor(0, 0);

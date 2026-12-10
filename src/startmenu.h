@@ -6,6 +6,8 @@
 #include "appindex.h"
 
 class QLineEdit;
+class QAction;
+class QDateTime;
 class QGridLayout;
 class QListWidget;
 class QLabel;
@@ -49,6 +51,22 @@ public:
     UnifiedSearchHit searchResult(int row) const { return m_hits.value(row); }
     bool isSearchActive() const;
 
+    // Windows 11 "Alle apps" page (A-Z list with "Terug"); replaces the pinned/recommended page
+    void showAllApps(bool visible);
+    bool isAllAppsShown() const { return m_allAppsShown; }
+    int allAppsCount() const;
+
+    // Pinned grid paging (18 per page in the standard layout, dots on the right)
+    int pinnedPageCount() const;
+    int pinnedPage() const { return m_pinPage; }
+    void setPinnedPage(int page);
+
+    // Optional Phone Link side panel (setting startmenu/showPhoneLink, default off)
+    bool isPhoneLinkPanelEnabled() const;
+
+    // "Aanbevolen" subtitle: "Zojuist", "5 min. geleden", "2 uur geleden", "Gisteren om 14:05", "3 okt."
+    static QString relativeTimeText(const QDateTime &then, const QDateTime &now);
+
     // Real account info (passwd GECOS full name before the first comma, fallback login name)
     static QString currentUserDisplayName();
     static QString userInitial(const QString &displayName);
@@ -75,6 +93,10 @@ private:
     void moveSelection(int delta);
 
     void rebuildPinnedGrid();
+    void rebuildAllAppsList();
+    void applyRecommendationLayout();
+    void updatePages();
+    int pinsPerPage() const;
     void openFolderDialog(const QString &folderId);
 
     QLineEdit *m_search;
@@ -82,7 +104,17 @@ private:
     QWidget *m_phonePanel = nullptr;
     QWidget *m_pinnedHost = nullptr;
     QWidget *m_recSection = nullptr;
+    QList<QWidget *> m_recItems;
+    QWidget *m_pinDots = nullptr;
+    int m_pinPage = 0;
     QWidget *m_homePage = nullptr;
+    QWidget *m_allAppsPage = nullptr;
+    QListWidget *m_allAppsList = nullptr;
+    QList<DesktopAppEntry> m_installedApps;
+    bool m_allAppsShown = false;
+    bool m_allAppsBuilt = false;
+    QAction *m_searchIcon = nullptr;
+    QPushButton *m_powerBtn = nullptr;
     QWidget *m_searchPage = nullptr;
     QListWidget *m_resultsList = nullptr;
     QLabel *m_prevIcon = nullptr;
