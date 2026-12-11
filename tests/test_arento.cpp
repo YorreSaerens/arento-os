@@ -71,6 +71,7 @@
 #include <QJsonObject>
 #include "idlelock.h"
 #include <QKeyEvent>
+#include <QShortcut>
 #include <QEventLoop>
 #include <QElapsedTimer>
 #include <QStackedWidget>
@@ -3233,6 +3234,11 @@ int main(int argc, char *argv[])
                           && hostWin.findChild<QWidget *>("tabStrip") != nullptr
                           && hostedEx->findChild<QWidget *>("tabStrip") == nullptr && hostedEx->tabCount() == 1,
                       "Verkenner: de tabbladen staan in de titelbalk van het venster (WinWindow)");
+        auto *closeTabSc = hostWin.findChild<QShortcut *>("closeTabShortcut");
+        ARENTO_ASSERT(closeTabSc && closeTabSc->parent() == hostWin.findChild<QWidget *>("tabStrip")
+                          && closeTabSc->context() == Qt::WidgetWithChildrenShortcut
+                          && closeTabSc->key() == QKeySequence(Qt::CTRL | Qt::Key_W),
+                      "Verkenner: Ctrl+W sluit het tabblad ook wanneer de tabbalk in de titelbalk focus heeft");
 
         // The window gets tabbed content: the strip returns to Explorer and stays there
         hostWin.addTabbedContent("Ander venster", new QWidget);
