@@ -100,6 +100,8 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QToolButton>
+#include <QLineEdit>
+#include <QAction>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QContextMenuEvent>
@@ -170,6 +172,33 @@ int main(int argc, char *argv[])
 
         OnScreenKeyboard osk;
         ARENTO_ASSERT(osk.width() >= 700, "OnScreenKeyboard instantiates cleanly");
+        {
+            // Lock screen mode: keys go straight to the widget (no xdotool), not while disabled
+            QLineEdit oskTarget;
+            oskTarget.show();
+            osk.setDirectTarget(&oskTarget);
+            QPushButton *keyA = nullptr;
+            QPushButton *keyBack = nullptr;
+            for (QPushButton *b : osk.findChildren<QPushButton *>()) {
+                if (b->text() == "A")
+                    keyA = b;
+                if (b->text() == QStringLiteral("\u232B"))
+                    keyBack = b;
+            }
+            if (keyA) {
+                keyA->click();
+                keyA->click();
+            }
+            if (keyBack)
+                keyBack->click();
+            const bool typed = keyA && keyBack && oskTarget.text() == "a";
+            oskTarget.setEnabled(false);
+            if (keyA)
+                keyA->click();
+            ARENTO_ASSERT(typed && oskTarget.text() == "a",
+                          "OnScreenKeyboard types directly into its target widget and skips it while disabled");
+            osk.setDirectTarget(nullptr);
+        }
 
         LiveCaptionsBar cap;
         ARENTO_ASSERT(cap.width() >= 600, "LiveCaptionsBar instantiates cleanly");
@@ -896,8 +925,98 @@ int main(int argc, char *argv[])
                       "WidgetsPopup supports S/M/L sizing, reordering, Pomodoro, CPU/GPU graph & custom RSS");
 
         LockScreen ls;
-        ls.setNotificationPreview("Discord: 2 nieuwe berichten");
-        ARENTO_ASSERT(ls.widgetCardCount() == 5, "LockScreen renders 5 24H2/25H2 widgets (Weer/Agenda/Media/Batterij/Meldingen)");
+        ARENTO_ASSERT(ls.findChild<QLabel *>("lockClock") != nullptr && ls.findChild<QLabel *>("lockDate") != nullptr,
+                      "LockScreen lock stage shows the large Windows 11 clock and date");
+
+        // Windows 11 lock/sign-in stages (plan step 7): no card row or hint text,
+        // Aanmeldingsopties, corner buttons, submit arrow inside the box, Windows error wording.
+        // Empty submissions are rejected before unix_chkpwd runs, so no real PAM is called.
+        {
+            bool noLegacyLabels = true;
+            const QStringList cardTitles = {"Weer", "Agenda", "Media", "Batterij", "Meldingen"};
+            for (QLabel *lbl : ls.findChildren<QLabel *>()) {
+                const QString txt = lbl->text();
+                if (txt.contains("Klik of druk op een toets"))
+                    noLegacyLabels = false;
+                for (const QString &title : cardTitles) {
+                    if (txt == title || txt == "<b>" + title + "</b>")
+                        noLegacyLabels = false;
+                }
+            }
+            ARENTO_ASSERT(noLegacyLabels, "LockScreen has no 'Klik of druk op een toets' hint and no Weer/Agenda/Media/Batterij/Meldingen cards");
+
+            bool hasTerug = false;
+            QPushButton *optionsLink = nullptr;
+            for (QPushButton *b : ls.findChildren<QPushButton *>()) {
+                if (b->text() == "Terug")
+                    hasTerug = true;
+                if (b->text() == "Aanmeldingsopties")
+                    optionsLink = b;
+            }
+            ARENTO_ASSERT(!hasTerug, "LockScreen sign-in stage has no 'Terug' button (Escape returns to the lock stage)");
+            QWidget *signInStage = ls.findChild<QWidget *>("lockSignInStage");
+            const bool optionsOnSignIn = optionsLink && signInStage && signInStage->isAncestorOf(optionsLink);
+            ARENTO_ASSERT(optionsOnSignIn, "LockScreen sign-in stage offers 'Aanmeldingsopties'");
+
+            QToolButton *netBtn = ls.findChild<QToolButton *>("lockNetworkButton");
+            QToolButton *a11yBtn = ls.findChild<QToolButton *>("lockAccessibilityButton");
+            QToolButton *powerBtn = ls.findChild<QToolButton *>("lockPowerButton");
+            const bool cornerButtons = netBtn && a11yBtn && powerBtn && a11yBtn->menu() && powerBtn->menu();
+            ARENTO_ASSERT(cornerButtons, "LockScreen sign-in stage has network/accessibility/power buttons with menus bottom-right");
+            QStringList powerTexts;
+            if (powerBtn && powerBtn->menu()) {
+                for (QAction *act : powerBtn->menu()->actions())
+                    powerTexts << act->text();
+            }
+            const bool powerItems = powerTexts.contains("Slaapstand") && powerTexts.contains("Afsluiten")
+                                    && powerTexts.contains("Opnieuw opstarten");
+            ARENTO_ASSERT(powerItems, "LockScreen power menu offers Slaapstand/Afsluiten/Opnieuw opstarten");
+            QStringList a11yTexts;
+            if (a11yBtn && a11yBtn->menu()) {
+                for (QAction *act : a11yBtn->menu()->actions())
+                    a11yTexts << act->text();
+            }
+            const bool a11yItems = a11yTexts.contains("Vergrootglas") && a11yTexts.contains("Schermtoetsenbord")
+                                   && a11yTexts.contains("Verteller");
+            ARENTO_ASSERT(a11yItems, "LockScreen Toegankelijkheid menu offers Vergrootglas/Schermtoetsenbord/Verteller");
+
+            QLineEdit *pw = ls.findChild<QLineEdit *>("lockPassword");
+            QToolButton *submit = ls.findChild<QToolButton *>("lockSubmitButton");
+            QToolButton *reveal = ls.findChild<QToolButton *>("lockRevealButton");
+            const bool submitInside = pw && submit && reveal && submit->parentWidget() == pw
+                                      && pw->rect().contains(submit->geometry()) && pw->width() == 300;
+            ARENTO_ASSERT(submitInside, "LockScreen submit arrow and reveal eye sit inside the 300 px password box");
+
+            QKeyEvent anyKey(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, " ");
+            QApplication::sendEvent(&ls, &anyKey);
+            const bool revealed = ls.isSignInStage();
+            QKeyEvent escKey(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+            QApplication::sendEvent(&ls, &escKey);
+            ARENTO_ASSERT(revealed && !ls.isSignInStage(), "LockScreen key press reveals sign-in and Escape returns to the lock stage");
+            ARENTO_ASSERT(signInStage && signInStage->isHidden(),
+                          "LockScreen hides the sign-in stage in the lock stage so Tab cannot focus the password box");
+
+            QToolButton *optPassword = ls.findChild<QToolButton *>("lockOptionPassword");
+            if (optPassword)
+                optPassword->click();
+            const bool passwordPlaceholder = pw && pw->placeholderText() == "Wachtwoord";
+            ARENTO_ASSERT(passwordPlaceholder, "LockScreen password option shows the 'Wachtwoord' placeholder");
+
+            if (submit)
+                submit->click();
+            QLabel *errText = ls.findChild<QLabel *>("lockErrorText");
+            QWidget *errPanel = ls.findChild<QWidget *>("lockErrorPanel");
+            QPushButton *errOk = ls.findChild<QPushButton *>("lockErrorOk");
+            const bool wrongShown = errText && errPanel && errOk && !errPanel->isHidden() && pw && pw->isHidden()
+                                    && errText->text() == "Het wachtwoord is onjuist. Probeer het opnieuw.";
+            ARENTO_ASSERT(wrongShown, "LockScreen shows 'Het wachtwoord is onjuist. Probeer het opnieuw.' with OK in place of the box");
+            if (errOk)
+                errOk->click();
+            const bool cleared = errPanel && errPanel->isHidden() && pw && !pw->isHidden() && errText && errText->text().isEmpty();
+            ARENTO_ASSERT(cleared, "LockScreen OK button clears the sign-in error");
+            ARENTO_ASSERT(LockScreen::incorrectMessage(true) == "De pincode is onjuist. Probeer het opnieuw.",
+                          "LockScreen uses Windows wording for a wrong PIN");
+        }
 
         FluentRunDialog runDlg(true);
         runDlg.setCommandText("explorer");

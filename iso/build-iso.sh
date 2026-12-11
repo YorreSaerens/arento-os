@@ -86,6 +86,13 @@ install -d -m 755 config/includes.chroot/usr/local/bin \
 
 install -m 755 "${REPO_DIR}/build-iso-bin/arento" config/includes.chroot/usr/local/bin/arento
 install -m 644 "${REPO_DIR}/assets/wallpaper.jpg" config/includes.chroot/usr/local/share/arento/wallpaper.jpg
+# Blurred, darkened copy of the wallpaper for the LightDM greeter (Windows 11
+# sign-in look). ImageMagick when it is available, otherwise a plain copy.
+ARENTO_IM="$(command -v magick || command -v convert || true)"
+if [ -z "${ARENTO_IM}" ] || ! "${ARENTO_IM}" "${REPO_DIR}/assets/wallpaper.jpg" -resize 25% -blur 0x10 -resize 400% \
+        -fill black -colorize 30% -quality 90 config/includes.chroot/usr/local/share/arento/wallpaper-blur.jpg 2>/dev/null; then
+    install -m 644 "${REPO_DIR}/assets/wallpaper.jpg" config/includes.chroot/usr/local/share/arento/wallpaper-blur.jpg
+fi
 install -m 755 "${REPO_DIR}/session/arento-session" config/includes.chroot/usr/local/bin/arento-session
 install -m 644 "${REPO_DIR}/session/arento.desktop" config/includes.chroot/usr/share/xsessions/arento.desktop
 install -m 644 "${REPO_DIR}/assets/arento-logo.svg" config/includes.chroot/usr/local/share/arento/arento-logo.svg
@@ -127,6 +134,12 @@ install -d -m 755 config/includes.chroot/usr/share/polkit-1/actions \
 install -m 644 "${REPO_DIR}/packaging/org.arento.policy" config/includes.chroot/usr/share/polkit-1/actions/org.arento.policy
 install -m 644 "${REPO_DIR}/session/arento-shell.service" config/includes.chroot/usr/lib/systemd/user/arento-shell.service
 install -m 644 "${REPO_DIR}/session/lightdm-gtk-greeter.conf" config/includes.chroot/usr/share/lightdm/lightdm-gtk-greeter.conf.d/50-arento.conf
+# Arento-Dark for the greeter, only when the Arento GTK theme is shipped as well
+# (otherwise 50-arento.conf keeps the built-in Adwaita-dark).
+if [ -s "${REPO_DIR}/theme/gtk/Arento-Dark/gtk-3.0/gtk.css" ]; then
+    printf '[greeter]\ntheme-name=Arento-Dark\n' > "config/includes.chroot/usr/share/lightdm/lightdm-gtk-greeter.conf.d/51-arento-theme.conf"
+    chmod 644 "config/includes.chroot/usr/share/lightdm/lightdm-gtk-greeter.conf.d/51-arento-theme.conf"
+fi
 # Windows 11 typography system-wide (also for the LightDM greeter): Selawik (SIL OFL 1.1).
 # The arento binary embeds FluentSystemIcons-Regular.ttf (MIT) as a Qt resource; both
 # licence texts (LICENSE-Selawik-OFL.txt, LICENSE-FluentSystemIcons-MIT.txt) ship below.

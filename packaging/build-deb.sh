@@ -92,6 +92,13 @@ install -D -m 644 "${REPO_DIR}/session/gtk-settings.ini" "${PKG_ROOT}/etc/xdg/ar
 install -D -m 644 "${REPO_DIR}/session/90_arento.gschema.override" \
     "${PKG_ROOT}/usr/share/glib-2.0/schemas/90_arento.gschema.override"
 install -m 644 "${REPO_DIR}/assets/wallpaper.jpg" "${PKG_ROOT}/usr/local/share/arento/wallpaper.jpg"
+# Blurred, darkened copy of the wallpaper for the LightDM greeter (Windows 11
+# sign-in look). ImageMagick when it is available, otherwise a plain copy.
+ARENTO_IM="$(command -v magick || command -v convert || true)"
+if [ -z "${ARENTO_IM}" ] || ! "${ARENTO_IM}" "${REPO_DIR}/assets/wallpaper.jpg" -resize 25% -blur 0x10 -resize 400% \
+        -fill black -colorize 30% -quality 90 "${PKG_ROOT}/usr/local/share/arento/wallpaper-blur.jpg" 2>/dev/null; then
+    install -m 644 "${REPO_DIR}/assets/wallpaper.jpg" "${PKG_ROOT}/usr/local/share/arento/wallpaper-blur.jpg"
+fi
 install -m 644 "${REPO_DIR}/assets/arento-logo.svg" "${PKG_ROOT}/usr/local/share/arento/arento-logo.svg"
 install -m 644 "${REPO_DIR}/assets/default-user.svg" "${PKG_ROOT}/usr/local/share/arento/default-user.svg"
 # Windows 11 typography: Selawik (SIL OFL 1.1), system-wide for GTK/Qt/greeter
@@ -110,6 +117,12 @@ install -m 644 "${REPO_DIR}/session/arento-shell.service" "${PKG_ROOT}/usr/lib/s
 # owned by the lightdm-gtk-greeter package (dpkg file conflict).
 install -m 644 "${REPO_DIR}/session/lightdm-gtk-greeter.conf" \
     "${PKG_ROOT}/usr/share/lightdm/lightdm-gtk-greeter.conf.d/50-arento.conf"
+# Arento-Dark for the greeter, only when the Arento GTK theme is shipped as well
+# (otherwise 50-arento.conf keeps the built-in Adwaita-dark).
+if [ -s "${REPO_DIR}/theme/gtk/Arento-Dark/gtk-3.0/gtk.css" ]; then
+    printf '[greeter]\ntheme-name=Arento-Dark\n' > "${PKG_ROOT}/usr/share/lightdm/lightdm-gtk-greeter.conf.d/51-arento-theme.conf"
+    chmod 644 "${PKG_ROOT}/usr/share/lightdm/lightdm-gtk-greeter.conf.d/51-arento-theme.conf"
+fi
 
 # Shared-library dependencies of the binary, as computed by dpkg-shlibdeps
 # (merged with the static list from packaging/deps.sh).
