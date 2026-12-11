@@ -2355,6 +2355,35 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(menuKeyClassic && shiftF10Classic,
                       "Contextmenu Verkenner: Menutoets en Shift+F10 openen direct het klassieke menu");
 
+        // Menu key in the split pane: folder actions target the split pane's folder
+        cmEx.toggleSplitView();
+        QTreeView *cmSplit = nullptr;
+        for (QTreeView *tv : cmEx.findChildren<QTreeView *>())
+            if (tv->objectName() != "detailsView" && !qobject_cast<QTreeWidget *>(tv) && tv->model())
+                cmSplit = tv;
+        auto *cmModel = cmSplit ? qobject_cast<QFileSystemModel *>(cmSplit->model()) : nullptr;
+        QString splitTarget;
+        QString mainTarget;
+        if (cmSplit && cmModel && cmList) {
+            cmSplit->setRootIndex(cmModel->index(cmTmp.path() + "/map"));
+            QKeyEvent splitKey(QEvent::KeyPress, Qt::Key_Menu, Qt::NoModifier);
+            QApplication::sendEvent(cmSplit, &splitKey);
+            QMenu *splitClassic = cmEx.findChild<QMenu *>("classicContextMenu");
+            if (splitClassic) splitTarget = splitClassic->property("targetDir").toString();
+            delete splitClassic;
+            QKeyEvent mainKey(QEvent::KeyPress, Qt::Key_Menu, Qt::NoModifier);
+            QApplication::sendEvent(cmList, &mainKey);
+            QMenu *mainClassic = cmEx.findChild<QMenu *>("classicContextMenu");
+            if (mainClassic) mainTarget = mainClassic->property("targetDir").toString();
+            delete mainClassic;
+        }
+        ARENTO_ASSERT(QFileInfo(splitTarget) == QFileInfo(cmTmp.path() + "/map")
+                          && QFileInfo(mainTarget) == QFileInfo(cmTmp.path()),
+                      "Contextmenu Verkenner: Plakken en Nieuw in het splitpaneel gebruiken de map van dat paneel");
+        const QList<QPair<QString, QString>> cmNav = cmEx.navigationItems();
+        ARENTO_ASSERT(cmNav.contains(qMakePair(QStringLiteral("Favorieten"), QStringLiteral("tag://Favorieten"))),
+                      "Contextmenu Verkenner: navigatievenster heeft een ingang Favorieten naar de favorietentag");
+
         QWidget deskHost;
         QMenu *deskMenu = DesktopView::buildMenu(&deskHost, "medium", "name", true, DesktopView::MenuHandlers());
         QStringList deskLabels;

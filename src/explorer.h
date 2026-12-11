@@ -54,6 +54,7 @@ public:
     bool searchIncludeSubfolders() const { return m_searchSubfolders; }
     void openDiskTreemap(const QString &dirPath = QString());
     bool createFolder(const QString &name);
+    bool createFolderIn(const QString &dir, const QString &name);
     void undoLastAction();
     void redoLastAction();
     int groupedHeaderCount() const;
@@ -140,12 +141,16 @@ private:
     QMenu *createContextMenu(const QPersistentModelIndex &idx);
     void buildItemContextMenu(QMenu *menu, const QPersistentModelIndex &idx);
     void buildBackgroundContextMenu(QMenu *menu);
-    void fillClassicContextMenu(QMenu *menu, const QPersistentModelIndex &idx);
+    // targetDir: folder for Plakken / Nieuwe map / Nieuw tekstdocument; empty = main pane folder
+    void fillClassicContextMenu(QMenu *menu, const QPersistentModelIndex &idx, const QString &targetDir = QString());
     void newFolder();
+    void newFolderIn(const QString &dir);
     void newTextFile();
+    void newTextFileIn(const QString &dir);
     void copySelected(bool cut);
     void shareSelected();
     void pasteClipboard();
+    void pasteClipboardInto(const QString &dir);
     QStringList clipboardFilePaths(bool *cut = nullptr) const;
     FileOpProgressDialog *runFileOperation(const QStringList &sources, const QString &destDir, bool move);
     void copyOrMoveSelectedTo(bool move);

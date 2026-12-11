@@ -1868,7 +1868,10 @@ void Explorer::rebuildPlaces()
     addPlace("Netwerk", WinIcons::network(16, accent), kNetworkUri, 0);
     addSeparator();
 
-    // File tags & colour labels
+    // Favorieten ("Toevoegen aan favorieten" in the context menu sets this tag), then the
+    // file tags & colour labels
+    addPlace(QStringLiteral("Favorieten"), WinIcons::fluentGlyph("star", 16, accent),
+             kTagUriPrefix + QStringLiteral("Favorieten"), 0);
     for (const QString &lbl : ExplorerExtras::FileTagStore::presetColorLabels())
         addPlace("Tag: " + lbl, colorDotIcon(tagColorForName(lbl)), kTagUriPrefix + lbl, 0);
 
@@ -2958,8 +2961,13 @@ QMenu *Explorer::openClassicContextMenuFromKeyboard(QAbstractItemView *view)
                              ? itemRect.center()
                              : view->viewport()->rect().center();
     const QPersistentModelIndex pidx(idx);
+    // Folder actions (Plakken, Nieuwe map, ...) target the folder shown in the pane the
+    // key was pressed in: the split pane can show another folder than the main pane
+    const QString targetDir = (m_splitView && view == m_splitView && m_splitView->rootIndex().isValid())
+                                  ? m_model->filePath(m_splitView->rootIndex())
+                                  : QString();
     return ContextMenu::showClassic(this, view->viewport()->mapToGlobal(local),
-                                    [this, pidx](QMenu *m) { fillClassicContextMenu(m, pidx); });
+                                    [this, pidx, targetDir](QMenu *m) { fillClassicContextMenu(m, pidx, targetDir); });
 }
 
 void Explorer::buildItemContextMenu(QMenu *menu, const QPersistentModelIndex &idx)
@@ -2993,7 +3001,7 @@ void Explorer::buildItemContextMenu(QMenu *menu, const QPersistentModelIndex &id
         if (photoExts.contains(fi.suffix().toLower()))
             ContextMenu::addItem(openWith, "image", QString::fromUtf8("Foto's"), [this, path] { emit openImageRequested(path); });
         ContextMenu::addItem(openWith, "apps", "Een andere app kiezen", [this, path] { showOpenWithDialog(path); });
-        // Favorites are the "Favorieten" file tag (shown under Tags in the navigation pane)
+        // Favorites are the "Favorieten" file tag (own row above the tags in the navigation pane)
         const bool favorite = ExplorerExtras::FileTagStore::tagsForFile(path).contains(QStringLiteral("Favorieten"));
         ContextMenu::addItem(menu, "star", favorite ? "Verwijderen uit favorieten" : "Toevoegen aan favorieten",
                              [this, path, favorite] {
@@ -3091,7 +3099,7 @@ void Explorer::buildBackgroundContextMenu(QMenu *menu)
     }
 }
 
-void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelIndex &pidx)
+void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelIndex &pidx, const QString &targetDir)
 {
     // The full ("Meer opties weergeven") menu with every Arento extra
     QMenu &menu = *menuPtr;
@@ -3228,14 +3236,18 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
         menu.addAction("Eigenschappen", this, &Explorer::showProperties);
         menu.addSeparator();
     }
-    if (!clipboardFilePaths().isEmpty() && !isVirtualUri(m_currentPath))
-        menu.addAction("Plakken", this, &Explorer::pasteClipboard);
+    // Empty targetDir: the folder of the main pane (no folder actions on virtual pages)
+    const bool realTarget = !targetDir.isEmpty() || !isVirtualUri(m_currentPath);
+    const QString folderTarget = targetDir.isEmpty() ? currentDirPath() : targetDir;
+    menu.setProperty("targetDir", realTarget ? folderTarget : QString());
+    if (!clipboardFilePaths().isEmpty() && realTarget)
+        menu.addAction("Plakken", this, [this, folderTarget] { pasteClipboardInto(folderTarget); });
     if (!m_undoStack.isEmpty())
         menu.addAction("Ongedaan maken (Ctrl+Z)", this, &Explorer::undoLastAction);
     if (!m_redoStack.isEmpty())
         menu.addAction("Opnieuw (Ctrl+Y)", this, &Explorer::redoLastAction);
-    menu.addAction("Nieuwe map", this, &Explorer::newFolder);
-    menu.addAction("Nieuw tekstdocument", this, &Explorer::newTextFile);
+    menu.addAction("Nieuwe map", this, [this, targetDir] { newFolderIn(targetDir); });
+    menu.addAction("Nieuw tekstdocument", this, [this, targetDir] { newTextFileIn(targetDir); });
     menu.addSeparator();
     menu.addAction("Contextmenu aanpassen (24H2)...", this, &Explorer::showCustomizeContextMenuDialog);
 }
@@ -3243,9 +3255,16 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
 
 bool Explorer::createFolder(const QString &name)
 {
-    if (isVirtualUri(m_currentPath) || name.trimmed().isEmpty())
+    if (isVirtualUri(m_currentPath))
         return false;
-    const QString fullPath = QDir(currentDirPath()).filePath(name.trimmed());
+    return createFolderIn(currentDirPath(), name);
+}
+
+bool Explorer::createFolderIn(const QString &dir, const QString &name)
+{
+    if (dir.isEmpty() || name.trimmed().isEmpty())
+        return false;
+    const QString fullPath = QDir(dir).filePath(name.trimmed());
     if (!QDir().mkdir(fullPath))
         return false;
     UndoEntry u;
@@ -3259,20 +3278,31 @@ bool Explorer::createFolder(const QString &name)
 
 void Explorer::newFolder()
 {
-    if (isVirtualUri(m_currentPath)) return;
+    newFolderIn(QString());
+}
+
+void Explorer::newFolderIn(const QString &dir)
+{
+    // Empty dir: the folder of the main pane
+    if (dir.isEmpty() && isVirtualUri(m_currentPath)) return;
     bool ok = false;
     const QString name = QInputDialog::getText(this, "Nieuwe map", "Naam:", QLineEdit::Normal, "Nieuwe map", &ok);
     if (ok && !name.isEmpty())
-        createFolder(name);
+        createFolderIn(dir.isEmpty() ? currentDirPath() : dir, name);
 }
 
 void Explorer::newTextFile()
 {
-    if (m_currentPath == kThisPcUri) return;
+    newTextFileIn(QString());
+}
+
+void Explorer::newTextFileIn(const QString &dir)
+{
+    if (dir.isEmpty() && m_currentPath == kThisPcUri) return;
     bool ok = false;
     const QString name = QInputDialog::getText(this, "Nieuw tekstdocument", "Naam:", QLineEdit::Normal, "Nieuw document.txt", &ok);
     if (ok && !name.isEmpty()) {
-        QFile f(QDir(currentDirPath()).filePath(name));
+        QFile f(QDir(dir.isEmpty() ? currentDirPath() : dir).filePath(name));
         if (f.open(QIODevice::WriteOnly)) f.close();
     }
 }
@@ -3519,10 +3549,16 @@ void Explorer::shareSelected()
 void Explorer::pasteClipboard()
 {
     if (isVirtualUri(m_currentPath)) return;
+    pasteClipboardInto(currentDirPath());
+}
+
+void Explorer::pasteClipboardInto(const QString &dir)
+{
+    if (dir.isEmpty()) return;
     bool cut = false;
     const QStringList paths = clipboardFilePaths(&cut);
     if (paths.isEmpty()) return;
-    auto *dlg = runFileOperation(paths, currentDirPath(), cut);
+    auto *dlg = runFileOperation(paths, dir, cut);
     if (dlg && cut) {
         connect(dlg, &FileOpProgressDialog::operationFinished, this, [this] {
             // A cut can only be pasted once (Windows behaviour)
