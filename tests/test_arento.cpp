@@ -2053,6 +2053,27 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(secCancelled && !sec.isVisible(), "Ctrl+Alt+Del: Esc annuleert");
     }
 
+    // ---- Taakbeheer: Windows 11 24H2 layout ----
+    {
+        TaskManager tmWin;
+        const QStringList tmNav = tmWin.navLabels();
+        const QStringList tmNavWant = {"Processen", "Prestaties", "App-geschiedenis", "Opstart-apps",
+                                       "Gebruikers", "Details", "Services", "Instellingen"};
+        ARENTO_ASSERT(tmNav == tmNavWant, "Taakbeheer: navigatiebalk met zeven pagina's en Instellingen onderaan");
+        const QStringList tmCmds = tmWin.commandLabels();
+        const QStringList tmCmdsWant = {"Nieuwe taak uitvoeren", QString::fromUtf8("Taak beëindigen"),
+                                        QString::fromUtf8("Efficiëntiemodus"), "Weergave"};
+        ARENTO_ASSERT(tmCmds == tmCmdsWant, "Taakbeheer: opdrachtbalk van Processen zoals Windows 11");
+        const QStringList tmGroups = tmWin.processGroupLabels();
+        const bool tmGroupsOk = tmGroups.size() >= 2 && tmGroups.at(0).startsWith("Apps (")
+                                && tmGroups.at(1).startsWith("Achtergrondprocessen (");
+        ARENTO_ASSERT(tmGroupsOk, "Taakbeheer: processen gegroepeerd in Apps en Achtergrondprocessen");
+        const QColor tmHeatLow = TaskManager::heatColor(5.0, false);
+        const QColor tmHeatHigh = TaskManager::heatColor(90.0, false);
+        ARENTO_ASSERT(tmHeatHigh.lightness() < tmHeatLow.lightness(), "Taakbeheer: hoger gebruik krijgt een donkerdere heatmap-kleur");
+        ARENTO_ASSERT(TaskManager::columnHeader("CPU", 12.4) == "12%\nCPU", "Taakbeheer: kolomkop toont het totaalpercentage boven de naam");
+    }
+
     // ---- Windows 11 context menus (shared builder) ----
     {
         QWidget host;
