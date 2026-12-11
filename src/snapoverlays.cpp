@@ -6,6 +6,8 @@
 #include <QPainterPath>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QKeyEvent>
 #include <QPropertyAnimation>
 #include <QGraphicsOpacityEffect>
@@ -384,6 +386,9 @@ void SnapAssistOverlay::moveSelection(int delta)
         if (auto *card = qobject_cast<WindowThumbCard *>(m_cards.at(i)))
             card->setSelected(i == m_sel);
     }
+    // A card selected with the arrow keys may lie outside the visible part of the zone
+    if (m_scroll)
+        m_scroll->ensureWidgetVisible(m_cards.at(m_sel), 0, 12);
 }
 
 void SnapAssistOverlay::present(const QRect &zoneRect, WinWindow::SnapZone targetZone,
@@ -398,9 +403,11 @@ void SnapAssistOverlay::present(const QRect &zoneRect, WinWindow::SnapZone targe
         child->deleteLater();
     }
     m_cards.clear();
+    m_scroll = nullptr;
     m_candidates = candidates.mid(0, 12);
     m_sel = 0;
 
+    // New children of an overlay that is already visible need an explicit show()
     auto *closeBtn = new QPushButton(QStringLiteral("\u2715"), this);
     closeBtn->setObjectName(QStringLiteral("snapAssistClose"));
     closeBtn->setAccessibleName(QStringLiteral("Sluiten"));
@@ -415,6 +422,7 @@ void SnapAssistOverlay::present(const QRect &zoneRect, WinWindow::SnapZone targe
         hide();
         emit dismissed();
     });
+    closeBtn->show();
 
     // Cards (icon + title above an 8 px rounded preview) centred in the free zone
     QList<QSize> aspects;
@@ -422,11 +430,28 @@ void SnapAssistOverlay::present(const QRect &zoneRect, WinWindow::SnapZone targe
         aspects << (c.thumbnail.isNull() ? QSize(16, 10) : c.thumbnail.size());
     const QRect area = rect().adjusted(24, 48, -24, -24);
     const int thumbH = fitThumbHeightIn(aspects, area, 12, 180, 80);
+    // Even the smallest cards may not fit (many windows in a narrow zone): then they scroll
+    const bool fits = thumbLayoutFits(aspects, area, 12, thumbH);
+    m_scroll = new QScrollArea(this);
+    m_scroll->setObjectName(QStringLiteral("snapAssistScroll"));
+    m_scroll->setFrameShape(QFrame::NoFrame);
+    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_scroll->setVerticalScrollBarPolicy(fits ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+    m_scroll->setFocusPolicy(Qt::NoFocus);
+    m_scroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
+    m_scroll->viewport()->setAutoFillBackground(false);
+    m_scroll->viewport()->setStyleSheet(QStringLiteral("background: transparent;"));
+    auto *content = new QWidget;
+    content->setAutoFillBackground(false);
+    m_scroll->setWidget(content);
+    m_scroll->setWidgetResizable(false);
+    m_scroll->setGeometry(area);
+
     QList<QSize> sizes;
     for (int i = 0; i < m_candidates.size(); ++i) {
         const auto &c = m_candidates.at(i);
         SwitchItem item{QString::number(i), c.title, QIcon(), c.thumbnail, aspects.at(i)};
-        auto *card = new WindowThumbCard(item, thumbH, m_dark, this);
+        auto *card = new WindowThumbCard(item, thumbH, m_dark, content);
         card->setClosable(false);
         card->setSelected(i == m_sel);
         card->setCursor(Qt::PointingHandCursor);
@@ -434,9 +459,18 @@ void SnapAssistOverlay::present(const QRect &zoneRect, WinWindow::SnapZone targe
         sizes << card->size();
         m_cards << card;
     }
-    const QList<QRect> rects = layoutThumbCards(sizes, area, 12);
-    for (int i = 0; i < m_cards.size() && i < rects.size(); ++i)
+    const int sbW = fits ? 0 : m_scroll->verticalScrollBar()->sizeHint().width();
+    const QRect local(0, 0, qMax(0, area.width() - sbW), area.height());
+    QList<QRect> rects = layoutThumbCards(sizes, local, 12);
+    QRect bounds = local;
+    for (const QRect &r : std::as_const(rects))
+        bounds = bounds.united(r);
+    content->resize(local.width(), bounds.bottom() + 1);
+    for (int i = 0; i < m_cards.size() && i < rects.size(); ++i) {
         m_cards.at(i)->setGeometry(rects.at(i));
+        m_cards.at(i)->show();
+    }
+    m_scroll->show();
     closeBtn->raise();
 
     show();

@@ -2730,6 +2730,57 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(renameOpen && deskRenamedIdx == 1 && deskRenamedTo == "Werk" && secondDesk->text() == "Werk"
                           && !secondDesk->isRenaming(),
                       "Taakweergave: bureaublad ter plekke hernoemen");
+        {
+            // 800 px with five desktops: "Nieuw bureaublad" lies past the edge, so the strip
+            // scrolls; Tab focus brings the card into view and Enter activates it
+            VirtualDesktopStrip wideStrip;
+            wideStrip.resize(800, 164);
+            QList<DesktopInfo> fiveDesks;
+            for (int i = 0; i < 5; ++i)
+                fiveDesks.append(DesktopInfo{QStringLiteral("Bureaublad %1").arg(i + 1), QPixmap(), i == 0});
+            wideStrip.setDesktops(fiveDesks, false);
+            wideStrip.show();
+            bool wideNewAsked = false;
+            QObject::connect(&wideStrip, &VirtualDesktopStrip::newDesktopRequested, [&] { wideNewAsked = true; });
+            auto *wideScroll = wideStrip.findChild<QScrollArea *>("vdeskScroll");
+            DesktopStripCard *wideNew = wideStrip.newDesktopCard();
+            bool wideNewInView = false;
+            if (wideScroll && wideNew) {
+                QFocusEvent wideFocus(QEvent::FocusIn, Qt::TabFocusReason);
+                QApplication::sendEvent(wideNew, &wideFocus);
+                const QRect inViewport(wideNew->mapTo(wideScroll->viewport(), QPoint(0, 0)), wideNew->size());
+                wideNewInView = wideScroll->viewport()->rect().contains(inViewport);
+                QKeyEvent wideEnter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                QApplication::sendEvent(wideNew, &wideEnter);
+            }
+            ARENTO_ASSERT(wideScroll && wideNew && wideNew->focusPolicy() == Qt::TabFocus
+                              && wideScroll->widget()->width() > wideScroll->viewport()->width()
+                              && wideNewInView && wideNewAsked,
+                          "Taakweergave: bij vijf bureaubladen scrolt de strook en is Nieuw bureaublad met het toetsenbord bereikbaar");
+            wideStrip.hide();
+        }
+        {
+            // F2 while renaming inside Task View: the editor ignores it and the event bubbles
+            // back to the overlay, which must not send it to the editor again (stack overflow)
+            TaskViewOverlay renameTv;
+            renameTv.resize(1200, 700);
+            auto *renameStrip = new VirtualDesktopStrip;
+            renameStrip->setDesktops(desks, true);
+            renameTv.setBottomWidget(renameStrip);
+            renameTv.show();
+            renameTv.activateWindow();
+            DesktopStripCard *renameCard = renameStrip->cards().at(1);
+            renameCard->beginRename();
+            QApplication::processEvents();
+            QKeyEvent f2Key(QEvent::KeyPress, Qt::Key_F2, Qt::NoModifier);
+            QApplication::sendEvent(&renameTv, &f2Key);
+            QKeyEvent letterKey(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+            QApplication::sendEvent(&renameTv, &letterKey);
+            ARENTO_ASSERT(renameCard->isRenaming(),
+                          "Taakweergave: F2 tijdens het hernoemen loopt niet eindeloos rond en het hernoemen blijft open");
+            renameCard->cancelRename();
+            renameTv.hide();
+        }
 
         // Alt+Tab / Task View cards: 2 px accent selection ring and a close button
         QPixmap ringShot(320, 200);
@@ -2791,6 +2842,58 @@ int main(int argc, char *argv[])
         QApplication::sendEvent(&assistCards, &assistEnter);
         ARENTO_ASSERT(assistCards.cardCount() == 3 && noAssistClose && assistChosen == 4 && !assistCards.isVisible(),
                       "Snap Assist: vensterkaarten in het vrije deel, pijltjes + Enter kiezen een venster");
+
+        // Presented again while still visible (snapped once more with the hotkey): the new
+        // cards and the close button are shown, not only created
+        SnapAssistOverlay assistAgain;
+        assistAgain.present(QRect(0, 0, 640, 720), WinWindow::SnapLeft, assistList);
+        assistAgain.present(QRect(640, 0, 640, 720), WinWindow::SnapRight, assistList);
+        QWidget *againScroll = nullptr; // the previous scroll area is hidden and deleted later
+        for (auto *sa : assistAgain.findChildren<QWidget *>("snapAssistScroll", Qt::FindDirectChildrenOnly)) {
+            if (!sa->isHidden())
+                againScroll = sa;
+        }
+        bool againShown = assistAgain.isVisible() && againScroll && !againScroll->isHidden()
+            && againScroll->findChildren<WindowThumbCard *>().size() == 3;
+        if (againScroll) {
+            for (auto *c : againScroll->findChildren<WindowThumbCard *>())
+                againShown = againShown && !c->isHidden();
+        }
+        int againClose = 0;
+        for (auto *b : assistAgain.findChildren<QPushButton *>("snapAssistClose")) {
+            if (!b->isHidden())
+                ++againClose;
+        }
+        ARENTO_ASSERT(againShown && againClose == 1,
+                      "Snap Assist: opnieuw tonen terwijl het open is laat de nieuwe kaarten en de sluitknop zien");
+        assistAgain.hide();
+
+        // Twelve windows in a narrow zone: the cards scroll and the selected card is brought into view
+        SnapAssistOverlay assistMany;
+        QList<SnapAssistCandidate> manyList;
+        for (int i = 0; i < 12; ++i)
+            manyList.append({100 + i, QStringLiteral("Venster %1").arg(i), QPixmap(), 0});
+        assistMany.present(QRect(0, 0, 443, 688), WinWindow::SnapLeft, manyList);
+        auto *manyScroll = assistMany.findChild<QScrollArea *>("snapAssistScroll");
+        const bool manyOverflow = manyScroll && manyScroll->widget()
+            && manyScroll->widget()->height() > manyScroll->viewport()->height();
+        QKeyEvent manyUp(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier);
+        QApplication::sendEvent(&assistMany, &manyUp); // wraps to the last card
+        bool lastInView = false;
+        if (manyScroll) {
+            WindowThumbCard *lastCard = nullptr;
+            for (auto *c : manyScroll->widget()->findChildren<WindowThumbCard *>()) {
+                if (c->key() == QLatin1String("11"))
+                    lastCard = c;
+            }
+            if (lastCard) {
+                const QRect inViewport(lastCard->mapTo(manyScroll->viewport(), QPoint(0, 0)), lastCard->size());
+                lastInView = manyScroll->viewport()->rect().contains(inViewport);
+            }
+        }
+        ARENTO_ASSERT(manyOverflow && lastInView,
+                      "Snap Assist: te veel kaarten voor de zone scrollen en de gekozen kaart komt in beeld");
+        assistMany.hide();
     }
 
     // ---- Win+X, shutdown dialog (Alt+F4 on desktop), Ctrl+Alt+Del, Win+Ctrl+F4 ----

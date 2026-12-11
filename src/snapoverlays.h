@@ -9,6 +9,8 @@
 #include <QRectF>
 #include "winwindow.h"
 
+class QScrollArea;
+
 // One zone of a snap layout, as a fraction (0..1) of the layout tile.
 struct SnapLayoutZone {
     QRectF frac;
@@ -122,6 +124,8 @@ private:
 
     QList<SnapAssistCandidate> m_candidates;
     QList<QWidget *> m_cards;
+    // Cards live in a transparent scroll area: on a small zone they do not all fit
+    QScrollArea *m_scroll = nullptr;
     int m_sel = 0;
     WinWindow::SnapZone m_targetZone = WinWindow::SnapNone;
     bool m_dark = false;

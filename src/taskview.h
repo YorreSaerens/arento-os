@@ -154,6 +154,9 @@ protected:
     void keyPressEvent(QKeyEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
     void resizeEvent(QResizeEvent *e) override;
+    // Tab / Shift+Tab always cycle the window cards (keyPressEvent), also when the mounted
+    // desktop strip has focusable cards
+    bool focusNextPrevChild(bool next) override;
 
 private:
     void rebuildCards();
@@ -172,6 +175,8 @@ private:
     int m_sel = -1;
     int m_thumbH = 200;
     bool m_dark = true;
+    // A key handed to the rename editor that it ignores bubbles back up to this overlay
+    bool m_forwardingKey = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -224,6 +229,12 @@ protected:
     void dragEnterEvent(QDragEnterEvent *e) override;
     void dragLeaveEvent(QDragLeaveEvent *e) override;
     void dropEvent(QDropEvent *e) override;
+    // Keyboard: Enter/Space activates the card, F2 renames it
+    void keyPressEvent(QKeyEvent *e) override;
+    void focusInEvent(QFocusEvent *e) override;
+    void focusOutEvent(QFocusEvent *e) override;
+    // Enter in the rename editor ends the rename without also activating the card
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void finishRename(bool commit);
@@ -261,10 +272,15 @@ signals:
 protected:
     void resizeEvent(QResizeEvent *e) override;
     void paintEvent(QPaintEvent *e) override;
+    // A card that gets keyboard focus is scrolled into view
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void relayout();
 
+    // Cards scroll horizontally when they are wider than the strip (many desktops)
+    QScrollArea *m_scroll = nullptr;
+    QWidget *m_content = nullptr;
     QList<DesktopStripCard *> m_cards;
     DesktopStripCard *m_newCard = nullptr;
     bool m_dark = true;
