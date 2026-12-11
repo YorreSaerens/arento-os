@@ -2,6 +2,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QSet>
+#include <QLineEdit>
 #include <QFileInfo>
 #include <QDir>
 #include <QImage>
@@ -1964,6 +1965,109 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(blurredScreenBackdrop(QRect()).isNull() && !panel.hasBackdrop()
                           && qAlpha(panelImg.pixel(60, 40)) >= 250,
                       "AcrylicPanel: zonder vervaagde achtergrond bijna ondoorzichtig (geen doorschijnende apps)");
+    }
+
+    // ---- Windows 11 Task View desktops strip, Alt+Tab ring, snap layouts, Snap Assist ----
+    {
+        // Task View: virtual-desktop strip with "Nieuw bureaublad" and inline rename
+        VirtualDesktopStrip strip;
+        strip.resize(1200, 170);
+        const QList<DesktopInfo> desks{DesktopInfo{QStringLiteral("Bureaublad 1"), QPixmap(), true},
+                                       DesktopInfo{QStringLiteral("Bureaublad 2"), QPixmap(), false}};
+        strip.setDesktops(desks, true);
+        DesktopStripCard *newDesk = strip.newDesktopCard();
+        ARENTO_ASSERT(strip.cards().size() == 2 && strip.cards().first()->text() == "Bureaublad 1"
+                          && strip.cards().first()->isCurrent() && newDesk && newDesk->isNewDesktopCard()
+                          && newDesk->text() == "Nieuw bureaublad",
+                      "Taakweergave: bureaubladstrook met kaarten en een kaart Nieuw bureaublad");
+        bool newDeskAsked = false;
+        int deskRenamedIdx = -1;
+        QString deskRenamedTo;
+        QObject::connect(&strip, &VirtualDesktopStrip::newDesktopRequested, [&] { newDeskAsked = true; });
+        QObject::connect(&strip, &VirtualDesktopStrip::desktopRenamed, [&](int i, const QString &n) {
+            deskRenamedIdx = i;
+            deskRenamedTo = n;
+        });
+        const QPoint newPt = newDesk->previewRect().center();
+        QMouseEvent newPress(QEvent::MouseButtonPress, QPointF(newPt), newDesk->mapToGlobal(QPointF(newPt)),
+                             Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent newRelease(QEvent::MouseButtonRelease, QPointF(newPt), newDesk->mapToGlobal(QPointF(newPt)),
+                               Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(newDesk, &newPress);
+        QApplication::sendEvent(newDesk, &newRelease);
+        ARENTO_ASSERT(newDeskAsked, "Taakweergave: klik op Nieuw bureaublad vraagt een nieuw bureaublad aan");
+        DesktopStripCard *secondDesk = strip.cards().at(1);
+        secondDesk->beginRename();
+        const bool renameOpen = secondDesk->isRenaming() && secondDesk->renameEdit();
+        if (secondDesk->renameEdit()) {
+            secondDesk->renameEdit()->setText(QStringLiteral("Werk"));
+            QKeyEvent enterKey(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QApplication::sendEvent(secondDesk->renameEdit(), &enterKey);
+        }
+        ARENTO_ASSERT(renameOpen && deskRenamedIdx == 1 && deskRenamedTo == "Werk" && secondDesk->text() == "Werk"
+                          && !secondDesk->isRenaming(),
+                      "Taakweergave: bureaublad ter plekke hernoemen");
+
+        // Alt+Tab / Task View cards: 2 px accent selection ring and a close button
+        QPixmap ringShot(320, 200);
+        ringShot.fill(Qt::blue);
+        WindowThumbCard ringCard(SwitchItem{QStringLiteral("x:7"), QStringLiteral("Rekenmachine"), QIcon(), ringShot,
+                                            QSize(1280, 800)},
+                                 140, false);
+        const int ringOff = ringCard.property("selectionRingWidth").toInt();
+        ringCard.setSelected(true);
+        const int ringOn = ringCard.property("selectionRingWidth").toInt();
+        const bool closeShown = ringCard.property("closeButtonVisible").toBool();
+        ARENTO_ASSERT(ringOff == 0 && ringOn == 2 && closeShown && ringCard.ringColor() == ArentoTheme::tokens(false).accent,
+                      "Alt+Tab: geselecteerde kaart krijgt een accentrand van 2 px en een sluitknop");
+        ringCard.setClosable(false);
+        ARENTO_ASSERT(!ringCard.closeButtonVisible(), "WindowThumbCard: sluitknop kan uit (Snap Assist)");
+
+        // Snap layouts: the six Windows 11 layouts in both the flyout and the top snap bar
+        ExternalSnapFlyout layoutFlyout;
+        SnapBarOverlay layoutBar;
+        int zoneCount = 0;
+        for (const auto &tpl : snapLayoutTemplates())
+            zoneCount += int(tpl.size());
+        ARENTO_ASSERT(snapLayoutTemplates().size() == 6 && layoutFlyout.layoutGroupCount() == 6
+                          && layoutBar.layoutGroupCount() == 6 && zoneCount == 17
+                          && layoutFlyout.tiles().size() == 17,
+                      "Indelingen vastmaken: zes indelingen (50/50, 66/33, 33/33/33, 50/25/25, kwarten, 25/25/50)");
+        bool zonesApart = true;
+        const auto flyTiles = layoutFlyout.tiles();
+        for (int a = 0; a < flyTiles.size(); ++a)
+            for (int b = a + 1; b < flyTiles.size(); ++b)
+                zonesApart = zonesApart && !flyTiles.at(a).rect.intersects(flyTiles.at(b).rect);
+        ARENTO_ASSERT(zonesApart, "Indelingen vastmaken: zones overlappen niet");
+        const QPoint zonePt = flyTiles.first().rect.center();
+        QMouseEvent zoneMove(QEvent::MouseMove, QPointF(zonePt), layoutFlyout.mapToGlobal(QPointF(zonePt)),
+                             Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&layoutFlyout, &zoneMove);
+        ARENTO_ASSERT(layoutFlyout.hoveredZone() == WinWindow::SnapLeft,
+                      "Indelingen vastmaken: zone onder de muis wordt gemarkeerd");
+
+        // Snap Assist: the other windows as thumbnail cards without close buttons
+        SnapAssistOverlay assistCards;
+        assistCards.resize(1280, 720);
+        QList<SnapAssistCandidate> assistList;
+        assistList.append({3, QStringLiteral("Verkenner"), ringShot, 0});
+        assistList.append({-1, QStringLiteral("Firefox"), ringShot, 0xF00D});
+        assistList.append({4, QStringLiteral("Kladblok"), QPixmap(), 0});
+        int assistChosen = 0;
+        QObject::connect(&assistCards, &SnapAssistOverlay::candidateChosen,
+                         [&](int wid, WinWindow::SnapZone) { assistChosen = wid; });
+        assistCards.present(QRect(640, 0, 640, 720), WinWindow::SnapRight, assistList);
+        const auto assistThumbs = assistCards.findChildren<WindowThumbCard *>();
+        bool noAssistClose = assistThumbs.size() == 3;
+        for (auto *c : assistThumbs)
+            noAssistClose = noAssistClose && !c->property("closeButtonVisible").toBool();
+        QKeyEvent assistRight(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+        QApplication::sendEvent(&assistCards, &assistRight);
+        QApplication::sendEvent(&assistCards, &assistRight);
+        QKeyEvent assistEnter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(&assistCards, &assistEnter);
+        ARENTO_ASSERT(assistCards.cardCount() == 3 && noAssistClose && assistChosen == 4 && !assistCards.isVisible(),
+                      "Snap Assist: vensterkaarten in het vrije deel, pijltjes + Enter kiezen een venster");
     }
 
     // ---- Win+X, shutdown dialog (Alt+F4 on desktop), Ctrl+Alt+Del, Win+Ctrl+F4 ----

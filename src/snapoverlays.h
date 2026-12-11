@@ -4,7 +4,29 @@
 #include <QPair>
 #include <QRect>
 #include <QPixmap>
+#include <QPointer>
+#include <QPropertyAnimation>
+#include <QRectF>
 #include "winwindow.h"
+
+// One zone of a snap layout, as a fraction (0..1) of the layout tile.
+struct SnapLayoutZone {
+    QRectF frac;
+    WinWindow::SnapZone zone;
+};
+
+// The six Windows 11 snap layouts shown by the maximise-button flyout and the drag-to-top
+// snap bar: 50/50, 66/33, 33/33/33, 50 + 25/25, four quadrants, 25/25 + 50.
+const QList<QList<SnapLayoutZone>> &snapLayoutTemplates();
+
+// Zone rects of every template laid into the given tile rects (one per template), with a
+// gap of `gap` px between neighbouring zones.
+struct SnapLayoutTile {
+    QRect rect;
+    WinWindow::SnapZone zone;
+    int group;
+};
+QList<SnapLayoutTile> layoutSnapZones(const QList<QRect> &groupRects, int gap);
 
 struct SnapAssistCandidate {
     int winId = -1;
@@ -17,19 +39,27 @@ struct SnapAssistCandidate {
 class SnapPreviewOverlay : public QWidget
 {
     Q_OBJECT
+    Q_PROPERTY(qreal reveal READ reveal WRITE setReveal)
 public:
     explicit SnapPreviewOverlay(QWidget *parent = nullptr);
     void showAt(const QRect &targetRect);
     void hidePreview();
+    qreal reveal() const { return m_reveal; }
+    void setReveal(qreal r) { m_reveal = r; update(); }
 
 protected:
     void paintEvent(QPaintEvent *e) override;
+
+private:
+    qreal m_reveal = 1.0;
+    QPointer<QPropertyAnimation> m_revealAnim;
 };
 
-// Windows 11 Top-of-Screen 5-layout Snap Bar (slides down when dragging near top edge)
+// Windows 11 top-of-screen snap bar with the six layouts (slides down when dragging near the top edge)
 class SnapBarOverlay : public QWidget
 {
     Q_OBJECT
+    Q_PROPERTY(qreal reveal READ reveal WRITE setReveal)
 public:
     explicit SnapBarOverlay(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
@@ -38,6 +68,10 @@ public:
     void hideAnimated();
     WinWindow::SnapZone hitTest(const QPoint &desktopPos);
     WinWindow::SnapZone hoveredZone() const { return m_hoveredZone; }
+    int layoutGroupCount() const { return int(m_groups.size()); }
+    QList<SnapLayoutTile> tiles() const { return m_tiles; }
+    qreal reveal() const { return m_reveal; }
+    void setReveal(qreal r) { m_reveal = r; update(); }
 
 signals:
     void zoneClicked(WinWindow::SnapZone zone);
@@ -48,16 +82,16 @@ protected:
     void mousePressEvent(QMouseEvent *e) override;
 
 private:
-    struct ZoneTile {
-        QRect rect;
-        WinWindow::SnapZone zone;
-    };
     void rebuildTiles();
 
-    QList<ZoneTile> m_tiles;
+    QList<QRect> m_groups;
+    QList<SnapLayoutTile> m_tiles;
     WinWindow::SnapZone m_hoveredZone = WinWindow::SnapNone;
+    int m_hoveredGroup = -1;
     bool m_dark = false;
     bool m_visibleState = false;
+    qreal m_reveal = 1.0;
+    QPointer<QPropertyAnimation> m_revealAnim;
 };
 
 // Windows 11 Snap Assist: thumbnail picker in the remaining screen zone after snapping
@@ -70,6 +104,8 @@ public:
     void present(const QRect &zoneRect, WinWindow::SnapZone targetZone,
                  const QList<SnapAssistCandidate> &candidates);
 
+    int cardCount() const;
+
 signals:
     void candidateChosen(int winId, WinWindow::SnapZone targetZone);
     void externalCandidateChosen(unsigned long xid, WinWindow::SnapZone targetZone);
@@ -81,6 +117,12 @@ protected:
     void keyPressEvent(QKeyEvent *e) override;
 
 private:
+    void choose(int index);
+    void moveSelection(int delta);
+
+    QList<SnapAssistCandidate> m_candidates;
+    QList<QWidget *> m_cards;
+    int m_sel = 0;
     WinWindow::SnapZone m_targetZone = WinWindow::SnapNone;
     bool m_dark = false;
 };
@@ -108,12 +150,18 @@ private:
 class ExternalSnapFlyout : public QWidget
 {
     Q_OBJECT
+    Q_PROPERTY(qreal reveal READ reveal WRITE setReveal)
 public:
     explicit ExternalSnapFlyout(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
     void showForWindow(unsigned long targetXid, const QRect &windowGeom);
     unsigned long targetXid() const { return m_targetXid; }
     static QRect maximizeButtonHitRect(const QRect &windowGeom);
+    int layoutGroupCount() const { return int(m_groups.size()); }
+    QList<SnapLayoutTile> tiles() const { return m_tiles; }
+    WinWindow::SnapZone hoveredZone() const { return m_hovered; }
+    qreal reveal() const { return m_reveal; }
+    void setReveal(qreal r) { m_reveal = r; update(); }
 
 signals:
     void zoneSelected(unsigned long targetXid, WinWindow::SnapZone zone);
@@ -125,13 +173,15 @@ protected:
     void leaveEvent(QEvent *e) override;
 
 private:
-    struct Tile { QRect rect; WinWindow::SnapZone zone; };
     void rebuildTiles();
 
-    QList<Tile> m_tiles;
+    QList<QRect> m_groups;
+    QList<SnapLayoutTile> m_tiles;
     unsigned long m_targetXid = 0;
     WinWindow::SnapZone m_hovered = WinWindow::SnapNone;
+    int m_hoveredGroup = -1;
     bool m_dark = false;
+    qreal m_reveal = 1.0;
 };
 
 // Draggable shared vertical edge handle between 2 side-by-side snapped windows (e.g. 60/40 -> 70/30)
