@@ -953,6 +953,16 @@ void StoreAppV2::showSearchPage(const QString &query)
     setContentWidget(page);
 }
 
+// Store name plus the package source the installation really uses
+static QString storeSourceLabel(const StoreEntry &entry)
+{
+    if (!entry.flatpakId.isEmpty())
+        return QStringLiteral("Arento Store (Flathub)");
+    if (!entry.aptPkg.isEmpty())
+        return QStringLiteral("Arento Store (APT)");
+    return QStringLiteral("Arento Store");
+}
+
 void StoreAppV2::showDetailPage(const StoreEntry &entry)
 {
     refreshInstalledCache();
@@ -982,7 +992,7 @@ void StoreAppV2::showDetailPage(const StoreEntry &entry)
     info->addWidget(new QLabel(QString("<b style='font-size:24px;'>%1</b>").arg(entry.name), heroCard));
     info->addWidget(new QLabel(QString("%1  •  %2  •  \u2605 %3").arg(entry.publisher, entry.category, entry.rating), heroCard));
     auto *licLbl = new QLabel(QString("Licentie: %1  •  Bron: %2")
-        .arg(entry.license, entry.flatpakId.isEmpty() ? "Arento Store" : "Arento Store (app-bundel)"), heroCard);
+        .arg(entry.license, storeSourceLabel(entry)), heroCard);
     licLbl->setObjectName("licensePill");
     licLbl->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     info->addWidget(licLbl);
@@ -1021,7 +1031,7 @@ void StoreAppV2::showDetailPage(const StoreEntry &entry)
     }
     btnRow->addStretch();
 
-    auto *metaLbl = new QLabel(entry.flatpakId.isEmpty() ? "Bron: Arento Store" : "Versie en grootte laden...", heroCard);
+    auto *metaLbl = new QLabel(entry.flatpakId.isEmpty() ? "Bron: " + storeSourceLabel(entry) : QStringLiteral("Versie en grootte laden..."), heroCard);
     metaLbl->setObjectName("muted");
 
     info->addSpacing(6);

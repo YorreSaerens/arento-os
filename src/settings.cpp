@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "winwindow.h"
 #include "useraccount.h"
 #include "systemdepth.h"
 #include "settingspro.h"
@@ -751,6 +752,7 @@ SettingsApp::SettingsApp(QWidget *parent)
     bodyRow->setContentsMargins(0, 0, 0, 0);
     bodyRow->setSpacing(0);
     bodyRow->addWidget(leftCol);
+    m_pageStack->setObjectName("settingsPages");
     bodyRow->addWidget(m_pageStack, 1);
     outer->addLayout(bodyRow, 1);
 
@@ -872,10 +874,10 @@ void SettingsApp::reclaimHeaderBar()
     if (QWidget *oldHost = m_headerBar->parentWidget()) {
         if (QLayout *hostLayout = oldHost->layout())
             hostLayout->removeWidget(m_headerBar);
-        // setTitleBarContent() hid the window title: show it again in the title bar left behind
+        // setTitleBarContent() hid the title and icon and enlarged the bar: restore the title bar left behind
         if (oldHost->objectName() == QLatin1String("titleBar")) {
-            if (auto *label = oldHost->findChild<QLabel *>(QStringLiteral("titleLabel"), Qt::FindDirectChildrenOnly))
-                label->show();
+            if (auto *frame = qobject_cast<WinWindow *>(oldHost->parentWidget()))
+                frame->clearTitleBarContent();
         }
     }
     m_headerBar->setParent(this);
@@ -1605,7 +1607,8 @@ QWidget *SettingsApp::createDisplaySubpage()
     vl->addWidget(makeSectionLabel("Kleur en helderheid", page));
     vl->addWidget(makeNavRow("night", "Nachtlamp", "Warmere kleuren gebruiken om u te helpen slapen", page,
         [this] { pushSubpage("Nachtlamp", createNightLightSubpage()); }));
-    vl->addWidget(makeInfoCard("HDR", "HDR wordt niet ondersteund op dit beeldscherm", page));
+    // The display's HDR capability is not probed: the limit is the current desktop session
+    vl->addWidget(makeInfoCard("HDR", "HDR is niet beschikbaar in de huidige bureaubladsessie", page));
 
     vl->addWidget(makeSectionLabel("Schaal en indeling", page));
     const QStringList scales = {"100% (aanbevolen)", "125%", "150%", "175%", "200%"};
@@ -4208,8 +4211,8 @@ QWidget *SettingsApp::createUserInfoSubpage()
     vl->addWidget(makeSectionLabel("Accountgegevens", page));
     vl->addWidget(makeInfoCard("Gebruikersnaam", UserAccount::userName(), page));
     vl->addWidget(makeInfoCard("Gebruikersmap", QDir::homePath(), page));
-    const QStringList groups = runQuickCmd("id", {"-Gn"}).split(' ', Qt::SkipEmptyParts);
-    const bool isAdmin = groups.contains("sudo") || groups.contains("wheel") || groups.contains("admin");
+    // Same account data as the account header (not the possibly stale groups of this session)
+    const bool isAdmin = UserAccount::isAdministrator();
     vl->addWidget(makeInfoCard("Accounttype", isAdmin ? QStringLiteral("Administrator") : QStringLiteral("Standaardgebruiker"), page));
     auto *pwBtn = new QPushButton("Wachtwoord wijzigen", page);
     pwBtn->setObjectName("secondaryBtn");
