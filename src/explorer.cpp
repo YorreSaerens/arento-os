@@ -20,6 +20,7 @@
 #include <QDirIterator>
 #include <QRegularExpression>
 #include <unistd.h>
+#include <utility>
 #include <QFileIconProvider>
 #include <QListView>
 #include <QTreeView>
@@ -38,6 +39,12 @@
 #include <QVBoxLayout>
 #include <QGridLayout>
 #include <QSplitter>
+#include <QFrame>
+#include <QToolButton>
+#include <QStyledItemDelegate>
+#include <QShowEvent>
+#include <QShortcut>
+#include "winwindow.h"
 #include <QMenu>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -72,6 +79,7 @@
 #include <QFileDialog>
 #include <QHash>
 #include <functional>
+#include <algorithm>
 #include "fluentfont.h"
 
 namespace {
@@ -223,6 +231,192 @@ QString trashInfoDir()
 
 
 namespace {
+// Navigation pane item roles (QListWidgetItem data)
+constexpr int kNavDepthRole = Qt::UserRole + 40;     // int: indentation level
+constexpr int kNavSeparatorRole = Qt::UserRole + 41; // bool: thin separator line
+constexpr int kNavExpandRole = Qt::UserRole + 42;    // bool: expanded state (unset = no chevron)
+constexpr int kNavPinnedRole = Qt::UserRole + 43;    // bool: pinned to Snelle toegang
+constexpr int kNavIndentPx = 16;
+constexpr int kNavChevronPx = 16;
+
+// Windows 11 navigation pane look: chevron column, indented children, pin glyph at the
+// right of Snelle toegang folders and thin separators between the groups.
+class NavPaneDelegate : public QStyledItemDelegate
+{
+public:
+    explicit NavPaneDelegate(QObject *parent) : QStyledItemDelegate(parent) {}
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        // option.widget is the navigation pane itself (setDarkTheme sets "navDark")
+        const bool dark = option.widget && option.widget->property("navDark").toBool();
+        if (index.data(kNavSeparatorRole).toBool()) {
+            painter->save();
+            painter->setPen(QPen(dark ? QColor(255, 255, 255, 34) : QColor(0, 0, 0, 26), 1));
+            const int y = option.rect.center().y();
+            painter->drawLine(option.rect.left() + 8, y, option.rect.right() - 8, y);
+            painter->restore();
+            return;
+        }
+        const int indent = index.data(kNavDepthRole).toInt() * kNavIndentPx + kNavChevronPx;
+        QStyleOptionViewItem opt(option);
+        opt.rect.adjust(indent, 0, 0, 0);
+        QStyledItemDelegate::paint(painter, opt, index);
+
+        const QColor ink = dark ? QColor("#c8c8c8") : QColor("#5f5f5f");
+        const QVariant expand = index.data(kNavExpandRole);
+        if (expand.isValid()) {
+            const bool open = expand.toBool();
+            const QRect chevron(option.rect.left() + indent - kNavChevronPx, option.rect.top(),
+                                kNavChevronPx, option.rect.height());
+            drawGlyph(painter, chevron, open ? QStringLiteral("chevron_down") : QStringLiteral("chevron_right"),
+                      open ? QStringLiteral("⌄") : QStringLiteral("›"), ink);
+        }
+        if (index.data(kNavPinnedRole).toBool()) {
+            const QRect pin(option.rect.right() - 24, option.rect.top(), 18, option.rect.height());
+            drawGlyph(painter, pin, QStringLiteral("pin"), QString(), ink);
+        }
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        if (index.data(kNavSeparatorRole).toBool())
+            return QSize(10, 9);
+        QSize s = QStyledItemDelegate::sizeHint(option, index);
+        s.rwidth() += index.data(kNavDepthRole).toInt() * kNavIndentPx + kNavChevronPx + 24;
+        return s;
+    }
+
+private:
+    static void drawGlyph(QPainter *painter, const QRect &r, const QString &name, const QString &fallback,
+                          const QColor &ink)
+    {
+        const bool fluent = FluentFont::hasGlyph(name);
+        const QString text = fluent ? FluentFont::glyph(name) : fallback;
+        if (text.isEmpty())
+            return;
+        painter->save();
+        if (fluent)
+            painter->setFont(FluentFont::iconFont(11));
+        painter->setPen(ink);
+        painter->drawText(r, Qt::AlignCenter, text);
+        painter->restore();
+    }
+};
+
+// A mounted volume that Windows would show as a drive under "Deze pc"
+struct DriveVolume
+{
+    QString mountPoint;
+    QString label;
+};
+
+bool isUserVisibleMount(const QStorageInfo &st)
+{
+    if (!st.isValid() || !st.isReady())
+        return false;
+    const QString root = st.rootPath();
+    if (root == QLatin1String("/"))
+        return true;
+    if (st.bytesTotal() <= 0)
+        return false;
+    // udisks mounts removable drives under /media/<user> or /run/media/<user>
+    if (root.startsWith(QLatin1String("/run/media/")))
+        return true;
+    static const QStringList systemPrefixes = {"/snap", "/boot", "/run", "/proc", "/sys", "/dev", "/tmp",
+                                               "/var", "/usr", "/etc", "/opt", "/srv", "/nix", "/efi"};
+    for (const QString &prefix : systemPrefixes) {
+        if (root == prefix || root.startsWith(prefix + QLatin1Char('/')))
+            return false;
+    }
+    static const QList<QByteArray> virtualFs = {"tmpfs", "devtmpfs", "overlay", "squashfs", "proc", "sysfs",
+                                                "cgroup2", "efivarfs", "autofs", "fuse.portal", "fuse.gvfsd-fuse"};
+    return !virtualFs.contains(st.fileSystemType());
+}
+
+// Drives in a stable order: the root filesystem first, then the other mount points sorted
+QList<DriveVolume> driveVolumes()
+{
+    QList<DriveVolume> out;
+    QStringList seen;
+    for (const QStorageInfo &st : QStorageInfo::mountedVolumes()) {
+        if (!isUserVisibleMount(st))
+            continue;
+        const QString root = st.rootPath();
+        if (seen.contains(root))
+            continue;
+        seen << root;
+        out.append(DriveVolume{root, st.name()});
+    }
+    if (!seen.contains(QStringLiteral("/")))
+        out.append(DriveVolume{QStringLiteral("/"), QString()});
+    std::sort(out.begin(), out.end(), [](const DriveVolume &a, const DriveVolume &b) {
+        if (a.mountPoint == QLatin1String("/") || b.mountPoint == QLatin1String("/"))
+            return a.mountPoint == QLatin1String("/") && b.mountPoint != QLatin1String("/");
+        return a.mountPoint < b.mountPoint;
+    });
+    return out;
+}
+
+QStringList mountPointsOf(const QList<DriveVolume> &volumes)
+{
+    QStringList out;
+    for (const DriveVolume &v : volumes)
+        out << v.mountPoint;
+    return out;
+}
+
+// The drive a path lives on (longest matching mount point)
+DriveVolume driveContaining(const QString &path, const QList<DriveVolume> &volumes)
+{
+    DriveVolume best{QStringLiteral("/"), QString()};
+    int bestLen = -1;
+    for (const DriveVolume &v : volumes) {
+        const QString &mp = v.mountPoint;
+        const bool inside = mp == QLatin1String("/") || path == mp || path.startsWith(mp + QLatin1Char('/'));
+        if (inside && mp.size() > bestLen) {
+            best = v;
+            bestLen = int(mp.size());
+        }
+    }
+    return best;
+}
+
+// Windows name of a drive root ("Lokale schijf (C:)"), or empty if path is no mount point
+QString driveNameForMountPoint(const QString &path)
+{
+    const QList<DriveVolume> volumes = driveVolumes();
+    const QStringList mounts = mountPointsOf(volumes);
+    for (const DriveVolume &v : volumes) {
+        if (v.mountPoint == path)
+            return Explorer::driveDisplayName(v.mountPoint, v.label, mounts);
+    }
+    return QString();
+}
+
+// "smb-share:server=nas,share=data" -> "data (\\nas)", like a Windows network location
+QString prettyGvfsName(const QString &raw)
+{
+    QString server;
+    QString share;
+    const QString params = raw.section(QLatin1Char(':'), 1);
+    for (const QString &kv : params.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        const QString key = kv.section(QLatin1Char('='), 0, 0);
+        const QString value = kv.section(QLatin1Char('='), 1);
+        if (key == QLatin1String("server") || key == QLatin1String("host"))
+            server = value;
+        else if (key == QLatin1String("share"))
+            share = value;
+    }
+    if (!share.isEmpty() && !server.isEmpty())
+        return QStringLiteral("%1 (\\\\%2)").arg(share, server);
+    if (!server.isEmpty())
+        return server;
+    return raw;
+}
+} // namespace
+
+namespace {
 // Fluent glyph icon on a button; keeps the text glyph when the icon font is missing.
 // Icon-only buttons get an accessible name (screen readers cannot read a QIcon):
 // the given name, else the visible label, else the tooltip without its shortcut.
@@ -282,26 +476,37 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     setWindowTitle("Verkenner");
     resize(1060, 660);
 
-    // 1. Windows 11 Tab Bar strip ([🏠 Thuis ×] [+])
+    // 1. Windows 11 tab strip ([folder Start ×] [+] ... drag area). It moves into the
+    //    WinWindow title bar on first show (embedTabStripInTitleBar), like File Explorer.
     auto *tabStrip = new QWidget(this);
+    m_tabStrip = tabStrip;
     tabStrip->setObjectName("tabStrip");
-    tabStrip->setFixedHeight(36);
+    tabStrip->setAttribute(Qt::WA_StyledBackground, true);
+    tabStrip->setFixedHeight(40);
     auto *tsl = new QHBoxLayout(tabStrip);
     tsl->setContentsMargins(6, 0, 8, 0);
-    tsl->setSpacing(4);
+    tsl->setSpacing(2);
+    m_tabs->setObjectName("explorerTabs");
     m_tabs->setTabsClosable(false);
     m_tabs->setExpanding(false);
     m_tabs->setDrawBase(false);
+    m_tabs->setElideMode(Qt::ElideRight);
+    m_tabs->setUsesScrollButtons(true);
+    m_tabs->setIconSize(QSize(16, 16));
+    m_tabs->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     auto *addTabBtn = new QPushButton("+", tabStrip);
-    addTabBtn->setFixedSize(28, 28);
-    addTabBtn->setToolTip("Nieuw tabblad");
+    addTabBtn->setObjectName("newTabBtn");
+    addTabBtn->setFixedSize(32, 30);
+    addTabBtn->setToolTip("Nieuw tabblad (Ctrl+T)");
     addTabBtn->setFocusPolicy(Qt::NoFocus);
     connect(addTabBtn, &QPushButton::clicked, this, [this] { addTab(QDir::homePath()); });
     connect(m_tabs, &QTabBar::currentChanged, this, &Explorer::switchTab);
     connect(m_tabs, &QTabBar::tabCloseRequested, this, &Explorer::closeTab);
-    tsl->addWidget(m_tabs);
-    tsl->addWidget(addTabBtn);
-    tsl->addStretch();
+    // Tabs sit on the bottom edge so the selected one merges with the address row below;
+    // the stretch after "+" stays empty so the title bar can be dragged there.
+    tsl->addWidget(m_tabs, 0, Qt::AlignBottom);
+    tsl->addWidget(addTabBtn, 0, Qt::AlignVCenter);
+    tsl->addStretch(1);
 
     // 2. Navigation + Clickable Breadcrumb Address + Live Search bar
     auto *navBar = new QWidget(this);
@@ -314,6 +519,10 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         b->setFixedSize(32, 32);
         b->setFocusPolicy(Qt::NoFocus);
     }
+    m_back->setToolTip("Terug (Alt+pijl-links)");
+    m_forward->setToolTip("Vooruit (Alt+pijl-rechts)");
+    m_up->setToolTip("Omhoog (Alt+pijl-omhoog)");
+    m_refresh->setToolTip("Vernieuwen (F5)");
 
     m_pathStack = new QStackedWidget(navBar);
     m_pathStack->setFixedHeight(32);
@@ -328,19 +537,29 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_pathStack->addWidget(m_pathEdit);
     m_pathStack->setCurrentIndex(0);
 
-    m_searchEdit->setFixedWidth(210);
-    m_searchEdit->setPlaceholderText("Zoeken in map...");
-    m_contentSearchBtn = new QPushButton("Inhoud", navBar);
-    m_contentSearchBtn->setCheckable(true);
-    m_contentSearchBtn->setFixedHeight(30);
-    m_contentSearchBtn->setToolTip("Zoek ook in de tekstinhoud van bestanden (Enter)");
-    m_contentSearchBtn->setFocusPolicy(Qt::NoFocus);
-    m_contentSearchBtn->setStyleSheet(
-        "QPushButton { font-size: 11px; padding: 3px 8px; border: 1px solid rgba(128,128,128,60); border-radius: 6px; }"
-        "QPushButton:checked { background: #0067c0; color: white; border-color: #0067c0; font-weight: bold; }");
-    connect(m_contentSearchBtn, &QPushButton::toggled, this, [this](bool on) {
-        m_contentSearchMode = on;
-        m_searchEdit->setPlaceholderText(on ? "Zoek in bestandsinhoud (Enter)..." : "Zoeken in map...");
+    m_searchEdit->setObjectName("explorerSearch");
+    m_searchEdit->setFixedWidth(240);
+    m_searchEdit->setPlaceholderText(QStringLiteral("Zoeken in %1").arg(homePageTitle()));
+    // Search options (magnifier at the right, like Windows): content search lives here
+    // instead of a separate "Inhoud" button.
+    QAction *searchOptions = m_searchEdit->addAction(WinIcons::search(14, QColor("#5f5f5f")),
+                                                     QLineEdit::TrailingPosition);
+    searchOptions->setToolTip("Zoekopties");
+    connect(searchOptions, &QAction::triggered, this, [this] {
+        QMenu m(this);
+        auto *contentAct = m.addAction("Bestandsinhoud doorzoeken (Enter)");
+        contentAct->setCheckable(true);
+        contentAct->setChecked(m_contentSearchMode);
+        connect(contentAct, &QAction::triggered, this, [this](bool on) {
+            m_contentSearchMode = on;
+            m_status->setText(on ? "Zoeken in bestandsinhoud: typ een term en druk op Enter"
+                                 : "Zoeken op bestandsnaam");
+        });
+        auto *subAct = m.addAction("Submappen doorzoeken");
+        subAct->setCheckable(true);
+        subAct->setChecked(m_searchSubfolders);
+        connect(subAct, &QAction::triggered, this, &Explorer::setSearchIncludeSubfolders);
+        m.exec(m_searchEdit->mapToGlobal(QPoint(m_searchEdit->width() - 24, m_searchEdit->height())));
     });
     connect(m_searchEdit, &QLineEdit::returnPressed, this, [this] {
         if (m_contentSearchMode && !m_searchQuery.isEmpty())
@@ -354,15 +573,15 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     nl->addWidget(m_pathStack, 1);
     nl->addSpacing(6);
     nl->addWidget(m_searchEdit);
-    nl->addWidget(m_contentSearchBtn);
 
-    // 3. Full Windows 11 Command Bar
+    // 3. Windows 11 (24H2) command bar:
+    //    Nieuw | Knippen Kopiëren Plakken Naam wijzigen Delen Verwijderen | Sorteren Weergeven Filteren | ... ...... Details
     auto *cmdBar = new QWidget(this);
     cmdBar->setObjectName("cmdBar");
     cmdBar->setFixedHeight(44);
     auto *cl = new QHBoxLayout(cmdBar);
     cl->setContentsMargins(10, 4, 10, 4);
-    cl->setSpacing(4);
+    cl->setSpacing(2);
 
     auto makeCmd = [&](const QString &txt, const QString &tip) {
         auto *b = new QPushButton(txt, cmdBar);
@@ -371,68 +590,70 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         b->setFocusPolicy(Qt::NoFocus);
         return b;
     };
-    auto *btnNew = makeCmd("\u2295 Nieuw \u2304", "Nieuwe map of bestand");
-    auto *btnCut = makeCmd("\u2702", "Knippen (Ctrl+X)");
-    auto *btnCopy = makeCmd("\u2750", "Kopiëren (Ctrl+C)");
-    auto *btnPaste = makeCmd("\U0001F4CB", "Plakken (Ctrl+V)");
+    auto addCmdSeparator = [&] {
+        auto *sep = new QFrame(cmdBar);
+        sep->setObjectName("cmdSep");
+        sep->setFixedSize(1, 24);
+        cl->addSpacing(4);
+        cl->addWidget(sep, 0, Qt::AlignVCenter);
+        cl->addSpacing(4);
+    };
+    auto *btnNew = makeCmd("+ Nieuw ⌄", "Nieuw item maken in de huidige locatie");
+    auto *btnCut = makeCmd("✂", "Knippen (Ctrl+X)");
+    auto *btnCopy = makeCmd("❐", "Kopiëren (Ctrl+C)");
+    auto *btnPaste = makeCmd("⎘", "Plakken (Ctrl+V)");
     auto *btnRen = makeCmd("A|", "Naam wijzigen (F2)");
-    auto *btnShare = makeCmd("\u21AA", "Delen (pad kopiëren naar klembord)");
-    auto *btnDel = makeCmd("\U0001F5D1", "Verwijderen (Del)");
-    auto *btnSort = makeCmd("\u21C5 Sorteren \u2304", "Sorteren");
-    auto *btnGroup = makeCmd("\u25A4 Groeperen \u2304", "Groeperen op Naam / Datum / Type / Grootte");
-    auto *btnView = makeCmd("\u2261 Weergeven \u2304", "Weergave");
-    auto *btnFilter = makeCmd("\u25BD Filter \u2304", "Filterchips tonen/verbergen");
-    m_checkboxBtn = makeCmd("\u2611 Selectie", "Selectievakjes bij items in-/uitschakelen");
-    m_checkboxBtn->setCheckable(true);
-    m_splitBtn = makeCmd("\u25EB Split", "Split-view met 2 panelen naast elkaar (F3)");
-    m_splitBtn->setCheckable(true);
-    auto *btnMore = makeCmd("\u2022\u2022\u2022", "Meer opties");
-    auto *btnDetails = makeCmd("\u25AD Details", "Detailvenster tonen/verbergen");
+    auto *btnShare = makeCmd("↪", "Delen");
+    auto *btnDel = makeCmd("✕", "Verwijderen (Del)");
+    auto *btnSort = makeCmd("⇅ Sorteren ⌄", "De items sorteren");
+    auto *btnView = makeCmd("≡ Weergeven ⌄", "Indeling en weergaveopties");
+    auto *btnFilter = makeCmd("▽ Filteren ⌄", "De items filteren");
+    auto *btnMore = makeCmd("•••", "Meer weergeven");
+    auto *btnDetails = makeCmd("▭ Details", "Het detailvenster tonen of verbergen (Alt+Shift+P)");
 
-    setFluentButton(addTabBtn, "add", "");
+    setFluentButton(addTabBtn, "add", "", "Nieuw tabblad");
     setFluentButton(m_back, "back", "", "Terug");
     setFluentButton(m_forward, "forward", "", "Vooruit");
     setFluentButton(m_up, "up", "", "Omhoog");
     setFluentButton(m_refresh, "refresh", "", "Vernieuwen");
-    setFluentButton(btnNew, "new", "Nieuw \u2304");
-    setFluentButton(btnCut, "cut", "");
-    setFluentButton(btnCopy, "copy", "");
-    setFluentButton(btnPaste, "paste", "");
-    setFluentButton(btnRen, "rename", "");
-    setFluentButton(btnShare, "share", "");
-    setFluentButton(btnDel, "delete", "");
-    setFluentButton(btnSort, "sort", "Sorteren \u2304");
-    setFluentButton(btnGroup, "view", "Groeperen \u2304");
-    setFluentButton(btnView, "view", "Weergeven \u2304");
-    setFluentButton(btnFilter, "filter", "Filter \u2304");
-    setFluentButton(m_checkboxBtn, "checkbox", "Selectie");
-    setFluentButton(m_splitBtn, "details", "Split");
-    setFluentButton(btnMore, "more", "", "Meer opties");
+    setFluentButton(btnNew, "new", "Nieuw ⌄");
+    setFluentButton(btnCut, "cut", "", "Knippen");
+    setFluentButton(btnCopy, "copy", "", "Kopiëren");
+    setFluentButton(btnPaste, "paste", "", "Plakken");
+    setFluentButton(btnRen, "rename", "", "Naam wijzigen");
+    setFluentButton(btnShare, "share", "", "Delen");
+    setFluentButton(btnDel, "delete", "", "Verwijderen");
+    setFluentButton(btnSort, "sort", "Sorteren ⌄");
+    setFluentButton(btnView, "view", "Weergeven ⌄");
+    setFluentButton(btnFilter, "filter", "Filteren ⌄");
+    setFluentButton(btnMore, "more", "", "Meer weergeven");
     setFluentButton(btnDetails, "details", "Details");
     FluentFont::retint(this, m_dark);
 
     cl->addWidget(btnNew);
+    addCmdSeparator();
     cl->addWidget(btnCut);
     cl->addWidget(btnCopy);
     cl->addWidget(btnPaste);
     cl->addWidget(btnRen);
     cl->addWidget(btnShare);
     cl->addWidget(btnDel);
-    cl->addSpacing(6);
+    addCmdSeparator();
     cl->addWidget(btnSort);
-    cl->addWidget(btnGroup);
     cl->addWidget(btnView);
     cl->addWidget(btnFilter);
-    cl->addWidget(m_checkboxBtn);
-    cl->addWidget(m_splitBtn);
+    addCmdSeparator();
     cl->addWidget(btnMore);
     cl->addStretch();
     cl->addWidget(btnDetails);
 
     connect(btnNew, &QPushButton::clicked, this, [this, btnNew] {
         QMenu m(this);
-        m.addAction("Map", this, &Explorer::newFolder);
-        m.addAction("Tekstdocument (.txt)", this, &Explorer::newTextFile);
+        QAction *folderAct = m.addAction("Map", this, &Explorer::newFolder);
+        folderAct->setIcon(WinIcons::folder(16));
+        m.addSeparator();
+        QAction *textAct = m.addAction("Tekstdocument", this, &Explorer::newTextFile);
+        textAct->setIcon(WinIcons::fileDoc(16));
         m.exec(btnNew->mapToGlobal(QPoint(0, btnNew->height())));
     });
     connect(btnCut, &QPushButton::clicked, this, [this] { copySelected(true); });
@@ -441,58 +662,114 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     connect(btnRen, &QPushButton::clicked, this, &Explorer::renameSelected);
     connect(btnShare, &QPushButton::clicked, this, &Explorer::shareSelected);
     connect(btnDel, &QPushButton::clicked, this, &Explorer::deleteSelected);
+    // Filteren (24H2): file type, size and date filters (formerly the chip row on Start)
     connect(btnFilter, &QPushButton::clicked, this, [this, btnFilter] {
         QMenu m(this);
-        m.addAction("Alle bestanden", this, [this] {
+        struct TypeGroup { QString label; QStringList patterns; };
+        const QList<TypeGroup> groups = {
+            {QStringLiteral("Afbeeldingen"), {"*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.bmp"}},
+            {QStringLiteral("Documenten"), {"*.txt", "*.md", "*.pdf", "*.doc", "*.docx", "*.odt"}},
+            {QStringLiteral("Video's"), {"*.mp4", "*.mkv", "*.webm", "*.mov", "*.avi"}},
+            {QStringLiteral("Archieven"), {"*.zip", "*.tar", "*.gz", "*.xz", "*.7z"}},
+        };
+        for (const TypeGroup &g : groups) {
+            QAction *a = m.addAction(g.label);
+            a->setCheckable(true);
+            a->setChecked(m_typeFilters.contains(g.patterns.first()));
+            connect(a, &QAction::triggered, this, [this, patterns = g.patterns](bool on) {
+                for (const QString &pat : patterns) {
+                    m_typeFilters.removeAll(pat);
+                    if (on)
+                        m_typeFilters << pat;
+                }
+                applyNameFilters();
+            });
+        }
+        m.addSeparator();
+        QAction *bigAct = m.addAction("Groter dan 100 MB");
+        bigAct->setCheckable(true);
+        bigAct->setChecked(m_searchMinMb >= 100);
+        connect(bigAct, &QAction::triggered, this, [this](bool on) { setSearchSizeFilterMb(on ? 100 : 0); });
+        QMenu *dateMenu = m.addMenu("Gewijzigd op");
+        const QList<QPair<QString, int>> dates = {{QStringLiteral("Vandaag"), 1},
+                                                  {QStringLiteral("Deze week"), 7},
+                                                  {QStringLiteral("Dit jaar"), 365}};
+        for (const auto &d : dates) {
+            QAction *a = dateMenu->addAction(d.first);
+            a->setCheckable(true);
+            a->setChecked(m_searchMaxDays == d.second);
+            connect(a, &QAction::triggered, this, [this, days = d.second](bool on) {
+                setSearchModifiedDays(on ? days : 0);
+            });
+        }
+        QAction *subAct = m.addAction("Submappen doorzoeken");
+        subAct->setCheckable(true);
+        subAct->setChecked(m_searchSubfolders);
+        connect(subAct, &QAction::triggered, this, &Explorer::setSearchIncludeSubfolders);
+        m.addSeparator();
+        m.addAction("Filters wissen", this, [this] {
             m_typeFilters.clear();
+            m_searchMinMb = 0;
+            m_searchMaxDays = 0;
             applyNameFilters();
-        });
-        m.addAction("Afbeeldingen (*.png, *.jpg, *.webp)", this, [this] {
-            m_typeFilters = {"*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.bmp"};
-            applyNameFilters();
-        });
-        m.addAction("Documenten (*.txt, *.md, *.pdf)", this, [this] {
-            m_typeFilters = {"*.txt", "*.md", "*.pdf", "*.doc", "*.docx"};
-            applyNameFilters();
-        });
-        m.addAction("Archieven (*.zip, *.tar.gz)", this, [this] {
-            m_typeFilters = {"*.zip", "*.tar", "*.gz", "*.xz", "*.7z"};
-            applyNameFilters();
+            updateStatus();
         });
         m.exec(btnFilter->mapToGlobal(QPoint(0, btnFilter->height())));
     });
-    connect(btnGroup, &QPushButton::clicked, this, [this, btnGroup] {
-        QMenu m(this);
-        auto addG = [&](const QString &lbl, GroupByMode mode) {
-            auto *a = m.addAction(lbl, this, [this, mode] { setGroupByMode(mode); });
-            a->setCheckable(true);
-            a->setChecked(m_groupByMode == mode);
-        };
-        addG("Geen groepering", GroupByMode::None);
-        m.addSeparator();
-        addG("Naam (A-G / H-P / Q-Z)", GroupByMode::Name);
-        addG("Datum (Vandaag / Deze week / Eerder)", GroupByMode::Date);
-        addG("Type (Bestandsextensie)", GroupByMode::Type);
-        addG("Grootte (<1 MB / 1-100 MB / >100 MB)", GroupByMode::Size);
-        m.exec(btnGroup->mapToGlobal(QPoint(0, btnGroup->height())));
-    });
-    connect(m_checkboxBtn, &QPushButton::toggled, this, &Explorer::setItemCheckboxesEnabled);
-    connect(m_splitBtn, &QPushButton::clicked, this, &Explorer::toggleSplitView);
     connect(btnMore, &QPushButton::clicked, this, [this, btnMore] {
         QMenu m(this);
-        m.addAction("Alles selecteren (Ctrl+A)", this, [this] {
-            if (auto *v = activeView()) v->selectAll();
-        });
-        m.addAction("Ongedaan maken (Ctrl+Z)", this, &Explorer::undoLastAction);
-        m.addAction("Opnieuw (Ctrl+Y)", this, &Explorer::redoLastAction);
+        populateMoreMenu(&m);
+        m.exec(btnMore->mapToGlobal(QPoint(0, btnMore->height())));
+    });
+    connect(btnSort, &QPushButton::clicked, this, [this, btnSort] {
+        QMenu m(this);
+        const QList<QPair<QString, int>> columns = {{QStringLiteral("Naam"), 0},
+                                                    {QStringLiteral("Gewijzigd op"), 3},
+                                                    {QStringLiteral("Type"), 2},
+                                                    {QStringLiteral("Grootte"), 1}};
+        for (const auto &c : columns) {
+            QAction *a = m.addAction(c.first);
+            a->setCheckable(true);
+            a->setChecked(m_sortColumn == c.second);
+            connect(a, &QAction::triggered, this, [this, column = c.second] { sortBy(column, m_sortOrder); });
+        }
         m.addSeparator();
-        m.addAction("Eigenschappen (Alt+Enter)", this, &Explorer::showProperties);
-        m.addAction("Comprimeren naar ZIP / 7z / TAR", this, &Explorer::compressSelected);
-        m.addAction("Schijfruimte analyseren (Grootste mappen)...", this, [this] { openDiskTreemap(currentDirPath()); });
-        m.addAction("Netwerk / Cloud verbinden (GVFS)...", this, &Explorer::showGvfsConnectDialog);
-        m.addAction("Contextmenu aanpassen (24H2)...", this, &Explorer::showCustomizeContextMenuDialog);
+        QAction *asc = m.addAction("Oplopend", this, [this] { sortBy(m_sortColumn, Qt::AscendingOrder); });
+        asc->setCheckable(true);
+        asc->setChecked(m_sortOrder == Qt::AscendingOrder);
+        QAction *desc = m.addAction("Aflopend", this, [this] { sortBy(m_sortColumn, Qt::DescendingOrder); });
+        desc->setCheckable(true);
+        desc->setChecked(m_sortOrder == Qt::DescendingOrder);
         m.addSeparator();
-        auto *hidAct = m.addAction("Verborgen bestanden tonen");
+        addGroupBySubmenu(&m);
+        m.exec(btnSort->mapToGlobal(QPoint(0, btnSort->height())));
+    });
+    connect(btnView, &QPushButton::clicked, this, [this, btnView] {
+        QMenu m(this);
+        const QList<QPair<QString, int>> modes = {{QStringLiteral("Grote pictogrammen"), 0},
+                                                  {QStringLiteral("Normale pictogrammen"), 1},
+                                                  {QStringLiteral("Lijst"), 2},
+                                                  {QStringLiteral("Details"), 3},
+                                                  {QStringLiteral("Compacte weergave"), 4}};
+        for (const auto &md : modes) {
+            QAction *a = m.addAction(md.first, this, [this, mode = md.second] { setViewMode(mode); });
+            a->setCheckable(true);
+            a->setChecked(m_viewMode == md.second);
+        }
+        m.addSeparator();
+        QMenu *showMenu = m.addMenu("Weergeven");
+        auto *detailsAct = showMenu->addAction("Detailvenster", this, &Explorer::toggleDetailsPane);
+        detailsAct->setCheckable(true);
+        detailsAct->setChecked(m_detailsPane->isVisible());
+        auto *chkAct = showMenu->addAction("Selectievakjes voor items");
+        chkAct->setCheckable(true);
+        chkAct->setChecked(m_itemCheckboxes);
+        connect(chkAct, &QAction::triggered, this, &Explorer::setItemCheckboxesEnabled);
+        auto *splAct = showMenu->addAction("Gesplitste weergave\tF3");
+        splAct->setCheckable(true);
+        splAct->setChecked(m_splitViewVisible);
+        connect(splAct, &QAction::triggered, this, &Explorer::toggleSplitView);
+        auto *hidAct = showMenu->addAction("Verborgen items");
         hidAct->setCheckable(true);
         hidAct->setChecked(m_model->filter().testFlag(QDir::Hidden));
         connect(hidAct, &QAction::triggered, this, [this](bool on) {
@@ -501,38 +778,9 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
             else f &= ~QDir::Hidden;
             m_model->setFilter(f);
         });
-        m.exec(btnMore->mapToGlobal(QPoint(0, btnMore->height())));
-    });
-    connect(btnSort, &QPushButton::clicked, this, [this, btnSort] {
-        QMenu m(this);
-        m.addAction("Naam (A-Z)", this, [this] { sortBy(0, Qt::AscendingOrder); });
-        m.addAction("Naam (Z-A)", this, [this] { sortBy(0, Qt::DescendingOrder); });
-        m.addAction("Grootte", this, [this] { sortBy(1, Qt::DescendingOrder); });
-        m.addAction("Type", this, [this] { sortBy(2, Qt::AscendingOrder); });
-        m.addAction("Gewijzigd op", this, [this] { sortBy(3, Qt::DescendingOrder); });
-        m.exec(btnSort->mapToGlobal(QPoint(0, btnSort->height())));
-    });
-    connect(btnView, &QPushButton::clicked, this, [this, btnView] {
-        QMenu m(this);
-        m.addAction("Grote pictogrammen", this, [this] { setViewMode(0); });
-        m.addAction("Normale pictogrammen", this, [this] { setViewMode(1); });
-        m.addAction("Lijst", this, [this] { setViewMode(2); });
-        m.addAction("Details", this, [this] { setViewMode(3); });
-        m.addAction("Compacte weergave", this, [this] { setViewMode(4); });
-        m.addSeparator();
-        auto *chkAct = m.addAction("Selectievakjes bij items");
-        chkAct->setCheckable(true);
-        chkAct->setChecked(m_itemCheckboxes);
-        connect(chkAct, &QAction::triggered, this, &Explorer::setItemCheckboxesEnabled);
-        auto *splAct = m.addAction("Split-view (2 panelen, F3)");
-        splAct->setCheckable(true);
-        splAct->setChecked(m_splitViewVisible);
-        connect(splAct, &QAction::triggered, this, &Explorer::toggleSplitView);
         m.addAction("Kolommen aanpassen...", this, [this, btnView] {
             showDetailsColumnMenu(m_treeView->header()->mapFromGlobal(btnView->mapToGlobal(QPoint(0, btnView->height()))));
         });
-        m.addSeparator();
-        m.addAction("Voorbeeld- en detailvenster (Alt+P)", this, &Explorer::toggleDetailsPane);
         m.exec(btnView->mapToGlobal(QPoint(0, btnView->height())));
     });
     connect(btnDetails, &QPushButton::clicked, this, &Explorer::toggleDetailsPane);
@@ -644,17 +892,33 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_places->viewport()->setAcceptDrops(true);
     m_places->viewport()->installEventFilter(this);
 
-    // 5. Left Navigation Sidebar (with right-click Unpin / Safe Eject)
+    // 5. Left navigation pane (Windows 11 layout; right-click Unpin / Safe Eject / Netwerk)
+    m_places->setObjectName("navPane");
     m_places->setMinimumWidth(185);
     m_places->setMaximumWidth(260);
+    m_places->setIconSize(QSize(16, 16));
+    m_places->setItemDelegate(new NavPaneDelegate(m_places));
     m_places->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_thisPcExpanded = QSettings("Arento", "ArentoOS").value("explorer/navThisPcExpanded", true).toBool();
     connect(m_places, &QListWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
         auto *it = m_places->itemAt(pos);
         if (!it) return;
         const QString p = it->data(Qt::UserRole).toString();
+        if (p.isEmpty()) return;
         QMenu m(this);
-        if (!isVirtualUri(p))
-            m.addAction("Openen in nieuw tabblad", this, [this, p] { addTab(p); });
+        m.addAction("Openen in nieuw tabblad", this, [this, p] { addTab(p); });
+        if (p == kThisPcUri) {
+            m.addAction(m_thisPcExpanded ? "Samenvouwen" : "Uitvouwen", this, [this] {
+                m_thisPcExpanded = !m_thisPcExpanded;
+                QSettings("Arento", "ArentoOS").setValue("explorer/navThisPcExpanded", m_thisPcExpanded);
+                rebuildPlaces();
+            });
+        }
+        if (p == kNetworkUri) {
+            // GVFS/GIO network & cloud mounts (formerly a separate nav pane entry)
+            m.addSeparator();
+            m.addAction("Netwerkverbinding toevoegen...", this, &Explorer::showGvfsConnectDialog);
+        }
         const QStringList pinned = QSettings("Arento", "ArentoOS").value("explorer/pinnedFolders").toStringList();
         if (pinned.contains(p))
             m.addAction("Losmaken van Snelle toegang", this, [this, p] { togglePinFolder(p); });
@@ -715,21 +979,67 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     cwl->setContentsMargins(0, 0, 0, 0);
     cwl->setSpacing(0);
 
+    // Start page header (Windows 11): "Snelle toegang" folder tiles, then the
+    // "Recent | Favorieten | Gedeeld" text tabs above the file list.
     m_homePills = new QWidget(centerWrap);
     m_homePills->setObjectName("homePills");
-    auto *hpl = new QHBoxLayout(m_homePills);
-    hpl->setContentsMargins(16, 10, 16, 8);
-    hpl->setSpacing(8);
-    auto makePill = [&](const QString &txt, bool active) {
+    auto *hpv = new QVBoxLayout(m_homePills);
+    hpv->setContentsMargins(16, 10, 16, 0);
+    hpv->setSpacing(6);
+    auto *quickTitle = new QLabel("Snelle toegang", m_homePills);
+    quickTitle->setObjectName("homeSectionTitle");
+    hpv->addWidget(quickTitle);
+    auto *quickRow = new QHBoxLayout();
+    quickRow->setContentsMargins(0, 0, 0, 4);
+    quickRow->setSpacing(6);
+    const QList<QPair<QString, QStandardPaths::StandardLocation>> quickFolders = {
+        {QStringLiteral("Bureaublad"), QStandardPaths::DesktopLocation},
+        {QStringLiteral("Downloads"), QStandardPaths::DownloadLocation},
+        {QStringLiteral("Documenten"), QStandardPaths::DocumentsLocation},
+        {QStringLiteral("Afbeeldingen"), QStandardPaths::PicturesLocation},
+        {QStringLiteral("Muziek"), QStandardPaths::MusicLocation},
+        {QStringLiteral("Video's"), QStandardPaths::MoviesLocation},
+    };
+    for (const auto &qf : quickFolders) {
+        const QString folderPath = QStandardPaths::writableLocation(qf.second);
+        auto *tile = new QToolButton(m_homePills);
+        tile->setObjectName("quickTile");
+        tile->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        tile->setIcon(WinIcons::folder(32));
+        tile->setIconSize(QSize(32, 32));
+        tile->setText(qf.first);
+        tile->setToolTip(qf.first + "\nOpgeslagen op deze pc");
+        tile->setFixedSize(104, 72);
+        tile->setFocusPolicy(Qt::NoFocus);
+        tile->setAutoRaise(true);
+        connect(tile, &QToolButton::clicked, this, [this, folderPath, title = qf.first] {
+            // Open an existing folder directly; create a missing one first and stop on failure
+            if (!QFileInfo(folderPath).isDir() && (folderPath.isEmpty() || !QDir().mkpath(folderPath))) {
+                QMessageBox::warning(this, title,
+                                     QStringLiteral("De map '%1' bestaat niet en kan niet worden gemaakt.")
+                                         .arg(QDir::toNativeSeparators(folderPath)));
+                return;
+            }
+            navigate(folderPath);
+        });
+        quickRow->addWidget(tile);
+    }
+    quickRow->addStretch();
+    hpv->addLayout(quickRow);
+
+    auto *recentTabs = new QHBoxLayout();
+    recentTabs->setContentsMargins(0, 0, 0, 0);
+    recentTabs->setSpacing(18);
+    auto makeHomeTab = [&](const QString &txt, bool active) {
         auto *b = new QPushButton(txt, m_homePills);
         b->setFocusPolicy(Qt::NoFocus);
         b->setProperty("pillActive", active);
-        b->setObjectName("homePill");
+        b->setObjectName("homeTab");
         return b;
     };
-    auto *pRec = makePill("Recente", true);
-    auto *pFav = makePill("Favorieten", false);
-    auto *pShr = makePill("Gedeeld", false);
+    auto *pRec = makeHomeTab("Recent", true);
+    auto *pFav = makeHomeTab("Favorieten", false);
+    auto *pShr = makeHomeTab("Gedeeld", false);
     auto activatePill = [pRec, pFav, pShr](QPushButton *target) {
         for (auto *b : {pRec, pFav, pShr}) {
             b->setProperty("pillActive", b == target);
@@ -749,10 +1059,11 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         activatePill(pShr);
         navigate(QDir::homePath());
     });
-    hpl->addWidget(pRec);
-    hpl->addWidget(pFav);
-    hpl->addWidget(pShr);
-    hpl->addStretch();
+    recentTabs->addWidget(pRec);
+    recentTabs->addWidget(pFav);
+    recentTabs->addWidget(pShr);
+    recentTabs->addStretch();
+    hpv->addLayout(recentTabs);
     cwl->addWidget(m_homePills);
 
     // Recycle Bin banner (visible only when viewing Trash)
@@ -776,74 +1087,6 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     tbl->addWidget(btnEmpty);
     m_trashBar->hide();
     cwl->addWidget(m_trashBar);
-
-    // Advanced Search Filter Chips Bar (Type, >100 MB, Vandaag/Deze week/Dit jaar, Submappen)
-    m_filterChipsBar = new QWidget(centerWrap);
-    m_filterChipsBar->setObjectName("filterChipsBar");
-    auto *fcl = new QHBoxLayout(m_filterChipsBar);
-    fcl->setContentsMargins(14, 5, 14, 5);
-    fcl->setSpacing(6);
-    auto makeChip = [&](const QString &txt, bool checkable = true) {
-        auto *b = new QPushButton(txt, m_filterChipsBar);
-        b->setObjectName("homePill");
-        b->setCheckable(checkable);
-        b->setFocusPolicy(Qt::NoFocus);
-        return b;
-    };
-    auto *chipImg = makeChip("Afbeeldingen");
-    auto *chipDoc = makeChip("Documenten");
-    auto *chipVid = makeChip("Video");
-    auto *chipBig = makeChip(">100 MB");
-    auto *chipDay = makeChip("Vandaag");
-    auto *chipWeek = makeChip("Deze week");
-    auto *chipYear = makeChip("Dit jaar");
-    auto *chipSub = makeChip("Submappen");
-    chipSub->setChecked(true);
-    auto syncChipStyle = [](QPushButton *b) {
-        b->setProperty("pillActive", b->isChecked());
-        b->style()->unpolish(b);
-        b->style()->polish(b);
-    };
-    syncChipStyle(chipSub);
-
-    auto rebuildTypeChips = [this, chipImg, chipDoc, chipVid, syncChipStyle]() {
-        m_typeFilters.clear();
-        if (chipImg->isChecked()) m_typeFilters << "*.png" << "*.jpg" << "*.jpeg" << "*.webp" << "*.gif" << "*.bmp";
-        if (chipDoc->isChecked()) m_typeFilters << "*.txt" << "*.md" << "*.pdf" << "*.doc" << "*.docx" << "*.odt";
-        if (chipVid->isChecked()) m_typeFilters << "*.mp4" << "*.mkv" << "*.webm" << "*.mov" << "*.avi";
-        for (auto *b : {chipImg, chipDoc, chipVid}) syncChipStyle(b);
-        applyNameFilters();
-    };
-    connect(chipImg, &QPushButton::toggled, this, rebuildTypeChips);
-    connect(chipDoc, &QPushButton::toggled, this, rebuildTypeChips);
-    connect(chipVid, &QPushButton::toggled, this, rebuildTypeChips);
-    connect(chipBig, &QPushButton::toggled, this, [this, chipBig, syncChipStyle](bool on) {
-        syncChipStyle(chipBig);
-        setSearchSizeFilterMb(on ? 100 : 0);
-    });
-    auto setDateChip = [this, chipDay, chipWeek, chipYear, syncChipStyle](QPushButton *src, int days) {
-        const bool on = src->isChecked();
-        for (auto *b : {chipDay, chipWeek, chipYear}) {
-            if (b != src && b->isChecked()) {
-                b->blockSignals(true);
-                b->setChecked(false);
-                b->blockSignals(false);
-            }
-            syncChipStyle(b);
-        }
-        setSearchModifiedDays(on ? days : 0);
-    };
-    connect(chipDay, &QPushButton::toggled, this, [chipDay, setDateChip](bool) { setDateChip(chipDay, 1); });
-    connect(chipWeek, &QPushButton::toggled, this, [chipWeek, setDateChip](bool) { setDateChip(chipWeek, 7); });
-    connect(chipYear, &QPushButton::toggled, this, [chipYear, setDateChip](bool) { setDateChip(chipYear, 365); });
-    connect(chipSub, &QPushButton::toggled, this, [this, chipSub, syncChipStyle](bool on) {
-        syncChipStyle(chipSub);
-        setSearchIncludeSubfolders(on);
-    });
-    for (auto *b : {chipImg, chipDoc, chipVid, chipBig, chipDay, chipWeek, chipYear, chipSub})
-        fcl->addWidget(b);
-    fcl->addStretch();
-    cwl->addWidget(m_filterChipsBar);
 
     m_paneSplitter = new QSplitter(Qt::Horizontal, centerWrap);
     m_paneSplitter->setHandleWidth(2);
@@ -898,7 +1141,32 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     split->setStretchFactor(1, 1);
     split->setSizes({200, 860, 235});
 
+    // Status bar: "28 items" at the left, the Details / Grote pictogrammen toggles at the right
+    auto *statusRow = new QWidget(this);
+    statusRow->setObjectName("statusRow");
+    statusRow->setAttribute(Qt::WA_StyledBackground, true);
+    auto *srl = new QHBoxLayout(statusRow);
+    srl->setContentsMargins(0, 0, 8, 0);
+    srl->setSpacing(2);
     m_status->setObjectName("statusBar");
+    m_viewDetailsBtn = new QPushButton("☰", statusRow);
+    m_viewDetailsBtn->setToolTip("Informatie over elk item in het venster weergeven");
+    m_viewTilesBtn = new QPushButton("▦", statusRow);
+    m_viewTilesBtn->setToolTip("Items weergeven met grote miniaturen");
+    for (auto *b : {m_viewDetailsBtn, m_viewTilesBtn}) {
+        b->setObjectName("statusViewBtn");
+        b->setCheckable(true);
+        b->setFixedSize(26, 22);
+        b->setFocusPolicy(Qt::NoFocus);
+    }
+    setFluentButton(m_viewDetailsBtn, "multitask", "", "Details");
+    setFluentButton(m_viewTilesBtn, "view", "", "Grote pictogrammen");
+    connect(m_viewDetailsBtn, &QPushButton::clicked, this, [this] { setViewMode(3); });
+    connect(m_viewTilesBtn, &QPushButton::clicked, this, [this] { setViewMode(0); });
+    srl->addWidget(m_status, 1);
+    srl->addWidget(m_viewDetailsBtn);
+    srl->addWidget(m_viewTilesBtn);
+    syncViewToggles();
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -907,12 +1175,23 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     layout->addWidget(navBar);
     layout->addWidget(cmdBar);
     layout->addWidget(split, 1);
-    layout->addWidget(m_status);
+    layout->addWidget(statusRow);
 
     connect(m_back, &QPushButton::clicked, this, &Explorer::goBack);
     connect(m_forward, &QPushButton::clicked, this, &Explorer::goForward);
     connect(m_up, &QPushButton::clicked, this, &Explorer::goUp);
     connect(m_refresh, &QPushButton::clicked, this, &Explorer::refreshView);
+    // Keyboard navigation advertised in the tooltips (F5 is handled in keyPressEvent)
+    const QList<QPair<QKeySequence, void (Explorer::*)()>> navShortcuts = {
+        {QKeySequence(Qt::ALT | Qt::Key_Left), &Explorer::goBack},
+        {QKeySequence(Qt::ALT | Qt::Key_Right), &Explorer::goForward},
+        {QKeySequence(Qt::ALT | Qt::Key_Up), &Explorer::goUp},
+    };
+    for (const auto &ns : navShortcuts) {
+        auto *sc = new QShortcut(ns.first, this);
+        sc->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(sc, &QShortcut::activated, this, ns.second);
+    }
     connect(m_pathEdit, &QLineEdit::returnPressed, this, [this] {
         const QString target = m_pathEdit->text().trimmed();
         m_pathStack->setCurrentIndex(0);
@@ -965,6 +1244,307 @@ Explorer::~Explorer()
 {
     // Children are deleted after this body; focus moves then must not reach the lambda
     QObject::disconnect(m_focusConn);
+    // The tab strip may live in the WinWindow title bar (not our child): take it along
+    if (m_tabStrip && !isAncestorOf(m_tabStrip))
+        delete m_tabStrip.data();
+}
+
+void Explorer::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    if (!m_tabStripInTitleBar)
+        embedTabStripInTitleBar();
+}
+
+bool Explorer::event(QEvent *event)
+{
+    // Before (and after) Explorer moves to another parent, e.g. when its window is merged as a
+    // tab into another window ("Samenvoegen als tabblad") or gets tabbed content itself, the tab
+    // strip must leave the old title bar: that title bar may be deleted with its window, or
+    // would keep showing Explorer's tabs while another tab is active.
+    if (event->type() == QEvent::ParentAboutToChange || event->type() == QEvent::ParentChange)
+        reclaimTabStrip();
+    return QWidget::event(event);
+}
+
+void Explorer::reclaimTabStrip()
+{
+    if (!m_tabStripInTitleBar)
+        return;
+    m_tabStripInTitleBar = false;
+    if (!m_tabStrip)
+        return;
+    if (QWidget *oldHost = m_tabStrip->parentWidget()) {
+        if (QLayout *hostLayout = oldHost->layout())
+            hostLayout->removeWidget(m_tabStrip);
+        // setTitleBarContent() hid the title label and enlarged the bar: restore WinWindow's
+        // own title bar (as recorded before embedding) so it does not stay empty above the tabs
+        auto *oldFrame = qobject_cast<WinWindow *>(oldHost->parentWidget());
+        if (oldFrame && oldHost->objectName() == QLatin1String("titleBar")) {
+            if (m_savedTitleBar.valid && m_savedTitleBar.bar == oldHost) {
+                // Toggling PiP since embedding already gave the bar and its buttons the sizes of
+                // the current mode (26 px compact or 36 px normal): only restore the recorded
+                // sizes when they belong to that same mode
+                if (m_savedTitleBar.pip == oldFrame->isPictureInPicture()) {
+                    oldHost->setMaximumHeight(QWIDGETSIZE_MAX);
+                    oldHost->setMinimumHeight(m_savedTitleBar.minHeight);
+                    oldHost->setMaximumHeight(m_savedTitleBar.maxHeight);
+                    for (const auto &saved : std::as_const(m_savedTitleBar.buttons)) {
+                        if (QWidget *btn = saved.first.data()) {
+                            btn->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+                            btn->setMinimumSize(saved.second.first);
+                            btn->setMaximumSize(saved.second.second);
+                        }
+                    }
+                }
+                if (m_savedTitleBar.hasMargins && oldHost->layout())
+                    oldHost->layout()->setContentsMargins(m_savedTitleBar.margins);
+            }
+            if (auto *label = oldHost->findChild<QLabel *>(QStringLiteral("titleLabel"),
+                                                           Qt::FindDirectChildrenOnly))
+                label->show();
+        }
+    }
+    m_savedTitleBar = SavedTitleBar();
+    m_tabStrip->setParent(this);
+    m_tabStrip->setFixedHeight(40);
+    if (auto *vl = qobject_cast<QVBoxLayout *>(layout()))
+        vl->insertWidget(0, m_tabStrip);
+    applyTabStripStyle();
+    m_tabStrip->show();
+}
+
+bool Explorer::embedTabStripInTitleBar()
+{
+    if (m_tabStripInTitleBar)
+        return true;
+    if (!m_tabStrip)
+        return false;
+    // Only when Explorer is the sole, direct content of its window: not a tab merged into
+    // another window and not the first tab of a window that received tabbed content
+    auto *frame = qobject_cast<WinWindow *>(parentWidget());
+    if (!frame || frame->contentWidget() != this || frame->tabCount() > 1)
+        return false;
+    if (layout())
+        layout()->removeWidget(m_tabStrip);
+    m_tabStrip->setMinimumHeight(0);
+    m_tabStrip->setMaximumHeight(QWIDGETSIZE_MAX);
+    // Record the title bar's own geometry so reclaimTabStrip() can restore it exactly
+    m_savedTitleBar = SavedTitleBar();
+    if (auto *bar = frame->findChild<QWidget *>(QStringLiteral("titleBar"), Qt::FindDirectChildrenOnly)) {
+        m_savedTitleBar.bar = bar;
+        m_savedTitleBar.valid = true;
+        m_savedTitleBar.pip = frame->isPictureInPicture();
+        m_savedTitleBar.minHeight = bar->minimumHeight();
+        m_savedTitleBar.maxHeight = bar->maximumHeight();
+        if (QLayout *barLayout = bar->layout()) {
+            m_savedTitleBar.hasMargins = true;
+            m_savedTitleBar.margins = barLayout->contentsMargins();
+        }
+        const auto buttons = bar->findChildren<QPushButton *>(QString(), Qt::FindDirectChildrenOnly);
+        for (QPushButton *btn : buttons)
+            m_savedTitleBar.buttons.append(
+                qMakePair(QPointer<QWidget>(btn), qMakePair(btn->minimumSize(), btn->maximumSize())));
+    }
+    m_tabStripInTitleBar = true;
+    frame->setTitleBarContent(m_tabStrip);
+    applyTabStripStyle();
+    FluentFont::retint(m_tabStrip, m_dark);
+    m_tabStrip->show();
+    return true;
+}
+
+QString Explorer::currentTabTitle() const
+{
+    return m_tabs ? m_tabs->tabText(m_tabs->currentIndex()) : QString();
+}
+
+QStringList Explorer::navigationItemTexts() const
+{
+    QStringList out;
+    for (int i = 0; i < m_places->count(); ++i) {
+        const QListWidgetItem *it = m_places->item(i);
+        if (!it->data(kNavSeparatorRole).toBool())
+            out << it->text();
+    }
+    return out;
+}
+
+QList<QPair<QString, QString>> Explorer::navigationItems() const
+{
+    QList<QPair<QString, QString>> out;
+    for (int i = 0; i < m_places->count(); ++i) {
+        const QListWidgetItem *it = m_places->item(i);
+        if (!it->data(kNavSeparatorRole).toBool())
+            out.append({it->text(), it->data(Qt::UserRole).toString()});
+    }
+    return out;
+}
+
+QChar Explorer::driveLetterFor(const QString &mountPoint, const QStringList &mountPoints)
+{
+    if (mountPoint == QLatin1String("/"))
+        return QLatin1Char('C');
+    QStringList others = mountPoints;
+    others.removeAll(QStringLiteral("/"));
+    others.removeDuplicates();
+    others.sort();
+    const int idx = others.indexOf(mountPoint);
+    if (idx < 0 || idx > 'Z' - 'D')
+        return QChar();
+    return QChar(static_cast<char16_t>(u'D' + idx));
+}
+
+QString Explorer::driveDisplayName(const QString &mountPoint, const QString &label,
+                                   const QStringList &mountPoints)
+{
+    QString name;
+    if (mountPoint == QLatin1String("/"))
+        name = QStringLiteral("Lokale schijf");
+    else
+        name = label.trimmed().isEmpty() ? QStringLiteral("Gegevens") : label.trimmed();
+    const QChar letter = driveLetterFor(mountPoint, mountPoints);
+    if (letter.isNull())
+        return name;
+    return QStringLiteral("%1 (%2:)").arg(name, QString(letter));
+}
+
+void Explorer::applyTabStripStyle()
+{
+    if (!m_tabStrip)
+        return;
+    const bool dark = m_dark;
+    // The selected tab uses the address row's colour so both read as one surface
+    const QString navBg = dark ? QStringLiteral("#2c2c2c") : QStringLiteral("#f8f9fb");
+    const QString stripBg = m_tabStripInTitleBar ? QStringLiteral("transparent")
+                                                 : (dark ? QStringLiteral("#202020") : QStringLiteral("#e8edf2"));
+    const QString text = dark ? QStringLiteral("#ffffff") : QStringLiteral("#1a1a1a");
+    const QString muted = dark ? QStringLiteral("#c5c5c5") : QStringLiteral("#3f3f46");
+    const QString sep = dark ? QStringLiteral("rgba(255,255,255,40)") : QStringLiteral("rgba(0,0,0,38)");
+    const QString hover = dark ? QStringLiteral("rgba(255,255,255,18)") : QStringLiteral("rgba(0,0,0,14)");
+    m_tabStrip->setStyleSheet(QStringLiteral(
+        "QWidget#tabStrip { background: %1; border: none; }"
+        "QTabBar { background: transparent; border: none; }"
+        "QTabBar::tab { background: transparent; color: %2; border: none; height: 40px;"
+        " padding: 0px 4px 0px 10px; min-width: 150px; max-width: 240px; font-size: 12px; }"
+        "QTabBar::tab:selected { background: %3; color: %4; border-top-left-radius: 8px;"
+        " border-top-right-radius: 8px; }"
+        "QTabBar::tab:!selected { margin-top: 6px; margin-bottom: 6px; border-right: 1px solid %5; }"
+        "QTabBar::tab:!selected:hover { background: %6; border-radius: 6px; border-right-color: transparent; }"
+        "QTabBar QToolButton { background: %3; border: none; border-radius: 4px; }"
+        "QPushButton#newTabBtn { background: transparent; border: none; border-radius: 6px; padding: 0px; }"
+        "QPushButton#newTabBtn:hover { background: %6; }"
+        "QPushButton#tabCloseBtn { background: transparent; border: none; border-radius: 4px; padding: 0px; }"
+        "QPushButton#tabCloseBtn:hover { background: %6; }")
+        .arg(stripBg, muted, navBg, text, sep, hover));
+    FluentFont::retint(m_tabStrip, dark);
+}
+
+void Explorer::syncViewToggles()
+{
+    // Deze pc, Galerij, Netwerk and tag pages have no file view: nothing to toggle there
+    const bool fileView = !isVirtualUri(m_currentPath);
+    if (m_viewDetailsBtn) {
+        m_viewDetailsBtn->setEnabled(fileView);
+        m_viewDetailsBtn->setChecked(fileView && m_viewMode == 3);
+    }
+    if (m_viewTilesBtn) {
+        m_viewTilesBtn->setEnabled(fileView);
+        m_viewTilesBtn->setChecked(fileView && m_viewMode == 0);
+    }
+}
+
+void Explorer::addGroupBySubmenu(QMenu *menu)
+{
+    QMenu *group = menu->addMenu("Groeperen op");
+    auto addMode = [this, group](const QString &label, GroupByMode mode) {
+        QAction *a = group->addAction(label);
+        a->setCheckable(true);
+        a->setChecked(m_groupByMode == mode);
+        connect(a, &QAction::triggered, this, [this, mode] { setGroupByMode(mode); });
+    };
+    addMode(QStringLiteral("Naam"), GroupByMode::Name);
+    addMode(QStringLiteral("Gewijzigd op"), GroupByMode::Date);
+    addMode(QStringLiteral("Type"), GroupByMode::Type);
+    addMode(QStringLiteral("Grootte"), GroupByMode::Size);
+    group->addSeparator();
+    addMode(QStringLiteral("(Geen)"), GroupByMode::None);
+}
+
+void Explorer::populateMoreMenu(QMenu *m)
+{
+    // Windows 11 "Meer weergeven" menu, plus what used to be extra command bar buttons
+    // (Groeperen, Selectie, Split) and the "Inhoud" search toggle.
+    const QColor ink = m_dark ? QColor("#f3f3f3") : QColor("#1a1a1a");
+    auto withIcon = [&ink](QAction *a, const QString &glyph) {
+        a->setIcon(WinIcons::fluentGlyph(glyph, 16, ink));
+        return a;
+    };
+    withIcon(m->addAction("Ongedaan maken\tCtrl+Z", this, &Explorer::undoLastAction), QStringLiteral("undo"));
+    withIcon(m->addAction("Opnieuw\tCtrl+Y", this, &Explorer::redoLastAction), QStringLiteral("redo"));
+    m->addSeparator();
+    withIcon(m->addAction("Vastmaken aan Snelle toegang", this, [this] {
+        if (!isVirtualUri(m_currentPath))
+            togglePinFolder(m_currentPath);
+    }), QStringLiteral("pin"));
+    m->addSeparator();
+    withIcon(m->addAction("Alles selecteren\tCtrl+A", this, [this] {
+        if (auto *v = focusedFileView()) v->selectAll();
+    }), QStringLiteral("select_all"));
+    m->addAction("Niets selecteren", this, [this] {
+        if (auto *v = focusedFileView()) v->clearSelection();
+    });
+    m->addAction("Selectie omkeren", this, [this] {
+        auto *v = focusedFileView();
+        if (!v || !v->selectionModel() || !v->model())
+            return;
+        const QModelIndex root = v->rootIndex();
+        const int rows = v->model()->rowCount(root);
+        if (rows <= 0)
+            return;
+        const QItemSelection all(v->model()->index(0, 0, root),
+                                 v->model()->index(rows - 1, v->model()->columnCount(root) - 1, root));
+        v->selectionModel()->select(all, QItemSelectionModel::Toggle);
+    });
+    m->addSeparator();
+    addGroupBySubmenu(m);
+    QAction *chkAct = withIcon(m->addAction("Selectievakjes voor items"), QStringLiteral("checkbox"));
+    chkAct->setCheckable(true);
+    chkAct->setChecked(m_itemCheckboxes);
+    connect(chkAct, &QAction::triggered, this, &Explorer::setItemCheckboxesEnabled);
+    QAction *splitAct = withIcon(m->addAction("Gesplitste weergave\tF3"), QStringLiteral("details"));
+    splitAct->setCheckable(true);
+    splitAct->setChecked(m_splitViewVisible);
+    connect(splitAct, &QAction::triggered, this, [this] { toggleSplitView(); });
+    QAction *contentAct = withIcon(m->addAction("Zoeken in bestandsinhoud"), QStringLiteral("search"));
+    contentAct->setCheckable(true);
+    contentAct->setChecked(m_contentSearchMode);
+    connect(contentAct, &QAction::triggered, this, [this](bool on) {
+        m_contentSearchMode = on;
+        m_status->setText(on ? "Zoeken in bestandsinhoud: typ een term en druk op Enter"
+                             : "Zoeken op bestandsnaam");
+    });
+    m->addSeparator();
+    withIcon(m->addAction("Comprimeren naar ZIP-bestand", this, &Explorer::compressSelected), QStringLiteral("zip"));
+    withIcon(m->addAction("Schijfruimte analyseren...", this, [this] { openDiskTreemap(currentDirPath()); }),
+             QStringLiteral("storage"));
+    withIcon(m->addAction("Netwerkverbinding toevoegen...", this, &Explorer::showGvfsConnectDialog),
+             QStringLiteral("network"));
+    m->addAction("Contextmenu aanpassen...", this, &Explorer::showCustomizeContextMenuDialog);
+    m->addSeparator();
+    withIcon(m->addAction("Eigenschappen\tAlt+Enter", this, &Explorer::showProperties), QStringLiteral("properties"));
+}
+
+QStringList Explorer::moreMenuActionTexts()
+{
+    QMenu m(this);
+    populateMoreMenu(&m);
+    QStringList out;
+    for (QAction *a : m.actions()) {
+        if (!a->isSeparator())
+            out << a->text().section(QLatin1Char('\t'), 0, 0);
+    }
+    return out;
 }
 
 void Explorer::setDarkTheme(bool dark)
@@ -974,11 +1554,8 @@ void Explorer::setDarkTheme(bool dark)
         setStyleSheet(
             "Explorer { background: #191919; }"
             "QWidget { color: #f3f3f3; }"
-            "QWidget#tabStrip { background: #202020; border-bottom: 1px solid #2d2d2d; }"
-            "QTabBar::tab { background: transparent; color: #b4b4b4; padding: 7px 14px; margin-top: 4px; margin-left: 4px; border-top-left-radius: 7px; border-top-right-radius: 7px; font-size: 12px; min-width: 110px; }"
-            "QTabBar::tab:selected { background: #2c2c2c; color: #ffffff; font-weight: bold; }"
-            "QTabBar::tab:hover:!selected { background: rgba(255,255,255,14); }"
             "QWidget#navBar, QWidget#cmdBar { background: #2c2c2c; border-bottom: 1px solid #383838; }"
+            "QFrame#cmdSep { background: #484848; border: none; }"
             "QWidget#breadcrumbBar { background: #202020; border: 1px solid #3d3d3d; border-radius: 6px; }"
             "QLineEdit { background: #202020; border: 1px solid #3d3d3d; border-radius: 6px; padding: 5px 10px; font-size: 12px; color: #ffffff; }"
             "QLineEdit:focus { border: 1px solid #60cdff; }"
@@ -990,14 +1567,20 @@ void Explorer::setDarkTheme(bool dark)
             "QPushButton#crumbBtn:hover { background: rgba(255,255,255,20); }"
             "QPushButton#homePill { background: #2d2d2d; color: #f3f3f3; border: 1px solid #404040; border-radius: 14px; padding: 5px 14px; font-size: 12px; }"
             "QPushButton#homePill[pillActive=\"true\"] { background: #60cdff; color: #000000; border: none; font-weight: bold; }"
+            "QLabel#homeSectionTitle { font-size: 13px; font-weight: 600; color: #ffffff; }"
+            "QToolButton#quickTile { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 4px; font-size: 12px; color: #f3f3f3; }"
+            "QToolButton#quickTile:hover { background: rgba(255,255,255,14); border-color: rgba(255,255,255,20); }"
+            "QPushButton#homeTab { background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 0px; padding: 6px 2px; font-size: 12px; color: #b4b4b4; }"
+            "QPushButton#homeTab:hover { color: #ffffff; background: transparent; }"
+            "QPushButton#homeTab[pillActive=\"true\"] { color: #ffffff; border-bottom: 2px solid #60cdff; }"
             "QPushButton#actionBtn { background: #0067c0; color: #ffffff; border-radius: 6px; padding: 5px 12px; font-size: 12px; font-weight: bold; }"
             "QPushButton#dangerBtn { background: #c42b1c; color: #ffffff; border-radius: 6px; padding: 5px 12px; font-size: 12px; font-weight: bold; }"
-            "QWidget#homePills, QWidget#filterChipsBar { background: #191919; border-bottom: 1px solid #2d2d2d; }"
+            "QWidget#homePills { background: #191919; border-bottom: 1px solid #2d2d2d; }"
             "QWidget#trashBar { background: #1e293b; border-bottom: 1px solid #334155; }"
             "QSplitter::handle { background: #2d2d2d; width: 1px; }"
             "QListWidget { background: #202020; border: none; outline: none; padding: 6px; }"
-            "QListWidget::item { padding: 7px 10px; border-radius: 6px; font-size: 12px; color: #f3f3f3; }"
-            "QListWidget::item:selected { background: #333333; font-weight: bold; }"
+            "QListWidget::item { padding: 6px 8px; border-radius: 6px; font-size: 12px; color: #f3f3f3; }"
+            "QListWidget::item:selected { background: #333333; }"
             "QListWidget::item:hover:!selected { background: rgba(255,255,255,12); }"
             "QListView, QTreeView, QScrollArea { background: #191919; border: none; outline: none; color: #f3f3f3; }"
             "QListView::item:selected, QTreeView::item:selected { background: #2d4a66; color: #ffffff; border-radius: 5px; }"
@@ -1006,16 +1589,16 @@ void Explorer::setDarkTheme(bool dark)
             "QWidget#detailsPane { background: #202020; border-left: 1px solid #333333; }"
             "QLabel#detTitle { font-size: 13px; font-weight: bold; color: #ffffff; }"
             "QLabel#detMeta { font-size: 11px; color: #b4b4b4; }"
-            "QLabel#statusBar { color: #b4b4b4; padding: 5px 14px; font-size: 11px; background: #202020; border-top: 1px solid #333333; }");
+            "QWidget#statusRow { background: #202020; border-top: 1px solid #333333; }"
+            "QLabel#statusBar { color: #b4b4b4; padding: 5px 14px; font-size: 11px; background: transparent; }"
+            "QPushButton#statusViewBtn { padding: 0px; border-radius: 4px; }"
+            "QPushButton#statusViewBtn:checked { background: rgba(255,255,255,24); }");
     } else {
         setStyleSheet(
             "Explorer { background: #ffffff; }"
             "QWidget { color: #1a1a1a; }"
-            "QWidget#tabStrip { background: #e8edf2; border-bottom: 1px solid #d4d8de; }"
-            "QTabBar::tab { background: transparent; color: #3f3f46; padding: 7px 14px; margin-top: 4px; margin-left: 4px; border-top-left-radius: 7px; border-top-right-radius: 7px; font-size: 12px; min-width: 110px; }"
-            "QTabBar::tab:selected { background: #f8f9fb; color: #1a1a1a; font-weight: bold; }"
-            "QTabBar::tab:hover:!selected { background: rgba(255,255,255,120); }"
             "QWidget#navBar, QWidget#cmdBar { background: #f8f9fb; border-bottom: 1px solid #e5e7eb; }"
+            "QFrame#cmdSep { background: #d8dbe0; border: none; }"
             "QWidget#breadcrumbBar { background: #ffffff; border: 1px solid #d4d4d8; border-radius: 6px; }"
             "QLineEdit { background: #ffffff; border: 1px solid #d4d4d8; border-radius: 6px; padding: 5px 10px; font-size: 12px; color: #1a1a1a; }"
             "QLineEdit:focus { border: 1px solid #0067c0; }"
@@ -1029,14 +1612,20 @@ void Explorer::setDarkTheme(bool dark)
             "QPushButton#homePill { background: #f3f3f6; color: #1a1a1a; border: 1px solid #e2e2e6; border-radius: 14px; padding: 5px 14px; font-size: 12px; }"
             "QPushButton#homePill:hover { background: #e8e8ee; }"
             "QPushButton#homePill[pillActive=\"true\"] { background: #0067c0; color: #ffffff; border: none; font-weight: bold; }"
+            "QLabel#homeSectionTitle { font-size: 13px; font-weight: 600; color: #1a1a1a; }"
+            "QToolButton#quickTile { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 4px; font-size: 12px; color: #1a1a1a; }"
+            "QToolButton#quickTile:hover { background: rgba(0,0,0,8); border-color: rgba(0,0,0,12); }"
+            "QPushButton#homeTab { background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 0px; padding: 6px 2px; font-size: 12px; color: #5f5f5f; }"
+            "QPushButton#homeTab:hover { color: #1a1a1a; background: transparent; }"
+            "QPushButton#homeTab[pillActive=\"true\"] { color: #1a1a1a; border-bottom: 2px solid #0067c0; }"
             "QPushButton#actionBtn { background: #0067c0; color: #ffffff; border-radius: 6px; padding: 5px 12px; font-size: 12px; font-weight: bold; }"
             "QPushButton#dangerBtn { background: #c42b1c; color: #ffffff; border-radius: 6px; padding: 5px 12px; font-size: 12px; font-weight: bold; }"
-            "QWidget#homePills, QWidget#filterChipsBar { background: #ffffff; border-bottom: 1px solid #f0f0f4; }"
+            "QWidget#homePills { background: #ffffff; border-bottom: 1px solid #f0f0f4; }"
             "QWidget#trashBar { background: #eff6ff; border-bottom: 1px solid #bfdbfe; }"
             "QSplitter::handle { background: #e5e7eb; width: 1px; }"
             "QListWidget { background: #f5f6f8; border: none; outline: none; padding: 6px; }"
-            "QListWidget::item { padding: 7px 10px; border-radius: 6px; font-size: 12px; color: #1a1a1a; }"
-            "QListWidget::item:selected { background: #e1e8f0; font-weight: bold; }"
+            "QListWidget::item { padding: 6px 8px; border-radius: 6px; font-size: 12px; color: #1a1a1a; }"
+            "QListWidget::item:selected { background: #e1e8f0; }"
             "QListWidget::item:hover:!selected { background: rgba(0,0,0,8); }"
             "QListView, QTreeView, QScrollArea { background: #ffffff; border: none; outline: none; color: #1a1a1a; }"
             "QListView { padding: 8px; }"
@@ -1046,8 +1635,14 @@ void Explorer::setDarkTheme(bool dark)
             "QWidget#detailsPane { background: #f8f9fb; border-left: 1px solid #e5e7eb; }"
             "QLabel#detTitle { font-size: 13px; font-weight: bold; color: #1a1a1a; }"
             "QLabel#detMeta { font-size: 11px; color: #52525b; }"
-            "QLabel#statusBar { color: #52525b; padding: 5px 14px; font-size: 11px; background: #f5f6f8; border-top: 1px solid #e5e7eb; }");
+            "QWidget#statusRow { background: #f5f6f8; border-top: 1px solid #e5e7eb; }"
+            "QLabel#statusBar { color: #52525b; padding: 5px 14px; font-size: 11px; background: transparent; }"
+            "QPushButton#statusViewBtn { padding: 0px; border-radius: 4px; }"
+            "QPushButton#statusViewBtn:checked { background: rgba(0,0,0,12); }");
     }
+    m_places->setProperty("navDark", dark);
+    m_places->viewport()->update();
+    applyTabStripStyle();
     if (m_currentPath == kThisPcUri)
         rebuildThisPcPage();
     else if (m_currentPath == kGalleryUri)
@@ -1065,6 +1660,22 @@ bool Explorer::eventFilter(QObject *watched, QEvent *event)
         if (fileViewport)
             return handleFileDropEvent(watched, event);
     }
+    // Navigation pane: the chevron in front of "Deze pc" folds the drive list in/out
+    if (event->type() == QEvent::MouseButtonPress && watched == m_places->viewport()) {
+        auto *me = static_cast<QMouseEvent *>(event);
+        const QPoint pt = me->position().toPoint();
+        QListWidgetItem *it = m_places->itemAt(pt);
+        if (me->button() == Qt::LeftButton && it && it->data(kNavExpandRole).isValid()) {
+            const QRect r = m_places->visualItemRect(it);
+            const int chevronRight = r.left() + it->data(kNavDepthRole).toInt() * kNavIndentPx + kNavChevronPx;
+            if (pt.x() <= chevronRight + 2 && it->data(Qt::UserRole).toString() == kThisPcUri) {
+                m_thisPcExpanded = !m_thisPcExpanded;
+                QSettings("Arento", "ArentoOS").setValue("explorer/navThisPcExpanded", m_thisPcExpanded);
+                QTimer::singleShot(0, this, &Explorer::rebuildPlaces);
+                return true;
+            }
+        }
+    }
     if (event->type() == QEvent::MouseButtonRelease) {
         auto *me = static_cast<QMouseEvent *>(event);
         if (me->button() == Qt::MiddleButton) {
@@ -1072,7 +1683,7 @@ bool Explorer::eventFilter(QObject *watched, QEvent *event)
             if (watched == m_view->viewport()) view = m_view;
             else if (watched == m_treeView->viewport()) view = m_treeView;
             if (view) {
-                const QModelIndex idx = view->indexAt(me->pos());
+                const QModelIndex idx = view->indexAt(me->position().toPoint());
                 if (idx.isValid() && m_model->isDir(idx)) {
                     addTab(m_model->filePath(idx));
                     return true;
@@ -1182,62 +1793,77 @@ QString Explorer::currentDirPath() const
 
 void Explorer::rebuildPlaces()
 {
+    // Windows 11 navigation pane: Start, Galerij | Snelle toegang folders (pinned) |
+    // Deze pc (drives as C:, D:, ...), Netwerk | Tags, Prullenbak. No raw mount paths.
     m_places->clear();
-    auto addPlace = [&](const QString &name, const QIcon &ic, const QString &path) {
+    const QColor accent = m_dark ? QColor("#60cdff") : QColor("#0067c0");
+    auto addPlace = [&](const QString &name, const QIcon &ic, const QString &path, int depth) {
         auto *it = new QListWidgetItem(ic, name, m_places);
         it->setData(Qt::UserRole, path);
+        it->setData(kNavDepthRole, depth);
+        it->setToolTip(name);
+        return it;
     };
-    addPlace("Thuis", WinIcons::folder(18), QDir::homePath());
-    addPlace("Galerij", WinIcons::fluentGlyph("palette", 18, m_dark ? QColor("#60cdff") : QColor("#0067c0")), kGalleryUri);
-    addPlace("Bureaublad", WinIcons::folder(18), QStandardPaths::writableLocation(QStandardPaths::DesktopLocation));
-    addPlace("Documenten", WinIcons::folder(18), QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
-    addPlace("Downloads", WinIcons::folder(18), QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));
-    addPlace("Muziek", WinIcons::folder(18), QStandardPaths::writableLocation(QStandardPaths::MusicLocation));
-    addPlace("Video's", WinIcons::folder(18), QStandardPaths::writableLocation(QStandardPaths::MoviesLocation));
+    auto addSeparator = [&] {
+        auto *it = new QListWidgetItem(m_places);
+        it->setFlags(Qt::NoItemFlags);
+        it->setData(kNavSeparatorRole, true);
+    };
 
-    // User-pinned Quick Access favorites
-    const QStringList pinned = QSettings("Arento", "ArentoOS").value("explorer/pinnedFolders").toStringList();
-    for (const QString &pf : pinned) {
-        if (QDir(pf).exists())
-            addPlace("\u2605 " + QFileInfo(pf).fileName(), WinIcons::folder(16), pf);
-    }
+    addPlace(homePageTitle(), WinIcons::fluentGlyph("home", 16, accent), QDir::homePath(), 0);
+    addPlace("Galerij", WinIcons::fluentGlyph("gallery", 16, accent), kGalleryUri, 0);
 
-    // Cloud sync folders if present
-    for (const QString &cname : QStringList{"Nextcloud", "OneDrive", "Google Drive", "Dropbox"}) {
+    // Cloud sync folders (Windows shows OneDrive here)
+    for (const QString &cname : QStringList{"OneDrive", "Nextcloud", "Google Drive", "Dropbox"}) {
         const QString cp = QDir::home().filePath(cname);
         if (QDir(cp).exists())
-            addPlace(cname, WinIcons::network(16, QColor("#0067c0")), cp);
+            addPlace(cname, WinIcons::network(16, accent), cp, 0);
     }
+    addSeparator();
 
-    addPlace("Deze pc", WinIcons::thisPc(18), kThisPcUri);
-    addPlace("Lokale schijf (/)", WinIcons::thisPc(18), QDir::rootPath());
-
-    // Automatically list mounted external / USB drives
-    for (const QStorageInfo &st : QStorageInfo::mountedVolumes()) {
-        if (!st.isValid() || !st.isReady())
+    // Snelle toegang: the known folders plus user-pinned folders, all with a pin glyph
+    const QList<QPair<QString, QStandardPaths::StandardLocation>> known = {
+        {QStringLiteral("Bureaublad"), QStandardPaths::DesktopLocation},
+        {QStringLiteral("Downloads"), QStandardPaths::DownloadLocation},
+        {QStringLiteral("Documenten"), QStandardPaths::DocumentsLocation},
+        {QStringLiteral("Afbeeldingen"), QStandardPaths::PicturesLocation},
+        {QStringLiteral("Muziek"), QStandardPaths::MusicLocation},
+        {QStringLiteral("Video's"), QStandardPaths::MoviesLocation},
+    };
+    QStringList shownPaths;
+    for (const auto &k : known) {
+        const QString path = QStandardPaths::writableLocation(k.second);
+        shownPaths << path;
+        addPlace(k.first, WinIcons::folder(16), path, 0)->setData(kNavPinnedRole, true);
+    }
+    const QStringList pinned = QSettings("Arento", "ArentoOS").value("explorer/pinnedFolders").toStringList();
+    for (const QString &pf : pinned) {
+        if (!QDir(pf).exists() || shownPaths.contains(pf))
             continue;
-        const QString root = st.rootPath();
-        if (root.startsWith("/media/") || root.startsWith("/mnt/") || root.startsWith("/run/media/")) {
-            const QString label = st.displayName().isEmpty() ? QFileInfo(root).fileName() : st.displayName();
-            addPlace("  " + label, WinIcons::thisPc(16), root);
-        }
+        const QString name = QFileInfo(pf).fileName().isEmpty() ? driveNameForMountPoint(pf) : QFileInfo(pf).fileName();
+        addPlace(name.isEmpty() ? homePageTitle() : name, WinIcons::folder(16), pf, 0)->setData(kNavPinnedRole, true);
+    }
+    addSeparator();
+
+    // Deze pc with its drives as children (chevron folds them in/out)
+    addPlace("Deze pc", WinIcons::thisPc(16), kThisPcUri, 0)->setData(kNavExpandRole, m_thisPcExpanded);
+    if (m_thisPcExpanded) {
+        const QList<DriveVolume> volumes = driveVolumes();
+        const QStringList mounts = mountPointsOf(volumes);
+        for (const DriveVolume &v : volumes)
+            addPlace(driveDisplayName(v.mountPoint, v.label, mounts), WinIcons::diskDrive(16), v.mountPoint, 1);
     }
 
-    addPlace("Netwerk", WinIcons::network(18, m_dark ? QColor("#60cdff") : QColor("#0067c0")), kNetworkUri);
+    // Netwerk; mounted GVFS/GIO shares are listed on the Netwerk page itself, adding one goes
+    // via this row's context menu
+    addPlace("Netwerk", WinIcons::network(16, accent), kNetworkUri, 0);
+    addSeparator();
 
-    // Live mounted GVFS/GIO shares (SMB, SFTP, FTP, MTP, gphoto2, WebDAV/Nextcloud, Google Drive)
-    const QString gvfsDir = QString("/run/user/%1/gvfs").arg(static_cast<int>(getuid()));
-    for (const QFileInfo &fi : QDir(gvfsDir).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-        addPlace("  \U0001F517 " + fi.fileName(), WinIcons::network(16, QColor("#0067c0")), fi.absoluteFilePath());
-    }
-    addPlace("+ Netwerk / Cloud (GVFS)...", WinIcons::network(16, m_dark ? QColor("#60cdff") : QColor("#0067c0")), kGvfsConnectUri);
+    // File tags & colour labels
+    for (const QString &lbl : ExplorerExtras::FileTagStore::presetColorLabels())
+        addPlace("Tag: " + lbl, colorDotIcon(tagColorForName(lbl)), kTagUriPrefix + lbl, 0);
 
-    // File Tags & Color Labels directly in sidebar
-    for (const QString &lbl : ExplorerExtras::FileTagStore::presetColorLabels()) {
-        addPlace("Tag: " + lbl, colorDotIcon(tagColorForName(lbl)), kTagUriPrefix + lbl);
-    }
-
-    addPlace("Prullenbak", WinIcons::trash(18), trashFilesDir());
+    addPlace("Prullenbak", WinIcons::trash(16), trashFilesDir(), 0);
 }
 
 void Explorer::rebuildBreadcrumbs(const QString &path)
@@ -1270,22 +1896,31 @@ void Explorer::rebuildBreadcrumbs(const QString &path)
     } else if (path.startsWith(kTagUriPrefix)) {
         addSeg("Tag: " + path.mid(kTagUriPrefix.size()), path);
     } else {
-        addSeg("Deze pc", kThisPcUri);
         const QString homeCanon = QFileInfo(QDir::homePath()).canonicalFilePath();
-        if (path == homeCanon) {
-            addSep();
-            addSeg("Thuis", homeCanon);
-        } else {
-            const QStringList parts = path.split('/', Qt::SkipEmptyParts);
-            QString acc;
-            for (const QString &part : parts) {
+        if (!homeCanon.isEmpty() && path == homeCanon) {
+            addSeg(homePageTitle(), homeCanon);
+        } else if (!homeCanon.isEmpty() && path.startsWith(homeCanon + '/')) {
+            // User folders: "Deze pc > Documenten > ..." (no /home/<user> like Windows hides C:\Users)
+            addSeg("Deze pc", kThisPcUri);
+            QString acc = homeCanon;
+            for (const QString &part : path.mid(homeCanon.size()).split('/', Qt::SkipEmptyParts)) {
                 acc += '/' + part;
                 addSep();
                 addSeg(part, acc);
             }
-            if (parts.isEmpty()) {
+        } else {
+            // "Deze pc > Lokale schijf (C:) > usr > share" (the drive instead of a raw mount path)
+            const QList<DriveVolume> volumes = driveVolumes();
+            const DriveVolume drive = driveContaining(path, volumes);
+            addSeg("Deze pc", kThisPcUri);
+            addSep();
+            addSeg(driveDisplayName(drive.mountPoint, drive.label, mountPointsOf(volumes)), drive.mountPoint);
+            QString acc = drive.mountPoint == QLatin1String("/") ? QString() : drive.mountPoint;
+            const QString rest = path.mid(drive.mountPoint == QLatin1String("/") ? 0 : drive.mountPoint.size());
+            for (const QString &part : rest.split('/', Qt::SkipEmptyParts)) {
+                acc += '/' + part;
                 addSep();
-                addSeg("Lokale schijf (/)", "/");
+                addSeg(part, acc);
             }
         }
     }
@@ -1370,14 +2005,13 @@ void Explorer::rebuildThisPcPage()
     auto *dGrid = new QGridLayout();
     dGrid->setSpacing(12);
     int dIdx = 0;
-    QStringList seenRoots;
-    for (const QStorageInfo &st : QStorageInfo::mountedVolumes()) {
+    const QList<DriveVolume> volumes = driveVolumes();
+    const QStringList mounts = mountPointsOf(volumes);
+    for (const DriveVolume &vol : volumes) {
+        const QStorageInfo st(vol.mountPoint);
         if (!st.isValid() || !st.isReady() || st.bytesTotal() <= 0)
             continue;
-        const QString root = st.rootPath();
-        if (root.startsWith("/snap") || root.startsWith("/boot") || root.startsWith("/run/user") || seenRoots.contains(root))
-            continue;
-        seenRoots << root;
+        const QString root = vol.mountPoint;
 
         auto *card = new QPushButton(container);
         card->setFocusPolicy(Qt::NoFocus);
@@ -1391,13 +2025,12 @@ void Explorer::rebuildThisPcPage()
         hl->setSpacing(12);
 
         auto *icLbl = new QLabel(card);
-        icLbl->setPixmap(WinIcons::thisPc(40).pixmap(40, 40));
+        icLbl->setPixmap(WinIcons::diskDrive(40).pixmap(40, 40));
         icLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
 
         auto *infoCol = new QVBoxLayout();
         infoCol->setSpacing(4);
-        const QString title = (root == "/") ? "Lokale schijf (/)"
-                                            : (st.displayName().isEmpty() ? root : QString("%1 (%2)").arg(st.displayName(), root));
+        const QString title = driveDisplayName(root, vol.label, mounts);
         auto *titleLbl = new QLabel(title, card);
         titleLbl->setStyleSheet("font-size: 13px; font-weight: bold;");
         titleLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -1494,12 +2127,16 @@ void Explorer::addTab(const QString &path)
 {
     TabState st;
     m_tabStates << st;
-    const int idx = m_tabs->addTab(WinIcons::folder(16), "Thuis");
+    const int idx = m_tabs->addTab(WinIcons::folder(16), homePageTitle());
     auto *closeBtn = new QPushButton("\u2715", m_tabs);
-    closeBtn->setFixedSize(18, 18);
+    closeBtn->setObjectName("tabCloseBtn");
+    closeBtn->setFixedSize(22, 22);
     closeBtn->setFocusPolicy(Qt::NoFocus);
-    closeBtn->setStyleSheet("QPushButton { color: #71717a; background: transparent; border: none; border-radius: 4px; font-size: 10px; padding: 0; }"
-                            "QPushButton:hover { background: rgba(128,128,128,45); }");
+    closeBtn->setToolTip("Tabblad sluiten (Ctrl+W)");
+    closeBtn->setAccessibleName("Tabblad sluiten");
+    // Small Fluent "dismiss" glyph; the text glyph stays when the icon font is missing
+    if (FluentFont::tag(closeBtn, "close", 10))
+        FluentFont::retint(closeBtn, m_dark);
     connect(closeBtn, &QPushButton::clicked, this, [this, closeBtn] {
         for (int i = 0; i < m_tabs->count(); ++i) {
             if (m_tabs->tabButton(i, QTabBar::RightSide) == closeBtn) {
@@ -1561,11 +2198,6 @@ int Explorer::tabCount() const
 void Explorer::toggleSplitView()
 {
     m_splitViewVisible = !m_splitViewVisible;
-    if (m_splitBtn) {
-        m_splitBtn->blockSignals(true);
-        m_splitBtn->setChecked(m_splitViewVisible);
-        m_splitBtn->blockSignals(false);
-    }
     if (m_splitView) {
         m_splitView->setVisible(m_splitViewVisible);
         if (m_splitViewVisible) {
@@ -1596,11 +2228,6 @@ void Explorer::setGroupByMode(GroupByMode mode)
 void Explorer::setItemCheckboxesEnabled(bool enabled)
 {
     m_itemCheckboxes = enabled;
-    if (m_checkboxBtn) {
-        m_checkboxBtn->blockSignals(true);
-        m_checkboxBtn->setChecked(enabled);
-        m_checkboxBtn->blockSignals(false);
-    }
     const auto selMode = enabled ? QAbstractItemView::MultiSelection : QAbstractItemView::ExtendedSelection;
     if (m_view) m_view->setSelectionMode(selMode);
     if (m_treeView) m_treeView->setSelectionMode(selMode);
@@ -1867,7 +2494,7 @@ void Explorer::rebuildTagView(const QString &tag)
 void Explorer::showGvfsConnectDialog()
 {
     QDialog dlg(this);
-    dlg.setWindowTitle("Netwerk / Cloud verbinden (GVFS + Sleutelhanger)");
+    dlg.setWindowTitle("Netwerkverbinding toevoegen");
     dlg.setFixedWidth(460);
     auto *vl = new QVBoxLayout(&dlg);
     vl->setContentsMargins(16, 14, 16, 14);
@@ -1900,7 +2527,7 @@ void Explorer::showGvfsConnectDialog()
     if (host.isEmpty()) return;
     const QString uri = host.contains("://") ? host : (schemeBox->currentText() + host);
     const bool ok = ExplorerExtras::mountGvfsUri(uri, userEdit->text().trimmed(), passEdit->text());
-    m_status->setText(ok ? ("GVFS-verbinding gestart: " + uri) : ("Ongeldige GVFS-URI: " + uri));
+    m_status->setText(ok ? ("Verbinding maken met " + uri + "...") : ("Ongeldig netwerkadres: " + uri));
     rebuildPlaces();
 }
 
@@ -2009,13 +2636,22 @@ void Explorer::navigate(const QString &path, bool addToHistory)
     else if (p == kGalleryUri) name = "Galerij";
     else if (p == kNetworkUri) name = "Netwerk";
     else if (p.startsWith(kTagUriPrefix)) name = "Tag: " + p.mid(kTagUriPrefix.size());
-    else if (isHome) name = "Thuis";
+    else if (isHome) name = homePageTitle();
     else if (isTrash) name = "Prullenbak";
-    else name = QFileInfo(p).fileName().isEmpty() ? "Lokale schijf (/)" : QFileInfo(p).fileName();
+    else {
+        // Drive roots carry their Windows name ("Lokale schijf (C:)", "Gegevens (D:)")
+        name = driveNameForMountPoint(p);
+        if (name.isEmpty())
+            name = QFileInfo(p).fileName();
+        if (name.isEmpty())
+            name = driveDisplayName(QStringLiteral("/"), QString(), {QStringLiteral("/")});
+    }
 
     m_tabs->setTabText(ti, name);
+    m_tabs->setTabToolTip(ti, name);
     m_searchEdit->setPlaceholderText(QString("Zoeken in %1").arg(name));
     setWindowTitle(QString("%1 \u2014 Verkenner").arg(name));
+    syncViewToggles();
     updateButtons();
     updateStatus();
     updateDetailsPane();
@@ -2068,6 +2704,7 @@ void Explorer::updateButtons()
 void Explorer::setViewMode(int mode)
 {
     m_viewMode = mode;
+    syncViewToggles();
     if (mode == 3) {
         if (!isVirtualUri(m_currentPath))
             m_viewStack->setCurrentIndex(1);
@@ -2518,7 +3155,6 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
     }
     if (!clipboardFilePaths().isEmpty() && !isVirtualUri(m_currentPath))
         menu.addAction("Plakken", this, &Explorer::pasteClipboard);
-    menu.addAction("Netwerk / Cloud verbinden (GVFS + Sleutelhanger)...", this, &Explorer::showGvfsConnectDialog);
     if (!m_undoStack.isEmpty())
         menu.addAction("Ongedaan maken (Ctrl+Z)", this, &Explorer::undoLastAction);
     if (!m_redoStack.isEmpty())
@@ -3290,7 +3926,7 @@ void Explorer::rebuildNetworkPage()
         vl->addWidget(none);
     } else {
         for (const QFileInfo &fi : gvfsEntries) {
-            auto *btn = new QPushButton(WinIcons::network(22, QColor("#0067c0")), "  " + fi.fileName(), container);
+            auto *btn = new QPushButton(WinIcons::network(22, QColor("#0067c0")), "  " + prettyGvfsName(fi.fileName()), container);
             btn->setFixedHeight(44);
             btn->setStyleSheet(QString("QPushButton { background: %1; border: 1px solid %2; border-radius: 8px; text-align: left; padding: 6px 14px; }").arg(cardBg, border));
             const QString p = fi.absoluteFilePath();

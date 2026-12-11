@@ -78,6 +78,7 @@
 #include "fluentfont.h"
 #include <QAccessible>
 #include <QLabel>
+#include <QHash>
 #include "taskview.h"
 #include "powermenus.h"
 #include "contextmenu.h"
@@ -1027,7 +1028,7 @@ int main(int argc, char *argv[])
 
         // 27. Section 4 UI Depth Wiring: GVFS/Tags sidebar, Filter chips, Collapsible Group-By, Column widths, Undo/Redo NewFolder
         ARENTO_ASSERT(ex.sidebarItemCount() >= 15,
-                      "Explorer sidebar lists GVFS connect item and File Tag / Color Label entries");
+                      "Explorer sidebar lists Windows places, drives and File Tag / Color Label entries");
         ARENTO_ASSERT(ex.groupedHeaderCount() >= 1,
                       "Explorer collapsible Group-By tree populates real expandable group headers");
 
@@ -2300,6 +2301,153 @@ int main(int argc, char *argv[])
         const QStringList regrouped = ctxEx.groupedItemNames();
         ARENTO_ASSERT(regrouped.indexOf("b.txt") >= 0 && regrouped.indexOf("b.txt") < regrouped.indexOf("a.txt"),
                       "Verkenner: sorteren via de kolomkop van het splitpaneel herschikt de zichtbare groepering");
+    }
+
+    // ---- Verkenner als Windows 11: tabbladen in de titelbalk, Start, stationsletters, opdrachtbalk ----
+    {
+        const QStringList driveMounts = {"/media/usb", "/", "/home/data", "/mnt/backup"};
+        const QString rootDrive = Explorer::driveDisplayName("/", "", driveMounts);
+        const QString dataDrive = Explorer::driveDisplayName("/home/data", "", driveMounts);
+        const QString usbDrive = Explorer::driveDisplayName("/media/usb", "USB-stick", driveMounts);
+        const QString backupDrive = Explorer::driveDisplayName("/mnt/backup", "Back-up", driveMounts);
+        ARENTO_ASSERT(rootDrive == "Lokale schijf (C:)" && dataDrive == "Gegevens (D:)"
+                          && usbDrive == "USB-stick (E:)" && backupDrive == "Back-up (F:)",
+                      "Verkenner: stations heten als in Windows (Lokale schijf (C:), Gegevens (D:), label (E:))");
+        const QStringList reversedMounts = {"/mnt/backup", "/media/usb", "/home/data", "/"};
+        ARENTO_ASSERT(Explorer::driveLetterFor("/media/usb", reversedMounts) == QChar(u'E')
+                          && Explorer::driveLetterFor("/", reversedMounts) == QChar(u'C')
+                          && Explorer::driveLetterFor("/onbekend", reversedMounts).isNull(),
+                      "Verkenner: stationsletters zijn stabiel, ongeacht de volgorde van de koppelpunten");
+
+        Explorer lookEx(QDir::homePath());
+        ARENTO_ASSERT(Explorer::homePageTitle() == "Start" && lookEx.currentTabTitle() == "Start"
+                          && lookEx.windowTitle().startsWith("Start"),
+                      "Verkenner: de startpagina heet Start (tabblad en venstertitel), niet Thuis");
+
+        // Check rows by their target, so volume labels of the test machine (e.g. a disk
+        // labelled "Thuis") cannot break the test
+        const QList<QPair<QString, QString>> navRows = lookEx.navigationItems();
+        QHash<QString, QString> navTargetByText;
+        bool navHasLinux = false;
+        bool homeRowIsStart = false;
+        for (const auto &row : navRows) {
+            navTargetByText.insert(row.first, row.second);
+            // Raw mount paths as text, or GVFS mounts (they belong on the Netwerk page)
+            if (row.first.startsWith(QLatin1Char('/')) || row.first == row.second
+                || row.second.contains(QLatin1String("/gvfs")))
+                navHasLinux = true;
+            if (row.second == QDir::homePath() && row.first == "Start")
+                homeRowIsStart = true;
+        }
+        const QString networkTarget = navTargetByText.value("Netwerk");
+        ARENTO_ASSERT(!navHasLinux && homeRowIsStart && navTargetByText.contains("Galerij")
+                          && navTargetByText.contains("Deze pc") && !networkTarget.isEmpty()
+                          && navTargetByText.value("Lokale schijf (C:)") == "/",
+                      "Verkenner: navigatievenster zonder Linux-paden of GVFS, met Start, Deze pc, Lokale schijf (C:) en Netwerk");
+
+        QStringList cmdNames;
+        for (QPushButton *b : lookEx.findChildren<QPushButton *>("cmdBtn"))
+            cmdNames << (b->accessibleName().isEmpty() ? b->text().trimmed() : b->accessibleName());
+        bool extraCmdButtons = false;
+        for (const QString &n : cmdNames) {
+            if (n.startsWith("Groeperen") || n.startsWith("Selectie") || n.startsWith("Split"))
+                extraCmdButtons = true;
+        }
+        ARENTO_ASSERT(!extraCmdButtons && cmdNames.size() == 12 && cmdNames.contains("Nieuw")
+                          && cmdNames.contains("Knippen") && cmdNames.contains("Filteren")
+                          && cmdNames.contains("Meer weergeven") && cmdNames.contains("Details"),
+                      "Verkenner: opdrachtbalk zoals Windows 11 (geen Groeperen/Selectie/Split-knoppen)");
+
+        const QStringList moreTexts = lookEx.moreMenuActionTexts();
+        ARENTO_ASSERT(moreTexts.contains("Groeperen op") && moreTexts.contains("Selectievakjes voor items")
+                          && moreTexts.contains("Gesplitste weergave") && moreTexts.contains("Zoeken in bestandsinhoud")
+                          && moreTexts.contains("Netwerkverbinding toevoegen..."),
+                      "Verkenner: Groeperen, Selectie, Split, inhoud zoeken en netwerk staan in Meer weergeven");
+
+        bool inhoudButton = false;
+        for (QPushButton *b : lookEx.findChildren<QPushButton *>()) {
+            if (b->text().trimmed() == "Inhoud")
+                inhoudButton = true;
+        }
+        ARENTO_ASSERT(!inhoudButton && lookEx.findChild<QWidget *>("filterChipsBar") == nullptr,
+                      "Verkenner: geen filterchiprij en geen Inhoud-knop naast het zoekvak");
+
+        const QList<QPushButton *> viewToggles = lookEx.findChildren<QPushButton *>("statusViewBtn");
+        bool detailsToggleWorks = false;
+        if (viewToggles.size() == 2) {
+            viewToggles.first()->click();
+            detailsToggleWorks = viewToggles.first()->isChecked() && !viewToggles.last()->isChecked();
+        }
+        ARENTO_ASSERT(detailsToggleWorks,
+                      "Verkenner: statusbalk heeft de weergaveknoppen Details en Grote pictogrammen");
+        if (viewToggles.size() == 2 && !networkTarget.isEmpty()) {
+            lookEx.navigateToPath(networkTarget);
+            const bool offOnNetwork = !viewToggles.first()->isEnabled() && !viewToggles.first()->isChecked()
+                && !viewToggles.last()->isEnabled() && !viewToggles.last()->isChecked();
+            lookEx.navigateToPath(QDir::homePath());
+            const bool backInFolder = viewToggles.first()->isEnabled() && viewToggles.first()->isChecked()
+                && viewToggles.last()->isEnabled() && !viewToggles.last()->isChecked();
+            ARENTO_ASSERT(offOnNetwork && backInFolder,
+                          "Verkenner: weergaveknoppen staan uit op Netwerk en volgen weer de weergave in een map");
+        }
+
+        ARENTO_ASSERT(!lookEx.tabStripInTitleBar() && lookEx.findChild<QWidget *>("tabStrip") != nullptr,
+                      "Verkenner: zonder WinWindow blijven de tabbladen bovenaan in het eigen venster");
+        auto *hostedEx = new Explorer(QDir::homePath());
+        WinWindow hostWin(7, "Verkenner", hostedEx);
+        auto *hostTitleBar = hostWin.findChild<QWidget *>("titleBar", Qt::FindDirectChildrenOnly);
+        const int titleBarMinBefore = hostTitleBar ? hostTitleBar->minimumHeight() : -1;
+        const int titleBarMaxBefore = hostTitleBar ? hostTitleBar->maximumHeight() : -1;
+        const bool tabsEmbedded = hostedEx->embedTabStripInTitleBar();
+        ARENTO_ASSERT(tabsEmbedded && hostedEx->tabStripInTitleBar()
+                          && hostWin.findChild<QWidget *>("tabStrip") != nullptr
+                          && hostedEx->findChild<QWidget *>("tabStrip") == nullptr && hostedEx->tabCount() == 1,
+                      "Verkenner: de tabbladen staan in de titelbalk van het venster (WinWindow)");
+
+        // The window gets tabbed content: the strip returns to Explorer and stays there
+        hostWin.addTabbedContent("Ander venster", new QWidget);
+        ARENTO_ASSERT(!hostedEx->tabStripInTitleBar() && hostedEx->findChild<QWidget *>("tabStrip") != nullptr
+                          && !hostedEx->embedTabStripInTitleBar(),
+                      "Verkenner: met tabbladen in het venster staan de verkennertabbladen weer in de verkenner");
+        auto *hostTitleLabel = hostTitleBar
+            ? hostTitleBar->findChild<QLabel *>("titleLabel", Qt::FindDirectChildrenOnly) : nullptr;
+        ARENTO_ASSERT(hostTitleLabel && !hostTitleLabel->isHidden()
+                          && hostTitleBar->minimumHeight() == titleBarMinBefore
+                          && hostTitleBar->maximumHeight() == titleBarMaxBefore,
+                      "Verkenner: na het terugnemen van de tabbladen toont de titelbalk weer de venstertitel");
+
+        // Merged as a tab into another window: the old window (and its title bar) is deleted
+        auto *guestEx = new Explorer(QDir::homePath());
+        auto *guestWin = new WinWindow(8, "Verkenner", guestEx);
+        const bool guestEmbedded = guestEx->embedTabStripInTitleBar();
+        WinWindow mergeHost(9, "Host", new QWidget);
+        mergeHost.addTabbedContent(guestWin->title(), guestWin->contentWidget());
+        delete guestWin;
+        ARENTO_ASSERT(guestEmbedded && !guestEx->tabStripInTitleBar()
+                          && guestEx->findChild<QWidget *>("tabStrip") != nullptr,
+                      "Verkenner: samengevoegd als tabblad neemt de verkenner zijn tabbladstrook mee");
+
+        // PiP switched on after embedding: taking the strip back keeps the compact PiP sizes
+        auto *pipEx = new Explorer(QDir::homePath());
+        WinWindow pipHostWin(10, "Verkenner", pipEx);
+        const bool pipEmbedded = pipEx->embedTabStripInTitleBar();
+        pipHostWin.togglePictureInPicture(QRect(0, 0, 1280, 720));
+        pipHostWin.addTabbedContent("Ander venster", new QWidget);
+        auto *pipTitleBar = pipHostWin.findChild<QWidget *>("titleBar", Qt::FindDirectChildrenOnly);
+        auto *pipTitleLabel = pipTitleBar
+            ? pipTitleBar->findChild<QLabel *>("titleLabel", Qt::FindDirectChildrenOnly) : nullptr;
+        bool pipButtonsCompact = pipTitleBar != nullptr;
+        if (pipTitleBar) {
+            for (QPushButton *btn : pipTitleBar->findChildren<QPushButton *>(QString(), Qt::FindDirectChildrenOnly)) {
+                if (btn->minimumSize() != QSize(32, 26) || btn->maximumSize() != QSize(32, 26))
+                    pipButtonsCompact = false;
+            }
+        }
+        ARENTO_ASSERT(pipEmbedded && pipHostWin.isPictureInPicture() && !pipEx->tabStripInTitleBar()
+                          && pipTitleLabel && !pipTitleLabel->isHidden()
+                          && pipTitleBar->minimumHeight() == 26 && pipTitleBar->maximumHeight() == 26
+                          && pipButtonsCompact,
+                      "Verkenner: in PiP houdt de titelbalk na het terugnemen van de tabbladen de compacte maten");
     }
 
     // ---- Account picture and full name (Windows: Start, Settings, lock screen) ----

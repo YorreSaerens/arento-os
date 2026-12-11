@@ -3,6 +3,7 @@
 #include <QPair>
 class QMenu;
 #include <QPersistentModelIndex>
+#include <QPointer>
 #include <QWidget>
 #include <QStringList>
 #include <QModelIndexList>
@@ -75,13 +76,37 @@ public:
     void navigateToPath(const QString &path) { navigate(path, true); }
     QString currentPath() const { return m_currentPath; }
 
+    // Windows 11 look: the tab strip lives in the title bar of the hosting WinWindow
+    // (in the shell and as a standalone process). Without a WinWindow it stays on top
+    // of Explorer's own layout. Called automatically on show. Only embeds while Explorer is
+    // the sole, direct content of its WinWindow (not a tab of a tabbed window).
+    bool embedTabStripInTitleBar();
+    bool tabStripInTitleBar() const { return m_tabStripInTitleBar; }
+    QString currentTabTitle() const;
+    // Visible texts of the navigation pane (separators skipped)
+    QStringList navigationItemTexts() const;
+    // (text, target) of every navigation row, in order (separators skipped)
+    QList<QPair<QString, QString>> navigationItems() const;
+    // Texts of the command bar's "..." (Meer weergeven) menu, submenus by title, without shortcuts
+    QStringList moreMenuActionTexts();
+    // The home page is called "Start" in Windows 11 nl-NL (settings keys stay unchanged)
+    static QString homePageTitle() { return QStringLiteral("Start"); }
+    // Windows drive letters for mounted volumes: "/" is C:, the other mount points get
+    // D:, E:, ... in sorted mount point order (stable across runs). Null QChar past Z:.
+    static QChar driveLetterFor(const QString &mountPoint, const QStringList &mountPoints);
+    // "Lokale schijf (C:)" for the root, else "<label> (D:)" or "Gegevens (D:)" without a label
+    static QString driveDisplayName(const QString &mountPoint, const QString &label,
+                                    const QStringList &mountPoints);
+
 signals:
     void openImageRequested(const QString &path);
     void detachTabRequested(const QString &path);
 
 protected:
+    bool event(QEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
 private:
     struct TabState {
@@ -145,6 +170,12 @@ private:
     void rebuildGalleryPage();
     void rebuildNetworkPage();
     void rebuildPlaces();
+    void populateMoreMenu(QMenu *menu);
+    void addGroupBySubmenu(QMenu *menu);
+    void applyTabStripStyle();
+    // Move the tab strip from the title bar back to the top of Explorer's own layout
+    void reclaimTabStrip();
+    void syncViewToggles();
     void updateButtons();
     void updateStatus();
     void updateDetailsPane();
@@ -153,6 +184,21 @@ private:
     QString currentDirPath() const;
 
     QTabBar *m_tabs;
+    QPointer<QWidget> m_tabStrip;
+    bool m_tabStripInTitleBar = false;
+    // WinWindow title bar geometry recorded before setTitleBarContent(), restored on reclaim
+    struct SavedTitleBar {
+        QPointer<QWidget> bar;
+        bool valid = false;
+        bool pip = false; // WinWindow's PiP state when recorded (its sizes differ per mode)
+        int minHeight = 0;
+        int maxHeight = 0;
+        bool hasMargins = false;
+        QMargins margins;
+        QList<QPair<QPointer<QWidget>, QPair<QSize, QSize>>> buttons; // button, (min, max)
+    };
+    SavedTitleBar m_savedTitleBar;
+    bool m_thisPcExpanded = true;
     QList<TabState> m_tabStates;
     QFileSystemModel *m_model;
     QWidget *m_homePills = nullptr;
@@ -168,7 +214,6 @@ private:
     QScrollArea *m_networkPage = nullptr;
     QLineEdit *m_pathEdit;
     QLineEdit *m_searchEdit;
-    QPushButton *m_contentSearchBtn = nullptr;
     QPushButton *m_back;
     QPushButton *m_forward;
     QPushButton *m_up;
@@ -195,10 +240,9 @@ private:
     QList<UndoEntry> m_redoStack;
     QStringList m_closedTabPaths;
     QSplitter *m_paneSplitter = nullptr;
-    QWidget *m_filterChipsBar = nullptr;
     QTreeWidget *m_groupedTree = nullptr;
-    QPushButton *m_splitBtn = nullptr;
-    QPushButton *m_checkboxBtn = nullptr;
+    QPushButton *m_viewDetailsBtn = nullptr;
+    QPushButton *m_viewTilesBtn = nullptr;
     QTreeView *m_splitView = nullptr;
     bool m_splitViewVisible = false;
     QMetaObject::Connection m_focusConn;
