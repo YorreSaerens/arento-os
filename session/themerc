@@ -1,40 +1,96 @@
+# Arento OS Windows 11 Dark Openbox theme (installed as
+# /usr/share/themes/Arento-Dark/openbox-3/themerc, next to the Arento-Dark GTK theme).
+# 32 px title bar (Selawik 9pt: 16 px label + 2 x 8 px padding), icon + title left,
+# minimise/maximise/close right (titleLayout NLIMC in rc.xml), own 10 px XBM caption
+# glyphs (iconify/max/max_toggled/close + _hover/_pressed/_disabled), red close hover.
+# picom adds the 8 px corners and the soft shadow.
 border.width: 1
 padding.width: 10
 padding.height: 8
 window.handle.width: 0
 window.client.padding.width: 0
 window.client.padding.height: 0
-window.active.border.color: #555555
-window.inactive.border.color: #333333
+window.label.text.justify: left
+window.active.border.color: #3a3a3a
+window.inactive.border.color: #2f2f2f
+window.active.title.separator.color: #202020
+window.inactive.title.separator.color: #272727
+window.active.client.color: #202020
+window.inactive.client.color: #272727
 
 window.active.title.bg: flat solid
-window.active.title.bg.color: #2b2b2b
+window.active.title.bg.color: #202020
 window.active.label.bg: parentrelative
 window.active.label.text.color: #ffffff
 window.active.button.unpressed.bg: parentrelative
-window.active.button.unpressed.image.color: #e4e4e7
+window.active.button.unpressed.image.color: #ffffff
 window.active.button.hover.bg: flat solid
-window.active.button.hover.bg.color: #3d3d3d
+window.active.button.hover.bg.color: #2d2d2d
 window.active.button.hover.image.color: #ffffff
 window.active.button.pressed.bg: flat solid
-window.active.button.pressed.bg.color: #4cc2ff
-window.active.button.pressed.image.color: #ffffff
+window.active.button.pressed.bg.color: #292929
+window.active.button.pressed.image.color: #cfcfcf
+window.active.button.disabled.bg: parentrelative
+window.active.button.disabled.image.color: #5d5d5d
+window.active.button.toggled.unpressed.bg: parentrelative
+window.active.button.toggled.unpressed.image.color: #ffffff
+window.active.button.toggled.hover.bg: flat solid
+window.active.button.toggled.hover.bg.color: #2d2d2d
+window.active.button.toggled.hover.image.color: #ffffff
+window.active.button.toggled.pressed.bg: flat solid
+window.active.button.toggled.pressed.bg.color: #292929
+window.active.button.toggled.pressed.image.color: #cfcfcf
+# Close button: Windows 11 red hover / pressed with a white glyph (per-button keys, Openbox 3.5+)
+window.active.button.close.hover.bg: flat solid
+window.active.button.close.hover.bg.color: #c42b1c
+window.active.button.close.hover.image.color: #ffffff
+window.active.button.close.pressed.bg: flat solid
+window.active.button.close.pressed.bg.color: #b2281b
+window.active.button.close.pressed.image.color: #ffffff
 
 window.inactive.title.bg: flat solid
-window.inactive.title.bg.color: #202020
+window.inactive.title.bg.color: #272727
 window.inactive.label.bg: parentrelative
-window.inactive.label.text.color: #999999
+window.inactive.label.text.color: #9d9d9d
 window.inactive.button.unpressed.bg: parentrelative
-window.inactive.button.unpressed.image.color: #888888
+window.inactive.button.unpressed.image.color: #9d9d9d
+window.inactive.button.hover.bg: flat solid
+window.inactive.button.hover.bg.color: #2d2d2d
+window.inactive.button.hover.image.color: #ffffff
+window.inactive.button.pressed.bg: flat solid
+window.inactive.button.pressed.bg.color: #292929
+window.inactive.button.pressed.image.color: #cfcfcf
+window.inactive.button.disabled.bg: parentrelative
+window.inactive.button.disabled.image.color: #5d5d5d
+window.inactive.button.toggled.unpressed.bg: parentrelative
+window.inactive.button.toggled.unpressed.image.color: #9d9d9d
+window.inactive.button.close.hover.bg: flat solid
+window.inactive.button.close.hover.bg.color: #c42b1c
+window.inactive.button.close.hover.image.color: #ffffff
 
 menu.border.width: 1
-menu.border.color: #444444
+menu.border.color: #3a3a3a
+menu.overlap.x: 0
 menu.title.bg: flat solid
 menu.title.bg.color: #202020
 menu.title.text.color: #ffffff
+menu.title.text.justify: left
 menu.items.bg: flat solid
-menu.items.bg.color: #2b2b2b
+menu.items.bg.color: #2c2c2c
 menu.items.text.color: #ffffff
+menu.items.disabled.text.color: #5d5d5d
 menu.items.active.bg: flat solid
-menu.items.active.bg.color: #0067c0
+menu.items.active.bg.color: #383838
 menu.items.active.text.color: #ffffff
+menu.separator.color: #3a3a3a
+
+osd.border.width: 1
+osd.border.color: #3a3a3a
+osd.bg: flat solid
+osd.bg.color: #2c2c2c
+osd.label.bg: parentrelative
+osd.label.text.color: #ffffff
+osd.hilight.bg: flat solid
+osd.hilight.bg.color: #60cdff
+osd.unhilight.bg: flat solid
+osd.unhilight.bg.color: #3a3a3a

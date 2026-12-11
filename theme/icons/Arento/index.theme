@@ -1,0 +1,20 @@
+[Icon Theme]
+Name=Arento
+Comment=Arento OS icons: own Windows 11-style folder/places icons, everything else from Adwaita
+Inherits=Adwaita,hicolor
+Example=folder
+Directories=places/scalable,mimetypes/scalable
+
+[places/scalable]
+Context=Places
+Size=48
+MinSize=16
+MaxSize=512
+Type=Scalable
+
+[mimetypes/scalable]
+Context=MimeTypes
+Size=48
+MinSize=16
+MaxSize=512
+Type=Scalable

@@ -3573,19 +3573,32 @@ void Desktop::syncExternalThemes(bool dark)
 {
     // Windows 11 typography for every app, not just the shell
     FluentFont::exportForSystem();
-    const QString themeName = dark ? "Adwaita-dark" : "Adwaita";
+    // Windows 11 GTK theme (theme/gtk, installed to /usr/share/themes/Arento-Light|Dark);
+    // Adwaita is the fallback when it is not installed (e.g. run from the build tree).
+    const bool arentoGtk = QFile::exists(QStringLiteral("/usr/share/themes/Arento-Light/gtk-3.0/gtk.css"));
+    const bool arentoIcons = QFile::exists(QStringLiteral("/usr/share/icons/Arento/index.theme"));
+    const QString themeName = arentoGtk ? (dark ? "Arento-Dark" : "Arento-Light")
+                                        : (dark ? "Adwaita-dark" : "Adwaita");
+    const QString iconTheme = arentoIcons ? QStringLiteral("Arento") : QStringLiteral("Adwaita");
     const QString gtkIni = QString(
         "[Settings]\n"
         "gtk-application-prefer-dark-theme=%1\n"
         "gtk-theme-name=%2\n"
-        "gtk-icon-theme-name=Adwaita\n"
+        "gtk-icon-theme-name=%3\n"
+        "gtk-cursor-theme-name=Adwaita\n"
+        "gtk-cursor-theme-size=24\n"
         "gtk-font-name=Selawik 10\n"
-        "gtk-decoration-layout=menu:minimize,maximize,close\n")
-        .arg(dark ? "1" : "0", themeName);
-    const QString gtkCss = FluentChrome::generateGtkCss(dark);
+        "gtk-decoration-layout=:minimize,maximize,close\n")
+        .arg(dark ? "1" : "0", themeName, iconTheme);
+    const QString fluentCss = FluentChrome::generateGtkCss(dark);
 
     // 1. Sync GTK3 & GTK4 (libadwaita / GIMP / ONLYOFFICE / Zen Browser) with Fluent CSD CSS
     for (const QString &sub : QStringList{"/.config/gtk-3.0", "/.config/gtk-4.0"}) {
+        // GTK3 gets everything from the Arento theme; the Fluent CSD overrides stay for
+        // GTK4 (libadwaita ignores gtk-theme-name and only reads the user gtk.css).
+        const QString gtkCss = (arentoGtk && sub.endsWith(QLatin1String("gtk-3.0")))
+            ? QStringLiteral("/* Arento OS: styled by the system Arento-Light/Arento-Dark GTK theme. */\n")
+            : fluentCss;
         const QString dir = QDir::homePath() + sub;
         QDir().mkpath(dir);
         QSaveFile f(dir + "/settings.ini");
@@ -3605,17 +3618,28 @@ void Desktop::syncExternalThemes(bool dark)
                                           dark ? "prefer-dark" : "prefer-light"});
     QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "gtk-theme", themeName});
     QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "font-name", "Selawik 10"});
+    QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "icon-theme", iconTheme});
 
-    // 3. Sync Qt5 & Qt6 external apps (qt5ct / qt6ct)
-    const QString qtIni = QString(
-        "[Appearance]\n"
-        "style=Fusion\n"
-        "icon_theme=Adwaita\n"
-        "custom_palette=true\n"
-        "color_scheme_path=%1\n")
-        .arg(dark ? "/usr/share/qt6ct/colors/darker.conf" : "/usr/share/qt6ct/colors/airy.conf");
-    for (const QString &sub : QStringList{"/.config/qt5ct/qt5ct.conf", "/.config/qt6ct/qt6ct.conf"}) {
-        const QString full = QDir::homePath() + sub;
+    // 3. Sync Qt5 & Qt6 external apps (qt5ct / qt6ct; arento-session selects them when both
+    //    are installed, because Qt 5's gtk3 platform theme does not apply the GTK palette).
+    //    Each tool ships its own colour schemes; file dialogs stay GTK.
+    for (const QString &tool : QStringList{QStringLiteral("qt5ct"), QStringLiteral("qt6ct")}) {
+        const QString qtIni = QString(
+            "[Appearance]\n"
+            "style=Fusion\n"
+            "icon_theme=%1\n"
+            "standard_dialogs=gtk3\n"
+            "custom_palette=true\n"
+            "color_scheme_path=/usr/share/%2/colors/%3.conf\n"
+            "\n"
+            // Without [Fonts] qt5ct/qt6ct use the UI font for FixedFont as well, so text columns
+            // in external apps lose their alignment. QFont::toString() 10-field form (read by Qt 5
+            // and Qt 6); quoted, or QSettings splits the value at the commas into a list.
+            "[Fonts]\n"
+            "general=\"Selawik,10,-1,5,50,0,0,0,0,0\"\n"
+            "fixed=\"Monospace,10,-1,2,50,0,0,0,1,0\"\n")
+            .arg(iconTheme, tool, dark ? QStringLiteral("darker") : QStringLiteral("airy"));
+        const QString full = QDir::homePath() + "/.config/" + tool + "/" + tool + ".conf";
         QDir().mkpath(QFileInfo(full).absolutePath());
         QSaveFile f(full);
         if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
@@ -3634,6 +3658,8 @@ void Desktop::syncExternalThemes(bool dark)
             const QString targetTheme = dark ? "Arento-Dark" : "Arento-Light";
             xml.replace(QRegularExpression("<theme>\\s*<name>[^<]*</name>"),
                         QString("<theme>\n    <name>%1</name>").arg(targetTheme));
+            // Win11 title bar order: app icon + title left, minimise/maximise/close right
+            xml.replace(QStringLiteral("<titleLayout>LIMC</titleLayout>"), QStringLiteral("<titleLayout>NLIMC</titleLayout>"));
             if (!xml.contains("Arento Fluent CSD") && xml.contains("</applications>")) {
                 xml.replace("</applications>", FluentChrome::generateOpenboxAppRules() + "</applications>");
             }

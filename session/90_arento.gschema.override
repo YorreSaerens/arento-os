@@ -1,0 +1,17 @@
+# Arento OS defaults for GSettings readers (GTK4/libadwaita, Firefox, Chromium,
+# Electron, xdg-desktop-portal). Installed to /usr/share/glib-2.0/schemas/ and
+# compiled with glib-compile-schemas. The ":Arento" suffix limits the overrides to
+# sessions with XDG_CURRENT_DESKTOP=Arento, so GNOME/other desktops are unaffected.
+# The shell updates gtk-theme/icon-theme/color-scheme live on a light/dark switch.
+[org.gnome.desktop.interface:Arento]
+gtk-theme='Arento-Light'
+icon-theme='Arento'
+cursor-theme='Adwaita'
+cursor-size=24
+font-name='Selawik 10'
+document-font-name='Selawik 10'
+color-scheme='default'
+
+[org.gnome.desktop.wm.preferences:Arento]
+button-layout=':minimize,maximize,close'
+titlebar-font='Selawik 9'
