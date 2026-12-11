@@ -391,6 +391,16 @@ int main(int argc, char *argv[])
                 top = frame;
             }
             top->resize(size);
+            // Windows 11 opens a new app window centred in the work area; Openbox's smart placement
+            // would otherwise drop it in the top-left corner as soon as another window is open.
+            if (QScreen *scr = QGuiApplication::primaryScreen()) {
+                const QRect work = scr->availableGeometry();
+                const QSize fitted = size.boundedTo(work.size());
+                top->resize(fitted);
+                QRect placed(QPoint(0, 0), fitted);
+                placed.moveCenter(work.center());
+                top->move(placed.topLeft());
+            }
             top->setAttribute(Qt::WA_DeleteOnClose);
 
             // Follow light/dark changes from the shell (Settings, Quick Settings, schedules)
