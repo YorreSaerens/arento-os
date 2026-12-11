@@ -72,6 +72,11 @@
 #include <QFrame>
 #include <QSignalBlocker>
 #include <QAbstractButton>
+#include <QMetaMethod>
+#include <QHash>
+#include <QSaveFile>
+#include <QImageWriter>
+#include "fileops.h"
 #include <QtMath>
 #include <functional>
 #include <memory>
@@ -240,10 +245,47 @@ QToolButton *iconButton(QWidget *parent, const QString &glyph, const QString &ti
     b->setProperty("iconBtn", true);
     b->setToolTip(tip);
     b->setAccessibleName(tip);
-    b->setFocusPolicy(Qt::NoFocus);
+    // Reachable with Tab (a mouse click does not take focus); the style sheets draw a focus ring.
+    b->setFocusPolicy(Qt::TabFocus);
     b->setAutoRaise(true);
     setGlyph(b, glyph, size);
     return b;
+}
+
+// QFile::moveToTrash() can report success while the source stays behind (read-only folder) or
+// while the .trashinfo restore metadata is cut short (disk full). Verify both and undo the move
+// when either is wrong, so a photo is only gone from its folder when it can be restored.
+bool moveToTrashVerified(const QString &path)
+{
+    const QFileInfo src(path);
+    const QString absPath = QDir::cleanPath(src.absoluteFilePath());
+    const QString canonPath = src.canonicalFilePath();
+    QString trashed;
+    if (!QFile::moveToTrash(path, &trashed) || trashed.isEmpty())
+        return false;
+    const QFileInfo tfi(trashed);
+    const QString trashDir = QFileInfo(tfi.absolutePath()).absolutePath(); // <trash>/files -> <trash>
+    const QString infoPath = trashDir + QStringLiteral("/info/") + tfi.fileName() + QStringLiteral(".trashinfo");
+    QString recorded;
+    QFile info(infoPath);
+    if (info.open(QIODevice::ReadOnly)) {
+        recorded = FileOps::trashInfoOriginalPath(QString::fromUtf8(info.readAll()), trashDir);
+        info.close();
+    }
+    const bool metaOk = !recorded.isEmpty() && (recorded == absPath || recorded == canonPath);
+    const bool sourceGone = !QFileInfo::exists(absPath);
+    if (metaOk && sourceGone)
+        return true;
+    if (sourceGone) {
+        // Metadata is incomplete: put the photo back before dropping the broken entry.
+        if (!QFile::rename(trashed, absPath))
+            return false;
+    } else {
+        // The source could not be removed: drop the extra copy/hard link in the Prullenbak.
+        QFile::remove(trashed);
+    }
+    QFile::remove(infoPath);
+    return false;
 }
 
 void addShortcut(QWidget *owner, const QKeySequence &seq, const std::function<void()> &fn)
@@ -299,7 +341,8 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     m_zoomLabel->setProperty("iconBtn", true);
     m_zoomLabel->setText("100%");
     m_zoomLabel->setToolTip("Ware grootte (100%)");
-    m_zoomLabel->setFocusPolicy(Qt::NoFocus);
+    m_zoomLabel->setAccessibleName("Ware grootte (100%)");
+    m_zoomLabel->setFocusPolicy(Qt::TabFocus);
     m_zoomLabel->setMinimumWidth(52);
     auto *btnZoomIn = iconButton(tools, "zoom_in", "Inzoomen");
     btnZoomIn->setObjectName("photoZoomIn");
@@ -458,11 +501,13 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
         if (m_origPixmap.isNull()) return;
         m_origPixmap = QPixmap::fromImage(cropAspect(m_origPixmap.toImage(), 16.0 / 9.0));
         renderImage();
+        updateInfoPanel();
     });
     connect(actCrop11, &QAction::triggered, this, [this] {
         if (m_origPixmap.isNull()) return;
         m_origPixmap = QPixmap::fromImage(cropAspect(m_origPixmap.toImage(), 1.0));
         renderImage();
+        updateInfoPanel();
     });
     connect(filterGroup, &QActionGroup::triggered, this, [this](QAction *a) {
         m_filterIdx = a->data().toInt();
@@ -487,16 +532,34 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     });
     connect(actPrint, &QAction::triggered, this, [this] { printImage(false); });
     connect(actWp, &QAction::triggered, this, [this] {
-        if (!m_currentPath.isEmpty()) {
-            QSettings cfg("Arento", "ArentoOS");
-            cfg.setValue("desktop/wallpaper", m_currentPath);
-            emit wallpaperSelected(m_currentPath);
+        if (m_currentPath.isEmpty())
+            return;
+        // Keep a managed copy so the wallpaper still loads after the photo is deleted or moved.
+        QString wp = m_currentPath;
+        const QString wpDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                              + QStringLiteral("/arento/wallpapers");
+        const QString copy = wpDir + QLatin1Char('/') + QFileInfo(m_currentPath).fileName();
+        if (QFileInfo(copy).absoluteFilePath() == QFileInfo(m_currentPath).absoluteFilePath()) {
+            wp = copy;
+        } else if (QDir().mkpath(wpDir)) {
+            QFile::remove(copy);
+            if (QFile::copy(m_currentPath, copy))
+                wp = copy;
         }
+        QSettings cfg("Arento", "ArentoOS");
+        cfg.setValue("desktop/wallpaper", wp);
+        emit wallpaperSelected(wp);
     });
     connect(actCopy, &QAction::triggered, this, copyImage);
     connect(actPaint, &QAction::triggered, this, [this] {
-        if (!m_currentPath.isEmpty() && !AppProcess::launch("paint", {m_currentPath}))
-            m_infoLabel->setText("Paint kan niet worden gestart.");
+        if (m_currentPath.isEmpty() || AppProcess::launch("paint", {m_currentPath}))
+            return;
+        // Separate processes are off: let the shell open Paint in this process.
+        if (isSignalConnected(QMetaMethod::fromSignal(&PhotoViewer::openWithRequested))) {
+            emit openWithRequested(QStringLiteral("paint"), {m_currentPath});
+            return;
+        }
+        m_infoLabel->setText("Paint kan niet worden gestart.");
     });
     connect(actDefault, &QAction::triggered, this, [this] {
         if (!m_currentPath.isEmpty())
@@ -569,10 +632,11 @@ void PhotoViewer::setDarkTheme(bool dark)
         "QLabel#photoTitle { color: " + fg + "; font-size: 14px; font-weight: 600; background: transparent; }"
         "QScrollArea#photoCanvas { background: " + canvas + "; border: none; }"
         "QLabel#photoImage { background: transparent; color: " + sub + "; font-size: 14px; }"
-        "QToolButton[iconBtn=\"true\"] { background: transparent; color: " + fg + "; border: none; border-radius: 4px; padding: 6px; font-size: 12px; }"
+        "QToolButton[iconBtn=\"true\"] { background: transparent; color: " + fg + "; border: 1px solid transparent; border-radius: 4px; padding: 5px; font-size: 12px; }"
         "QToolButton[iconBtn=\"true\"]:hover { background: " + hover + "; }"
         "QToolButton[iconBtn=\"true\"]:pressed { background: " + pressed + "; }"
         "QToolButton[iconBtn=\"true\"]:checked { background: " + hover + "; }"
+        "QToolButton[iconBtn=\"true\"]:focus { border: 1px solid " + fg + "; }"
         "QToolButton::menu-indicator { image: none; width: 0px; }"
         "QToolButton[photoNav=\"true\"] { background: " + navBg + "; border: 1px solid " + line + "; border-radius: 20px; padding: 0px; }"
         "QToolButton[photoNav=\"true\"]:hover { background: " + chrome + "; }"
@@ -585,11 +649,11 @@ void PhotoViewer::setDarkTheme(bool dark)
     updateInfoPanel();
 }
 
-void PhotoViewer::openImage(const QString &path)
+bool PhotoViewer::openImage(const QString &path)
 {
     QPixmap pm(path);
     if (pm.isNull())
-        return;
+        return false;
     m_currentPath = path;
     m_origPixmap = pm;
     m_rotation = 0;
@@ -623,6 +687,7 @@ void PhotoViewer::openImage(const QString &path)
     renderImage();
     updateInfoPanel();
     layoutOverlays();
+    return true;
 }
 
 void PhotoViewer::deleteCurrent()
@@ -640,25 +705,42 @@ void PhotoViewer::deleteCurrent()
         return;
     const QString victim = m_currentPath;
     const int idx = int(m_siblings.indexOf(victim));
-    if (!QFile::moveToTrash(victim)) {
+    if (!moveToTrashVerified(victim)) {
         m_infoLabel->setText("Kan het bestand niet naar de Prullenbak verplaatsen.");
         return;
     }
-    m_siblings.removeAll(victim);
-    if (!m_siblings.isEmpty()) {
-        openImage(m_siblings.value(qBound(0, idx, int(m_siblings.size()) - 1)));
-        return;
+    QStringList rest = m_siblings;
+    rest.removeAll(victim);
+    // Open the photo that took its place; skip unreadable files, wrapping around once.
+    const int n = int(rest.size());
+    const int start = n > 0 ? qBound(0, idx, n - 1) : 0;
+    for (int i = 0; i < n; ++i) {
+        if (openImage(rest.at((start + i) % n)))
+            return;
     }
+    showEmptyState();
+    m_infoLabel->setText("Verplaatst naar de Prullenbak.");
+}
+
+void PhotoViewer::showEmptyState()
+{
     m_currentPath.clear();
+    m_siblings.clear();
     m_origPixmap = QPixmap();
+    m_zoom = 1.0;
+    m_rotation = 0;
+    m_flipH = false;
     m_imgLabel->setPixmap(QPixmap());
     m_imgLabel->setText(kPhotoEmptyText);
     m_imgLabel->setWordWrap(true);
     m_imgLabel->setContentsMargins(24, 0, 24, 0);
     m_scroll->setWidgetResizable(true);
+    m_favBtn->setChecked(false);
+    setGlyph(m_favBtn, "heart", 16);
+    m_favBtn->setToolTip("Toevoegen aan favorieten");
+    m_zoomLabel->setText("100%");
     m_titleLabel->setText("Foto's");
     setWindowTitle("Foto's");
-    m_infoLabel->setText("Verplaatst naar de Prullenbak.");
     updateInfoPanel();
     layoutOverlays();
 }
@@ -676,6 +758,13 @@ void PhotoViewer::toggleFavorite()
     if (on)
         favs << m_currentPath;
     cfg.setValue("photos/favorites", favs);
+    cfg.sync();
+    if (cfg.status() != QSettings::NoError) {
+        const QSignalBlocker block(m_favBtn);
+        m_favBtn->setChecked(!on);
+        m_infoLabel->setText("Kan de favorieten niet opslaan. Probeer het opnieuw.");
+        return;
+    }
     setGlyph(m_favBtn, on ? "heart_filled" : "heart", 16);
     m_favBtn->setToolTip(on ? "Verwijderen uit favorieten" : "Toevoegen aan favorieten");
     m_infoLabel->setText(on ? "Toegevoegd aan favorieten." : "Verwijderd uit favorieten.");
@@ -773,11 +862,12 @@ void PhotoViewer::renderImage()
     m_scroll->setWidgetResizable(false);
     m_imgLabel->setPixmap(scaled);
     m_imgLabel->resize(scaled.size());
-    m_zoomLabel->setText(QString("%1%").arg(qRound(m_zoom * 100)));
+    const int pct = qRound(m_zoom * 100);
+    m_zoomLabel->setText(QString("%1%").arg(pct));
     m_infoLabel->setText(QString("%1   |   %2 × %3 px   |   Zoom: %4%")
         .arg(QFileInfo(m_currentPath).fileName())
         .arg(m_origPixmap.width()).arg(m_origPixmap.height())
-        .arg(int(m_zoom * 100)));
+        .arg(pct));
 }
 
 void PhotoViewer::stepImage(int delta)
@@ -803,6 +893,8 @@ public:
     std::function<void()> onGeometryChanged;
     std::function<void()> onColorPicked;
     std::function<void(double)> onZoomRequested;
+    // Undo/redo crossed into another document (opened file or new image).
+    std::function<void()> onDocumentChanged;
 
     explicit PaintCanvas(QWidget *parent = nullptr) : QWidget(parent)
     {
@@ -825,6 +917,16 @@ public:
     QColor secondaryColor() const { return m_color2; }
     QSize imageSize() const { return m_bgLayer.size(); }
     double zoom() const { return m_zoom; }
+    // Save path of the document the current pixels belong to (empty = not saved yet).
+    QString documentPath() const { return m_docPaths.value(m_doc); }
+    void setDocumentPath(const QString &path) { m_docPaths.insert(m_doc, path); }
+
+    // Qt can encode this file type (GIF, for example, is read-only).
+    static bool canWriteFormat(const QString &path)
+    {
+        const QByteArray suffix = QFileInfo(path).suffix().toLower().toLatin1();
+        return !suffix.isEmpty() && QImageWriter::supportedImageFormats().contains(suffix);
+    }
 
     void setZoom(double z)
     {
@@ -848,7 +950,7 @@ public:
 
     void pushUndo()
     {
-        m_undo.append({m_bgLayer, m_fgLayer});
+        m_undo.append({m_bgLayer, m_fgLayer, m_doc});
         if (m_undo.size() > 20)
             m_undo.removeFirst();
         m_redo.clear();
@@ -858,39 +960,33 @@ public:
     {
         if (m_undo.isEmpty())
             return;
-        m_redo.append({m_bgLayer, m_fgLayer});
-        const auto prev = m_undo.takeLast();
-        m_bgLayer = prev.first;
-        m_fgLayer = prev.second;
-        updateCanvasSize();
-        update();
+        m_drawing = false; // an interrupted drag must not finish on the restored layers
+        m_redo.append({m_bgLayer, m_fgLayer, m_doc});
+        restoreSnapshot(m_undo.takeLast());
     }
 
     void redo()
     {
         if (m_redo.isEmpty())
             return;
-        m_undo.append({m_bgLayer, m_fgLayer});
-        const auto next = m_redo.takeLast();
-        m_bgLayer = next.first;
-        m_fgLayer = next.second;
-        updateCanvasSize();
-        update();
+        m_drawing = false;
+        m_undo.append({m_bgLayer, m_fgLayer, m_doc});
+        restoreSnapshot(m_redo.takeLast());
     }
 
+    // "Alles wissen": both layers in one undo step.
     void clearCanvas(const QColor &fill = Qt::white)
     {
         pushUndo();
-        if (m_activeLayer == 1)
-            m_fgLayer.fill(Qt::transparent);
-        else
-            m_bgLayer.fill(fill);
+        m_bgLayer.fill(fill);
+        m_fgLayer.fill(Qt::transparent);
         update();
     }
 
     void newImage()
     {
         pushUndo();
+        m_doc = m_nextDoc++;
         m_bgLayer = QImage(960, 560, QImage::Format_ARGB32_Premultiplied);
         m_bgLayer.fill(Qt::white);
         m_fgLayer = QImage(960, 560, QImage::Format_ARGB32_Premultiplied);
@@ -909,15 +1005,21 @@ public:
         update();
     }
 
-    void resizeImage(const QSize &sz)
+    // False when a scaled layer cannot be allocated; the canvas and history stay untouched then.
+    bool resizeImage(const QSize &sz)
     {
         if (!sz.isValid() || sz == m_bgLayer.size())
-            return;
+            return true;
+        const QImage bg = m_bgLayer.scaled(sz, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        const QImage fg = m_fgLayer.scaled(sz, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        if (bg.isNull() || fg.isNull())
+            return false;
         pushUndo();
-        m_bgLayer = m_bgLayer.scaled(sz, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-        m_fgLayer = m_fgLayer.scaled(sz, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        m_bgLayer = bg;
+        m_fgLayer = fg;
         updateCanvasSize();
         update();
+        return true;
     }
 
     bool loadImage(const QString &path)
@@ -925,6 +1027,8 @@ public:
         QImage loaded(path);
         if (loaded.isNull()) return false;
         pushUndo();
+        m_doc = m_nextDoc++;
+        m_docPaths.insert(m_doc, path);
         m_bgLayer = loaded.convertToFormat(QImage::Format_ARGB32_Premultiplied);
         m_fgLayer = QImage(m_bgLayer.size(), QImage::Format_ARGB32_Premultiplied);
         m_fgLayer.fill(Qt::transparent);
@@ -943,9 +1047,20 @@ public:
         return flat;
     }
 
+    // Writes through QSaveFile, so a failed encode never truncates the existing file.
     bool saveImage(const QString &path) const
     {
-        return flattened().save(path);
+        if (!canWriteFormat(path))
+            return false;
+        const QByteArray format = QFileInfo(path).suffix().toLower().toLatin1();
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly))
+            return false;
+        if (!flattened().save(&file, format.constData())) {
+            file.cancelWriting();
+            return false;
+        }
+        return file.commit();
     }
 
 protected:
@@ -982,6 +1097,7 @@ protected:
     {
         const bool left = e->button() == Qt::LeftButton;
         if (!left && e->button() != Qt::RightButton) return;
+        if (m_drawing) return; // the other button is ignored until the active stroke ends
         const QPoint pt = toImage(e->position());
         if (m_tool == Magnifier) {
             if (onZoomRequested)
@@ -997,6 +1113,8 @@ protected:
             }
             return;
         }
+        // Nothing starts in the shadow margin around the page.
+        if (!m_bgLayer.rect().contains(pt)) return;
         // Windows 11 Paint: the right mouse button paints with colour 2.
         m_strokeColor = left ? m_color : m_color2;
         if (m_tool == Text) {
@@ -1016,14 +1134,16 @@ protected:
             return;
         }
         if (m_tool == Fill) {
-            if (!m_bgLayer.rect().contains(pt)) return;
+            const QImage filled = floodFilled(activeImage(), pt, m_strokeColor);
+            if (filled.isNull()) return; // same colour (nothing changes) or out of memory
             pushUndo();
-            floodFill(activeImage(), pt, m_strokeColor);
+            activeImage() = filled;
             update();
             return;
         }
         pushUndo();
         m_drawing = true;
+        m_strokeButton = e->button();
         m_startPt = pt;
         m_lastPt = pt;
         m_curPt = pt;
@@ -1055,8 +1175,7 @@ protected:
 
     void mouseReleaseEvent(QMouseEvent *e) override
     {
-        if (!m_drawing) return;
-        if (e->button() != Qt::LeftButton && e->button() != Qt::RightButton) return;
+        if (!m_drawing || e->button() != m_strokeButton) return;
         m_curPt = toImage(e->position());
         if (isShapeTool()) {
             QPainter p(&activeImage());
@@ -1109,14 +1228,16 @@ private:
         else if (m_tool == Ellipse) p.drawEllipse(QRect(a, b).normalized());
     }
 
-    // Scanline flood fill (Opvulling) on the active layer.
-    static void floodFill(QImage &img, const QPoint &start, const QColor &fill)
+    // Scanline flood fill (Opvulling). Returns a null image when no pixel changes or memory runs out.
+    static QImage floodFilled(const QImage &img, const QPoint &start, const QColor &fill)
     {
         QImage work = img.convertToFormat(QImage::Format_ARGB32);
+        if (work.isNull() || !work.rect().contains(start))
+            return QImage();
         const QRgb target = work.pixel(start);
         const QRgb repl = fill.rgba();
         if (target == repl)
-            return;
+            return QImage();
         const int imgW = work.width();
         const int imgH = work.height();
         QList<QPoint> stack{start};
@@ -1147,13 +1268,35 @@ private:
                 }
             }
         }
-        img = work.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        return work.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    }
+
+    struct Snapshot {
+        QImage bg;
+        QImage fg;
+        int doc;
+    };
+
+    void restoreSnapshot(const Snapshot &snap)
+    {
+        m_bgLayer = snap.bg;
+        m_fgLayer = snap.fg;
+        const bool docChanged = snap.doc != m_doc;
+        m_doc = snap.doc;
+        updateCanvasSize();
+        update();
+        if (docChanged && onDocumentChanged)
+            onDocumentChanged();
     }
 
     QImage m_bgLayer;
     QImage m_fgLayer;
-    QList<QPair<QImage, QImage>> m_undo;
-    QList<QPair<QImage, QImage>> m_redo;
+    QList<Snapshot> m_undo;
+    QList<Snapshot> m_redo;
+    int m_doc = 0;
+    int m_nextDoc = 1;
+    QHash<int, QString> m_docPaths;
+    Qt::MouseButton m_strokeButton = Qt::NoButton;
     Tool m_tool = Brush;
     QColor m_color = QColor("#000000");
     QColor m_color2 = QColor("#ffffff");
@@ -1221,12 +1364,24 @@ PaintApp::PaintApp(QWidget *parent)
     };
 
     const std::function<void()> doSaveAs = [this] {
-        const QString start = m_currentPath.isEmpty()
-            ? QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/tekening.png" : m_currentPath;
-        const QString p = QFileDialog::getSaveFileName(this, "Opslaan als", start, "PNG (*.png);;JPEG (*.jpg);;BMP (*.bmp)");
-        if (p.isEmpty() || !m_canvas->saveImage(p))
+        QString start = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/tekening.png";
+        if (!m_currentPath.isEmpty()) {
+            // Formats Paint cannot write (GIF) are offered as PNG next to the original.
+            const QFileInfo cur(m_currentPath);
+            start = PaintCanvas::canWriteFormat(m_currentPath)
+                ? m_currentPath : cur.absolutePath() + QLatin1Char('/') + cur.completeBaseName() + ".png";
+        }
+        QString p = QFileDialog::getSaveFileName(this, "Opslaan als", start, "PNG (*.png);;JPEG (*.jpg);;BMP (*.bmp)");
+        if (p.isEmpty())
             return;
+        if (QFileInfo(p).suffix().isEmpty())
+            p += ".png";
+        if (!m_canvas->saveImage(p)) {
+            m_status->setText("Kan het bestand niet opslaan: " + p);
+            return;
+        }
         m_currentPath = p;
+        m_canvas->setDocumentPath(p);
         setWindowTitle(QFileInfo(p).fileName() + " — Paint");
         m_status->setText("Opgeslagen: " + p);
     };
@@ -1238,7 +1393,8 @@ PaintApp::PaintApp(QWidget *parent)
         const int pct = QInputDialog::getInt(this, "Formaat wijzigen", "Percentage (horizontaal en verticaal):", 100, 1, 500, 1, &ok);
         if (!ok || pct == 100) return;
         const QSize cur = m_canvas->imageSize();
-        m_canvas->resizeImage(QSize(qMax(1, cur.width() * pct / 100), qMax(1, cur.height() * pct / 100)));
+        if (!m_canvas->resizeImage(QSize(qMax(1, cur.width() * pct / 100), qMax(1, cur.height() * pct / 100))))
+            m_status->setText("Onvoldoende geheugen om het formaat te wijzigen.");
     };
 
     bind(fileMenu, "Nieuw", QKeySequence::New, [this] {
@@ -1252,12 +1408,15 @@ PaintApp::PaintApp(QWidget *parent)
         if (!p.isEmpty()) openImage(p);
     });
     bind(fileMenu, "Opslaan", QKeySequence::Save, [this, doSaveAs] {
-        if (m_currentPath.isEmpty()) {
+        // Never write over a file in a format Paint cannot encode: ask for a new target instead.
+        if (m_currentPath.isEmpty() || !PaintCanvas::canWriteFormat(m_currentPath)) {
             doSaveAs();
             return;
         }
         if (m_canvas->saveImage(m_currentPath))
             m_status->setText("Opgeslagen: " + m_currentPath);
+        else
+            m_status->setText("Kan het bestand niet opslaan: " + m_currentPath);
     });
     bind(fileMenu, "Opslaan als…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), doSaveAs);
     fileMenu->addSeparator();
@@ -1570,6 +1729,12 @@ PaintApp::PaintApp(QWidget *parent)
         m_status->setText("Kleur overgenomen met de kleurenkiezer.");
     };
     m_canvas->onZoomRequested = [this](double z) { setZoomPercent(qRound(z * 100.0)); };
+    // Undo across "Openen"/"Nieuw" brings back that document's own save path.
+    m_canvas->onDocumentChanged = [this] {
+        m_currentPath = m_canvas->documentPath();
+        setWindowTitle(m_currentPath.isEmpty() ? QStringLiteral("Paint") : QFileInfo(m_currentPath).fileName() + " — Paint");
+        refreshStatus();
+    };
 
     vl->addWidget(menuRow);
     vl->addWidget(ribbon);
@@ -1672,6 +1837,7 @@ void PaintApp::setDarkTheme(bool dark)
         "QToolButton[iconBtn=\"true\"] { background: transparent; color: " + fg + "; border: 1px solid transparent; border-radius: 4px; padding: 3px; }"
         "QToolButton[iconBtn=\"true\"]:hover { background: " + hover + "; }"
         "QToolButton[iconBtn=\"true\"]:checked { background: " + checked + "; border: 1px solid " + line + "; }"
+        "QToolButton[iconBtn=\"true\"]:focus { border: 1px solid " + fg + "; }"
         "QToolButton::menu-indicator { image: none; width: 0px; }"
         "QToolButton::menu-button { border: none; width: 12px; }"
         "QCheckBox { color: " + fg + "; font-size: 12px; }"
@@ -1788,9 +1954,9 @@ public:
     explicit AlarmSwitch(QWidget *parent) : QAbstractButton(parent)
     {
         setCheckable(true);
-        setFixedSize(40, 20);
+        setFixedSize(44, 24); // 2 px around the track holds the keyboard focus ring
         setCursor(Qt::PointingHandCursor);
-        setFocusPolicy(Qt::NoFocus);
+        setFocusPolicy(Qt::TabFocus);
     }
 
 protected:
@@ -1799,21 +1965,27 @@ protected:
         const bool dark = appIsDark(this);
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
-        const QRectF track = QRectF(rect()).adjusted(0.8, 0.8, -0.8, -0.8);
+        const QRectF track = QRectF(rect()).adjusted(2.8, 2.8, -2.8, -2.8);
         const qreal radius = track.height() / 2.0;
         if (isChecked()) {
             p.setPen(Qt::NoPen);
             p.setBrush(ArentoTheme::tokens(dark).accent);
             p.drawRoundedRect(track, radius, radius);
             p.setBrush(dark ? QColor("#000000") : QColor("#ffffff"));
-            p.drawEllipse(QPointF(width() - 10.0, height() / 2.0), 6.0, 6.0);
+            p.drawEllipse(QPointF(width() - 12.0, height() / 2.0), 6.0, 6.0);
         } else {
             p.setPen(QPen(dark ? QColor("#9a9aa2") : QColor("#7a7a82"), 1.2));
             p.setBrush(dark ? QColor("#2a2a30") : QColor("#ffffff"));
             p.drawRoundedRect(track, radius, radius);
             p.setPen(Qt::NoPen);
             p.setBrush(dark ? QColor("#cccccc") : QColor("#5a5a62"));
-            p.drawEllipse(QPointF(10.0, height() / 2.0), 6.0, 6.0);
+            p.drawEllipse(QPointF(12.0, height() / 2.0), 6.0, 6.0);
+        }
+        if (hasFocus()) {
+            const QRectF ring = QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75);
+            p.setPen(QPen(ArentoTheme::tokens(dark).textPrimary, 1.5));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(ring, ring.height() / 2.0, ring.height() / 2.0);
         }
     }
 };
@@ -1826,7 +1998,7 @@ QPushButton *roundButton(QWidget *parent, const QString &glyph, const QString &t
     b->setToolTip(tip);
     b->setAccessibleName(tip);
     b->setCursor(Qt::PointingHandCursor);
-    b->setFocusPolicy(Qt::NoFocus);
+    b->setFocusPolicy(Qt::TabFocus); // focus ring via the :focus rules in ClockApp::setDarkTheme()
     setGlyph(b, glyph, 16, accent);
     return b;
 }
@@ -1837,16 +2009,17 @@ QString formatHms(int secs)
         .arg((secs / 60) % 60, 2, 10, QChar('0')).arg(secs % 60, 2, 10, QChar('0'));
 }
 
+// An empty tz is the "Lokale tijd" card: it follows the current system zone on every update.
 void updateWorldClockLabels(QLabel *timeLbl, const QByteArray &tz)
 {
-    const QDateTime nowLocal = QDateTime::currentDateTime();
-    const QDateTime there = nowLocal.toTimeZone(QTimeZone(tz));
+    const QDateTime nowLocal = QDateTime::currentDateTime().toTimeZone(QTimeZone::systemTimeZone());
+    const QDateTime there = tz.isEmpty() ? nowLocal : nowLocal.toTimeZone(QTimeZone(tz));
     timeLbl->setText(there.toString("HH:mm"));
     auto *sub = qobject_cast<QLabel *>(timeLbl->property("subLabel").value<QObject *>());
     if (!sub)
         return;
     const qint64 dayDiff = nowLocal.date().daysTo(there.date());
-    const QString day = dayDiff < 0 ? QStringLiteral("Gisteren") : (dayDiff > 0 ? QStringLiteral("Morgen") : QStringLiteral("Vandaag"));
+    const QString day = ClockApp::dayDiffLabel(dayDiff);
     const int diffMin = (there.offsetFromUtc() - nowLocal.offsetFromUtc()) / 60;
     QString rel;
     if (diffMin == 0) {
@@ -1876,7 +2049,7 @@ ClockApp::ClockApp(QWidget *parent)
     m_nav->setObjectName("clockNav");
     m_nav->setFixedWidth(200);
     m_nav->setIconSize(QSize(18, 18));
-    m_nav->setFocusPolicy(Qt::NoFocus);
+    m_nav->setFocusPolicy(Qt::TabFocus); // arrow keys switch pages; ::item:focus draws the ring
     m_nav->addItems({"Focussessies", "Timer", "Alarm", "Stopwatch", "Wereldklok"});
 
     auto *pages = new QStackedWidget(this);
@@ -1930,6 +2103,8 @@ void ClockApp::setDarkTheme(bool dark)
         "QListWidget#clockNav::item { padding: 9px 10px; margin: 1px 0px; border-radius: 4px; color: " + fg + "; font-size: 14px; }"
         "QListWidget#clockNav::item:hover { background: " + hover + "; }"
         "QListWidget#clockNav::item:selected { background: " + hover + "; color: " + fg + "; border-left: 3px solid " + accent + "; }"
+        "QListWidget#clockNav::item:focus { border: 2px solid " + fg + "; }"
+        "QListWidget#clockNav::item:selected:focus { border: 2px solid " + fg + "; border-left: 3px solid " + accent + "; }"
         "QLabel { background: transparent; color: " + fg + "; }"
         "QLabel#clockTitle { font-size: 20px; font-weight: 600; }"
         "QLabel#cardTitle { font-size: 14px; font-weight: 600; }"
@@ -1949,6 +2124,8 @@ void ClockApp::setDarkTheme(bool dark)
         "QPushButton#swStart:hover { background: " + accentHover + "; }"
         "QPushButton#fabBtn { background: " + accent + "; border: none; border-radius: 24px; }"
         "QPushButton#fabBtn:hover { background: " + accentHover + "; }"
+        "QPushButton#roundBtn:focus, QPushButton#accentRoundBtn:focus, QPushButton#swStart:focus,"
+        " QPushButton#fabBtn:focus { border: 2px solid " + fg + "; }"
         "QPushButton#pillBtn { background: " + subtle + "; color: " + fg + "; border: 1px solid " + line + "; border-radius: 4px; padding: 6px 14px; font-size: 13px; }"
         "QPushButton#pillBtn:hover { background: " + hover + "; }"
         "QPushButton#accentPill { background: " + accent + "; color: " + onAccent + "; border: none; border-radius: 4px; padding: 7px 18px; font-size: 13px; font-weight: 600; }"
@@ -2017,11 +2194,34 @@ QWidget *ClockApp::buildFocusPage()
     return p;
 }
 
-QStringList ClockApp::buildSystemdAlarmArgs(const QString &hhmm, const QString &label)
+QStringList ClockApp::buildSystemdAlarmArgs(const QString &hhmm, const QString &label, int dayMask)
 {
-    const QString cal = QString("*-*-* %1:00").arg(hhmm.isEmpty() ? "08:00" : hhmm);
-    return {"--user", "--on-calendar=" + cal, "notify-send", "Arento Wekker",
+    // The calendar argument is complete before the notification text is appended, so a label is
+    // never rewritten; "--" keeps a label that starts with '-' from being read as an option.
+    QString days;
+    const int mask = dayMask & 0x7f;
+    if (mask != 0x7f && mask != 0) {
+        static const char *const sdDays[] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
+        QStringList ds;
+        for (int i = 0; i < 7; ++i)
+            if (mask & (1 << i))
+                ds << QString::fromLatin1(sdDays[i]);
+        days = ds.join(',') + QLatin1Char(' ');
+    }
+    const QString cal = days + QString("*-*-* %1:00").arg(hhmm.isEmpty() ? QStringLiteral("08:00") : hhmm);
+    return {"--user", "--on-calendar=" + cal, "notify-send", "--", "Arento Wekker",
             label.isEmpty() ? "Je wekker gaat af!" : label};
+}
+
+QString ClockApp::dayDiffLabel(qint64 dayDiff)
+{
+    if (dayDiff == 0)
+        return QStringLiteral("Vandaag");
+    if (dayDiff == 1)
+        return QStringLiteral("Morgen");
+    if (dayDiff == -1)
+        return QStringLiteral("Gisteren");
+    return dayDiff > 0 ? QString("Over %1 dagen").arg(dayDiff) : QString("%1 dagen geleden").arg(-dayDiff);
 }
 
 QWidget *ClockApp::buildTimerPage()
@@ -2116,13 +2316,15 @@ void ClockApp::addTimerCard(const QString &name, int seconds)
         setGlyph(play, on ? "pause" : "play", 16, true);
         play->setToolTip(on ? "Onderbreken" : "Starten");
     };
-    connect(tick, &QTimer::timeout, card, [this, st, total, refresh, setRunning] {
+    connect(tick, &QTimer::timeout, card, [this, st, total, refresh, setRunning, name] {
         if (st->left > 0)
             --st->left;
         if (st->left <= 0) {
             setRunning(false);
             st->left = total;
-            emit notificationRequested("Timer afgelopen", "Je ingestelde timer is klaar!");
+            const QString body = name.trimmed().isEmpty() ? QStringLiteral("Je ingestelde timer is klaar!")
+                                                          : QString("%1 is klaar!").arg(name.trimmed());
+            emit notificationRequested("Timer afgelopen", body);
         }
         refresh();
     });
@@ -2152,7 +2354,19 @@ QWidget *ClockApp::buildAlarmPage()
     body->addWidget(hint);
     body->addStretch();
 
-    addAlarmCard(QTime(7, 0), "Goedemorgen", 0x1f, false);
+    // Alarms keep running in systemd after Klok closes: restore their cards with the saved unit names.
+    const QVariantList saved = QSettings("Arento", "ArentoOS").value("clock/alarms").toList();
+    for (const QVariant &v : saved) {
+        const QVariantMap m = v.toMap();
+        const QString unit = m.value("unit").toString();
+        const QTime t = QTime::fromString(m.value("time").toString(), "HH:mm");
+        if (!unit.startsWith(QLatin1String("arento-alarm-")) || !t.isValid())
+            continue;
+        const int days = m.value("days").toInt() & 0x7f;
+        addAlarmCard(t, m.value("name").toString(), days ? days : 0x7f, false, unit);
+    }
+    if (saved.isEmpty())
+        addAlarmCard(QTime(7, 0), "Goedemorgen", 0x1f, false);
 
     connect(page->fab, &QPushButton::clicked, this, [this] {
         QDialog dlg(this);
@@ -2173,10 +2387,20 @@ QWidget *ClockApp::buildAlarmPage()
             dayBtns << b;
         }
         auto *btns = new QDialogButtonBox(&dlg);
-        btns->addButton("Opslaan", QDialogButtonBox::AcceptRole);
+        QPushButton *saveBtn = btns->addButton("Opslaan", QDialogButtonBox::AcceptRole);
         btns->addButton("Annuleren", QDialogButtonBox::RejectRole);
         connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
         connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        // At least one day: no selected days must not silently become a daily alarm.
+        const auto syncSave = [dayBtns, saveBtn] {
+            bool any = false;
+            for (QPushButton *b : dayBtns)
+                any = any || b->isChecked();
+            saveBtn->setEnabled(any);
+            saveBtn->setToolTip(any ? QString() : QStringLiteral("Kies minstens één dag."));
+        };
+        for (QPushButton *b : dayBtns)
+            connect(b, &QPushButton::toggled, &dlg, syncSave);
         form->addWidget(timeEdit);
         form->addWidget(nameEdit);
         form->addLayout(days);
@@ -2187,13 +2411,16 @@ QWidget *ClockApp::buildAlarmPage()
         for (int i = 0; i < dayBtns.size(); ++i)
             if (dayBtns.at(i)->isChecked())
                 mask |= 1 << i;
+        if (mask == 0)
+            return;
         const QString nm = nameEdit->text().trimmed();
-        addAlarmCard(timeEdit->time(), nm.isEmpty() ? QStringLiteral("Alarm") : nm, mask ? mask : 0x7f, true);
+        addAlarmCard(timeEdit->time(), nm.isEmpty() ? QStringLiteral("Alarm") : nm, mask, true);
     });
     return page;
 }
 
-void ClockApp::addAlarmCard(const QTime &time, const QString &name, int dayMask, bool enabled)
+void ClockApp::addAlarmCard(const QTime &time, const QString &name, int dayMask, bool enabled,
+                            const QString &existingUnit)
 {
     auto *card = new QWidget(m_alarmList->parentWidget());
     card->setObjectName("clockCard");
@@ -2242,36 +2469,89 @@ void ClockApp::addAlarmCard(const QTime &time, const QString &name, int dayMask,
     gl->setColumnStretch(0, 1);
     m_alarmList->addWidget(card);
 
-    // Each card gets its own transient systemd timer so it can be switched off again.
-    const QString unit = QString("arento-alarm-%1-%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(++m_alarmCount);
-    connect(sw, &QAbstractButton::toggled, card, [sw, status, unit, hhmm, name, dayMask](bool on) {
+    // Each card gets its own transient systemd timer so it can be switched off again. The unit name
+    // and card data are saved, so the card can be restored (and the timer stopped) after reopening.
+    const bool restored = !existingUnit.isEmpty();
+    const QString unit = restored ? existingUnit
+        : QString("arento-alarm-%1-%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(++m_alarmCount);
+    if (!restored) {
+        QSettings cfg("Arento", "ArentoOS");
+        QVariantList list = cfg.value("clock/alarms").toList();
+        QVariantMap m;
+        m.insert("unit", unit);
+        m.insert("time", hhmm);
+        m.insert("name", name);
+        m.insert("days", dayMask & 0x7f);
+        list << m;
+        cfg.setValue("clock/alarms", list);
+    }
+
+    // systemd-run / systemctl run asynchronously. The switch stays disabled until the command has
+    // finished, so a stop never overtakes a start that is still running, and the card only shows a
+    // state that systemd confirmed. done() gets the exit code, or -1 when the command failed to run.
+    const auto runCommand = [card, sw](const QString &program, const QStringList &args,
+                                       const std::function<void(int)> &done) {
+        sw->setEnabled(false);
+        auto *proc = new QProcess(card);
+        auto handled = std::make_shared<bool>(false);
+        const auto finish = [sw, proc, done, handled](int code) {
+            if (*handled)
+                return;
+            *handled = true;
+            sw->setEnabled(true);
+            proc->deleteLater();
+            done(code);
+        };
+        QObject::connect(proc, &QProcess::finished, card, [finish](int code, QProcess::ExitStatus st) {
+            finish(st == QProcess::NormalExit ? code : -1);
+        });
+        QObject::connect(proc, &QProcess::errorOccurred, card, [finish](QProcess::ProcessError err) {
+            if (err == QProcess::FailedToStart)
+                finish(-1);
+        });
+        proc->start(program, args);
+    };
+    const auto setConfirmed = [sw, status](bool on, const QString &msg) {
+        const QSignalBlocker block(sw);
+        sw->setChecked(on);
+        status->setText(msg);
+    };
+    const QString scheduledText = "Gepland om " + hhmm + " (blijft actief op de achtergrond).";
+
+    connect(sw, &QAbstractButton::toggled, card,
+            [status, unit, hhmm, name, dayMask, runCommand, setConfirmed, scheduledText](bool on) {
         if (!on) {
-            (void)QProcess::startDetached("systemctl", {"--user", "stop", unit + ".timer"});
-            status->setText("Uit");
+            status->setText("Uitschakelen…");
+            runCommand("systemctl", {"--user", "stop", unit + ".timer"}, [setConfirmed](int code) {
+                // 5: the unit is not loaded (any more), so nothing is scheduled.
+                if (code == 0 || code == 5)
+                    setConfirmed(false, "Uit");
+                else
+                    setConfirmed(true, "Kan het alarm niet uitschakelen. Probeer het opnieuw.");
+            });
             return;
         }
-        QStringList args = buildSystemdAlarmArgs(hhmm, name);
+        QStringList args = buildSystemdAlarmArgs(hhmm, name, dayMask);
         args.insert(1, "--unit=" + unit);
-        if ((dayMask & 0x7f) != 0x7f && dayMask != 0) {
-            static const char *const sdDays[] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
-            QStringList ds;
-            for (int i = 0; i < 7; ++i)
-                if (dayMask & (1 << i))
-                    ds << QString::fromLatin1(sdDays[i]);
-            for (QString &a : args)
-                if (a.startsWith("--on-calendar="))
-                    a = "--on-calendar=" + ds.join(',') + " *-*-* " + hhmm + ":00";
-        }
-        if (QProcess::startDetached("systemd-run", args)) {
-            status->setText("Gepland om " + hhmm + " (blijft actief op de achtergrond).");
-        } else {
-            status->setText("Kon systemd-run niet starten.");
-            const QSignalBlocker block(sw);
-            sw->setChecked(false);
-        }
+        status->setText("Plannen…");
+        runCommand("systemd-run", args, [setConfirmed, scheduledText](int code) {
+            if (code == 0)
+                setConfirmed(true, scheduledText);
+            else
+                setConfirmed(false, "Kan het alarm niet plannen. Probeer het opnieuw.");
+        });
     });
-    if (enabled)
+
+    if (restored) {
+        // Read the real state; never start a second timer for a restored card.
+        status->setText("Status controleren…");
+        runCommand("systemctl", {"--user", "is-active", "--quiet", unit + ".timer"},
+                   [setConfirmed, scheduledText](int code) {
+            setConfirmed(code == 0, code == 0 ? scheduledText : QStringLiteral("Uit"));
+        });
+    } else if (enabled) {
         sw->setChecked(true);
+    }
 }
 
 QWidget *ClockApp::buildStopwatchPage()
@@ -2365,7 +2645,7 @@ QWidget *ClockApp::buildWorldClockPage()
     body->addWidget(host);
     body->addStretch();
 
-    addWorldClockCard("Lokale tijd", QTimeZone::systemTimeZoneId());
+    addWorldClockCard("Lokale tijd", QByteArray()); // empty = follows the current system zone
     addWorldClockCard("Brussel / Amsterdam", "Europe/Brussels");
     addWorldClockCard("Londen", "Europe/London");
     addWorldClockCard("New York", "America/New_York");

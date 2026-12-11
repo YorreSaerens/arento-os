@@ -1068,6 +1068,9 @@ void Desktop::openPhotoViewer(const QString &path)
         setWallpaper(wp);
         showToast("Foto's", "Bureaubladachtergrond bijgewerkt.");
     });
+    connect(pv, &PhotoViewer::openWithRequested, this, [this](const QString &appId, const QStringList &files) {
+        openAppWithFiles(appId, files);
+    });
     openWindow("photos", "Foto's", pv, QSize(1120, 660));
 }
 

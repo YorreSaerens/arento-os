@@ -1988,7 +1988,52 @@ int main(int argc, char *argv[])
                               && photoHint->width() <= photoCanvas->viewport()->width()
                               && photoHint->text().endsWith("om een afbeelding te bekijken.");
         ARENTO_ASSERT(hintFits, "Foto's lege staat: tekst loopt door binnen het canvas en wordt niet afgekapt");
+
+        // At a width that really wraps the hint, every wrapped line must fit in the visible viewport.
+        bool hintHeightOk = false;
+        if (photoCanvas && photoHint) {
+            photoCanvas->setFixedWidth(200);
+            QApplication::processEvents();
+            const int lineH = photoHint->fontMetrics().height();
+            const int need = photoHint->heightForWidth(photoHint->width());
+            hintHeightOk = need > lineH && photoHint->height() >= need
+                           && need <= photoCanvas->viewport()->height();
+            photoCanvas->setMinimumWidth(0);
+            photoCanvas->setMaximumWidth(QWIDGETSIZE_MAX);
+        }
+        ARENTO_ASSERT(hintHeightOk, "Foto's lege staat: de omgeloopte tekst past in de zichtbare hoogte van het canvas");
         w11Photos.hide();
+
+        // Zoom button and status bar show the same rounded percentage
+        QTemporaryDir photoTmp;
+        const QString bigPhoto = photoTmp.path() + "/groot.png";
+        QImage bigImg(2000, 1000, QImage::Format_RGB32);
+        bigImg.fill(Qt::darkGreen);
+        const bool bigSaved = bigImg.save(bigPhoto);
+        const bool missingRejected = !w11Photos.openImage(photoTmp.path() + "/bestaat-niet.png");
+        const bool bigOpened = bigSaved && w11Photos.openImage(bigPhoto);
+        auto *photoZoomBtn = w11Photos.findChild<QToolButton *>("photoZoomLabel");
+        auto *photoZoomOut = w11Photos.findChild<QToolButton *>("photoZoomOut");
+        auto *photoStatus = w11Photos.findChild<QLabel *>("statusBar");
+        bool zoomLabelsMatch = false;
+        if (bigOpened && photoZoomBtn && photoZoomOut && photoStatus) {
+            photoZoomBtn->click(); // 100%
+            for (int i = 0; i < 4; ++i)
+                photoZoomOut->click(); // 40.96%
+            zoomLabelsMatch = photoZoomBtn->text() == "41%" && photoStatus->text().endsWith("Zoom: 41%");
+        }
+        ARENTO_ASSERT(missingRejected && bigOpened && zoomLabelsMatch,
+                      "Foto's: openImage meldt mislukken en zoomknop en statusbalk tonen hetzelfde percentage");
+
+        // Alarm: weekdays only change the calendar argument, never the alarm name
+        const QStringList weekdayArgs = ClockApp::buildSystemdAlarmArgs("06:45", "--on-calendar=naam", 0x1f);
+        ARENTO_ASSERT(weekdayArgs.contains("--on-calendar=Mon,Tue,Wed,Thu,Fri *-*-* 06:45:00")
+                      && weekdayArgs.last() == "--on-calendar=naam",
+                      "Klok: weekdagen staan in het kalenderargument en de alarmnaam blijft ongewijzigd");
+        ARENTO_ASSERT(ClockApp::dayDiffLabel(0) == "Vandaag" && ClockApp::dayDiffLabel(1) == "Morgen"
+                      && ClockApp::dayDiffLabel(-1) == "Gisteren" && ClockApp::dayDiffLabel(2) == "Over 2 dagen"
+                      && ClockApp::dayDiffLabel(-2) == "2 dagen geleden",
+                      "Wereldklok: 'Morgen'/'Gisteren' alleen bij een dag verschil en anders het aantal dagen");
     }
 
     {

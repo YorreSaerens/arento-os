@@ -29,7 +29,8 @@ class PhotoViewer : public QWidget
     Q_OBJECT
 public:
     explicit PhotoViewer(const QString &initialPath = QString(), QWidget *parent = nullptr);
-    void openImage(const QString &path);
+    // Returns false (and keeps the current photo) when the file cannot be decoded.
+    bool openImage(const QString &path);
     void setDarkTheme(bool dark);
     void printImage(bool preview);
 
@@ -38,6 +39,8 @@ public:
 
 signals:
     void wallpaperSelected(const QString &path);
+    // "Openen met" when the app cannot start in its own process (ARENTO_INPROCESS_APPS=1).
+    void openWithRequested(const QString &appId, const QStringList &files);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -46,6 +49,7 @@ private:
     void renderImage();
     void stepImage(int delta);
     void deleteCurrent();
+    void showEmptyState();
     void toggleFavorite();
     void updateInfoPanel();
     void layoutOverlays();
@@ -106,7 +110,10 @@ class ClockApp : public QWidget
 public:
     explicit ClockApp(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
-    static QStringList buildSystemdAlarmArgs(const QString &hhmm, const QString &label);
+    // dayMask: bit 0 = maandag ... bit 6 = zondag; all or none set means every day.
+    static QStringList buildSystemdAlarmArgs(const QString &hhmm, const QString &label, int dayMask = 0x7f);
+    // "Vandaag" / "Morgen" / "Gisteren", or the real number of days for larger differences.
+    static QString dayDiffLabel(qint64 dayDiff);
 
 signals:
     void notificationRequested(const QString &title, const QString &body);
@@ -118,7 +125,9 @@ private:
     QWidget *buildStopwatchPage();
     QWidget *buildWorldClockPage();
     void addTimerCard(const QString &name, int seconds);
-    void addAlarmCard(const QTime &time, const QString &name, int dayMask, bool enabled);
+    // A non-empty unit restores a saved card: its state is read from systemd, no new timer is made.
+    void addAlarmCard(const QTime &time, const QString &name, int dayMask, bool enabled,
+                      const QString &existingUnit = QString());
     void addWorldClockCard(const QString &city, const QByteArray &tz);
     void refreshNavIcons();
 
