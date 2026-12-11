@@ -1276,20 +1276,51 @@ void Desktop::captureScreen(const std::function<void(const QPixmap &, const QStr
 
 void Desktop::takeScreenshot()
 {
+    // A second request while a capture runs joins it: its Knipprogramma is hidden already
+    // and comes back through the same finishSnipFlow()
+    if (m_snipFlowActive)
+        return;
+    m_snipFlowActive = true;
+    const quint64 flow = ++m_snipFlowId;
     hidePopups();
-    QTimer::singleShot(140, this, [this] {
-        captureScreen([this](const QPixmap &pm, const QString &error) {
+    QTimer::singleShot(140, this, [this, flow] {
+        if (flow != m_snipFlowId)
+            return; // cancelled meanwhile
+        captureScreen([this, flow](const QPixmap &pm, const QString &error) {
+            if (flow != m_snipFlowId)
+                return;
             if (pm.isNull()) {
                 finishSnipFlow(false, error);
                 return;
             }
             auto *ov = new SnipOverlay(pm, this);
+            m_snipOverlay = ov;
             QScreen *scr = QGuiApplication::primaryScreen();
+            bool overlayLayer = false;
+            if (DisplayBackend::isWayland() && scr) {
+                // The desktop is the background layer below every window: the selection gets
+                // an overlay layer surface of its own that takes the keyboard (Esc / Enter)
+                DisplayBackend::LayerSurfaceConfig cfg;
+                cfg.role = DisplayBackend::LayerRole::Overlay;
+                cfg.anchors = DisplayBackend::AnchorTop | DisplayBackend::AnchorBottom
+                            | DisplayBackend::AnchorLeft | DisplayBackend::AnchorRight;
+                cfg.exclusiveZone = -1;
+                cfg.keyboard = DisplayBackend::KeyboardInteractivity::Exclusive;
+                cfg.scope = QStringLiteral("arento-snip");
+                cfg.screen = scr;
+                ov->resize(scr->geometry().size());
+                overlayLayer = DisplayBackend::configureLayerSurface(ov, cfg);
+                if (!overlayLayer)
+                    ov->setWindowFlags(Qt::Widget); // no layer shell: back to a child of the desktop
+            }
             if (DisplayBackend::isX11() && scr) {
                 // Fullscreen top-level so it covers external (focused) apps too.
                 PopupHost::makeFloating(ov, this, PopupHost::Options{false, false});
                 ov->setGeometry(scr->geometry());
                 PopupHost::present(ov);
+            } else if (overlayLayer) {
+                ov->show();
+                ov->activateWindow();
             } else {
                 ov->setGeometry(rect());
                 ov->show();
@@ -1311,9 +1342,17 @@ void Desktop::takeScreenshot()
 void Desktop::takeFullScreenshot()
 {
     // Knipprogramma "Volledig scherm": capture the whole primary screen without a selection
+    if (m_snipFlowActive)
+        return; // joins the running capture, like takeScreenshot()
+    m_snipFlowActive = true;
+    const quint64 flow = ++m_snipFlowId;
     hidePopups();
-    QTimer::singleShot(140, this, [this] {
-        captureScreen([this](const QPixmap &pm, const QString &error) {
+    QTimer::singleShot(140, this, [this, flow] {
+        if (flow != m_snipFlowId)
+            return;
+        captureScreen([this, flow](const QPixmap &pm, const QString &error) {
+            if (flow != m_snipFlowId)
+                return;
             if (pm.isNull())
                 finishSnipFlow(false, error);
             else
@@ -1324,6 +1363,8 @@ void Desktop::takeFullScreenshot()
 
 void Desktop::finishSnipFlow(bool captured, const QString &error)
 {
+    m_snipFlowActive = false;
+    m_snipOverlay.clear();
     const QList<QPointer<SnippingToolApp>> requesters = m_snipRequesters;
     m_snipRequesters.clear();
     for (const QPointer<SnippingToolApp> &sn : requesters) {
@@ -1334,6 +1375,18 @@ void Desktop::finishSnipFlow(bool captured, const QString &error)
     ShellIpc::broadcastSnipFinished(captured, error);
     if (!error.isEmpty())
         showToast(QStringLiteral("Knipprogramma"), error);
+}
+
+void Desktop::cancelSnipFlow()
+{
+    if (!m_snipFlowActive)
+        return;
+    ++m_snipFlowId; // a capture or selection still running is ignored from now on
+    if (SnipOverlay *ov = m_snipOverlay.data()) {
+        ov->hide();
+        ov->deleteLater();
+    }
+    finishSnipFlow(false);
 }
 
 void Desktop::deliverSnip(const QPixmap &snip)
@@ -1369,6 +1422,7 @@ void Desktop::openSnippingTool(const QPixmap &initialSnip, const QString &snipFi
         else
             takeScreenshot();
     });
+    connect(sn, &SnippingToolApp::snipRequestCancelled, this, &Desktop::cancelSnipFlow);
     connect(sn, &SnippingToolApp::toastRequested, this, &Desktop::showToast);
     openWindow("snip", "Knipprogramma", sn, QSize(860, 580));
 }
@@ -1626,6 +1680,7 @@ void Desktop::runSystemAction(const QString &act)
     else if (act == "osk")           { if (m_osk) m_osk->toggleOpen(size()); }
     else if (act == "snip")          takeScreenshot();
     else if (act == "snip_full")     takeFullScreenshot();
+    else if (act == "snip_cancel")   cancelSnipFlow();
     else if (act == "security")      openSecurityCenter();
     else if (act == "drivers")       openDriverManager();
     else if (act == "taskmgr")       openTaskManager();

@@ -345,6 +345,9 @@ int main(int argc, char *argv[])
                     sn->snipRequestFinished(false, QStringLiteral("De shell heeft de schermopname niet aangenomen. "
                                                                   "Probeer het opnieuw."));
             });
+            QObject::connect(sn, &SnippingToolApp::snipRequestCancelled, sn, [] {
+                ShellIpc::sendSetting("systemAction", {QStringLiteral("snip_cancel")});
+            });
             QObject::connect(sn, &SnippingToolApp::toastRequested, sn, [](const QString &title, const QString &msg) {
                 ShellIpc::notify("Knipprogramma", title, msg);
             });

@@ -290,6 +290,17 @@ SnipOverlay::SnipOverlay(const QPixmap &screenCapture, QWidget *parent)
     setMouseTracking(true);
 }
 
+QRect SnipOverlay::selectionToCapture(const QRect &sel, const QSize &overlaySize, const QSize &captureSize)
+{
+    const QRect bounds(QPoint(0, 0), captureSize);
+    if (overlaySize.isEmpty() || captureSize.isEmpty())
+        return sel & bounds;
+    const qreal sx = qreal(captureSize.width()) / overlaySize.width();
+    const qreal sy = qreal(captureSize.height()) / overlaySize.height();
+    const QRectF scaled(sel.x() * sx, sel.y() * sy, sel.width() * sx, sel.height() * sy);
+    return scaled.toAlignedRect() & bounds;
+}
+
 void SnipOverlay::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
@@ -298,7 +309,7 @@ void SnipOverlay::paintEvent(QPaintEvent *)
 
     if (m_sel.width() > 4 && m_sel.height() > 4) {
         const QRect r = m_sel.normalized();
-        p.drawPixmap(r, m_full, r);
+        p.drawPixmap(r, m_full, selectionToCapture(r, size(), m_full.size()));
         p.setPen(QPen(QColor("#60cdff"), 2));
         p.setBrush(Qt::NoBrush);
         p.drawRect(r);
@@ -348,7 +359,7 @@ void SnipOverlay::mouseReleaseEvent(QMouseEvent *e)
         m_dragging = false;
         const QRect r = m_sel.normalized();
         if (r.width() > 8 && r.height() > 8)
-            emit regionCaptured(m_full.copy(r));
+            emit regionCaptured(m_full.copy(selectionToCapture(r, size(), m_full.size())));
         else
             emit regionCaptured(m_full);
     }
@@ -513,10 +524,13 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
     connect(m_delayTimer, &QTimer::timeout, this, [this] { requestSnip(m_pendingFullScreen); });
     // Region selection can take a while; without any answer the window still comes back
     m_snipWatchdog = new QTimer(this);
+    m_snipWatchdog->setObjectName(QStringLiteral("snipWatchdog"));
     m_snipWatchdog->setSingleShot(true);
     m_snipWatchdog->setInterval(120000);
     connect(m_snipWatchdog, &QTimer::timeout, this, [this] {
         snipRequestFinished(false, QStringLiteral("Er is geen knipsel gemaakt."));
+        // The shell closes its selection as well, so a late result cannot end a next request
+        emit snipRequestCancelled();
     });
 
     // Photo / video segmented toggle

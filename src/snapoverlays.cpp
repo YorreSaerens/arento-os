@@ -435,7 +435,7 @@ void SnapAssistOverlay::present(const QRect &zoneRect, WinWindow::SnapZone targe
     m_scroll = new QScrollArea(this);
     m_scroll->setObjectName(QStringLiteral("snapAssistScroll"));
     m_scroll->setFrameShape(QFrame::NoFrame);
-    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_scroll->setHorizontalScrollBarPolicy(fits ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
     m_scroll->setVerticalScrollBarPolicy(fits ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
     m_scroll->setFocusPolicy(Qt::NoFocus);
     m_scroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
@@ -465,7 +465,8 @@ void SnapAssistOverlay::present(const QRect &zoneRect, WinWindow::SnapZone targe
     QRect bounds = local;
     for (const QRect &r : std::as_const(rects))
         bounds = bounds.united(r);
-    content->resize(local.width(), bounds.bottom() + 1);
+    // Wider than the zone only when even the smallest card does not fit: then it scrolls sideways
+    content->resize(bounds.right() + 1, bounds.bottom() + 1);
     for (int i = 0; i < m_cards.size() && i < rects.size(); ++i) {
         m_cards.at(i)->setGeometry(rects.at(i));
         m_cards.at(i)->show();

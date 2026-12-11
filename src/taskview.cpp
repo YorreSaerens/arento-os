@@ -424,10 +424,14 @@ bool thumbLayoutFits(const QList<QSize> &aspects, const QRect &area, int spacing
     for (const QSize &a : aspects)
         sizes << WindowThumbCard::cardSizeFor(a, thumbH);
     const QList<QRect> rects = layoutThumbCards(sizes, area, spacing);
+    // Both directions: a single card wider than the area is not cut off at the right
     int bottom = area.top();
-    for (const QRect &r : rects)
+    int right = area.left();
+    for (const QRect &r : rects) {
         bottom = qMax(bottom, r.bottom());
-    return bottom <= area.bottom();
+        right = qMax(right, r.right());
+    }
+    return bottom <= area.bottom() && right <= area.right();
 }
 
 int fitThumbHeightIn(const QList<QSize> &aspects, const QRect &area, int spacing, int maxH, int minH)

@@ -74,6 +74,7 @@
 #include <QShortcut>
 #include <QEventLoop>
 #include <QElapsedTimer>
+#include <QTimer>
 #include <QStackedWidget>
 #include <QPainter>
 #include <QMessageBox>
@@ -1565,7 +1566,30 @@ int main(int argc, char *argv[])
                               && snipHost.isVisible() && snipStatus
                               && snipStatus->text() == QLatin1String("Het scherm kon niet worden vastgelegd."),
                           "Knipprogramma: venster verborgen tijdens de opname, geen video zolang die loopt, daarna terug met de foutmelding");
+
+            // Watchdog: the window comes back and the shell is asked to cancel its selection
+            int snipCancels = 0;
+            QObject::connect(snipReq, &SnippingToolApp::snipRequestCancelled, snipReq, [&snipCancels] { ++snipCancels; });
+            if (snipNewBtn)
+                snipNewBtn->click();
+            const bool snipPendingAgain = snipReq->snipRequestPending() && snipHost.isHidden();
+            if (auto *snipDog = snipReq->findChild<QTimer *>("snipWatchdog"))
+                snipDog->start(0);
+            QElapsedTimer snipDogTimer;
+            snipDogTimer.start();
+            while (snipReq->snipRequestPending() && snipDogTimer.elapsed() < 500)
+                QApplication::processEvents(QEventLoop::AllEvents, 20);
+            ARENTO_ASSERT(snipPendingAgain && snipCancels == 1 && !snipReq->snipRequestPending() && snipHost.isVisible(),
+                          "Knipprogramma: na de time-out komt het venster terug en annuleert de shell de selectie");
             snipHost.hide();
+
+            // A capture at scale 2 has twice the pixels of the overlay: the selection is scaled
+            const QRect snipSel(10, 20, 100, 50);
+            ARENTO_ASSERT(SnipOverlay::selectionToCapture(snipSel, QSize(1920, 1080), QSize(3840, 2160)) == QRect(20, 40, 200, 100)
+                              && SnipOverlay::selectionToCapture(snipSel, QSize(1920, 1080), QSize(1920, 1080)) == snipSel
+                              && SnipOverlay::selectionToCapture(QRect(1900, 1070, 50, 50), QSize(1920, 1080), QSize(1920, 1080))
+                                     == QRect(1900, 1070, 20, 10),
+                          "Knipprogramma: selectie omgerekend naar de pixels van de opname, binnen de opname");
 
             // Every knipsel gets its own file, written completely before its path is handed on
             QTemporaryDir snipDir;
@@ -2711,6 +2735,11 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(fitThumbHeightIn({QSize(1280, 800)}, QRect(0, 0, 1600, 900), 4, 160, 90) == 160
                           && fitThumbHeightIn(QList<QSize>(60, QSize(1280, 800)), QRect(0, 0, 1200, 600), 4, 160, 90) == 90,
                       "Alt+Tab: voorbeelden krimpen tot 90 px voordat het paneel scrollt");
+        const QList<QSize> wideAspect{QSize(2, 1)};
+        const QRect narrowArea(0, 0, 363, 648);
+        ARENTO_ASSERT(!thumbLayoutFits(wideAspect, narrowArea, 12, 180)
+                          && thumbLayoutFits(wideAspect, narrowArea, 12, fitThumbHeightIn(wideAspect, narrowArea, 12, 180, 80)),
+                      "Miniaturen: een kaart breder dan het gebied past niet, kleinere kaarten wel");
 
         // Right-click on a card asks for its menu (sticky / move for built-in windows)
         QString menuKey;
@@ -2933,6 +2962,22 @@ int main(int argc, char *argv[])
         }
         ARENTO_ASSERT(manyOverflow && lastInView,
                       "Snap Assist: te veel kaarten voor de zone scrollen en de gekozen kaart komt in beeld");
+
+        // One wide window in a narrow zone: the card shrinks until it fits the width
+        SnapAssistOverlay assistWide;
+        QPixmap wideShot(200, 100);
+        wideShot.fill(Qt::gray);
+        QList<SnapAssistCandidate> wideList;
+        wideList.append({200, QStringLiteral("Breed"), wideShot, 0});
+        assistWide.present(QRect(0, 0, 443, 736), WinWindow::SnapLeft, wideList);
+        auto *wideScroll = assistWide.findChild<QScrollArea *>("snapAssistScroll");
+        bool wideFits = false;
+        if (wideScroll && wideScroll->widget()) {
+            const auto wideCards = wideScroll->widget()->findChildren<WindowThumbCard *>();
+            wideFits = wideCards.size() == 1 && wideCards.first()->geometry().right() < wideScroll->viewport()->width();
+        }
+        ARENTO_ASSERT(wideFits, "Snap Assist: een brede kaart wordt smaller in plaats van rechts afgesneden");
+        assistWide.hide();
         assistMany.hide();
     }
 

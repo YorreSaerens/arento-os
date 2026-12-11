@@ -40,6 +40,7 @@ class MagnifierOverlay;
 class OnScreenKeyboard;
 class LiveCaptionsBar;
 class SnippingToolApp;
+class SnipOverlay;
 class GlobalHotkeyManager;
 class SniHost;
 class SettingsDaemon;
@@ -178,6 +179,8 @@ private:
     // Ends a capture started by takeScreenshot()/takeFullScreenshot(): the requesting
     // Knipprogramma (in the shell or in its own process) shows itself again; an error is reported
     void finishSnipFlow(bool captured, const QString &error = QString());
+    // A requester gave up waiting: closes the selection and ignores the running capture
+    void cancelSnipFlow();
     void showToast(const QString &title, const QString &message);
     void launchPinnedApp(const QString &appId);
     void openWindow(const QString &appId, const QString &title, QWidget *content, const QSize &initialSize);
@@ -306,6 +309,11 @@ private:
     QTimer *m_toastTimer = nullptr;
     // Knipprogramma windows in the shell that are hidden while their capture runs
     QList<QPointer<SnippingToolApp>> m_snipRequesters;
+    // One capture at a time: a request while one runs joins it; m_snipFlowId tells a
+    // cancelled capture's late callbacks apart from the next one
+    bool m_snipFlowActive = false;
+    quint64 m_snipFlowId = 0;
+    QPointer<SnipOverlay> m_snipOverlay;
     // Primary screen as a pixmap (empty with an error text when that is not possible)
     void captureScreen(const std::function<void(const QPixmap &, const QString &)> &done);
 };

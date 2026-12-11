@@ -34,6 +34,9 @@ class SnipOverlay : public QWidget
     Q_OBJECT
 public:
     explicit SnipOverlay(const QPixmap &screenCapture, QWidget *parent = nullptr);
+    // A selection in overlay (logical) coordinates as a rectangle in capture pixels: a
+    // capture at scale 2 has twice the pixels of the overlay that shows it
+    static QRect selectionToCapture(const QRect &sel, const QSize &overlaySize, const QSize &captureSize);
 
 signals:
     void regionCaptured(const QPixmap &cropped);
@@ -75,6 +78,8 @@ public:
 signals:
     // fullScreen: capture the whole screen at once instead of a rectangle selection
     void newSnipRequested(bool fullScreen);
+    // The request timed out here: the shell cancels its selection overlay as well
+    void snipRequestCancelled();
     void toastRequested(const QString &title, const QString &message);
 
 private:
