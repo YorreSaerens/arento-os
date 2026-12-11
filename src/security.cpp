@@ -259,7 +259,7 @@ QStringList detectLuksDevices()
 bool enrollTpm2ForLuks(const QString &luksDev, QWidget *parent)
 {
     if (QStandardPaths::findExecutable("systemd-cryptenroll").isEmpty()) {
-        QMessageBox::information(parent, "TPM2-ontgrendeling", "systemd-cryptenroll is niet geïnstalleerd op dit systeem.");
+        QMessageBox::information(parent, "TPM2-ontgrendeling", "Apparaatversleuteling is niet beschikbaar op dit systeem.");
         return false;
     }
     QString out;
@@ -273,7 +273,7 @@ bool enrollTpm2ForLuks(const QString &luksDev, QWidget *parent)
 bool generateLuksRecoveryKey(const QString &luksDev, QWidget *parent)
 {
     if (QStandardPaths::findExecutable("systemd-cryptenroll").isEmpty()) {
-        QMessageBox::information(parent, "Herstelsleutel", "systemd-cryptenroll is niet geïnstalleerd op dit systeem.");
+        QMessageBox::information(parent, "Herstelsleutel", "Apparaatversleuteling is niet beschikbaar op dit systeem.");
         return false;
     }
     QString out;
@@ -281,7 +281,7 @@ bool generateLuksRecoveryKey(const QString &luksDev, QWidget *parent)
                             "systemd-cryptenroll", {"--recovery-key", luksDev}, parent, &out, 60000))
         return false;
 
-    const QString key = out.trimmed().isEmpty() ? "(Controleer terminaluitvoer van systemd-cryptenroll)" : out.trimmed();
+    const QString key = out.trimmed().isEmpty() ? "(Er is geen herstelsleutel ontvangen)" : out.trimmed();
     QMessageBox box(parent);
     box.setWindowTitle("LUKS2-herstelsleutel (Bewaar veilig!)");
     box.setText("<b>Je nieuwe LUKS2-herstelsleutel voor " + luksDev.toHtmlEscaped() + ":</b>\n\n" + key);

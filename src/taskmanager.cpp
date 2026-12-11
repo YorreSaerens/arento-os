@@ -519,7 +519,7 @@ QWidget *TaskManager::buildPerformancePage()
     };
     ll->addWidget(makeMini("CPU", m_cpuMini, m_cpuSpark, 0));
     ll->addWidget(makeMini("Geheugen", m_ramMini, m_ramSpark, 1));
-    ll->addWidget(makeMini("Schijf 0 (/)", m_diskMini, m_diskSpark, 2));
+    ll->addWidget(makeMini("Schijf 0 (C:)", m_diskMini, m_diskSpark, 2));
     ll->addWidget(makeMini("Netwerk", m_netMini, m_netSpark, 3));
     ll->addStretch();
 
@@ -696,7 +696,7 @@ QWidget *TaskManager::buildUsersPage()
     t->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     t->setItem(0, 0, new QTableWidgetItem(qEnvironmentVariable("USER", "arento")));
     t->setItem(0, 1, new QTableWidgetItem("Actief"));
-    t->setItem(0, 2, new QTableWidgetItem("Arento OS (X11)"));
+    t->setItem(0, 2, new QTableWidgetItem("Arento OS"));
     vl->addWidget(t, 1);
     return page;
 }
@@ -733,7 +733,7 @@ QWidget *TaskManager::buildServicesPage()
     auto *vl = new QVBoxLayout(page);
     vl->setContentsMargins(18, 14, 18, 14);
     auto *hdr = new QHBoxLayout;
-    auto *h = new QLabel("<b>Services (systemd)</b>", page);
+    auto *h = new QLabel("<b>Services</b>", page);
     h->setStyleSheet("font-size: 18px;");
     auto *btnStart = new QPushButton("\u25B6 Starten", page);
     auto *btnStop = new QPushButton("\u25A0 Stoppen", page);
@@ -951,7 +951,7 @@ void TaskManager::refresh()
             QStorageInfo st = QStorageInfo::root();
             const double dTot = st.bytesTotal() / (1024.0 * 1024.0 * 1024.0);
             const double dFree = st.bytesAvailable() / (1024.0 * 1024.0 * 1024.0);
-            m_perfTitle->setText("<b>Schijf 0 (/)</b>");
+            m_perfTitle->setText("<b>Schijf 0 (C:)</b>");
             m_perfSub->setText(QString("%1 GB SSD/VDI").arg(dTot, 0, 'f', 0));
             m_graph->setData(m_diskHist, QColor("#16a34a"));
             m_perfStats->setText(QString("<b>Activiteit:</b> %1 KB/s    |    <b>Vrij:</b> %2 GB    |    <b>Capaciteit:</b> %3 GB")

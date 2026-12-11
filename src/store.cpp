@@ -144,7 +144,7 @@ StoreAppV2::StoreAppV2(QWidget *parent)
 
         {"steam", "Steam", "Valve", "Gaming", "Proprietary (Flathub)", "4,9",
          "PC-games & Proton voor duizenden Windows-games",
-         "Installeer Steam via Flathub en speel duizenden Windows- en Linux-games met Valve Proton.",
+         "Installeer Steam en speel duizenden Windows-games.",
          "#1e3a5f", "St", "steam", "com.valvesoftware.Steam", "", false},
 
         {"discord", "Discord", "Discord Inc.", "Gaming", "Proprietary (Flathub)", "4,7",
@@ -720,7 +720,7 @@ void StoreAppV2::showGamingPage()
     auto *bl = new QVBoxLayout(banner);
     bl->setContentsMargins(24, 18, 24, 18);
     bl->addWidget(new QLabel("<b style='font-size:22px;'>Gaming op Arento OS</b>", banner));
-    bl->addWidget(new QLabel("Speel Windows-games en Linux-games via Steam Proton, Heroic (Epic/GOG), Bottles en Prism Launcher.", banner));
+    bl->addWidget(new QLabel("Speel Windows-games via Steam, Heroic (Epic/GOG), Bottles en Prism Launcher.", banner));
     vl->addWidget(banner);
 
     // Live Gaming Stack Status + Unified Game Library (Steam / Heroic / Wine Prefixes)
@@ -771,7 +771,7 @@ void StoreAppV2::showGamingPage()
 
     auto *compatLbl = new QLabel(
         "<b>Eerlijke compatibiliteitsinfo:</b> Duizenden Windows-games draaien uitstekend via Proton/DXVK. "
-        "Games met kernel-level anti-cheat (zoals Valorant/Vanguard of Fortnite) werken niet op Linux — "
+        "Games met kernel-level anti-cheat (zoals Valorant/Vanguard of Fortnite) werken niet op Arento OS — "
         "controleer status op <b>areweanticheatyet.com</b>. Voor Microsoft Office/Adobe raden we ONLYOFFICE, Krita en Kdenlive aan.",
         stackCard);
     compatLbl->setWordWrap(true);
@@ -982,7 +982,7 @@ void StoreAppV2::showDetailPage(const StoreEntry &entry)
     info->addWidget(new QLabel(QString("<b style='font-size:24px;'>%1</b>").arg(entry.name), heroCard));
     info->addWidget(new QLabel(QString("%1  •  %2  •  \u2605 %3").arg(entry.publisher, entry.category, entry.rating), heroCard));
     auto *licLbl = new QLabel(QString("Licentie: %1  •  Bron: %2")
-        .arg(entry.license, entry.flatpakId.isEmpty() ? "Debian APT" : "Flathub (Flatpak)"), heroCard);
+        .arg(entry.license, entry.flatpakId.isEmpty() ? "Arento Store" : "Arento Store (app-bundel)"), heroCard);
     licLbl->setObjectName("licensePill");
     licLbl->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
     info->addWidget(licLbl);
@@ -1021,7 +1021,7 @@ void StoreAppV2::showDetailPage(const StoreEntry &entry)
     }
     btnRow->addStretch();
 
-    auto *metaLbl = new QLabel(entry.flatpakId.isEmpty() ? "Pakketbron: Debian APT" : "Versie & grootte laden vanaf Flathub...", heroCard);
+    auto *metaLbl = new QLabel(entry.flatpakId.isEmpty() ? "Bron: Arento Store" : "Versie en grootte laden...", heroCard);
     metaLbl->setObjectName("muted");
 
     info->addSpacing(6);
@@ -1180,7 +1180,7 @@ void StoreAppV2::installLocalPackage()
         QProcess::startDetached(dst, {});
         emit toastRequested("AppImage geïntegreerd", QString("%1 is toegevoegd aan ~/Applications en gestart.").arg(fi.fileName()));
     } else if (lower.endsWith(".deb")) {
-        emit toastRequested("Debian-pakket", QString("%1 installeren via APT...").arg(fi.fileName()));
+        emit toastRequested("Installatiepakket", QString("%1 installeren...").arg(fi.fileName()));
         QProcess::startDetached("x-terminal-emulator", {"-e", QString("sudo apt-get install -y \"%1\"; read -p 'Klaar. Druk op Enter...'").arg(path)});
     } else if (lower.endsWith(".msi") || lower.endsWith(".exe")) {
         Gaming::launchWindowsBinary(path, this);

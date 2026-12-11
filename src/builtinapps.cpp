@@ -335,7 +335,7 @@ ServicesApp::ServicesApp(QWidget *parent)
     vl->setSpacing(10);
 
     auto *top = new QHBoxLayout();
-    top->addWidget(new QLabel("<b style='font-size:15px;'>Services</b>  <span style='font-size:11px; color:#71717a;'>systemd-beheer</span>", this));
+    top->addWidget(new QLabel("<b style='font-size:15px;'>Services</b>  <span style='font-size:11px; color:#71717a;'>Lokaal</span>", this));
     top->addStretch();
     m_stateFilter = new QComboBox(this);
     m_stateFilter->addItems({"Alle statussen", "Actief", "Mislukt", "Gestopt"});
@@ -424,7 +424,7 @@ QList<ServicesApp::ServiceUnit> ServicesApp::parseSystemctlUnits(const QString &
 
 void ServicesApp::refreshServices()
 {
-    m_status->setText("systemd-services ophalen...");
+    m_status->setText("Services ophalen...");
     QPointer<ServicesApp> self(this);
     AsyncProc::run("systemctl", {"list-units", "--type=service", "--all", "--no-pager", "--no-legend"}, this,
                    [self](int, const QString &out, const QString &) {
@@ -949,7 +949,7 @@ TipsApp::TipsApp(QWidget *parent)
         {"Snap Layouts (Win + Z)", "Deel je scherm direct op in 2, 3 of 4 vensters met 1 klik.", "Donkere modus wisselen", "dark_on"},
         {"Arento AI (100% Lokaal)", "Voer systeemacties uit of chat met een lokaal Ollama-model zonder cloud.", "Arento AI openen", "ai"},
         {"Knipprogramma & OCR (Win+Shift+S)", "Maak schermknipsels, teken aantekeningen of kopieer tekst uit foto's.", "Knipprogramma starten", "snip"},
-        {"Logboeken & Apparaatbeheer", "Inspecteer systemd-gebeurtenissen, PCI/USB-hardware en services.", "Logboeken openen", "eventviewer"},
+        {"Logboeken & Apparaatbeheer", "Inspecteer systeemgebeurtenissen, hardware en services.", "Logboeken openen", "eventviewer"},
         {"Kleurkiezer (Win+Shift+C)", "Pak elke pixelkleur op je scherm in HEX, RGB of HSL.", "Kleurkiezer starten", "colorpicker"},
         {"Arento Beveiliging & Drivers", "Beheer firewall, ClamAV-scans, LUKS2-versleuteling en GPU-drivers.", "Beveiliging openen", "security"},
     };

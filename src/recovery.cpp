@@ -83,7 +83,7 @@ UpdateCenterWidget::UpdateCenterWidget(bool dark, QWidget *parent)
         return c;
     };
 
-    vl->addWidget(makeLayerCard("Systeem & Linux-kernel (APT)", m_aptLbl));
+    vl->addWidget(makeLayerCard("Systeem en Arento Update", m_aptLbl));
     vl->addWidget(makeLayerCard("Apps (Flathub / Flatpak)", m_fpLbl));
     vl->addWidget(makeLayerCard("Firmware & BIOS (LVFS / fwupdmgr)", m_fwLbl));
 

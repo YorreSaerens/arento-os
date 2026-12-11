@@ -104,5 +104,9 @@ private:
     int m_currentSection = 0;
     bool m_dark = false;
     class QLabel *m_accountPicture = nullptr;
+    class QLabel *m_titleLabel = nullptr;
+    class QAction *m_searchIcon = nullptr;
     void refreshAccountPicture();
+    void refreshNavIcons();
+    void updateBackButton();
 };

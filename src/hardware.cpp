@@ -276,7 +276,7 @@ DriverManagerApp::DriverManagerApp(QWidget *parent)
     };
     bundleRow->addWidget(makeBundle("PipeWire Audio + Bluetooth", "pipewire pipewire-audio wireplumber bluez"));
     bundleRow->addWidget(makeBundle("Driverless Printers & Scanners", "cups cups-browsed sane-utils"));
-    bundleRow->addWidget(makeBundle("Linux Firmware-pakket", "firmware-linux-free brightnessctl"));
+    bundleRow->addWidget(makeBundle("Firmwarepakket", "firmware-linux-free brightnessctl"));
     auto *fwBtn = new QPushButton("Firmware-updates (fwupd)", this);
     fwBtn->setFocusPolicy(Qt::NoFocus);
     connect(fwBtn, &QPushButton::clicked, this, [this] {

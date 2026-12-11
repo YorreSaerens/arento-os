@@ -2378,6 +2378,36 @@ int main(int argc, char *argv[])
                       "Instellingen: Accounts > Uw info met grote accountfoto");
     }
 
+    // ---- Instellingen: Win11 left pane, title-bar back button, no Linux jargon ----
+    {
+        SettingsApp polishSt;
+        polishSt.resize(1060, 680);
+        polishSt.show();
+        QCoreApplication::processEvents();
+        auto *acctCard = polishSt.findChild<QWidget *>("settingsAccountCard");
+        auto *searchW = polishSt.findChild<QWidget *>("searchBox");
+        const int cardBottom = acctCard ? acctCard->mapTo(&polishSt, QPoint(0, acctCard->height())).y() : -1;
+        const int searchTop = searchW ? searchW->mapTo(&polishSt, QPoint(0, 0)).y() : -1;
+        ARENTO_ASSERT(acctCard && searchW && cardBottom >= 0 && searchTop >= cardBottom,
+                      "Instellingen: zoekvak staat onder de accountkaart");
+        auto *polishNav = polishSt.findChild<QListWidget *>("settingsNav");
+        bool allIcons = polishNav && polishNav->count() == 12;
+        for (int i = 0; polishNav && i < polishNav->count(); ++i)
+            allIcons = allIcons && !polishNav->item(i)->icon().isNull();
+        ARENTO_ASSERT(allIcons, "Instellingen: elk navigatie-item heeft een gekleurd pictogram");
+        auto *polishBack = polishSt.findChild<QPushButton *>("backBtn");
+        ARENTO_ASSERT(polishBack && !polishBack->icon().isNull() && polishBack->text().isEmpty(),
+                      "Instellingen: terugknop met pijl linksboven in de titelbalk");
+        polishSt.openPage("display");
+        QCoreApplication::processEvents();
+        bool noJargon = true;
+        for (QLabel *lbl : polishSt.findChildren<QLabel *>())
+            if (lbl->text().contains("(/)") || lbl->text().contains("Debian"))
+                noJargon = false;
+        ARENTO_ASSERT(noJargon, "Instellingen: geen '(/)' of 'Debian' in zichtbare teksten");
+        polishSt.hide();
+    }
+
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
     return 0;
 }
