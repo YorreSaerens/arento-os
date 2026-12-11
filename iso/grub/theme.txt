@@ -1,8 +1,10 @@
-# Arento OS GRUB2 Boot Theme
-# Clean modern dark boot menu with dual-boot & snapshot clarity
+# Arento OS GRUB2 theme
+# The menu is hidden by default (GRUB_TIMEOUT=0, GRUB_TIMEOUT_STYLE=hidden) and
+# only appears while Shift is held during start-up, like Windows 11's quiet
+# boot. When it does appear it is a plain black, centred list.
 
 title-text: ""
-desktop-color: "#0b0f17"
+desktop-color: "#000000"
 terminal-font: "DejaVu Sans Mono Regular 12"
 terminal-left: "10%"
 terminal-top: "15%"
@@ -11,63 +13,37 @@ terminal-height: "70%"
 
 + label {
     left = 0
-    top = 14%
-    width = 100%
-    align = "center"
-    text = "Arento OS"
-    color = "#f8fafc"
-    font = "DejaVu Sans Bold 28"
-}
-
-+ label {
-    left = 0
     top = 20%
     width = 100%
     align = "center"
-    text = "Kies een besturingssysteem of herstelpunt"
-    color = "#94a3b8"
-    font = "DejaVu Sans Regular 13"
+    text = "Kies een besturingssysteem"
+    color = "#ffffff"
+    font = "DejaVu Sans Regular 20"
 }
 
 + boot_menu {
-    left = 24%
+    left = 30%
     top = 30%
-    width = 52%
-    height = 44%
-    item_font = "DejaVu Sans Regular 15"
-    selected_item_font = "DejaVu Sans Bold 15"
-    item_color = "#cbd5e1"
-    selected_item_color = "#38bdf8"
-    item_height = 42
-    item_padding = 12
-    item_spacing = 8
+    width = 40%
+    height = 46%
+    item_font = "DejaVu Sans Regular 14"
+    selected_item_font = "DejaVu Sans Regular 14"
+    item_color = "#cfcfcf"
+    selected_item_color = "#60cdff"
+    item_height = 40
+    item_padding = 14
+    item_spacing = 6
     icon_width = 0
     icon_height = 0
-    scrollbar = true
-    scrollbar_width = 6
-}
-
-+ progress_bar {
-    id = "__timeout__"
-    left = 30%
-    top = 80%
-    width = 40%
-    height = 8
-    show_text = true
-    font = "DejaVu Sans Regular 11"
-    text_color = "#94a3b8"
-    fg_color = "#0067c0"
-    bg_color = "#1e293b"
-    border_color = "#334155"
-    text = "Automatisch opstarten over %d seconden..."
+    scrollbar = false
 }
 
 + label {
     left = 0
-    top = 88%
+    top = 86%
     width = 100%
     align = "center"
-    text = "↑↓ Navigeren   •   Enter Opstarten   •   E Bewerken   •   C Opdrachtregel"
-    color = "#64748b"
+    text = "Pijltoetsen om te kiezen  •  Enter om op te starten  •  E om te bewerken"
+    color = "#8a8a8a"
     font = "DejaVu Sans Regular 11"
 }

@@ -53,9 +53,10 @@ FluentCalendar::FluentCalendar(QWidget *parent)
     m_up->setAccessibleName(m_up->toolTip());
     m_down->setAccessibleName(m_down->toolTip());
     // Fallback glyphs when the Fluent icon font is unavailable
-    if (!FluentFont::tag(m_up, QStringLiteral("caret_up"), 16))
+    // Windows 11 uses up/down chevrons next to the month title
+    if (!FluentFont::tag(m_up, QStringLiteral("chevron_up"), 16))
         m_up->setText(QStringLiteral("▲"));
-    if (!FluentFont::tag(m_down, QStringLiteral("caret_down"), 16))
+    if (!FluentFont::tag(m_down, QStringLiteral("chevron_down"), 16))
         m_down->setText(QStringLiteral("▼"));
 
     auto *head = new QHBoxLayout;

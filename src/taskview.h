@@ -1,6 +1,7 @@
 #pragma once
 #include <QWidget>
 #include <QIcon>
+#include <QColor>
 #include <QPixmap>
 #include <QList>
 #include <QPointer>
@@ -8,7 +9,12 @@
 
 class QTimer;
 class QLabel;
+class QLineEdit;
 class QScrollArea;
+
+// Duration of the Windows 11 overlay show/hide motion (fade + scale, OutCubic):
+// 0 when "Visuele effecten" (ui/animations) is switched off.
+int overlayAnimationMs();
 
 // One open window as shown by Alt+Tab and Task View.
 struct SwitchItem
@@ -20,18 +26,27 @@ struct SwitchItem
     QSize aspect;    // window size, only used for the preview's aspect ratio
 };
 
-// Windows 11-style window card: app icon + title on top, live preview below,
-// a close button on hover/selection and a rounded selection outline.
+// Windows 11-style window card: app icon + title on top, live preview below (8 px corners),
+// a subtle card background and close button on hover, and a 2 px accent ring when selected.
 class WindowThumbCard : public QWidget
 {
     Q_OBJECT
+    Q_PROPERTY(int selectionRingWidth READ selectionRingWidth)
+    Q_PROPERTY(bool closeButtonVisible READ closeButtonVisible)
 public:
+    static constexpr int kThumbRadius = 8;
+    static constexpr int kRingWidth = 2;
+
     WindowThumbCard(const SwitchItem &item, int thumbHeight, bool dark, QWidget *parent = nullptr);
 
     QString key() const { return m_item.key; }
     QString title() const { return m_item.title; }
     bool isSelected() const { return m_selected; }
     void setSelected(bool on);
+    int selectionRingWidth() const { return m_selected ? kRingWidth : 0; }
+    bool closeButtonVisible() const { return m_closable && (m_selected || m_hover); }
+    void setClosable(bool on) { m_closable = on; update(); } // Snap Assist cards have no close button
+    QColor ringColor() const;
     bool hasThumb() const { return !m_item.thumb.isNull(); }
     void setThumb(const QPixmap &pm);
     QRect closeRect() const;
@@ -64,6 +79,7 @@ private:
     bool m_hover = false;
     bool m_hoverClose = false;
     bool m_pressed = false;
+    bool m_closable = true;
     QPoint m_pressPos;
 };
 
@@ -78,6 +94,8 @@ public:
     explicit AcrylicPanel(bool dark, QWidget *parent = nullptr);
     void setBackdrop(const QPixmap &pm) { m_backdrop = pm; update(); }
     bool hasBackdrop() const { return !m_backdrop.isNull(); }
+    // Fades the panel's top-level window in (Alt+Tab first appearance); instant without animations.
+    void animateIn();
 
 protected:
     void paintEvent(QPaintEvent *e) override;
@@ -141,6 +159,7 @@ private:
     void rebuildCards();
     void relayout();
     void refreshThumbs();
+    void animateOpen();
 
     QList<SwitchItem> m_items;
     QList<WindowThumbCard *> m_cards;
@@ -152,5 +171,101 @@ private:
     QTimer *m_refresh = nullptr;
     int m_sel = -1;
     int m_thumbH = 200;
+    bool m_dark = true;
+};
+
+// ---------------------------------------------------------------------------
+// Virtual desktops strip (bottom of Task View)
+// ---------------------------------------------------------------------------
+
+struct DesktopInfo
+{
+    QString name;     // "Bureaublad 1" or the user's own name
+    QPixmap preview;  // wallpaper / desktop snapshot; empty = neutral placeholder
+    bool current = false;
+};
+
+// One desktop in the Task View strip: name above a small 16:9 preview. Hover shows a card
+// background; clicking the name on hover renames it inline. The last card of the strip is the
+// "Nieuw bureaublad" card (index -1): a "+" instead of a preview.
+class DesktopStripCard : public QWidget
+{
+    Q_OBJECT
+public:
+    DesktopStripCard(int index, const DesktopInfo &info, bool dark, QWidget *parent = nullptr);
+
+    int index() const { return m_index; }
+    bool isNewDesktopCard() const { return m_index < 0; }
+    QString text() const { return m_info.name; }
+    bool isCurrent() const { return m_info.current; }
+    QRect nameRect() const;
+    QRect previewRect() const;
+    bool isRenaming() const;
+    void beginRename();
+    void cancelRename();
+    QLineEdit *renameEdit() const { return m_edit; }
+
+    static QSize cardSize() { return QSize(176, 132); }
+
+signals:
+    void activated(int index);
+    void renamed(int index, const QString &name);
+    void windowDropped(int winId, int index);
+    void contextMenuRequested(int index, const QPoint &globalPos);
+
+protected:
+    void paintEvent(QPaintEvent *e) override;
+    void enterEvent(QEnterEvent *e) override;
+    void leaveEvent(QEvent *e) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
+    void contextMenuEvent(QContextMenuEvent *e) override;
+    void dragEnterEvent(QDragEnterEvent *e) override;
+    void dragLeaveEvent(QDragLeaveEvent *e) override;
+    void dropEvent(QDropEvent *e) override;
+
+private:
+    void finishRename(bool commit);
+
+    int m_index;
+    DesktopInfo m_info;
+    bool m_dark;
+    bool m_hover = false;
+    bool m_hoverName = false;
+    bool m_dropTarget = false;
+    bool m_pressed = false;
+    bool m_renaming = false;
+    QLineEdit *m_edit = nullptr;
+};
+
+// The Windows 11 virtual-desktop strip: centred desktop cards plus "Nieuw bureaublad".
+// Meant for TaskViewOverlay::setBottomWidget().
+class VirtualDesktopStrip : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit VirtualDesktopStrip(QWidget *parent = nullptr);
+    void setDesktops(const QList<DesktopInfo> &desktops, bool dark);
+    QList<DesktopStripCard *> cards() const { return m_cards; }
+    DesktopStripCard *newDesktopCard() const { return m_newCard; }
+    QSize sizeHint() const override;
+
+signals:
+    void desktopActivated(int index);
+    void newDesktopRequested();
+    void desktopRenamed(int index, const QString &name);
+    void windowDropped(int winId, int desktopIndex);
+    void contextMenuRequested(int index, const QPoint &globalPos);
+
+protected:
+    void resizeEvent(QResizeEvent *e) override;
+    void paintEvent(QPaintEvent *e) override;
+
+private:
+    void relayout();
+
+    QList<DesktopStripCard *> m_cards;
+    DesktopStripCard *m_newCard = nullptr;
     bool m_dark = true;
 };

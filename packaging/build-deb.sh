@@ -74,6 +74,23 @@ install -m 644 "${REPO_DIR}/session/picom.conf" "${PKG_ROOT}/etc/xdg/arento/pico
 install -m 644 "${REPO_DIR}/session/openbox-rc.xml" "${PKG_ROOT}/etc/xdg/arento/openbox/rc.xml"
 install -m 644 "${REPO_DIR}/session/themerc" "${PKG_ROOT}/usr/share/themes/Arento-Dark/openbox-3/themerc"
 install -m 644 "${REPO_DIR}/session/themerc-light" "${PKG_ROOT}/usr/share/themes/Arento-Light/openbox-3/themerc"
+# Windows 11 look for external apps: GTK 3/4 theme, Openbox caption glyphs,
+# Arento icon theme, GTK settings defaults and GSettings overrides.
+for v in Light Dark; do
+    install -D -m 644 "${REPO_DIR}/theme/gtk/Arento-${v}/index.theme" "${PKG_ROOT}/usr/share/themes/Arento-${v}/index.theme"
+    install -D -m 644 "${REPO_DIR}/theme/gtk/Arento-${v}/gtk-3.0/gtk.css" "${PKG_ROOT}/usr/share/themes/Arento-${v}/gtk-3.0/gtk.css"
+    install -D -m 644 "${REPO_DIR}/theme/gtk/Arento-${v}/gtk-4.0/gtk.css" "${PKG_ROOT}/usr/share/themes/Arento-${v}/gtk-4.0/gtk.css"
+    install -m 644 "${REPO_DIR}"/theme/openbox/*.xbm "${PKG_ROOT}/usr/share/themes/Arento-${v}/openbox-3/"
+done
+install -D -m 644 "${REPO_DIR}/theme/icons/Arento/index.theme" "${PKG_ROOT}/usr/share/icons/Arento/index.theme"
+for d in places mimetypes; do
+    install -d -m 755 "${PKG_ROOT}/usr/share/icons/Arento/${d}/scalable"
+    install -m 644 "${REPO_DIR}/theme/icons/Arento/${d}/scalable/"*.svg "${PKG_ROOT}/usr/share/icons/Arento/${d}/scalable/"
+done
+install -D -m 644 "${REPO_DIR}/session/gtk-settings.ini" "${PKG_ROOT}/etc/xdg/arento/gtk-3.0/settings.ini"
+install -D -m 644 "${REPO_DIR}/session/gtk-settings.ini" "${PKG_ROOT}/etc/xdg/arento/gtk-4.0/settings.ini"
+install -D -m 644 "${REPO_DIR}/session/90_arento.gschema.override" \
+    "${PKG_ROOT}/usr/share/glib-2.0/schemas/90_arento.gschema.override"
 install -m 644 "${REPO_DIR}/assets/wallpaper.jpg" "${PKG_ROOT}/usr/local/share/arento/wallpaper.jpg"
 # Blurred, darkened copy of the wallpaper for the LightDM greeter (Windows 11
 # sign-in look). ImageMagick when it is available, otherwise a plain copy.
@@ -100,6 +117,12 @@ install -m 644 "${REPO_DIR}/session/arento-shell.service" "${PKG_ROOT}/usr/lib/s
 # owned by the lightdm-gtk-greeter package (dpkg file conflict).
 install -m 644 "${REPO_DIR}/session/lightdm-gtk-greeter.conf" \
     "${PKG_ROOT}/usr/share/lightdm/lightdm-gtk-greeter.conf.d/50-arento.conf"
+# Arento-Dark for the greeter, only when the Arento GTK theme is shipped as well
+# (otherwise 50-arento.conf keeps the built-in Adwaita-dark).
+if [ -s "${REPO_DIR}/theme/gtk/Arento-Dark/gtk-3.0/gtk.css" ]; then
+    printf '[greeter]\ntheme-name=Arento-Dark\n' > "${PKG_ROOT}/usr/share/lightdm/lightdm-gtk-greeter.conf.d/51-arento-theme.conf"
+    chmod 644 "${PKG_ROOT}/usr/share/lightdm/lightdm-gtk-greeter.conf.d/51-arento-theme.conf"
+fi
 
 # Shared-library dependencies of the binary, as computed by dpkg-shlibdeps
 # (merged with the static list from packaging/deps.sh).
@@ -143,6 +166,8 @@ EOF
 cat <<'EOF' > "${PKG_ROOT}/DEBIAN/conffiles"
 /etc/xdg/arento/picom.conf
 /etc/xdg/arento/openbox/rc.xml
+/etc/xdg/arento/gtk-3.0/settings.ini
+/etc/xdg/arento/gtk-4.0/settings.ini
 EOF
 chmod 644 "${PKG_ROOT}/DEBIAN/control" "${PKG_ROOT}/DEBIAN/conffiles"
 
@@ -156,9 +181,22 @@ chmod 644 /etc/xdg/arento/picom.conf /etc/xdg/arento/openbox/rc.xml 2>/dev/null 
 if [ -x /usr/local/share/arento/boot/install-boot-theme.sh ]; then
     /usr/local/share/arento/boot/install-boot-theme.sh || true
 fi
+# Activate /usr/share/glib-2.0/schemas/90_arento.gschema.override
+if command -v glib-compile-schemas >/dev/null 2>&1; then
+    glib-compile-schemas /usr/share/glib-2.0/schemas || true
+fi
 exit 0
 EOF
-chmod 755 "${PKG_ROOT}/DEBIAN" "${PKG_ROOT}/DEBIAN/postinst"
+cat <<'EOF' > "${PKG_ROOT}/DEBIAN/postrm"
+#!/bin/sh
+set -e
+# Drop the removed Arento GSettings override from the compiled schema cache.
+if command -v glib-compile-schemas >/dev/null 2>&1 && [ -d /usr/share/glib-2.0/schemas ]; then
+    glib-compile-schemas /usr/share/glib-2.0/schemas || true
+fi
+exit 0
+EOF
+chmod 755 "${PKG_ROOT}/DEBIAN" "${PKG_ROOT}/DEBIAN/postinst" "${PKG_ROOT}/DEBIAN/postrm"
 
 echo "=== 3/3 Building .deb package ==="
 dpkg-deb --build --root-owner-group "${PKG_ROOT}" "${OUT_DEB}"

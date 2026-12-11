@@ -688,6 +688,24 @@ QIcon privacyShield(int size)
     return QIcon(pm);
 }
 
+// Knipprogramma: Fluent "cut" (scissors) glyph, with a painted scissors fallback when the font is missing
+static QIcon snipScissors(int size, const QColor &ink)
+{
+    if (QIcon fi = FluentFont::icon(QStringLiteral("cut"), size, ink); !fi.isNull())
+        return fi;
+    QPixmap pm = makeCanvas(size);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(ink, qMax(1.4, size * 0.08), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(Qt::NoBrush);
+    // Two finger rings at the bottom, blades crossing towards the top
+    p.drawEllipse(QRectF(size * 0.12, size * 0.62, size * 0.26, size * 0.26));
+    p.drawEllipse(QRectF(size * 0.62, size * 0.62, size * 0.26, size * 0.26));
+    p.drawLine(QPointF(size * 0.33, size * 0.65), QPointF(size * 0.70, size * 0.10));
+    p.drawLine(QPointF(size * 0.67, size * 0.65), QPointF(size * 0.30, size * 0.10));
+    return QIcon(pm);
+}
+
 QIcon forAppId(const QString &id, int sz)
 {
     if (id == "settings") return settings(sz);
@@ -702,7 +720,7 @@ QIcon forAppId(const QString &id, int sz)
     if (id == "onlyoffice") return fileDoc(sz);
     if (id == "photos") return fluentGlyph("image", sz, QColor("#0067c0"));
     if (id == "clock") return fluentGlyph("clock", sz, QColor("#0067c0"));
-    if (id == "snip") return search(sz, QColor("#0067c0"));
+    if (id == "snip") return snipScissors(sz, QColor("#0067c0"));
     if (id == "recorder") return fluentGlyph("mic", sz, QColor("#dc2626"));
     if (id == "disks") return diskDrive(sz);
     if (id == "devicemanager") return fluentGlyph("usb", sz, QColor("#0067c0"));

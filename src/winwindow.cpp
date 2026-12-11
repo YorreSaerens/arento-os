@@ -1,4 +1,5 @@
 #include "winwindow.h"
+#include "icons.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -24,15 +25,19 @@
 #include <QPlainTextEdit>
 #include <QCloseEvent>
 #include <QWindow>
+#include <QPainterPath>
+#include <QPaintEvent>
+#include <cmath>
+#include <memory>
 
 WinWindow::WinWindow(int id, const QString &title, QWidget *content, QWidget *parent)
     : QWidget(parent)
     , m_id(id)
     , m_titleBar(new QWidget(this))
     , m_titleLabel(new QLabel(title, m_titleBar))
-    , m_minBtn(new QPushButton("\u2014", m_titleBar))
-    , m_maxBtn(new QPushButton("\u25A1", m_titleBar))
-    , m_closeBtn(new QPushButton("\u2715", m_titleBar))
+    , m_minBtn(new QPushButton(m_titleBar))
+    , m_maxBtn(new QPushButton(m_titleBar))
+    , m_closeBtn(new QPushButton(m_titleBar))
     , m_content(content)
     , m_snapHideTimer(new QTimer(this))
 {
@@ -40,22 +45,39 @@ WinWindow::WinWindow(int id, const QString &title, QWidget *content, QWidget *pa
     setMinimumSize(460, 320);
     setMouseTracking(true);
 
-    m_titleBar->setFixedHeight(36);
+    m_titleBar->setFixedHeight(kTitleBarHeight);
     m_titleBar->setObjectName("titleBar");
     m_titleLabel->setObjectName("titleLabel");
+    m_titleLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
 
+    // 16 px app icon (hidden until the window knows its app)
+    m_iconLabel = new QLabel(m_titleBar);
+    m_iconLabel->setObjectName("titleIcon");
+    m_iconLabel->setFixedSize(16, 16);
+    m_iconLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_iconLabel->hide();
+
+    // Caption buttons are painted by paintCaptionButton() (Windows 11 glyphs, red close hover)
     m_minBtn->setObjectName("winBtn");
     m_maxBtn->setObjectName("winBtn");
     m_closeBtn->setObjectName("closeBtn");
+    m_minBtn->setAccessibleName("Minimaliseren");
+    m_minBtn->setToolTip("Minimaliseren");
+    m_maxBtn->setAccessibleName("Maximaliseren");
+    m_maxBtn->setToolTip("Maximaliseren");
+    m_closeBtn->setAccessibleName("Sluiten");
+    m_closeBtn->setToolTip("Sluiten");
     for (auto *btn : {m_minBtn, m_maxBtn, m_closeBtn}) {
-        btn->setFixedSize(46, 36);
+        btn->setFixedSize(kCaptionButtonWidth, kTitleBarHeight);
         btn->setFocusPolicy(Qt::NoFocus);
+        btn->setAttribute(Qt::WA_Hover, true); // repaint on enter/leave
     }
     m_maxBtn->installEventFilter(this);
 
     auto *tbLayout = new QHBoxLayout(m_titleBar);
-    tbLayout->setContentsMargins(14, 0, 0, 0);
+    tbLayout->setContentsMargins(12, 0, 0, 0);
     tbLayout->setSpacing(0);
+    tbLayout->addWidget(m_iconLabel, 0, Qt::AlignVCenter);
     tbLayout->addWidget(m_titleLabel, 1);
     tbLayout->addWidget(m_minBtn);
     tbLayout->addWidget(m_maxBtn);
@@ -98,15 +120,53 @@ void WinWindow::setTitleBarContent(QWidget *customWidget)
 {
     if (!customWidget)
         return;
+    m_customTitleContent = true;
     m_titleBar->setFixedHeight(48);
     for (auto *btn : {m_minBtn, m_maxBtn, m_closeBtn})
-        btn->setFixedSize(46, 48);
+        btn->setFixedSize(kCaptionButtonWidth, 48);
     m_titleLabel->hide();
+    // Explorer tabs / the Settings header bring their own identity: no app icon in front
+    m_iconLabel->hide();
     customWidget->setParent(m_titleBar);
     if (auto *hl = qobject_cast<QHBoxLayout *>(m_titleBar->layout())) {
         hl->setContentsMargins(10, 0, 0, 0);
         hl->insertWidget(0, customWidget, 1);
     }
+}
+
+void WinWindow::setTitleIcon(const QIcon &icon)
+{
+    m_explicitIcon = !icon.isNull();
+    applyTitleIcon(icon);
+}
+
+void WinWindow::applyTitleIcon(const QIcon &icon)
+{
+    m_titleIcon = icon;
+    const bool show = !icon.isNull() && !m_customTitleContent;
+    if (show)
+        m_iconLabel->setPixmap(icon.pixmap(QSize(16, 16), devicePixelRatioF()));
+    else
+        m_iconLabel->clear();
+    m_iconLabel->setVisible(show);
+    if (m_standalone && !icon.isNull())
+        setWindowIcon(icon);
+    applyStyle();
+}
+
+bool WinWindow::event(QEvent *e)
+{
+    // The shell tags every window with its app id right after creating it: use the app's
+    // icon for the title bar (same mapping as Start, search and the taskbar).
+    if (e->type() == QEvent::DynamicPropertyChange && !m_explicitIcon) {
+        const auto *pe = static_cast<QDynamicPropertyChangeEvent *>(e);
+        if (pe->propertyName() == QByteArrayLiteral("arentoAppId")) {
+            const QString appId = property("arentoAppId").toString();
+            if (!appId.isEmpty())
+                applyTitleIcon(WinIcons::forAppId(appId, 32));
+        }
+    }
+    return QWidget::event(e);
 }
 
 QString WinWindow::title() const
@@ -134,6 +194,9 @@ void WinWindow::setStandalone(bool on)
         // Rounded corners: the compositor (picom) shows what is outside the rounded rect.
         setAttribute(Qt::WA_TranslucentBackground, true);
         setWindowTitle(title());
+        // `arento --app=<id>` sets the app's icon as application icon: show it in the title bar
+        if (!m_explicitIcon && !QApplication::windowIcon().isNull())
+            applyTitleIcon(QApplication::windowIcon());
     }
     applyStyle();
 }
@@ -163,16 +226,135 @@ void WinWindow::setMaterial(Acrylic::Material mat)
     update();
 }
 
+QColor WinWindow::titleBarColor() const
+{
+    // Windows 11 Mica reads as a neutral, almost untinted grey (no wallpaper colour cast).
+    // Mica Alt (tabbed apps like Explorer) is a step darker in light mode / deeper in dark mode.
+    const bool alt = (m_material == Acrylic::Material::MicaAlt);
+    if (m_dark) {
+        if (!m_active)
+            return QColor(0x2b, 0x2b, 0x2b);
+        return alt ? QColor(0x1c, 0x1c, 0x1c) : QColor(0x20, 0x20, 0x20);
+    }
+    if (!m_active)
+        return QColor(0xf7, 0xf7, 0xf7);
+    return alt ? QColor(0xeb, 0xeb, 0xeb) : QColor(0xf3, 0xf3, 0xf3);
+}
+
+QColor WinWindow::clientAreaColor() const
+{
+    return m_dark ? QColor(0x27, 0x27, 0x27) : QColor(0xf9, 0xf9, 0xf9);
+}
+
+QColor WinWindow::titleTextColor() const
+{
+    if (m_dark)
+        return m_active ? QColor(0xff, 0xff, 0xff) : QColor(0x7a, 0x7a, 0x7a);
+    return m_active ? QColor(0x1a, 0x1a, 0x1a) : QColor(0x99, 0x99, 0x99);
+}
+
 void WinWindow::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    Acrylic::SurfaceOptions opts;
-    opts.material = m_material;
-    opts.radius = effectiveCornerRadius();
-    opts.dark = m_dark;
-    opts.active = m_active;
-    opts.opacity = 1.0;
-    Acrylic::paintMaterial(p, this, rect(), opts);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const int rad = effectiveCornerRadius();
+    const QRectF r(rect());
+    QPainterPath shape;
+    if (rad > 0)
+        shape.addRoundedRect(r, rad, rad);
+    else
+        shape.addRect(r);
+
+    // Client area, then the title band on top of it (same rounded outline)
+    p.fillPath(shape, clientAreaColor());
+    const int titleBottom = m_titleBar->geometry().bottom() + 1;
+    p.save();
+    p.setClipPath(shape);
+    p.fillRect(QRect(0, 0, width(), titleBottom), titleBarColor());
+    p.restore();
+
+    // Hairline window border (none when maximized, like Windows 11)
+    if (!m_maximized) {
+        const QColor rim = m_dark ? QColor(255, 255, 255, m_active ? 28 : 18)
+                                  : QColor(0, 0, 0, m_active ? 30 : 20);
+        p.setPen(QPen(rim, 1.0));
+        p.setBrush(Qt::NoBrush);
+        const QRectF rr = r.adjusted(0.5, 0.5, -0.5, -0.5);
+        if (rad > 0)
+            p.drawRoundedRect(rr, rad, rad);
+        else
+            p.drawRect(rr);
+    }
+}
+
+void WinWindow::paintCaptionButton(QPushButton *btn)
+{
+    QPainter p(btn);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const bool isClose = (btn == m_closeBtn);
+    const bool hovered = btn->underMouse();
+    const bool pressed = btn->isDown();
+    const QRectF r(btn->rect());
+
+    QColor bg(Qt::transparent);
+    QColor ink = titleTextColor();
+    if (isClose && (hovered || pressed)) {
+        bg = pressed ? QColor(0xc8, 0x40, 0x31) : QColor(0xc4, 0x2b, 0x1c);
+        ink = QColor(0xff, 0xff, 0xff);
+    } else if (pressed) {
+        bg = m_dark ? QColor(255, 255, 255, 11) : QColor(0, 0, 0, 6);
+    } else if (hovered) {
+        bg = m_dark ? QColor(255, 255, 255, 15) : QColor(0, 0, 0, 10);
+    }
+    if (hovered && !isClose && !m_active)
+        ink = m_dark ? QColor(0xff, 0xff, 0xff) : QColor(0x1a, 0x1a, 0x1a);
+
+    if (bg.alpha() > 0) {
+        // The close button follows the window's rounded top-right corner
+        const qreal cr = isClose ? qMax(0, effectiveCornerRadius() - 2) : 0;
+        QPainterPath path;
+        if (cr > 0) {
+            path.moveTo(r.left(), r.top());
+            path.lineTo(r.right() - cr, r.top());
+            path.arcTo(QRectF(r.right() - 2 * cr, r.top(), 2 * cr, 2 * cr), 90.0, -90.0);
+            path.lineTo(r.right(), r.bottom());
+            path.lineTo(r.left(), r.bottom());
+            path.closeSubpath();
+        } else {
+            path.addRect(r);
+        }
+        p.fillPath(path, bg);
+    }
+
+    // 10 px Windows 11 caption glyphs, 1 px strokes
+    QPen pen(ink, 1.0);
+    pen.setCapStyle(Qt::FlatCap);
+    pen.setJoinStyle(Qt::MiterJoin);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    const qreal cx = std::floor(r.center().x()) + 0.5;
+    const qreal cy = std::floor(r.center().y()) + 0.5;
+    const qreal s = 5.0;
+    if (btn == m_minBtn) {
+        p.drawLine(QPointF(cx - s, cy), QPointF(cx + s, cy));
+    } else if (btn == m_maxBtn) {
+        if (m_maximized) {
+            // Restore: front square bottom-left, back square peeking out top-right
+            p.drawRoundedRect(QRectF(cx - s, cy - s + 2.0, 8.0, 8.0), 1.0, 1.0);
+            QPainterPath back;
+            back.moveTo(cx - s + 2.0, cy - s + 2.0);
+            back.lineTo(cx - s + 2.0, cy - s);
+            back.lineTo(cx + s, cy - s);
+            back.lineTo(cx + s, cy + s - 2.0);
+            back.lineTo(cx + s - 2.0, cy + s - 2.0);
+            p.drawPath(back);
+        } else {
+            p.drawRoundedRect(QRectF(cx - s, cy - s, 2.0 * s, 2.0 * s), 1.0, 1.0);
+        }
+    } else {
+        p.drawLine(QPointF(cx - s, cy - s), QPointF(cx + s, cy + s));
+        p.drawLine(QPointF(cx - s, cy + s), QPointF(cx + s, cy - s));
+    }
 }
 
 void WinWindow::moveEvent(QMoveEvent *e)
@@ -215,21 +397,19 @@ void WinWindow::syncElevationShadow()
 
 void WinWindow::applyStyle()
 {
-    const QString titleColor = m_dark ? (m_active ? "#ffffff" : "#8a8a8a")
-                                      : (m_active ? "#1a1a1a" : "#666666");
-    const QString btnHover = m_dark ? "rgba(255, 255, 255, 18)" : "rgba(0, 0, 0, 14)";
-    const int rad = effectiveCornerRadius();
-    const QString radius = QString("%1px").arg(rad);
-
+    // Title: 12 px regular, 12 px after the app icon (dimmed when the window is inactive)
+    const bool iconShown = !m_titleIcon.isNull() && !m_customTitleContent;
     setStyleSheet(QString(
-        "WinWindow { background: transparent; border: none; border-radius: %1; }"
-        "QWidget#titleBar { background: transparent; border-top-left-radius: %1; border-top-right-radius: %1; }"
-        "QLabel#titleLabel { color: %2; font-size: 13px; background: transparent; }"
-        "QPushButton#winBtn, QPushButton#closeBtn { color: %2; background: transparent; border: none; font-size: 13px; }"
-        "QPushButton#winBtn:hover { background-color: %3; }"
-        "QPushButton#closeBtn { border-top-right-radius: %1; }"
-        "QPushButton#closeBtn:hover { background-color: #c42b1c; color: white; }")
-        .arg(radius, titleColor, btnHover));
+        "WinWindow { background: transparent; border: none; }"
+        "QWidget#titleBar { background: transparent; }"
+        "QLabel#titleIcon { background: transparent; }"
+        "QLabel#titleLabel { color: %1; font-size: 12px; font-weight: normal; background: transparent;"
+        "  padding-left: %2px; }"
+        "QPushButton#winBtn, QPushButton#closeBtn { background: transparent; border: none; }")
+        .arg(titleTextColor().name(), QString::number(iconShown ? 12 : 2)));
+    m_minBtn->update();
+    m_maxBtn->update();
+    m_closeBtn->update();
     syncElevationShadow();
 }
 
@@ -247,11 +427,11 @@ void WinWindow::toggleMaximize()
     if (!m_maximized) {
         m_normalGeometry = geometry();
         m_maximized = true;
-        m_maxBtn->setText("\u2750");
+        m_maxBtn->setToolTip("Vorige grootte");
         target = m_workArea.isValid() ? m_workArea : geometry();
     } else {
         m_maximized = false;
-        m_maxBtn->setText("\u25A1");
+        m_maxBtn->setToolTip("Maximaliseren");
         target = m_normalGeometry.isValid() ? m_normalGeometry : geometry();
     }
     applyStyle();
@@ -299,7 +479,7 @@ void WinWindow::snapTo(SnapZone zone, bool emitSignal)
         m_normalGeometry = geometry();
     m_maximized = false;
     m_snapZone = zone;
-    m_maxBtn->setText("\u25A1");
+    m_maxBtn->setToolTip("Maximaliseren");
     applyStyle();
 
     const QRect target = snapRectFor(zone);
@@ -374,9 +554,10 @@ void WinWindow::togglePictureInPicture(const QRect &workArea)
     } else {
         m_pipMode = false;
         setMinimumSize(460, 320);
-        m_titleBar->setFixedHeight(36);
+        const int barHeight = m_customTitleContent ? 48 : kTitleBarHeight;
+        m_titleBar->setFixedHeight(barHeight);
         for (auto *btn : {m_minBtn, m_maxBtn, m_closeBtn})
-            btn->setFixedSize(46, 36);
+            btn->setFixedSize(kCaptionButtonWidth, barHeight);
         applyStyle();
         if (m_prePipGeom.isValid()) {
             auto *anim = new QPropertyAnimation(this, "geometry", this);
@@ -404,11 +585,30 @@ void WinWindow::addTabbedContent(const QString &tabTitle, QWidget *otherContent)
             vl->addWidget(m_tabContainer, 1);
         }
         connect(m_tabContainer, &QTabWidget::tabCloseRequested, this, [this](int idx) {
-            if (m_tabContainer && m_tabContainer->count() > 1) {
-                QWidget *w = m_tabContainer->widget(idx);
-                m_tabContainer->removeTab(idx);
-                if (w && w != m_content) w->deleteLater();
+            if (!m_tabContainer || m_tabContainer->count() <= 1)
+                return;
+            QWidget *w = m_tabContainer->widget(idx);
+            m_tabContainer->removeTab(idx);
+            if (!w)
+                return;
+            if (w == m_content) {
+                // The window's original content closed: a remaining tab takes its place, so
+                // contentWidget() (used by "Samenvoegen als tabblad") never returns a closed widget
+                disconnect(w, &QWidget::windowTitleChanged, this, &WinWindow::setTitle);
+                QWidget *next = m_tabContainer->currentWidget();
+                if (!next)
+                    next = m_tabContainer->widget(0);
+                m_content = next;
+                if (m_content) {
+                    // The tab text is fixed at merge time; the app's own title may have changed since
+                    const QString current = m_content->windowTitle();
+                    setTitle(current.isEmpty() ? m_tabContainer->tabText(m_tabContainer->indexOf(m_content))
+                                               : current);
+                    connect(m_content, &QWidget::windowTitleChanged, this, &WinWindow::setTitle);
+                }
             }
+            // A closed tab is gone, just like a closed window: it is deleted with its app
+            w->deleteLater();
         });
     }
     otherContent->setParent(m_tabContainer);
@@ -421,25 +621,53 @@ int WinWindow::tabCount() const
     return m_tabContainer ? m_tabContainer->count() : 1;
 }
 
+// Ends any open/restore fade: the window must always end fully opaque and repainted, also when it was
+// never activated/exposed or the event loop was too busy to deliver the animation's last frame.
+void WinWindow::settleOpaque()
+{
+    if (m_closing)
+        return;
+    if (qobject_cast<QGraphicsOpacityEffect *>(graphicsEffect()))
+        setGraphicsEffect(nullptr);
+    if (isWindow() && windowOpacity() < 1.0)
+        setWindowOpacity(1.0);
+    syncElevationShadow();
+    update();
+    if (isVisible())
+        repaint();
+}
+
+// Top-level windows (standalone apps, X11 compositing) fade via windowOpacity: a QGraphicsOpacityEffect
+// on a translucent top-level can leave a stale, half-transparent backing store until the next activation.
+static QPropertyAnimation *makeFadeAnimation(WinWindow *w, QParallelAnimationGroup *grp, qreal from)
+{
+    if (w->isWindow()) {
+        w->setWindowOpacity(from);
+        return new QPropertyAnimation(w, "windowOpacity", grp);
+    }
+    auto *eff = new QGraphicsOpacityEffect(w);
+    eff->setOpacity(from);
+    w->setGraphicsEffect(eff);
+    return new QPropertyAnimation(eff, "opacity", grp);
+}
+
 void WinWindow::animateOpen()
 {
     const QRect finalGeom = geometry();
     const QRect startGeom = computeScaleRect(finalGeom, 0.96);
+    const quint64 seq = ++m_animSeq;
 
-    auto *eff = new QGraphicsOpacityEffect(this);
-    eff->setOpacity(0.0);
-    setGraphicsEffect(eff);
+    auto *grp = new QParallelAnimationGroup(this);
+    auto *oAnim = makeFadeAnimation(this, grp, 0.0);
     setGeometry(startGeom);
     show();
 
-    auto *grp = new QParallelAnimationGroup(this);
     auto *gAnim = new QPropertyAnimation(this, "geometry", grp);
     gAnim->setDuration(150);
     gAnim->setEasingCurve(QEasingCurve::OutCubic);
     gAnim->setStartValue(startGeom);
     gAnim->setEndValue(finalGeom);
 
-    auto *oAnim = new QPropertyAnimation(eff, "opacity", grp);
     oAnim->setDuration(150);
     oAnim->setEasingCurve(QEasingCurve::OutCubic);
     oAnim->setStartValue(0.0);
@@ -447,11 +675,22 @@ void WinWindow::animateOpen()
 
     grp->addAnimation(gAnim);
     grp->addAnimation(oAnim);
-    connect(grp, &QParallelAnimationGroup::finished, this, [this] {
-        setGraphicsEffect(nullptr);
-        syncElevationShadow();
+    connect(grp, &QParallelAnimationGroup::finished, this, [this, seq] {
+        if (seq != m_animSeq)
+            return;
+        ++m_animSeq; // finished normally: the safety-net timer must not snap the window back later
+        settleOpaque();
     });
     grp->start(QAbstractAnimation::DeleteWhenStopped);
+    // Safety net: force the final opaque state even if the last frame never arrives
+    QTimer::singleShot(250, this, [this, seq, finalGeom] {
+        if (seq != m_animSeq || m_closing)
+            return;
+        if (geometry() != finalGeom && !m_dragging && m_resizeEdges == EdgeNone && !m_maximized
+            && m_snapZone == SnapNone)
+            setGeometry(finalGeom);
+        settleOpaque();
+    });
 }
 
 void WinWindow::animateClose(std::function<void()> onFinished)
@@ -459,23 +698,20 @@ void WinWindow::animateClose(std::function<void()> onFinished)
     if (m_closing)
         return;
     m_closing = true;
+    ++m_animSeq;
     hideSnapFlyout();
 
     const QRect cur = geometry();
     const QRect endGeom = computeScaleRect(cur, 0.96);
 
-    auto *eff = new QGraphicsOpacityEffect(this);
-    eff->setOpacity(1.0);
-    setGraphicsEffect(eff);
-
     auto *grp = new QParallelAnimationGroup(this);
+    auto *oAnim = makeFadeAnimation(this, grp, 1.0);
     auto *gAnim = new QPropertyAnimation(this, "geometry", grp);
     gAnim->setDuration(150);
     gAnim->setEasingCurve(QEasingCurve::InCubic);
     gAnim->setStartValue(cur);
     gAnim->setEndValue(endGeom);
 
-    auto *oAnim = new QPropertyAnimation(eff, "opacity", grp);
     oAnim->setDuration(150);
     oAnim->setEasingCurve(QEasingCurve::InCubic);
     oAnim->setStartValue(1.0);
@@ -483,10 +719,17 @@ void WinWindow::animateClose(std::function<void()> onFinished)
 
     grp->addAnimation(gAnim);
     grp->addAnimation(oAnim);
-    connect(grp, &QParallelAnimationGroup::finished, this, [onFinished] {
+    auto done = std::make_shared<bool>(false);
+    auto finish = [done, onFinished] {
+        if (*done)
+            return;
+        *done = true;
         if (onFinished) onFinished();
-    });
+    };
+    connect(grp, &QParallelAnimationGroup::finished, this, finish);
     grp->start(QAbstractAnimation::DeleteWhenStopped);
+    // Safety net: a stalled animation must not leave a half-transparent window behind
+    QTimer::singleShot(250, this, finish);
 }
 
 void WinWindow::animateMinimizeTo(const QRect &taskbarRect)
@@ -495,23 +738,20 @@ void WinWindow::animateMinimizeTo(const QRect &taskbarRect)
         return;
     hideSnapFlyout();
     m_preMinimizeGeom = geometry();
+    const quint64 seq = ++m_animSeq;
 
     const QRect target = taskbarRect.isValid()
         ? QRect(taskbarRect.center().x() - 60, taskbarRect.top() - 10, 120, 40)
         : QRect(x() + width() / 2 - 60, y() + height(), 120, 40);
 
-    auto *eff = new QGraphicsOpacityEffect(this);
-    eff->setOpacity(1.0);
-    setGraphicsEffect(eff);
-
     auto *grp = new QParallelAnimationGroup(this);
+    auto *oAnim = makeFadeAnimation(this, grp, 1.0);
     auto *gAnim = new QPropertyAnimation(this, "geometry", grp);
     gAnim->setDuration(175);
     gAnim->setEasingCurve(QEasingCurve::InCubic);
     gAnim->setStartValue(m_preMinimizeGeom);
     gAnim->setEndValue(target);
 
-    auto *oAnim = new QPropertyAnimation(eff, "opacity", grp);
     oAnim->setDuration(160);
     oAnim->setEasingCurve(QEasingCurve::InCubic);
     oAnim->setStartValue(1.0);
@@ -519,13 +759,20 @@ void WinWindow::animateMinimizeTo(const QRect &taskbarRect)
 
     grp->addAnimation(gAnim);
     grp->addAnimation(oAnim);
-    connect(grp, &QParallelAnimationGroup::finished, this, [this] {
+    auto finish = [this, seq] {
+        if (seq != m_animSeq)
+            return;
+        ++m_animSeq; // run once (animation end or safety net)
         hide();
         setGraphicsEffect(nullptr);
+        if (isWindow())
+            setWindowOpacity(1.0);
         if (m_preMinimizeGeom.isValid())
             setGeometry(m_preMinimizeGeom);
-    });
+    };
+    connect(grp, &QParallelAnimationGroup::finished, this, finish);
     grp->start(QAbstractAnimation::DeleteWhenStopped);
+    QTimer::singleShot(275, this, finish);
 }
 
 void WinWindow::animateRestoreFrom(const QRect &taskbarRect)
@@ -534,22 +781,20 @@ void WinWindow::animateRestoreFrom(const QRect &taskbarRect)
     const QRect startGeom = taskbarRect.isValid()
         ? QRect(taskbarRect.center().x() - 60, taskbarRect.top() - 10, 120, 40)
         : QRect(finalGeom.center().x() - 60, finalGeom.bottom(), 120, 40);
+    const quint64 seq = ++m_animSeq;
 
-    auto *eff = new QGraphicsOpacityEffect(this);
-    eff->setOpacity(0.0);
-    setGraphicsEffect(eff);
+    auto *grp = new QParallelAnimationGroup(this);
+    auto *oAnim = makeFadeAnimation(this, grp, 0.0);
     setGeometry(startGeom);
     show();
     raise();
 
-    auto *grp = new QParallelAnimationGroup(this);
     auto *gAnim = new QPropertyAnimation(this, "geometry", grp);
     gAnim->setDuration(185);
     gAnim->setEasingCurve(QEasingCurve::OutCubic);
     gAnim->setStartValue(startGeom);
     gAnim->setEndValue(finalGeom);
 
-    auto *oAnim = new QPropertyAnimation(eff, "opacity", grp);
     oAnim->setDuration(170);
     oAnim->setEasingCurve(QEasingCurve::OutCubic);
     oAnim->setStartValue(0.0);
@@ -557,11 +802,20 @@ void WinWindow::animateRestoreFrom(const QRect &taskbarRect)
 
     grp->addAnimation(gAnim);
     grp->addAnimation(oAnim);
-    connect(grp, &QParallelAnimationGroup::finished, this, [this] {
-        setGraphicsEffect(nullptr);
-        syncElevationShadow();
+    connect(grp, &QParallelAnimationGroup::finished, this, [this, seq] {
+        if (seq != m_animSeq)
+            return;
+        ++m_animSeq; // finished normally: the safety-net timer must not snap the window back later
+        settleOpaque();
     });
     grp->start(QAbstractAnimation::DeleteWhenStopped);
+    QTimer::singleShot(285, this, [this, seq, finalGeom] {
+        if (seq != m_animSeq || m_closing)
+            return;
+        if (geometry() != finalGeom && !m_dragging && m_resizeEdges == EdgeNone)
+            setGeometry(finalGeom);
+        settleOpaque();
+    });
 }
 
 void WinWindow::showSnapFlyout()
@@ -671,6 +925,11 @@ void WinWindow::updateCursorForEdges(int edges)
 
 bool WinWindow::eventFilter(QObject *watched, QEvent *event)
 {
+    if (event->type() == QEvent::Paint
+        && (watched == m_minBtn || watched == m_maxBtn || watched == m_closeBtn)) {
+        paintCaptionButton(static_cast<QPushButton *>(watched));
+        return true;
+    }
     if (watched == m_maxBtn) {
         if (event->type() == QEvent::Enter) {
             m_snapHideTimer->stop();
@@ -875,7 +1134,7 @@ void WinWindow::changeEvent(QEvent *e)
         return;
     if (e->type() == QEvent::WindowStateChange) {
         m_maximized = isMaximized();
-        m_maxBtn->setText(m_maximized ? "❐" : "□");
+        m_maxBtn->setToolTip(m_maximized ? "Vorige grootte" : "Maximaliseren");
         applyStyle();
         update();
     } else if (e->type() == QEvent::ActivationChange) {

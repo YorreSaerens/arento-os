@@ -1,5 +1,6 @@
 #pragma once
 #include <QWidget>
+#include <QColor>
 #include <QMap>
 #include <QList>
 #include "x11tracker.h"
@@ -79,6 +80,8 @@ public:
     // Right edge of the app row stays left of the tray (layout check, used by tests)
     bool appRowClearOfTray() const;
     static QString clockText(const QDateTime &now, bool showSeconds);
+    // Neutral Windows 11 taskbar surface colour (light #eeeeee / dark #1c1c1c)
+    static QColor surfaceColor(bool dark);
 
 signals:
     void widgetsClicked();

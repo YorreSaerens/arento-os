@@ -71,6 +71,9 @@ ConnectivityState queryNmConnectivity();
 bool isMeteredConnection();
 QList<WifiEntry> parseNmcliWifi(const QString &output);
 void scanWifiAsync(QObject *ctx, std::function<void(const QList<WifiEntry> &)> cb);
+// Tests: scanWifiAsync() delivers a copy of *nets (still asynchronously) instead of running
+// nmcli; nullptr restores the real scan.
+void setWifiScanResultForTests(const QList<WifiEntry> *nets);
 bool shareFolderSamba(const QString &folderPath, const QString &shareName, QString *errOut = nullptr);
 
 // ============================================================================
