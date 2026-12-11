@@ -40,6 +40,8 @@ public:
     QString title() const;
     QWidget *contentWidget() const { return m_content; }
     void setTitleBarContent(QWidget *customWidget);
+    // Undo setTitleBarContent() after its widget was taken back (title, icon, bar and button sizes)
+    void clearTitleBarContent();
     void setTitle(const QString &title);
     // 16 px app icon left of the title (Windows 11). Windows opened by the shell pick it up
     // automatically from their "arentoAppId" property, standalone apps from the app icon.
