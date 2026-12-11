@@ -1261,18 +1261,36 @@ void Desktop::takeScreenshot()
         connect(ov, &SnipOverlay::cancelled, ov, &QWidget::deleteLater);
         connect(ov, &SnipOverlay::regionCaptured, this, [this, ov](const QPixmap &cropped) {
             ov->deleteLater();
-            QApplication::clipboard()->setPixmap(cropped);
-            const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/Schermafbeeldingen";
-            QDir().mkpath(dir);
-            const QString file = dir + "/Knipsel-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".png";
-            const bool saved = cropped.save(file, "PNG");
-            // Only hand the file to the Knipprogramma process when it exists; otherwise the
-            // in-shell window opens with the knipsel itself.
-            openSnippingTool(cropped, saved ? file : QString());
-            showToast("Knipprogramma", saved ? "Knipsel gekopieerd & geopend om te annoteren."
-                                             : "Knipsel gekopieerd en geopend; opslaan in Schermafbeeldingen is mislukt.");
+            deliverSnip(cropped);
         });
     });
+}
+
+void Desktop::takeFullScreenshot()
+{
+    // Knipprogramma "Volledig scherm": capture the whole primary screen without a selection
+    hidePopups();
+    QTimer::singleShot(140, this, [this] {
+        auto *scr = QGuiApplication::primaryScreen();
+        if (!scr) return;
+        const QPixmap pm = scr->grabWindow(0);
+        if (!pm.isNull())
+            deliverSnip(pm);
+    });
+}
+
+void Desktop::deliverSnip(const QPixmap &snip)
+{
+    QApplication::clipboard()->setPixmap(snip);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/Schermafbeeldingen";
+    QDir().mkpath(dir);
+    const QString file = dir + "/Knipsel-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".png";
+    const bool saved = snip.save(file, "PNG");
+    // Only hand the file to the Knipprogramma process when it exists; otherwise the
+    // in-shell window opens with the knipsel itself.
+    openSnippingTool(snip, saved ? file : QString());
+    showToast("Knipprogramma", saved ? "Knipsel gekopieerd & geopend om te annoteren."
+                                     : "Knipsel gekopieerd en geopend; opslaan in Schermafbeeldingen is mislukt.");
 }
 
 void Desktop::openSnippingTool(const QPixmap &initialSnip, const QString &snipFile)
@@ -1283,7 +1301,12 @@ void Desktop::openSnippingTool(const QPixmap &initialSnip, const QString &snipFi
         return;
     auto *sn = new SnippingToolApp(initialSnip);
     sn->setDarkTheme(m_dark);
-    connect(sn, &SnippingToolApp::newSnipRequested, this, &Desktop::takeScreenshot);
+    connect(sn, &SnippingToolApp::newSnipRequested, this, [this](bool fullScreen) {
+        if (fullScreen)
+            takeFullScreenshot();
+        else
+            takeScreenshot();
+    });
     connect(sn, &SnippingToolApp::toastRequested, this, &Desktop::showToast);
     openWindow("snip", "Knipprogramma", sn, QSize(860, 580));
 }
@@ -1540,6 +1563,7 @@ void Desktop::runSystemAction(const QString &act)
     else if (act == "magnifier")     { if (m_magnifier) m_magnifier->toggleOpen(); }
     else if (act == "osk")           { if (m_osk) m_osk->toggleOpen(size()); }
     else if (act == "snip")          takeScreenshot();
+    else if (act == "snip_full")     takeFullScreenshot();
     else if (act == "security")      openSecurityCenter();
     else if (act == "drivers")       openDriverManager();
     else if (act == "taskmgr")       openTaskManager();

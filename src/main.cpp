@@ -332,8 +332,8 @@ int main(int argc, char *argv[])
             w = themed(new MailApp, darkInit, applyDark);
         } else if (standaloneApp == "snip") {
             auto *sn = themed(new SnippingToolApp(QPixmap(fileArgs.value(0))), darkInit, applyDark);
-            QObject::connect(sn, &SnippingToolApp::newSnipRequested, sn, [] {
-                ShellIpc::sendSetting("systemAction", {"snip"});
+            QObject::connect(sn, &SnippingToolApp::newSnipRequested, sn, [](bool fullScreen) {
+                ShellIpc::sendSetting("systemAction", {fullScreen ? QStringLiteral("snip_full") : QStringLiteral("snip")});
             });
             QObject::connect(sn, &SnippingToolApp::toastRequested, sn, [](const QString &title, const QString &msg) {
                 ShellIpc::notify("Knipprogramma", title, msg);

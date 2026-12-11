@@ -13,6 +13,9 @@ class QTabWidget;
 class QLineEdit;
 class QLabel;
 class QPushButton;
+class QAbstractButton;
+class QToolButton;
+class QTextEdit;
 class QStackedWidget;
 class QComboBox;
 class QTimer;
@@ -49,26 +52,41 @@ private:
     QRect m_sel;
 };
 
-// 2. Knipprogramma v2 (Annotation editor + Screen Recording + OCR)
+// 2. Knipprogramma v2 (Windows 11 Snipping Tool: compact command bar with "Nieuw",
+// snip mode, delay and photo/video toggle; annotation bar once a snip is loaded)
 class SnippingToolApp : public QWidget
 {
     Q_OBJECT
 public:
     explicit SnippingToolApp(const QPixmap &initialSnip = QPixmap(), QWidget *parent = nullptr);
+    ~SnippingToolApp() override;
     void setDarkTheme(bool dark);
     void setSnip(const QPixmap &pm);
 
 signals:
-    void newSnipRequested();
+    // fullScreen: capture the whole screen at once instead of a rectangle selection
+    void newSnipRequested(bool fullScreen);
     void toastRequested(const QString &title, const QString &message);
 
 private:
+    void startNew();
+    void toggleScreenRecording();
+    void setSnipMode(int mode);
+    void updateNewButton();
+
     class AnnotateCanvas;
     AnnotateCanvas *m_canvas = nullptr;
     QLabel *m_status = nullptr;
-    QPushButton *m_recBtn = nullptr;
+    QPushButton *m_newBtn = nullptr;
+    QToolButton *m_modeBtn = nullptr;
+    QToolButton *m_videoBtn = nullptr;
+    QComboBox *m_delayCombo = nullptr;
+    QTimer *m_delayTimer = nullptr;
+    bool m_pendingFullScreen = false;
+    QWidget *m_editBar = nullptr;
     QProcess *m_recProc = nullptr;
     QString m_recPath;
+    int m_snipMode = 0;
     bool m_dark = false;
 };
 
@@ -152,13 +170,15 @@ private:
     static UnsavedAnswer s_unsavedAnswer;
 };
 
-// 4. Rekenmachine v2 (Standaard, Wetenschappelijk, Programmeur HEX/DEC/OCT/BIN, Eenheden & Datum)
+// 4. Rekenmachine v2 (Windows 11 Calculator: navigation menu + mode title, history pane,
+// Standaard, Wetenschappelijk, Programmeur HEX/DEC/OCT/BIN, Eenheden & Datum, Grafieken)
 class CalculatorAppV2 : public QWidget
 {
     Q_OBJECT
 public:
     explicit CalculatorAppV2(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
+    void setMode(int page, const QString &title);
 
 private:
     QWidget *buildStandardPage(bool scientific);
@@ -166,12 +186,16 @@ private:
     QWidget *buildConverterPage();
     QWidget *buildGraphPage();
 
-    QComboBox *m_modeCombo = nullptr;
+    QLabel *m_modeTitle = nullptr;
     QStackedWidget *m_stack = nullptr;
+    QWidget *m_historyPanel = nullptr;
+    QListWidget *m_historyList = nullptr;
+    QLabel *m_historyEmpty = nullptr;
     bool m_dark = false;
 };
 
-// 5. Plaknotities (Windows 11 Sticky Notes persisted in QSettings)
+// 5. Plaknotities (Windows 11 Sticky Notes persisted in QSettings): coloured notes with a
+// thin top bar (+, ..., close) and a formatting bar (B, I, U, doorhalen, opsomming, afbeelding)
 class StickyNotesApp : public QWidget
 {
     Q_OBJECT
@@ -180,14 +204,16 @@ public:
     void setDarkTheme(bool dark);
 
 private:
-    void addNoteCard(const QString &text, const QString &colorHex, bool save);
+    void addNoteCard(const QString &text, const QString &colorHex, bool save, bool isHtml = false);
+    void applyNoteStyle(QWidget *card);
     void saveAllNotes();
 
     QWidget *m_notesBox = nullptr;
     bool m_dark = false;
 };
 
-// 6. Geluidsrecorder (Live waveform visualizer + arecord/pw-record + markers + playback)
+// 6. Geluidsrecorder (Windows 11 Sound Recorder: recordings list on the left, large timer and
+// round record button, microphone picker; arecord/pw-record backend)
 class SoundRecorderApp : public QWidget
 {
     Q_OBJECT
@@ -199,11 +225,13 @@ public:
 private:
     void toggleRecording();
     void refreshRecordings();
+    void loadMicrophones();
 
     class WaveWidget;
     WaveWidget *m_wave = nullptr;
     QLabel *m_timerLbl = nullptr;
-    QPushButton *m_recBtn = nullptr;
+    QAbstractButton *m_recBtn = nullptr;
+    QComboBox *m_micCombo = nullptr;
     QListWidget *m_list = nullptr;
     QTimer *m_tick = nullptr;
     QProcess *m_proc = nullptr;
@@ -227,33 +255,63 @@ private:
     bool m_dark = false;
 };
 
-// 8. Arento Terminal (Windows Terminal-style Tabbed Terminal with profiles)
+// 8. Arento Terminal (Windows Terminal: tabs in the title bar when hosted in a WinWindow,
+// "+" new tab, profile dropdown, Campbell colours on #0c0c0c)
 class ArentoTerminalApp : public QWidget
 {
     Q_OBJECT
 public:
     explicit ArentoTerminalApp(const QString &startDir = QString(), QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
+    int tabCount() const;
+    void addProfileTab(const QString &profile);
+
+protected:
+    void showEvent(QShowEvent *e) override;
+    bool event(QEvent *e) override;
 
 private:
     void addTerminalTab(const QString &profile, const QString &dir);
-    QTabWidget *m_tabs = nullptr;
-    bool m_dark = false;
+    void closeTerminalTab(int index);
+    void embedTabStripInTitleBar();
+    void restoreTabStrip();
+
+    QPointer<QWidget> m_tabStrip; // moved into the WinWindow title bar when hosted there
+    QPointer<QTabBar> m_tabBar;   // may be destroyed together with that title bar
+    QStackedWidget *m_pages = nullptr;
+    QString m_startDir;
+    bool m_dark = true;
+    bool m_tabStripEmbedded = false;
 };
 
-// 9. Camera App (V4L2 webcam detection + snapshot capture)
+// 9. Camera App (Windows 11 Camera: preview with a vertical control strip on the right,
+// photo/video mode and a round shutter; V4L2 detection + ffmpeg capture)
 class CameraApp : public QWidget
 {
     Q_OBJECT
 public:
     explicit CameraApp(QWidget *parent = nullptr);
+    ~CameraApp() override;
     void setDarkTheme(bool dark);
 
 private:
     void detectCameras();
     void capturePhoto();
+    void toggleVideo();
+    void stopVideo();
+    void videoEnded(int exitCode, bool normalExit);
+    void setRecordingUi(bool recording);
+    void setVideoMode(bool video);
     QComboBox *m_devCombo = nullptr;
     QLabel *m_preview = nullptr;
     QLabel *m_status = nullptr;
+    QAbstractButton *m_shutter = nullptr;
+    QToolButton *m_photoModeBtn = nullptr;
+    QToolButton *m_videoModeBtn = nullptr;
+    QProcess *m_videoProc = nullptr;
+    QString m_videoPath;
+    bool m_videoStopping = false;
+    QTimer *m_privacyWatch = nullptr; // stops a recording when camera access is turned off
+    bool m_videoMode = false;
     bool m_dark = false;
 };
