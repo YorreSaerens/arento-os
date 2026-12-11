@@ -1,5 +1,6 @@
 #pragma once
 #include <QWidget>
+#include <QHash>
 #include <functional>
 
 class QStackedWidget;
@@ -72,6 +73,7 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent *e) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     QWidget *buildMainPage();
@@ -89,10 +91,21 @@ private:
     void refreshSoundMixer();
     void refreshMediaControls();
     void setNightLight(bool on);
+    // Windows 11 tile pages: 3x2 tiles per page, page dots on the right
+    void showTilePage(int index);
+    // Tile page that contains widget (a tile or its ">" part), or -1
+    int tilePageOf(const QWidget *widget) const;
+    // Keyboard focus to the page dot of index (focusDot) or the first tile on that page
+    void focusTilePage(int index, bool focusDot);
+    void refreshBattery();
+    // Main page height follows the media card; subpages may need more room
+    void fitHeightToPage();
 
     QStackedWidget *m_stack;
     QStackedWidget *m_gridPages;
-    QWidget *m_tileGridHost = nullptr;
+    QWidget *m_pageDotsBox = nullptr;
+    QPushButton *m_batteryBtn = nullptr;
+    QHash<QString, bool> m_tileActive; // toggle state per tile id, survives rebuilds
     QStringList m_tileOrder;
     QStringList m_hiddenTiles;
     QWidget *m_wifiListBox = nullptr;
@@ -103,9 +116,9 @@ private:
     QLabel *m_mediaTitle = nullptr;
     QLabel *m_mediaSub = nullptr;
     QString m_activeMediaService;
-    QPushButton *m_dot1 = nullptr;
-    QPushButton *m_dot2 = nullptr;
     bool m_dark = false;
+    // True while the tile pages are rebuilt: focus events from dying tiles are ignored
+    bool m_rebuildingTiles = false;
 };
 
 class NotificationCalendarPopup : public QWidget
@@ -121,8 +134,8 @@ public:
     static QString formatWorldClocks();
 
     // Windows 11 flyout height; shrinks to fit the work area above the taskbar.
-    static constexpr int kNaturalHeight = 700;
-    static constexpr int kFullCalendarMinHeight = 640; // below this the month view folds away
+    static constexpr int kNaturalHeight = 560;
+    static constexpr int kFullCalendarMinHeight = 540; // below this the month view folds away
     void fitToHeight(int maxHeight);
     void setCalendarCollapsed(bool collapsed);
     bool calendarCollapsed() const;
@@ -133,6 +146,7 @@ signals:
 
 private:
     void updateFocusLabel();
+    void updateFocusButton();
     void rebuildNotifEmptyState();
     void refreshAgendaAndClocks();
     static QString calCardStyle(bool dark);
@@ -149,10 +163,7 @@ private:
     bool m_calAutoCollapsed = false;
     bool m_darkTheme = false;
     class FluentCalendar *m_calendar = nullptr;
-    QLabel *m_worldClocksLbl = nullptr;
     QLabel *m_agendaListLbl = nullptr;
-    QLineEdit *m_quickEventTime = nullptr;
-    QLineEdit *m_quickEventTitle = nullptr;
 
     QLabel *m_focusLabel;
     QPushButton *m_focusBtn;

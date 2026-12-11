@@ -1261,18 +1261,36 @@ void Desktop::takeScreenshot()
         connect(ov, &SnipOverlay::cancelled, ov, &QWidget::deleteLater);
         connect(ov, &SnipOverlay::regionCaptured, this, [this, ov](const QPixmap &cropped) {
             ov->deleteLater();
-            QApplication::clipboard()->setPixmap(cropped);
-            const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/Schermafbeeldingen";
-            QDir().mkpath(dir);
-            const QString file = dir + "/Knipsel-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".png";
-            const bool saved = cropped.save(file, "PNG");
-            // Only hand the file to the Knipprogramma process when it exists; otherwise the
-            // in-shell window opens with the knipsel itself.
-            openSnippingTool(cropped, saved ? file : QString());
-            showToast("Knipprogramma", saved ? "Knipsel gekopieerd & geopend om te annoteren."
-                                             : "Knipsel gekopieerd en geopend; opslaan in Schermafbeeldingen is mislukt.");
+            deliverSnip(cropped);
         });
     });
+}
+
+void Desktop::takeFullScreenshot()
+{
+    // Knipprogramma "Volledig scherm": capture the whole primary screen without a selection
+    hidePopups();
+    QTimer::singleShot(140, this, [this] {
+        auto *scr = QGuiApplication::primaryScreen();
+        if (!scr) return;
+        const QPixmap pm = scr->grabWindow(0);
+        if (!pm.isNull())
+            deliverSnip(pm);
+    });
+}
+
+void Desktop::deliverSnip(const QPixmap &snip)
+{
+    QApplication::clipboard()->setPixmap(snip);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/Schermafbeeldingen";
+    QDir().mkpath(dir);
+    const QString file = dir + "/Knipsel-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".png";
+    const bool saved = snip.save(file, "PNG");
+    // Only hand the file to the Knipprogramma process when it exists; otherwise the
+    // in-shell window opens with the knipsel itself.
+    openSnippingTool(snip, saved ? file : QString());
+    showToast("Knipprogramma", saved ? "Knipsel gekopieerd & geopend om te annoteren."
+                                     : "Knipsel gekopieerd en geopend; opslaan in Schermafbeeldingen is mislukt.");
 }
 
 void Desktop::openSnippingTool(const QPixmap &initialSnip, const QString &snipFile)
@@ -1283,7 +1301,12 @@ void Desktop::openSnippingTool(const QPixmap &initialSnip, const QString &snipFi
         return;
     auto *sn = new SnippingToolApp(initialSnip);
     sn->setDarkTheme(m_dark);
-    connect(sn, &SnippingToolApp::newSnipRequested, this, &Desktop::takeScreenshot);
+    connect(sn, &SnippingToolApp::newSnipRequested, this, [this](bool fullScreen) {
+        if (fullScreen)
+            takeFullScreenshot();
+        else
+            takeScreenshot();
+    });
     connect(sn, &SnippingToolApp::toastRequested, this, &Desktop::showToast);
     openWindow("snip", "Knipprogramma", sn, QSize(860, 580));
 }
@@ -1540,6 +1563,7 @@ void Desktop::runSystemAction(const QString &act)
     else if (act == "magnifier")     { if (m_magnifier) m_magnifier->toggleOpen(); }
     else if (act == "osk")           { if (m_osk) m_osk->toggleOpen(size()); }
     else if (act == "snip")          takeScreenshot();
+    else if (act == "snip_full")     takeFullScreenshot();
     else if (act == "security")      openSecurityCenter();
     else if (act == "drivers")       openDriverManager();
     else if (act == "taskmgr")       openTaskManager();
@@ -3573,19 +3597,32 @@ void Desktop::syncExternalThemes(bool dark)
 {
     // Windows 11 typography for every app, not just the shell
     FluentFont::exportForSystem();
-    const QString themeName = dark ? "Adwaita-dark" : "Adwaita";
+    // Windows 11 GTK theme (theme/gtk, installed to /usr/share/themes/Arento-Light|Dark);
+    // Adwaita is the fallback when it is not installed (e.g. run from the build tree).
+    const bool arentoGtk = QFile::exists(QStringLiteral("/usr/share/themes/Arento-Light/gtk-3.0/gtk.css"));
+    const bool arentoIcons = QFile::exists(QStringLiteral("/usr/share/icons/Arento/index.theme"));
+    const QString themeName = arentoGtk ? (dark ? "Arento-Dark" : "Arento-Light")
+                                        : (dark ? "Adwaita-dark" : "Adwaita");
+    const QString iconTheme = arentoIcons ? QStringLiteral("Arento") : QStringLiteral("Adwaita");
     const QString gtkIni = QString(
         "[Settings]\n"
         "gtk-application-prefer-dark-theme=%1\n"
         "gtk-theme-name=%2\n"
-        "gtk-icon-theme-name=Adwaita\n"
+        "gtk-icon-theme-name=%3\n"
+        "gtk-cursor-theme-name=Adwaita\n"
+        "gtk-cursor-theme-size=24\n"
         "gtk-font-name=Selawik 10\n"
-        "gtk-decoration-layout=menu:minimize,maximize,close\n")
-        .arg(dark ? "1" : "0", themeName);
-    const QString gtkCss = FluentChrome::generateGtkCss(dark);
+        "gtk-decoration-layout=:minimize,maximize,close\n")
+        .arg(dark ? "1" : "0", themeName, iconTheme);
+    const QString fluentCss = FluentChrome::generateGtkCss(dark);
 
     // 1. Sync GTK3 & GTK4 (libadwaita / GIMP / ONLYOFFICE / Zen Browser) with Fluent CSD CSS
     for (const QString &sub : QStringList{"/.config/gtk-3.0", "/.config/gtk-4.0"}) {
+        // GTK3 gets everything from the Arento theme; the Fluent CSD overrides stay for
+        // GTK4 (libadwaita ignores gtk-theme-name and only reads the user gtk.css).
+        const QString gtkCss = (arentoGtk && sub.endsWith(QLatin1String("gtk-3.0")))
+            ? QStringLiteral("/* Arento OS: styled by the system Arento-Light/Arento-Dark GTK theme. */\n")
+            : fluentCss;
         const QString dir = QDir::homePath() + sub;
         QDir().mkpath(dir);
         QSaveFile f(dir + "/settings.ini");
@@ -3605,17 +3642,28 @@ void Desktop::syncExternalThemes(bool dark)
                                           dark ? "prefer-dark" : "prefer-light"});
     QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "gtk-theme", themeName});
     QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "font-name", "Selawik 10"});
+    QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "icon-theme", iconTheme});
 
-    // 3. Sync Qt5 & Qt6 external apps (qt5ct / qt6ct)
-    const QString qtIni = QString(
-        "[Appearance]\n"
-        "style=Fusion\n"
-        "icon_theme=Adwaita\n"
-        "custom_palette=true\n"
-        "color_scheme_path=%1\n")
-        .arg(dark ? "/usr/share/qt6ct/colors/darker.conf" : "/usr/share/qt6ct/colors/airy.conf");
-    for (const QString &sub : QStringList{"/.config/qt5ct/qt5ct.conf", "/.config/qt6ct/qt6ct.conf"}) {
-        const QString full = QDir::homePath() + sub;
+    // 3. Sync Qt5 & Qt6 external apps (qt5ct / qt6ct; arento-session selects them when both
+    //    are installed, because Qt 5's gtk3 platform theme does not apply the GTK palette).
+    //    Each tool ships its own colour schemes; file dialogs stay GTK.
+    for (const QString &tool : QStringList{QStringLiteral("qt5ct"), QStringLiteral("qt6ct")}) {
+        const QString qtIni = QString(
+            "[Appearance]\n"
+            "style=Fusion\n"
+            "icon_theme=%1\n"
+            "standard_dialogs=gtk3\n"
+            "custom_palette=true\n"
+            "color_scheme_path=/usr/share/%2/colors/%3.conf\n"
+            "\n"
+            // Without [Fonts] qt5ct/qt6ct use the UI font for FixedFont as well, so text columns
+            // in external apps lose their alignment. QFont::toString() 10-field form (read by Qt 5
+            // and Qt 6); quoted, or QSettings splits the value at the commas into a list.
+            "[Fonts]\n"
+            "general=\"Selawik,10,-1,5,50,0,0,0,0,0\"\n"
+            "fixed=\"Monospace,10,-1,2,50,0,0,0,1,0\"\n")
+            .arg(iconTheme, tool, dark ? QStringLiteral("darker") : QStringLiteral("airy"));
+        const QString full = QDir::homePath() + "/.config/" + tool + "/" + tool + ".conf";
         QDir().mkpath(QFileInfo(full).absolutePath());
         QSaveFile f(full);
         if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
@@ -3634,6 +3682,8 @@ void Desktop::syncExternalThemes(bool dark)
             const QString targetTheme = dark ? "Arento-Dark" : "Arento-Light";
             xml.replace(QRegularExpression("<theme>\\s*<name>[^<]*</name>"),
                         QString("<theme>\n    <name>%1</name>").arg(targetTheme));
+            // Win11 title bar order: app icon + title left, minimise/maximise/close right
+            xml.replace(QStringLiteral("<titleLayout>LIMC</titleLayout>"), QStringLiteral("<titleLayout>NLIMC</titleLayout>"));
             if (!xml.contains("Arento Fluent CSD") && xml.contains("</applications>")) {
                 xml.replace("</applications>", FluentChrome::generateOpenboxAppRules() + "</applications>");
             }
@@ -3975,7 +4025,8 @@ void Desktop::contextMenuEvent(QContextMenuEvent *e)
     const QPoint at = e->globalPos();
     e->accept();
     auto classic = [this](QMenu *m) { fillClassicDesktopMenu(m); };
-    if (ContextMenu::classicRequested()) {
+    // Shift+right-click, Shift+F10 and the Menu key open the classic menu directly
+    if (ContextMenu::classicRequested() || e->reason() == QContextMenuEvent::Keyboard) {
         QTimer::singleShot(0, this, [this, at, classic] { ContextMenu::showClassic(this, at, classic); });
         return;
     }
@@ -3985,49 +4036,27 @@ void Desktop::contextMenuEvent(QContextMenuEvent *e)
     const QString sortKey = st.value("desktop/sortKey", "name").toString();
     const bool iconsShown = st.value("desktop/showIcons", true).toBool();
 
-    QMenu *menu = ContextMenu::create(this);
-    QMenu *view = ContextMenu::addSubmenu(menu, "view", "Beeld");
-    auto setSize = [this](const QString &k) {
+    DesktopView::MenuHandlers h;
+    h.setIconSize = [this](const QString &k) {
         QSettings("Arento", "ArentoOS").setValue("desktop/iconSizeKey", k);
         rebuildDesktopIcons();
     };
-    ContextMenu::addChoice(view, "Grote pictogrammen", sizeKey == "large", [setSize] { setSize("large"); });
-    ContextMenu::addChoice(view, "Normale pictogrammen", sizeKey == "medium", [setSize] { setSize("medium"); });
-    ContextMenu::addChoice(view, "Kleine pictogrammen", sizeKey == "small", [setSize] { setSize("small"); });
-    view->addSeparator();
-    QAction *showIcons = view->addAction("Bureaubladpictogrammen weergeven");
-    showIcons->setCheckable(true);
-    showIcons->setChecked(iconsShown);
-    connect(showIcons, &QAction::toggled, this, [this](bool on) {
-        QSettings("Arento", "ArentoOS").setValue("desktop/showIcons", on);
-        if (m_iconArea) m_iconArea->setVisible(on);
-    });
-
-    QMenu *sort = ContextMenu::addSubmenu(menu, "sort", "Sorteren op");
-    auto setSort = [this](const QString &k) {
+    h.setSort = [this](const QString &k) {
         QSettings("Arento", "ArentoOS").setValue("desktop/sortKey", k);
         rebuildDesktopIcons();
     };
-    ContextMenu::addChoice(sort, "Naam", sortKey == "name", [setSort] { setSort("name"); });
-    ContextMenu::addChoice(sort, "Grootte", sortKey == "size", [setSort] { setSort("size"); });
-    ContextMenu::addChoice(sort, "Itemtype", sortKey == "type", [setSort] { setSort("type"); });
-    ContextMenu::addChoice(sort, "Datum gewijzigd", sortKey == "date", [setSort] { setSort("date"); });
-
-    ContextMenu::addItem(menu, "refresh", "Vernieuwen", [this] { rebuildDesktopIcons(); update(); });
-    menu->addSeparator();
-    QMenu *nw = ContextMenu::addSubmenu(menu, "add", "Nieuw");
-    ContextMenu::addItem(nw, "folder", "Map", [this] { newDesktopFolder(); });
-    nw->addSeparator();
-    ContextMenu::addItem(nw, "document", "Tekstdocument", [this] { newDesktopTextFile(); });
-    menu->addSeparator();
-    ContextMenu::addItem(menu, "display", "Beeldscherminstellingen", [this] { openSettingsPage("display"); });
-    ContextMenu::addItem(menu, "brush", "Aan persoonlijke voorkeur aanpassen", [this] { openSettingsPage("personalization"); });
-    menu->addSeparator();
-    ContextMenu::addItem(menu, "terminal", "Openen in Terminal", [this] {
-        openTerminal(QStandardPaths::writableLocation(QStandardPaths::DesktopLocation));
-    });
-    menu->addSeparator();
-    ContextMenu::addShowMoreOptions(menu, classic);
+    h.showIcons = [this](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("desktop/showIcons", on);
+        if (m_iconArea) m_iconArea->setVisible(on);
+    };
+    h.refresh = [this] { rebuildDesktopIcons(); update(); };
+    h.newFolder = [this] { newDesktopFolder(); };
+    h.newTextFile = [this] { newDesktopTextFile(); };
+    h.displaySettings = [this] { openSettingsPage("display"); };
+    h.personalization = [this] { openSettingsPage("personalization"); };
+    h.openTerminal = [this] { openTerminal(QStandardPaths::writableLocation(QStandardPaths::DesktopLocation)); };
+    h.fillClassic = classic;
+    QMenu *menu = DesktopView::buildMenu(this, sizeKey, sortKey, iconsShown, h);
 
     QPointer<QMenu> guard(menu);
     QTimer::singleShot(0, this, [guard, at] {

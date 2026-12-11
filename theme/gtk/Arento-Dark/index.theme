@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=X-GNOME-Metatheme
+Name=Arento-Dark
+Comment=Windows 11-style dark theme for Arento OS
+Encoding=UTF-8
+
+[X-GNOME-Metatheme]
+GtkTheme=Arento-Dark
+MetacityTheme=Arento-Dark
+IconTheme=Arento
+CursorTheme=Adwaita
+ButtonLayout=:minimize,maximize,close

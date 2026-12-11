@@ -30,7 +30,7 @@ const QHash<QString, char32_t> &table()
     {"bell", 0xF114}, // ic_fluent_alert_20_regular
     {"bluetooth", 0xF1DE}, // ic_fluent_bluetooth_20_regular
     {"wifi", 0xF8AC}, // ic_fluent_wifi_1_20_regular
-    {"ethernet", 0xE999}, // ic_fluent_plug_connected_20_regular
+    {"ethernet", 0xF359}, // ic_fluent_desktop_20_regular: Windows 11 shows a wired link as a monitor, not a plug
     {"airplane", 0xF10F}, // ic_fluent_airplane_20_regular
     {"night", 0xF87D}, // ic_fluent_weather_moon_20_regular
     {"hotspot", 0xE962}, // ic_fluent_phone_link_setup_20_regular

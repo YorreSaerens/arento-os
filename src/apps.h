@@ -14,7 +14,11 @@ class QLineEdit;
 class QComboBox;
 class QCheckBox;
 class QTimer;
+class QToolButton;
+class QPropertyAnimation;
 class PaintCanvas;
+class MagnifierOverlay;
+class OnScreenKeyboard;
 
 class PhotoViewer : public QWidget
 {
@@ -135,8 +139,10 @@ public:
     explicit LockScreen(QWidget *parent = nullptr);
     void setWallpaper(const QPixmap &wp, const QString &bgHex);
     void resetToClock();
-    void setNotificationPreview(const QString &summary);
-    int widgetCardCount() const { return m_widgetCards.size(); }
+    bool isSignInStage() const { return m_inLogin; }
+
+    // Windows 11 wording for a rejected sign-in attempt.
+    static QString incorrectMessage(bool pin);
 
     // Locks the session: full-screen top-level window above every other
     // window, with keyboard and mouse grabbed, and a marker file in
@@ -153,32 +159,54 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent *e) override;
+    void resizeEvent(QResizeEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
     void keyPressEvent(QKeyEvent *e) override;
+    void wheelEvent(QWheelEvent *e) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void showSignIn();
     void tryUnlock();
     void finishUnlock();
     void rejectAttempt(const QString &message);
+    void clearError();
+    void setPinMode(bool pin);
     void keepOnTop();
-    void refreshLockWidgets();
+    void refreshStatusIcons();
+    void ensureBackdrops();
+    bool accessibilityToolOpen() const;
 
     QPixmap m_wallpaper;
     QString m_bgHex = "#0b5cad";
+    // Scaled wallpaper (lock stage) and its blurred variant (sign-in stage)
+    QPixmap m_sharpBackdrop;
+    QPixmap m_blurBackdrop;
+    QSize m_backdropSize;
     QWidget *m_clockLayer = nullptr;
     QWidget *m_loginLayer = nullptr;
     QLabel *m_bigTime = nullptr;
     QLabel *m_bigDate = nullptr;
-    QLabel *m_lockWeatherLbl = nullptr;
-    QLabel *m_lockAgendaLbl = nullptr;
-    QLabel *m_lockBatLbl = nullptr;
-    QLabel *m_lockNotifLbl = nullptr;
-    QList<QWidget *> m_widgetCards;
+    QLabel *m_lockNetIcon = nullptr;
+    QLabel *m_lockBatIcon = nullptr;
     QLineEdit *m_passEdit = nullptr;
+    QToolButton *m_submitBtn = nullptr;
+    QToolButton *m_revealBtn = nullptr;
+    QPushButton *m_optionsLink = nullptr;
+    QWidget *m_optionsRow = nullptr;
+    QToolButton *m_optPassword = nullptr;
+    QToolButton *m_optPin = nullptr;
+    QWidget *m_errorPanel = nullptr;
     QLabel *m_errLbl = nullptr;
+    QPushButton *m_errOk = nullptr;
+    QLabel *m_busyLbl = nullptr;
     QLabel *m_accountPicture = nullptr;
+    QToolButton *m_netBtn = nullptr;
+    QPropertyAnimation *m_slideAnim = nullptr;
+    MagnifierOverlay *m_magnifier = nullptr;
+    OnScreenKeyboard *m_osk = nullptr;
     bool m_inLogin = false;
+    bool m_pinMode = false;
     bool m_engaged = false;
     bool m_checking = false;
     int m_failedAttempts = 0;

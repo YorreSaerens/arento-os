@@ -48,6 +48,25 @@ QWidget *commandBarOf(const QMenu *menu);    // nullptr if the menu has none
 namespace DesktopView {
 // "Sorteren op" keys: name, size, type, date
 QDir::SortFlags sortFlags(const QString &key);
-// "Beeld" icon sizes: large 64, medium 48, small 32 (anything else -> 48)
+// "Weergave" icon sizes: large 64, medium 48, small 32 (anything else -> 48)
 int iconSize(const QString &key);
+
+// Callbacks of the desktop's empty-space menu (any may be empty)
+struct MenuHandlers {
+    std::function<void(const QString &)> setIconSize;   // "large" / "medium" / "small"
+    std::function<void(const QString &)> setSort;       // "name" / "size" / "type" / "date"
+    std::function<void(bool)> showIcons;
+    std::function<void()> refresh;
+    std::function<void()> newFolder;
+    std::function<void()> newTextFile;
+    std::function<void()> displaySettings;
+    std::function<void()> personalization;
+    std::function<void()> openTerminal;
+    std::function<void(QMenu *)> fillClassic;           // "Meer opties weergeven"
+};
+// Windows 11 desktop menu: Weergave >, Sorteren op >, Vernieuwen | Nieuw > |
+// Beeldscherminstellingen, Persoonlijke instellingen | Openen in Terminal | Meer opties weergeven.
+// Not shown; deletes itself when closed.
+QMenu *buildMenu(QWidget *parent, const QString &sizeKey, const QString &sortKey, bool iconsShown,
+                 const MenuHandlers &handlers);
 } // namespace DesktopView

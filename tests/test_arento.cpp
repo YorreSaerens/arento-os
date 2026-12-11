@@ -2,6 +2,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QSet>
+#include <QLineEdit>
 #include <QFileInfo>
 #include <QDir>
 #include <QImage>
@@ -63,9 +64,16 @@
 #include "shellipc.h"
 #include "winapps.h"
 #include <QFile>
+#include <QPlainTextEdit>
+#include <QTextDocument>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QJsonObject>
 #include "idlelock.h"
 #include <QKeyEvent>
 #include <QEventLoop>
+#include <QElapsedTimer>
+#include <QStackedWidget>
 #include <QPainter>
 #include <QMessageBox>
 #include <QMenu>
@@ -76,6 +84,7 @@
 #include "fluentfont.h"
 #include <QAccessible>
 #include <QLabel>
+#include <QHash>
 #include "taskview.h"
 #include "powermenus.h"
 #include "contextmenu.h"
@@ -86,11 +95,14 @@
 #include <QFileSystemModel>
 #include <QHeaderView>
 #include <QItemSelectionModel>
+#include <QLayout>
 #include <QComboBox>
 #include <QMenu>
 #include <QPushButton>
 #include <QSettings>
 #include <QToolButton>
+#include <QLineEdit>
+#include <QAction>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QContextMenuEvent>
@@ -161,6 +173,33 @@ int main(int argc, char *argv[])
 
         OnScreenKeyboard osk;
         ARENTO_ASSERT(osk.width() >= 700, "OnScreenKeyboard instantiates cleanly");
+        {
+            // Lock screen mode: keys go straight to the widget (no xdotool), not while disabled
+            QLineEdit oskTarget;
+            oskTarget.show();
+            osk.setDirectTarget(&oskTarget);
+            QPushButton *keyA = nullptr;
+            QPushButton *keyBack = nullptr;
+            for (QPushButton *b : osk.findChildren<QPushButton *>()) {
+                if (b->text() == "A")
+                    keyA = b;
+                if (b->text() == QStringLiteral("\u232B"))
+                    keyBack = b;
+            }
+            if (keyA) {
+                keyA->click();
+                keyA->click();
+            }
+            if (keyBack)
+                keyBack->click();
+            const bool typed = keyA && keyBack && oskTarget.text() == "a";
+            oskTarget.setEnabled(false);
+            if (keyA)
+                keyA->click();
+            ARENTO_ASSERT(typed && oskTarget.text() == "a",
+                          "OnScreenKeyboard types directly into its target widget and skips it while disabled");
+            osk.setDirectTarget(nullptr);
+        }
 
         LiveCaptionsBar cap;
         ARENTO_ASSERT(cap.width() >= 600, "LiveCaptionsBar instantiates cleanly");
@@ -636,6 +675,22 @@ int main(int argc, char *argv[])
         soloContent->setWindowTitle("Documenten");
         ARENTO_ASSERT(soloWin.windowTitle() == "Documenten" && soloWin.title() == "Documenten",
                       "Standalone WinWindow follows the app's title (taskbar/Alt+Tab)");
+        {
+            // Open fade must always end fully opaque without the window ever being activated
+            auto *fadeContent = new QWidget;
+            WinWindow fadeWin(101, "Terminal", fadeContent);
+            fadeWin.setStandalone(true);
+            fadeWin.resize(640, 420);
+            fadeWin.animateOpen();
+            QElapsedTimer fadeTimer;
+            fadeTimer.start();
+            while (fadeTimer.elapsed() < 450)
+                QApplication::processEvents(QEventLoop::AllEvents, 20);
+            const bool noFadeEffect = fadeWin.graphicsEffect() == nullptr
+                                      || qobject_cast<QGraphicsDropShadowEffect *>(fadeWin.graphicsEffect()) != nullptr;
+            ARENTO_ASSERT(noFadeEffect && qFuzzyCompare(fadeWin.windowOpacity(), 1.0) && fadeWin.isVisible(),
+                          "WinWindow::animateOpen ends fully opaque with no leftover opacity effect");
+        }
 
         // 22. External Snap Flyout, Multi-App Snap Assist, Snap Group Divider & XWayland Fractional DPI tests
         const QRect extWinGeom(100, 80, 1200, 800);
@@ -871,8 +926,98 @@ int main(int argc, char *argv[])
                       "WidgetsPopup supports S/M/L sizing, reordering, Pomodoro, CPU/GPU graph & custom RSS");
 
         LockScreen ls;
-        ls.setNotificationPreview("Discord: 2 nieuwe berichten");
-        ARENTO_ASSERT(ls.widgetCardCount() == 5, "LockScreen renders 5 24H2/25H2 widgets (Weer/Agenda/Media/Batterij/Meldingen)");
+        ARENTO_ASSERT(ls.findChild<QLabel *>("lockClock") != nullptr && ls.findChild<QLabel *>("lockDate") != nullptr,
+                      "LockScreen lock stage shows the large Windows 11 clock and date");
+
+        // Windows 11 lock/sign-in stages (plan step 7): no card row or hint text,
+        // Aanmeldingsopties, corner buttons, submit arrow inside the box, Windows error wording.
+        // Empty submissions are rejected before unix_chkpwd runs, so no real PAM is called.
+        {
+            bool noLegacyLabels = true;
+            const QStringList cardTitles = {"Weer", "Agenda", "Media", "Batterij", "Meldingen"};
+            for (QLabel *lbl : ls.findChildren<QLabel *>()) {
+                const QString txt = lbl->text();
+                if (txt.contains("Klik of druk op een toets"))
+                    noLegacyLabels = false;
+                for (const QString &title : cardTitles) {
+                    if (txt == title || txt == "<b>" + title + "</b>")
+                        noLegacyLabels = false;
+                }
+            }
+            ARENTO_ASSERT(noLegacyLabels, "LockScreen has no 'Klik of druk op een toets' hint and no Weer/Agenda/Media/Batterij/Meldingen cards");
+
+            bool hasTerug = false;
+            QPushButton *optionsLink = nullptr;
+            for (QPushButton *b : ls.findChildren<QPushButton *>()) {
+                if (b->text() == "Terug")
+                    hasTerug = true;
+                if (b->text() == "Aanmeldingsopties")
+                    optionsLink = b;
+            }
+            ARENTO_ASSERT(!hasTerug, "LockScreen sign-in stage has no 'Terug' button (Escape returns to the lock stage)");
+            QWidget *signInStage = ls.findChild<QWidget *>("lockSignInStage");
+            const bool optionsOnSignIn = optionsLink && signInStage && signInStage->isAncestorOf(optionsLink);
+            ARENTO_ASSERT(optionsOnSignIn, "LockScreen sign-in stage offers 'Aanmeldingsopties'");
+
+            QToolButton *netBtn = ls.findChild<QToolButton *>("lockNetworkButton");
+            QToolButton *a11yBtn = ls.findChild<QToolButton *>("lockAccessibilityButton");
+            QToolButton *powerBtn = ls.findChild<QToolButton *>("lockPowerButton");
+            const bool cornerButtons = netBtn && a11yBtn && powerBtn && a11yBtn->menu() && powerBtn->menu();
+            ARENTO_ASSERT(cornerButtons, "LockScreen sign-in stage has network/accessibility/power buttons with menus bottom-right");
+            QStringList powerTexts;
+            if (powerBtn && powerBtn->menu()) {
+                for (QAction *act : powerBtn->menu()->actions())
+                    powerTexts << act->text();
+            }
+            const bool powerItems = powerTexts.contains("Slaapstand") && powerTexts.contains("Afsluiten")
+                                    && powerTexts.contains("Opnieuw opstarten");
+            ARENTO_ASSERT(powerItems, "LockScreen power menu offers Slaapstand/Afsluiten/Opnieuw opstarten");
+            QStringList a11yTexts;
+            if (a11yBtn && a11yBtn->menu()) {
+                for (QAction *act : a11yBtn->menu()->actions())
+                    a11yTexts << act->text();
+            }
+            const bool a11yItems = a11yTexts.contains("Vergrootglas") && a11yTexts.contains("Schermtoetsenbord")
+                                   && a11yTexts.contains("Verteller");
+            ARENTO_ASSERT(a11yItems, "LockScreen Toegankelijkheid menu offers Vergrootglas/Schermtoetsenbord/Verteller");
+
+            QLineEdit *pw = ls.findChild<QLineEdit *>("lockPassword");
+            QToolButton *submit = ls.findChild<QToolButton *>("lockSubmitButton");
+            QToolButton *reveal = ls.findChild<QToolButton *>("lockRevealButton");
+            const bool submitInside = pw && submit && reveal && submit->parentWidget() == pw
+                                      && pw->rect().contains(submit->geometry()) && pw->width() == 300;
+            ARENTO_ASSERT(submitInside, "LockScreen submit arrow and reveal eye sit inside the 300 px password box");
+
+            QKeyEvent anyKey(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, " ");
+            QApplication::sendEvent(&ls, &anyKey);
+            const bool revealed = ls.isSignInStage();
+            QKeyEvent escKey(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+            QApplication::sendEvent(&ls, &escKey);
+            ARENTO_ASSERT(revealed && !ls.isSignInStage(), "LockScreen key press reveals sign-in and Escape returns to the lock stage");
+            ARENTO_ASSERT(signInStage && signInStage->isHidden(),
+                          "LockScreen hides the sign-in stage in the lock stage so Tab cannot focus the password box");
+
+            QToolButton *optPassword = ls.findChild<QToolButton *>("lockOptionPassword");
+            if (optPassword)
+                optPassword->click();
+            const bool passwordPlaceholder = pw && pw->placeholderText() == "Wachtwoord";
+            ARENTO_ASSERT(passwordPlaceholder, "LockScreen password option shows the 'Wachtwoord' placeholder");
+
+            if (submit)
+                submit->click();
+            QLabel *errText = ls.findChild<QLabel *>("lockErrorText");
+            QWidget *errPanel = ls.findChild<QWidget *>("lockErrorPanel");
+            QPushButton *errOk = ls.findChild<QPushButton *>("lockErrorOk");
+            const bool wrongShown = errText && errPanel && errOk && !errPanel->isHidden() && pw && pw->isHidden()
+                                    && errText->text() == "Het wachtwoord is onjuist. Probeer het opnieuw.";
+            ARENTO_ASSERT(wrongShown, "LockScreen shows 'Het wachtwoord is onjuist. Probeer het opnieuw.' with OK in place of the box");
+            if (errOk)
+                errOk->click();
+            const bool cleared = errPanel && errPanel->isHidden() && pw && !pw->isHidden() && errText && errText->text().isEmpty();
+            ARENTO_ASSERT(cleared, "LockScreen OK button clears the sign-in error");
+            ARENTO_ASSERT(LockScreen::incorrectMessage(true) == "De pincode is onjuist. Probeer het opnieuw.",
+                          "LockScreen uses Windows wording for a wrong PIN");
+        }
 
         FluentRunDialog runDlg(true);
         runDlg.setCommandText("explorer");
@@ -1008,7 +1153,7 @@ int main(int argc, char *argv[])
 
         // 27. Section 4 UI Depth Wiring: GVFS/Tags sidebar, Filter chips, Collapsible Group-By, Column widths, Undo/Redo NewFolder
         ARENTO_ASSERT(ex.sidebarItemCount() >= 15,
-                      "Explorer sidebar lists GVFS connect item and File Tag / Color Label entries");
+                      "Explorer sidebar lists Windows places, drives and File Tag / Color Label entries");
         ARENTO_ASSERT(ex.groupedHeaderCount() >= 1,
                       "Explorer collapsible Group-By tree populates real expandable group headers");
 
@@ -1281,6 +1426,141 @@ int main(int argc, char *argv[])
         const auto ecb = ProApps2::parseEcbCurrencyXml("<Cube><Cube currency='USD' rate='1.08'/><Cube currency='GBP' rate='0.85'/></Cube>");
         ARENTO_ASSERT(mathOk && std::fabs(val - 19.0) < 1e-6 && pts.size() == 2 && ecb.value("USD") == 1.08,
                       "Calculator Pro parses arbitrary formulas, finds intersections & parses ECB XML rates");
+        {
+            // Windows 11-stijl: Rekenmachine, Knipprogramma, Plaknotities, Geluidsrecorder, Terminal, Camera
+            CalculatorAppV2 w11Calc;
+            QLabel *w11Disp = w11Calc.findChild<QLabel *>("calcDisp");
+            QPushButton *w11Eq = w11Calc.findChild<QPushButton *>("eqBtn");
+            QWidget *w11MemRow = w11Calc.findChild<QWidget *>("calcMemRow");
+            QStringList w11MemTexts;
+            if (w11MemRow) {
+                for (QPushButton *b : w11MemRow->findChildren<QPushButton *>())
+                    w11MemTexts << b->text();
+            }
+            QPushButton *w11Comma = nullptr;
+            QPushButton *w11Seven = nullptr;
+            QPushButton *w11Plus = nullptr;
+            QPushButton *w11Two = nullptr;
+            for (QPushButton *b : w11Calc.findChildren<QPushButton *>()) {
+                if (!w11Disp || !w11Disp->parentWidget()->isAncestorOf(b)) continue;
+                if (b->text() == QLatin1String(",") && !w11Comma) w11Comma = b;
+                if (b->text() == QLatin1String("7") && !w11Seven) w11Seven = b;
+                if (b->text() == QLatin1String("+") && !w11Plus) w11Plus = b;
+                if (b->text() == QLatin1String("2") && !w11Two) w11Two = b;
+            }
+            QPushButton *w11PageEq = nullptr;
+            if (w11Disp) {
+                for (QPushButton *b : w11Disp->parentWidget()->findChildren<QPushButton *>("eqBtn"))
+                    w11PageEq = b;
+            }
+            const bool w11CalcKeys = w11Comma && w11Seven && w11Plus && w11Two && w11PageEq;
+            if (w11CalcKeys) {
+                w11Seven->click();
+                w11Comma->click();
+                w11Seven->click();
+                w11Plus->click();
+                w11Two->click();
+                w11PageEq->click();
+            }
+            const QStringList w11MemExpected = {"MC", "MR", "M+", "M-", "MS"};
+            QLabel *w11ModeTitle = w11Calc.findChild<QLabel *>("calcModeTitle");
+            ARENTO_ASSERT(w11Disp && w11Eq && w11CalcKeys && w11Disp->text() == QLatin1String("9,7")
+                              && w11MemTexts == w11MemExpected
+                              && w11Calc.findChild<QToolButton *>("calcNavBtn") && w11Calc.findChild<QToolButton *>("calcHistoryBtn")
+                              && w11ModeTitle && w11ModeTitle->text() == QLatin1String("Standaard"),
+                          "Rekenmachine: Windows 11-indeling met display, decimale komma, geheugenrij en accent-=-toets");
+
+            // Rekenmachine arithmetic: percent per operator, exact-zero 1/x, division by
+            // zero as an error (not in the history), error text never used as a number, xʸ in Standaard
+            CalculatorAppV2 calcArith;
+            QLabel *caDisp = calcArith.findChild<QLabel *>("calcDisp");
+            QListWidget *caHist = calcArith.findChild<QListWidget *>("calcHistoryList");
+            bool caKeysFound = caDisp && caHist;
+            auto caPress = [&](const QString &keys) {
+                for (const QString &k : keys.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
+                    QPushButton *hit = nullptr;
+                    for (QPushButton *b : caDisp->parentWidget()->findChildren<QPushButton *>()) {
+                        if (b->text() == k) {
+                            hit = b;
+                            break;
+                        }
+                    }
+                    if (hit)
+                        hit->click();
+                    else
+                        caKeysFound = false;
+                }
+                return caDisp->text();
+            };
+            QString caMul, caAdd, caInv, caInvEq, caAfterErr, caDiv0, caDiv, caTiny, caPow;
+            int caHistAfterInvEq = -1, caHistAfterDiv0 = -1, caHistAfterDiv = -1;
+            if (caKeysFound) {
+                caMul = caPress("2 0 0 × 1 0 % =");
+                caAdd = caPress("C 5 0 + 1 0 % =");
+                caInv = caPress("C 0 1/x");
+                const int before = caHist->count();
+                caInvEq = caPress("=");
+                caHistAfterInvEq = caHist->count() - before;
+                caAfterErr = caPress("4");
+                caDiv0 = caPress("C 7 ÷ 0 =");
+                caHistAfterDiv0 = caHist->count() - before;
+                caDiv = caPress("C 7 ÷ 2 =");
+                caHistAfterDiv = caHist->count() - before;
+                caTiny = caPress("C 0 , 0 0 0 0 0 0 0 0 0 0 0 0 1 1/x");
+                caPow = caPress("C 2 xʸ 3 =");
+            }
+            const QString caDivZeroMsg = QStringLiteral("Kan niet delen door nul");
+            ARENTO_ASSERT(caKeysFound && caMul == QLatin1String("20") && caAdd == QLatin1String("55"),
+                          "Rekenmachine: 200 × 10 % = 20 en 50 + 10 % = 55");
+            ARENTO_ASSERT(caInv == caDivZeroMsg && caInvEq == caDivZeroMsg && caHistAfterInvEq == 0
+                              && caAfterErr == QLatin1String("4"),
+                          "Rekenmachine: fouttekst na 1/x van 0 telt niet als 0 en een nieuw cijfer herstart de invoer");
+            ARENTO_ASSERT(caDiv0 == caDivZeroMsg && caHistAfterDiv0 == 0 && caDiv == QLatin1String("3,5") && caHistAfterDiv == 1,
+                          "Rekenmachine: delen door nul is een fout zonder geschiedenisregel; 7 ÷ 2 wel");
+            ARENTO_ASSERT(caTiny == QLatin1String("1e+13") && caPow == QLatin1String("8"),
+                          "Rekenmachine: 1/x van een kleine waarde werkt en xʸ staat in Standaard");
+
+            SnippingToolApp w11Snip;
+            const QList<QPushButton *> w11SnipButtons = w11Snip.findChildren<QPushButton *>();
+            const bool w11SnipNew = w11SnipButtons.size() == 1 && w11SnipButtons.first()->text().contains("Nieuw");
+            QComboBox *w11Delay = w11Snip.findChild<QComboBox *>("snipDelay");
+            ARENTO_ASSERT(w11SnipNew && w11Delay && w11Delay->currentText() == QLatin1String("Geen vertraging")
+                              && w11Snip.findChild<QToolButton *>("snipModeBtn") && w11Snip.findChild<QToolButton *>("snipVideoMode"),
+                          "Knipprogramma: Nieuw-knop, modus- en vertragingskeuze, geen rij gewone knoppen");
+            QMenu *w11SnipModes = w11Snip.findChild<QMenu *>("snipModeMenu");
+            ARENTO_ASSERT(w11SnipModes && w11SnipModes->actions().size() == 2
+                              && w11SnipModes->actions().value(1)->text() == QLatin1String("Volledig scherm"),
+                          "Knipprogramma: alleen werkende knipmodi (Rechthoek en Volledig scherm)");
+
+            StickyNotesApp w11Sticky;
+            QWidget *w11FmtBar = w11Sticky.findChild<QWidget *>("stickyFormatBar");
+            ARENTO_ASSERT(w11FmtBar && w11FmtBar->findChild<QToolButton *>("stickyBold") && w11FmtBar->findChild<QToolButton *>("stickyStrike")
+                              && w11FmtBar->findChild<QToolButton *>("stickyBullets") && w11FmtBar->findChild<QToolButton *>("stickyImage")
+                              && w11Sticky.findChild<QToolButton *>("stickyNoteMore"),
+                          "Plaknotities: notitie met bovenbalk en opmaakbalk (vet, doorhalen, opsomming, afbeelding)");
+
+            SoundRecorderApp w11Rec;
+            ARENTO_ASSERT(w11Rec.findChild<QAbstractButton *>("recRecordBtn") && w11Rec.findChild<QComboBox *>("recMicCombo")
+                              && w11Rec.findChild<QWidget *>("recListPane"),
+                          "Geluidsrecorder: ronde opnameknop, lijst met opnames en microfoonkeuze");
+
+            auto *w11Term = new ArentoTerminalApp(QDir::tempPath());
+            WinWindow w11TermHost(78, "Terminal", w11Term);
+            w11TermHost.show();
+            QWidget *w11TermStrip = w11TermHost.findChild<QWidget *>("wtTabStrip");
+            QToolButton *w11TermNew = w11TermHost.findChild<QToolButton *>("wtNewTab");
+            if (w11TermNew)
+                w11TermNew->click();
+            ARENTO_ASSERT(w11TermStrip && !w11Term->isAncestorOf(w11TermStrip) && w11TermNew && w11Term->tabCount() == 2
+                              && w11TermHost.findChild<QToolButton *>("wtProfileBtn"),
+                          "Terminal: tabbladen in de titelbalk en een tweede tabblad via +");
+            w11TermHost.hide();
+
+            CameraApp w11Cam;
+            ARENTO_ASSERT(w11Cam.findChild<QAbstractButton *>("camShutter") && w11Cam.findChild<QWidget *>("camControlStrip")
+                              && w11Cam.findChildren<QPushButton *>().isEmpty(),
+                          "Camera: verticale bedieningsstrook met ronde sluiterknop");
+        }
 
         ProApps2::ProAlarm alm{"a1", 7, 30, 0x1F, "/usr/share/sounds/alarm.ogg", true, 9};
         ProApps2::WorldTimeCompareWidget wtCmp({"Europe/Brussels", "America/New_York", "Asia/Tokyo"});
@@ -1514,6 +1794,40 @@ int main(int argc, char *argv[])
                       UxOobe::supportedArm64Targets().size() == 3,
                       "Sections 18 & 19 Shimmer skeletons, Theme Packs, 10 dynamic 4K wallpapers, Calamares QML, BitLocker checklist, OEM OOBE, flicker-free boot, Debian 13 & ARM64 work");
 
+        // 39b. Windows 11-style OOBE (UxOobe::SetupWizard) + procedural system sounds
+        {
+            UxOobe::SetupWizard setup;
+            const QStringList oobeTitles = UxOobe::SetupWizard::pageTitles();
+            QPushButton *oobePrimary = setup.primaryButton();
+            const QString oobeAccent = setup.accentColor().name();
+            const bool startsOnRegion = setup.currentPage() == UxOobe::SetupWizard::RegionPage &&
+                                        setup.currentTitle() == "Is dit het juiste land of de juiste regio?" &&
+                                        oobePrimary->text() == "Ja" && setup.skipButton()->isHidden();
+            setup.goNext();
+            const bool keyboardNext = setup.currentTitle() == "Is dit de juiste toetsenbordindeling?" &&
+                                      oobePrimary->text() == "Ja";
+            setup.setCurrentPage(UxOobe::SetupWizard::SetupTypePage);
+            const bool volgende = oobePrimary->text() == "Volgende" &&
+                                  setup.currentTitle() == "Hoe wilt u dit apparaat instellen?";
+            setup.setCurrentPage(UxOobe::SetupWizard::ExperiencePage);
+            const bool overslaan = setup.skipButton()->text() == "Overslaan" && !setup.skipButton()->isHidden();
+            ARENTO_ASSERT(oobeTitles.size() == setup.pageCount() &&
+                          oobeTitles.contains("Wie gaat dit apparaat gebruiken?") &&
+                          oobeTitles.contains("Kies privacyinstellingen voor uw apparaat") &&
+                          startsOnRegion && keyboardNext && volgende && overslaan &&
+                          oobePrimary->objectName() == "oobePrimaryButton" &&
+                          oobePrimary->styleSheet().contains(oobeAccent) &&
+                          setup.accentColor() == ArentoTheme::tokens(setup.isDarkTheme()).accent,
+                          "SetupWizard shows Windows 11 OOBE titles with accent Ja/Volgende button and Overslaan");
+
+            bool allSounds = SoundEffects::allEvents().size() == 7;
+            for (const SoundEffects::Event ev : SoundEffects::allEvents()) {
+                const QByteArray wav = SoundEffects::synthesizeWav(ev);
+                allSounds = allSounds && wav.size() > 4000 && wav.startsWith("RIFF") && wav.mid(8, 4) == "WAVE";
+            }
+            ARENTO_ASSERT(allSounds, "SoundEffects synthesizes a non-empty WAV buffer for every system event");
+        }
+
         // 40. Sections 20, 21 & 22: UI Interaction (key/mouse events), Visual Regression Diff, Perf/RAM Budget, Crash Recovery, Parser Fuzzing & SPDX SBOM
         const bool splitBefore = ex.isSplitView();
         QKeyEvent f3Press(QEvent::KeyPress, Qt::Key_F3, Qt::NoModifier);
@@ -1617,6 +1931,322 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(pa.openImage(imgPath) && !pa.openImage(printDir.path() + "/bestaat-niet.png")
                       && pa.windowTitle().contains("foto.png") && pv.windowTitle().contains("foto.png"),
                       "Kladblok, Paint en Foto's openen bestanden uit de commandoregel");
+    }
+
+    {
+        // Kladblok zoals Windows 11 Kladblok: menubalk, tabbladen met stip, statusbalk
+        NotepadAppV2 npWin;
+        QMenu *npFile = npWin.findChild<QMenu *>("npMenuBestand");
+        QMenu *npEdit = npWin.findChild<QMenu *>("npMenuBewerken");
+        QMenu *npView = npWin.findChild<QMenu *>("npMenuWeergeven");
+        const bool npMenusOk = npFile && npEdit && npView
+                               && npFile->title() == QLatin1String("Bestand")
+                               && npEdit->title() == QLatin1String("Bewerken")
+                               && npView->title() == QLatin1String("Weergeven")
+                               && npFile->parentWidget() && npFile->parentWidget()->inherits("QMenuBar");
+        bool npHasOldButtons = false;
+        for (QPushButton *b : npWin.findChildren<QPushButton *>()) {
+            const QString t = b->text();
+            if (t == QLatin1String("Opslaan") || t == QLatin1String("Openen") || t == QLatin1String("+ Tab")
+                || t == QLatin1String("Markdown-voorbeeld") || t.startsWith(QLatin1String("Zoeken (")) || t.startsWith(QLatin1String("Afdrukken")))
+                npHasOldButtons = true;
+        }
+        ARENTO_ASSERT(npMenusOk && !npHasOldButtons,
+                      "Kladblok: menubalk Bestand/Bewerken/Weergeven in plaats van een rij knoppen");
+
+        QStringList npActionTexts;
+        QAction *npNewTab = nullptr;
+        QAction *npZoomIn = nullptr;
+        for (QAction *a : npWin.findChildren<QAction *>()) {
+            npActionTexts << a->text();
+            if (a->text() == QLatin1String("Nieuw tabblad")) npNewTab = a;
+            if (a->text() == QLatin1String("Inzoomen")) npZoomIn = a;
+        }
+        ARENTO_ASSERT(npActionTexts.contains("Alles opslaan") && npActionTexts.contains("Tijd/datum")
+                          && npActionTexts.contains("Ga naar") && npActionTexts.contains("Vervangen")
+                          && npActionTexts.contains("Automatische terugloop") && npActionTexts.contains("Statusbalk")
+                          && npActionTexts.contains("Markdown-voorbeeld") && npWin.findChild<QToolButton *>("npSettingsBtn"),
+                      "Kladblok: Windows 11-menu-items en de knop Instellingen rechts in de menubalk");
+
+        QTabBar *npTabs = npWin.findChild<QTabBar *>("npTabBar");
+        QLabel *npPos = npWin.findChild<QLabel *>("npPos");
+        QLabel *npCount = npWin.findChild<QLabel *>("npCount");
+        QLabel *npZoom = npWin.findChild<QLabel *>("npZoom");
+        QLabel *npEol = npWin.findChild<QLabel *>("npEol");
+        QLabel *npEnc = npWin.findChild<QLabel *>("npEncoding");
+        const int npTabsBefore = npWin.tabCount();
+        if (npNewTab) npNewTab->trigger();
+        ARENTO_ASSERT(npTabs && npNewTab && npWin.tabCount() == npTabsBefore + 1
+                          && npPos && npPos->text() == QLatin1String("Rg 1, Kol 1")
+                          && npCount && npCount->text() == QLatin1String("0 tekens")
+                          && npZoom && npZoom->text() == QLatin1String("100%")
+                          && npEol && npEol->text() == QLatin1String("Unix (LF)")
+                          && npEnc && npEnc->text() == QLatin1String("UTF-8"),
+                      "Kladblok: statusbalk Rg 1, Kol 1 | 0 tekens | 100% | Unix (LF) | UTF-8");
+
+        const int npCur = npTabs->currentIndex();
+        QWidget *npPage = npTabs->tabData(npCur).value<QWidget *>();
+        QWidget *npEd = npPage ? npPage->findChild<QWidget *>("npEditor") : nullptr;
+        const bool npTyped = npEd && QMetaObject::invokeMethod(npEd, "insertPlainText", Q_ARG(QString, QStringLiteral("Hallo")));
+        auto *npClose = qobject_cast<QToolButton *>(npTabs->tabButton(npCur, QTabBar::RightSide));
+        const QString npDot = QString(QChar(0x25CF));
+        ARENTO_ASSERT(npTyped && npPos->text() == QLatin1String("Rg 1, Kol 6") && npCount->text() == QLatin1String("5 tekens")
+                          && npClose && npClose->property("modified").toBool() && npClose->text() == npDot,
+                      "Kladblok: gewijzigd tabblad toont een stip in plaats van het kruisje");
+
+        if (npZoomIn) npZoomIn->trigger();
+        ARENTO_ASSERT(npZoomIn && npWin.zoomPercent() == 110 && npZoom->text() == QLatin1String("110%"),
+                      "Kladblok: Weergeven > Zoomen > Inzoomen werkt de zoomfactor in de statusbalk bij");
+
+        QTemporaryDir npDir;
+        const QString npCrlfPath = npDir.path() + "/crlf.txt";
+        {
+            QFile f(npCrlfPath);
+            if (f.open(QIODevice::WriteOnly))
+                f.write("regel 1\r\nregel 2\r\n");
+        }
+        npWin.openFile(npCrlfPath);
+        ARENTO_ASSERT(npEol->text() == QLatin1String("Windows (CRLF)") && npWin.windowTitle() == QLatin1String("crlf.txt - Kladblok"),
+                      "Kladblok: statusbalk toont Windows (CRLF) voor een CRLF-bestand en de titel volgt het tabblad");
+
+        auto *npHosted = new NotepadAppV2;
+        WinWindow npHost(77, "Kladblok", npHosted);
+        npHost.show();
+        QWidget *npStrip = npHost.findChild<QWidget *>("npTabStrip");
+        ARENTO_ASSERT(npStrip && !npHosted->isAncestorOf(npStrip) && npHost.isAncestorOf(npStrip),
+                      "Kladblok: tabbladen staan in de titelbalk van het venster");
+        npHost.hide();
+
+        // Kladblok: geen modale dialogen in de tests (antwoord op "Wijzigingen opslaan?")
+        NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Save);
+        {
+            // Older sessions have no "modified" field: unsaved text must not look saved
+            const QString npSamePath = npDir.path() + "/sessie-zelfde.txt";
+            {
+                QFile f(npSamePath);
+                if (f.open(QIODevice::WriteOnly))
+                    f.write("gelijk\r\n");
+            }
+            QJsonArray npLegacy;
+            npLegacy.append(QJsonObject{{"title", "Naamloos"}, {"text", "Oude tekst"}, {"path", ""}});
+            npLegacy.append(QJsonObject{{"title", "sessie-zelfde.txt"}, {"text", "gelijk\n"}, {"path", npSamePath}});
+            npLegacy.append(QJsonObject{{"title", "weg.txt"}, {"text", "kwijt"}, {"path", npDir.path() + "/bestaat-niet.txt"}});
+            npLegacy.append(QJsonObject{{"title", "Leeg"}, {"text", ""}, {"path", ""}});
+            npLegacy.append(QJsonObject{{"title", "Nieuw"}, {"text", "nieuw formaat"}, {"path", ""}, {"modified", false}});
+            const QString npSessionDir = QDir::homePath() + "/.config/arento";
+            QDir().mkpath(npSessionDir);
+            {
+                QFile f(npSessionDir + "/notepad_session.json");
+                if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    f.write(QJsonDocument(npLegacy).toJson(QJsonDocument::Compact));
+            }
+            NotepadAppV2 npLegacyApp;
+            QTabBar *npLegacyTabs = npLegacyApp.findChild<QTabBar *>("npTabBar");
+            int npLegacyFound = 0;
+            bool npLegacyOk = npLegacyTabs != nullptr;
+            for (int i = 0; npLegacyTabs && i < npLegacyTabs->count(); ++i) {
+                QWidget *pg = npLegacyTabs->tabData(i).value<QWidget *>();
+                auto *ed = pg ? pg->findChild<QPlainTextEdit *>("npEditor") : nullptr;
+                if (!ed)
+                    continue;
+                const QString t = ed->toPlainText();
+                const bool mod = ed->document()->isModified();
+                if (t == QLatin1String("Oude tekst")) { ++npLegacyFound; npLegacyOk = npLegacyOk && mod; }
+                else if (t == QLatin1String("gelijk\n")) { ++npLegacyFound; npLegacyOk = npLegacyOk && !mod; }
+                else if (t == QLatin1String("kwijt")) { ++npLegacyFound; npLegacyOk = npLegacyOk && mod; }
+                else if (t.isEmpty()) { ++npLegacyFound; npLegacyOk = npLegacyOk && !mod; }
+                else if (t == QLatin1String("nieuw formaat")) { ++npLegacyFound; npLegacyOk = npLegacyOk && !mod; }
+            }
+            ARENTO_ASSERT(npLegacyOk && npLegacyFound == 5,
+                          "Kladblok: oude sessie zonder 'modified' herstelt naamloze tekst als gewijzigd");
+        }
+
+        {
+            // After "Samenvoegen als tabblad" Notepad sits in the tab container of a WinWindow
+            auto *npNestOther = new QWidget;
+            WinWindow npNestHost(82, "Verkenner", npNestOther);
+            QPointer<NotepadAppV2> npNested = new NotepadAppV2;
+            npNestHost.addTabbedContent(QStringLiteral("Kladblok"), npNested.data());
+            bool npNestCloseReq = false;
+            QObject::connect(&npNestHost, &WinWindow::closeRequested, &npNestHost, [&npNestCloseReq](int) { npNestCloseReq = true; });
+            QAction *npNestCloseWin = nullptr;
+            for (QAction *a : npNested->findChildren<QAction *>()) {
+                if (a->text() == QLatin1String("Venster sluiten")) npNestCloseWin = a;
+            }
+            QTabBar *npNestTabs = npNested->findChild<QTabBar *>("npTabBar");
+            QWidget *npNestPage = npNestTabs ? npNestTabs->tabData(npNestTabs->currentIndex()).value<QWidget *>() : nullptr;
+            auto *npNestEd = npNestPage ? npNestPage->findChild<QPlainTextEdit *>("npEditor") : nullptr;
+            if (npNestEd) {
+                // The session of the previous test may have restored text into this tab
+                npNestEd->setPlainText(QString());
+                npNestEd->insertPlainText(QStringLiteral("Niet zomaar sluiten"));
+            }
+            const bool npNestNested = npNested->parentWidget() != &npNestHost && npNestHost.tabCount() == 2;
+            NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Cancel);
+            if (npNestCloseWin) npNestCloseWin->trigger();
+            const bool npNestKept = npNested && npNestHost.tabCount() == 2 && npNestEd
+                                    && npNestEd->toPlainText() == QLatin1String("Niet zomaar sluiten");
+            NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Discard);
+            if (npNestCloseWin) npNestCloseWin->trigger();
+            ARENTO_ASSERT(npNestCloseWin && npNestEd && npNestNested && npNestKept
+                              && npNestHost.tabCount() == 1 && !npNestCloseReq,
+                          "Kladblok: Venster sluiten werkt ook als tabblad in een samengevoegd venster (Annuleren breekt af)");
+            NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Save);
+        }
+
+        {
+            // Notepad is the window's own content and another window was merged in as a tab:
+            // closing Notepad hands the window (and contentWidget()) to the remaining tab
+            QPointer<NotepadAppV2> npHostNp = new NotepadAppV2;
+            WinWindow npHostWin(83, "Kladblok", npHostNp.data());
+            QPointer<QWidget> npHostOther = new QWidget;
+            npHostWin.addTabbedContent(QStringLiteral("Ander venster"), npHostOther.data());
+            // The merged app changes its title after merging (e.g. Paint opens another image)
+            npHostOther->setWindowTitle(QStringLiteral("b.png"));
+            bool npHostCloseReq = false;
+            QObject::connect(&npHostWin, &WinWindow::closeRequested, &npHostWin, [&npHostCloseReq](int) { npHostCloseReq = true; });
+            QAction *npHostCloseWin = nullptr;
+            for (QAction *a : npHostNp->findChildren<QAction *>()) {
+                if (a->text() == QLatin1String("Venster sluiten")) npHostCloseWin = a;
+            }
+            NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Discard);
+            if (npHostCloseWin) npHostCloseWin->trigger();
+            const bool npHostHandedOver = npHostWin.tabCount() == 1 && npHostOther
+                                          && npHostWin.contentWidget() == npHostOther.data()
+                                          && npHostWin.title() == QLatin1String("b.png");
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            ARENTO_ASSERT(npHostCloseWin && npHostHandedOver && !npHostCloseReq && !npHostNp && npHostOther,
+                          "Kladblok: sluiten van het oorspronkelijke venstertabblad geeft de inhoud en actuele titel door aan het resterende tabblad");
+            NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Save);
+        }
+
+        {
+            NotepadAppV2 npSave;
+            QAction *npSaveAct = nullptr;
+            QAction *npCloseAct = nullptr;
+            QAction *npNewAct = nullptr;
+            for (QAction *a : npSave.findChildren<QAction *>()) {
+                if (a->text() == QLatin1String("Opslaan")) npSaveAct = a;
+                if (a->text() == QLatin1String("Tabblad sluiten")) npCloseAct = a;
+                if (a->text() == QLatin1String("Nieuw tabblad")) npNewAct = a;
+            }
+            QTabBar *npSaveTabs = npSave.findChild<QTabBar *>("npTabBar");
+            if (npNewAct) npNewAct->trigger();
+            QPlainTextEdit *npSaveEd = nullptr;
+            if (npSaveTabs) {
+                QWidget *pg = npSaveTabs->tabData(npSaveTabs->currentIndex()).value<QWidget *>();
+                npSaveEd = pg ? pg->findChild<QPlainTextEdit *>("npEditor") : nullptr;
+            }
+            const QString npDirPath = npDir.path() + "/een-map";
+            QDir().mkpath(npDirPath);
+            if (npSaveEd) {
+                npSaveEd->setProperty("filePath", npDirPath); // a directory: writing must fail
+                npSaveEd->insertPlainText(QStringLiteral("Niet kwijtraken"));
+            }
+            if (npSaveAct) npSaveAct->trigger();
+            ARENTO_ASSERT(npSaveAct && npSaveEd && npSaveEd->document()->isModified() && QFileInfo(npDirPath).isDir(),
+                          "Kladblok: mislukt opslaan laat het document als gewijzigd staan");
+
+            const int npSaveCount = npSave.tabCount();
+            if (npCloseAct) npCloseAct->trigger();
+            ARENTO_ASSERT(npCloseAct && npSave.tabCount() == npSaveCount && npSaveTabs
+                              && npSaveTabs->tabData(npSaveTabs->currentIndex()).value<QWidget *>()
+                              && npSaveEd->toPlainText() == QLatin1String("Niet kwijtraken"),
+                          "Kladblok: tabblad met wijzigingen blijft open als opslaan mislukt");
+
+            NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Cancel);
+            if (npCloseAct) npCloseAct->trigger();
+            const bool npKeptOnCancel = npSave.tabCount() == npSaveCount;
+            NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Discard);
+            if (npCloseAct) npCloseAct->trigger();
+            ARENTO_ASSERT(npKeptOnCancel && npSave.tabCount() == npSaveCount - 1,
+                          "Kladblok: Annuleren houdt het tabblad open, Niet opslaan sluit het");
+        }
+
+        {
+            // Tab order survives a moved tab, also when the title bar (with the tab bar) goes first
+            const QString npFirst = npDir.path() + "/volgorde-eerste.txt";
+            const QString npSecond = npDir.path() + "/volgorde-tweede.txt";
+            for (const QString &p : {npFirst, npSecond}) {
+                QFile f(p);
+                if (f.open(QIODevice::WriteOnly))
+                    f.write("x\n");
+            }
+            auto *npOrder = new NotepadAppV2;
+            auto *npOrderHost = new WinWindow(79, "Kladblok", npOrder);
+            npOrderHost->show();
+            npOrder->openFile(npFirst);
+            npOrder->openFile(npSecond);
+            QTabBar *npOrderTabs = npOrderHost->findChild<QTabBar *>("npTabBar");
+            int npIdxFirst = -1;
+            int npIdxSecond = -1;
+            for (int i = 0; npOrderTabs && i < npOrderTabs->count(); ++i) {
+                if (npOrderTabs->tabText(i) == QLatin1String("volgorde-eerste.txt")) npIdxFirst = i;
+                if (npOrderTabs->tabText(i) == QLatin1String("volgorde-tweede.txt")) npIdxSecond = i;
+            }
+            const bool npOrderFound = npOrderTabs && npIdxFirst >= 0 && npIdxSecond > npIdxFirst;
+            if (npOrderFound)
+                npOrderTabs->moveTab(npIdxSecond, npIdxFirst);
+            delete npOrderHost; // destroys the title bar before the Notepad: saveSession() uses the page stack
+            QFile npSession(QDir::homePath() + "/.config/arento/notepad_session.json");
+            QStringList npTitles;
+            if (npSession.open(QIODevice::ReadOnly)) {
+                const QJsonArray arr = QJsonDocument::fromJson(npSession.readAll()).array();
+                for (const auto &v : arr)
+                    npTitles << v.toObject().value(QStringLiteral("title")).toString();
+            }
+            const int npPosFirst = npTitles.indexOf(QStringLiteral("volgorde-eerste.txt"));
+            const int npPosSecond = npTitles.indexOf(QStringLiteral("volgorde-tweede.txt"));
+            ARENTO_ASSERT(npOrderFound && npPosSecond >= 0 && npPosFirst > npPosSecond,
+                          "Kladblok: verplaatste tabbladen behouden hun volgorde in de sessie");
+        }
+
+        {
+            // "Samenvoegen als tabblad": the Notepad leaves its WinWindow, which is deleted
+            auto *npMergeHostContent = new QWidget;
+            WinWindow npMergeHost(81, "Verkenner", npMergeHostContent);
+            auto *npMerged = new NotepadAppV2;
+            auto *npMergedWin = new WinWindow(80, "Kladblok", npMerged);
+            npMergedWin->show();
+            const bool npWasEmbedded = npMergedWin->findChild<QWidget *>("npTabStrip") != nullptr
+                                       && !npMerged->findChild<QWidget *>("npTabStrip");
+            npMergeHost.addTabbedContent(npMergedWin->title(), npMergedWin->contentWidget());
+            npMergedWin->hide();
+            delete npMergedWin;
+            QWidget *npMergedStrip = npMerged->findChild<QWidget *>("npTabStrip");
+            QAction *npMergedNew = nullptr;
+            for (QAction *a : npMerged->findChildren<QAction *>()) {
+                if (a->text() == QLatin1String("Nieuw tabblad")) npMergedNew = a;
+            }
+            const int npMergedBefore = npMerged->tabCount();
+            if (npMergedNew) npMergedNew->trigger();
+            ARENTO_ASSERT(npWasEmbedded && npMergedStrip && npMerged->isAncestorOf(npMergedStrip)
+                              && npMergedNew && npMergedBefore > 0 && npMerged->tabCount() == npMergedBefore + 1,
+                          "Kladblok: tabbladen overleven Samenvoegen als tabblad en Nieuw tabblad werkt nog");
+        }
+        NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Ask);
+
+        // Meldingencentrum zoals Windows 11: geen wereldklokken en geen snelle afspraak
+        NotificationCalendarPopup ncPop;
+        bool ncHasClocks = false;
+        bool ncHasQuickAdd = false;
+        for (QWidget *w : ncPop.findChildren<QWidget *>()) {
+            if (w->property("text").toString().contains(QLatin1String("Londen")))
+                ncHasClocks = true;
+            if (w->property("placeholderText").toString().startsWith(QLatin1String("Snel afspraak toevoegen")))
+                ncHasQuickAdd = true;
+        }
+        QPushButton *ncDnd = ncPop.findChild<QPushButton *>("dndBtn");
+        QPushButton *ncFocus = ncPop.findChild<QPushButton *>("focusBtn");
+        QLabel *ncEmpty = ncPop.findChild<QLabel *>("notifEmpty");
+        QWidget *ncCal = ncPop.findChild<QWidget *>("calCard");
+        ARENTO_ASSERT(!ncHasClocks && !ncHasQuickAdd,
+                      "Meldingencentrum: geen wereldklokken en geen rij 'Snel afspraak toevoegen'");
+        ARENTO_ASSERT(ncDnd && ncDnd->text() == QLatin1String("Niet storen") && ncDnd->isCheckable()
+                          && ncFocus && ncFocus->text().contains(QLatin1String("Focus"))
+                          && ncEmpty && ncEmpty->text() == QLatin1String("Geen nieuwe meldingen")
+                          && ncCal && ncCal->sizeHint().height() < 480,
+                      "Meldingencentrum: Niet storen-knop, lege status en compacte kalenderkaart met Focus-rij");
     }
 
     {
@@ -1762,10 +2392,10 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(flyout.height() == NotificationCalendarPopup::kNaturalHeight && !flyout.calendarCollapsed(),
                       "Meldingencentrum: volledige hoogte met kalender op een groot scherm");
         flyout.fitToHeight(720 - 48 - 20);
-        ARENTO_ASSERT(flyout.height() == 652 && !flyout.calendarCollapsed(),
+        ARENTO_ASSERT(flyout.height() <= 652 && flyout.height() == NotificationCalendarPopup::kNaturalHeight && !flyout.calendarCollapsed(),
                       "Meldingencentrum: past binnen 1280x720 zonder buiten beeld te vallen");
-        flyout.fitToHeight(560);
-        ARENTO_ASSERT(flyout.height() == 560 && flyout.calendarCollapsed(),
+        flyout.fitToHeight(480);
+        ARENTO_ASSERT(flyout.height() == 480 && flyout.calendarCollapsed(),
                       "Meldingencentrum: op een te laag scherm vouwt de maandweergave automatisch in");
         flyout.fitToHeight(NotificationCalendarPopup::kNaturalHeight);
         ARENTO_ASSERT(!flyout.calendarCollapsed(), "Meldingencentrum: kalender komt terug als er weer ruimte is");
@@ -1810,6 +2440,10 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(inked > 10 && inked < 300, "FluentFont: glyph 'search' tekent een zichtbaar icoon");
         ARENTO_ASSERT(!WinIcons::fluentGlyph("display", 18).isNull(),
                       "WinIcons::fluentGlyph gebruikt de Fluent-glyph wanneer beschikbaar");
+        const QImage snipIconImg = WinIcons::forAppId("snip", 24).pixmap(24, 24).toImage();
+        const QImage searchIconImg = WinIcons::search(24, QColor("#0067c0")).pixmap(24, 24).toImage();
+        ARENTO_ASSERT(!snipIconImg.isNull() && snipIconImg != searchIconImg,
+                      "Knipprogramma gebruikt een schaar-icoon in plaats van het zoek-vergrootglas");
 
         QPushButton tagged("\u2702");
         ARENTO_ASSERT(FluentFont::tag(&tagged, "cut", 16) && tagged.icon().isNull(),
@@ -1964,6 +2598,109 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(blurredScreenBackdrop(QRect()).isNull() && !panel.hasBackdrop()
                           && qAlpha(panelImg.pixel(60, 40)) >= 250,
                       "AcrylicPanel: zonder vervaagde achtergrond bijna ondoorzichtig (geen doorschijnende apps)");
+    }
+
+    // ---- Windows 11 Task View desktops strip, Alt+Tab ring, snap layouts, Snap Assist ----
+    {
+        // Task View: virtual-desktop strip with "Nieuw bureaublad" and inline rename
+        VirtualDesktopStrip strip;
+        strip.resize(1200, 170);
+        const QList<DesktopInfo> desks{DesktopInfo{QStringLiteral("Bureaublad 1"), QPixmap(), true},
+                                       DesktopInfo{QStringLiteral("Bureaublad 2"), QPixmap(), false}};
+        strip.setDesktops(desks, true);
+        DesktopStripCard *newDesk = strip.newDesktopCard();
+        ARENTO_ASSERT(strip.cards().size() == 2 && strip.cards().first()->text() == "Bureaublad 1"
+                          && strip.cards().first()->isCurrent() && newDesk && newDesk->isNewDesktopCard()
+                          && newDesk->text() == "Nieuw bureaublad",
+                      "Taakweergave: bureaubladstrook met kaarten en een kaart Nieuw bureaublad");
+        bool newDeskAsked = false;
+        int deskRenamedIdx = -1;
+        QString deskRenamedTo;
+        QObject::connect(&strip, &VirtualDesktopStrip::newDesktopRequested, [&] { newDeskAsked = true; });
+        QObject::connect(&strip, &VirtualDesktopStrip::desktopRenamed, [&](int i, const QString &n) {
+            deskRenamedIdx = i;
+            deskRenamedTo = n;
+        });
+        const QPoint newPt = newDesk->previewRect().center();
+        QMouseEvent newPress(QEvent::MouseButtonPress, QPointF(newPt), newDesk->mapToGlobal(QPointF(newPt)),
+                             Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent newRelease(QEvent::MouseButtonRelease, QPointF(newPt), newDesk->mapToGlobal(QPointF(newPt)),
+                               Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(newDesk, &newPress);
+        QApplication::sendEvent(newDesk, &newRelease);
+        ARENTO_ASSERT(newDeskAsked, "Taakweergave: klik op Nieuw bureaublad vraagt een nieuw bureaublad aan");
+        DesktopStripCard *secondDesk = strip.cards().at(1);
+        secondDesk->beginRename();
+        const bool renameOpen = secondDesk->isRenaming() && secondDesk->renameEdit();
+        if (secondDesk->renameEdit()) {
+            secondDesk->renameEdit()->setText(QStringLiteral("Werk"));
+            QKeyEvent enterKey(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QApplication::sendEvent(secondDesk->renameEdit(), &enterKey);
+        }
+        ARENTO_ASSERT(renameOpen && deskRenamedIdx == 1 && deskRenamedTo == "Werk" && secondDesk->text() == "Werk"
+                          && !secondDesk->isRenaming(),
+                      "Taakweergave: bureaublad ter plekke hernoemen");
+
+        // Alt+Tab / Task View cards: 2 px accent selection ring and a close button
+        QPixmap ringShot(320, 200);
+        ringShot.fill(Qt::blue);
+        WindowThumbCard ringCard(SwitchItem{QStringLiteral("x:7"), QStringLiteral("Rekenmachine"), QIcon(), ringShot,
+                                            QSize(1280, 800)},
+                                 140, false);
+        const int ringOff = ringCard.property("selectionRingWidth").toInt();
+        ringCard.setSelected(true);
+        const int ringOn = ringCard.property("selectionRingWidth").toInt();
+        const bool closeShown = ringCard.property("closeButtonVisible").toBool();
+        ARENTO_ASSERT(ringOff == 0 && ringOn == 2 && closeShown && ringCard.ringColor() == ArentoTheme::tokens(false).accent,
+                      "Alt+Tab: geselecteerde kaart krijgt een accentrand van 2 px en een sluitknop");
+        ringCard.setClosable(false);
+        ARENTO_ASSERT(!ringCard.closeButtonVisible(), "WindowThumbCard: sluitknop kan uit (Snap Assist)");
+
+        // Snap layouts: the six Windows 11 layouts in both the flyout and the top snap bar
+        ExternalSnapFlyout layoutFlyout;
+        SnapBarOverlay layoutBar;
+        int zoneCount = 0;
+        for (const auto &tpl : snapLayoutTemplates())
+            zoneCount += int(tpl.size());
+        ARENTO_ASSERT(snapLayoutTemplates().size() == 6 && layoutFlyout.layoutGroupCount() == 6
+                          && layoutBar.layoutGroupCount() == 6 && zoneCount == 17
+                          && layoutFlyout.tiles().size() == 17,
+                      "Indelingen vastmaken: zes indelingen (50/50, 66/33, 33/33/33, 50/25/25, kwarten, 25/25/50)");
+        bool zonesApart = true;
+        const auto flyTiles = layoutFlyout.tiles();
+        for (int a = 0; a < flyTiles.size(); ++a)
+            for (int b = a + 1; b < flyTiles.size(); ++b)
+                zonesApart = zonesApart && !flyTiles.at(a).rect.intersects(flyTiles.at(b).rect);
+        ARENTO_ASSERT(zonesApart, "Indelingen vastmaken: zones overlappen niet");
+        const QPoint zonePt = flyTiles.first().rect.center();
+        QMouseEvent zoneMove(QEvent::MouseMove, QPointF(zonePt), layoutFlyout.mapToGlobal(QPointF(zonePt)),
+                             Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&layoutFlyout, &zoneMove);
+        ARENTO_ASSERT(layoutFlyout.hoveredZone() == WinWindow::SnapLeft,
+                      "Indelingen vastmaken: zone onder de muis wordt gemarkeerd");
+
+        // Snap Assist: the other windows as thumbnail cards without close buttons
+        SnapAssistOverlay assistCards;
+        assistCards.resize(1280, 720);
+        QList<SnapAssistCandidate> assistList;
+        assistList.append({3, QStringLiteral("Verkenner"), ringShot, 0});
+        assistList.append({-1, QStringLiteral("Firefox"), ringShot, 0xF00D});
+        assistList.append({4, QStringLiteral("Kladblok"), QPixmap(), 0});
+        int assistChosen = 0;
+        QObject::connect(&assistCards, &SnapAssistOverlay::candidateChosen,
+                         [&](int wid, WinWindow::SnapZone) { assistChosen = wid; });
+        assistCards.present(QRect(640, 0, 640, 720), WinWindow::SnapRight, assistList);
+        const auto assistThumbs = assistCards.findChildren<WindowThumbCard *>();
+        bool noAssistClose = assistThumbs.size() == 3;
+        for (auto *c : assistThumbs)
+            noAssistClose = noAssistClose && !c->property("closeButtonVisible").toBool();
+        QKeyEvent assistRight(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+        QApplication::sendEvent(&assistCards, &assistRight);
+        QApplication::sendEvent(&assistCards, &assistRight);
+        QKeyEvent assistEnter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(&assistCards, &assistEnter);
+        ARENTO_ASSERT(assistCards.cardCount() == 3 && noAssistClose && assistChosen == 4 && !assistCards.isVisible(),
+                      "Snap Assist: vensterkaarten in het vrije deel, pijltjes + Enter kiezen een venster");
     }
 
     // ---- Win+X, shutdown dialog (Alt+F4 on desktop), Ctrl+Alt+Del, Win+Ctrl+F4 ----
@@ -2316,6 +3053,266 @@ int main(int argc, char *argv[])
                       "Verkenner: sorteren via de kolomkop van het splitpaneel herschikt de zichtbare groepering");
     }
 
+    // ---- Windows 11 contextmenu's: icoonrij, sneltoetsen, Meer opties weergeven, bureaublad ----
+    {
+        QTemporaryDir cmTmp;
+        QDir(cmTmp.path()).mkpath("map");
+        {
+            QFile cmFile(cmTmp.path() + "/notitie.txt");
+            if (cmFile.open(QIODevice::WriteOnly)) cmFile.write("x");
+        }
+        Explorer cmEx(cmTmp.path());
+        QMenu *fileMenu = cmEx.contextMenuForPath(cmTmp.path() + "/notitie.txt");
+        QWidget *iconRow = ContextMenu::commandBarOf(fileMenu);
+        QStringList rowTips;
+        if (iconRow)
+            for (QToolButton *b : iconRow->findChildren<QToolButton *>())
+                rowTips << b->toolTip();
+        const bool rowOk = rowTips.size() == 5 && rowTips.at(0).startsWith("Knippen")
+            && rowTips.at(1).startsWith(QString::fromUtf8("Kopiëren")) && rowTips.at(2).startsWith("Naam wijzigen")
+            && rowTips.at(3) == "Delen" && rowTips.at(4).startsWith("Verwijderen");
+        ARENTO_ASSERT(rowOk && fileMenu->actions().first()->objectName() == "contextCommandBarAction",
+                      "Contextmenu Verkenner: icoonrij met Knippen, Kopiëren, Naam wijzigen, Delen, Verwijderen (tooltips)");
+        QStringList fileEntries;
+        for (QAction *a : fileMenu->actions())
+            if (!a->isSeparator()) fileEntries << ContextMenu::labelOf(a) + "|" + ContextMenu::shortcutOf(a);
+        const QList<QAction *> fileActs = fileMenu->actions();
+        const bool moreLast = fileActs.last()->objectName() == "showMoreOptions"
+            && fileActs.at(fileActs.size() - 2)->isSeparator();
+        ARENTO_ASSERT(fileEntries.contains("Openen|Enter") && fileEntries.contains("Openen met|")
+                          && fileEntries.contains("Toevoegen aan favorieten|")
+                          && fileEntries.contains("Comprimeren naar ZIP-bestand|")
+                          && fileEntries.contains(QString::fromUtf8("Als pad kopiëren|Ctrl+Shift+C"))
+                          && fileEntries.contains("Eigenschappen|Alt+Enter")
+                          && fileEntries.contains("Meer opties weergeven|Shift+F10") && moreLast,
+                      "Contextmenu Verkenner: Windows 11-items met sneltoetsen rechts en Meer opties weergeven onderaan");
+        QMenu *openWithSub = cmEx.findChild<QMenu *>("openWithSubmenu");
+        ARENTO_ASSERT(openWithSub && !openWithSub->actions().isEmpty()
+                          && ContextMenu::labelOf(openWithSub->actions().last()) == "Een andere app kiezen",
+                      "Contextmenu Verkenner: Openen met is een submenu met Een andere app kiezen");
+        delete fileMenu;
+
+        QMenu *bgMenu = cmEx.contextMenuForPath(QString());
+        QStringList bgEntries;
+        for (QAction *a : bgMenu->actions())
+            if (!a->isSeparator()) bgEntries << ContextMenu::labelOf(a) + "|" + ContextMenu::shortcutOf(a);
+        ARENTO_ASSERT(bgEntries.contains("Weergave|") && bgEntries.contains("Sorteren op|")
+                          && bgEntries.contains("Groeperen op|") && bgEntries.contains("Nieuw|")
+                          && bgEntries.contains("Eigenschappen|Alt+Enter") && bgEntries.contains("Openen in Terminal|")
+                          && bgEntries.last() == "Meer opties weergeven|Shift+F10",
+                      "Contextmenu Verkenner: lege ruimte toont Weergave, Sorteren op, Groeperen op, Nieuw, Eigenschappen, Terminal");
+        delete bgMenu;
+
+        QListView *cmList = nullptr;
+        for (QListView *lv : cmEx.findChildren<QListView *>())
+            if (!qobject_cast<QListWidget *>(lv) && qobject_cast<QFileSystemModel *>(lv->model()))
+                cmList = lv;
+        bool menuKeyClassic = false;
+        bool shiftF10Classic = false;
+        if (cmList) {
+            QKeyEvent menuKey(QEvent::KeyPress, Qt::Key_Menu, Qt::NoModifier);
+            QApplication::sendEvent(cmList, &menuKey);
+            QMenu *classic1 = cmEx.findChild<QMenu *>("classicContextMenu");
+            menuKeyClassic = classic1 != nullptr;
+            delete classic1;
+            QKeyEvent shiftKey(QEvent::KeyPress, Qt::Key_F10, Qt::ShiftModifier);
+            QApplication::sendEvent(cmList, &shiftKey);
+            QMenu *classic2 = cmEx.findChild<QMenu *>("classicContextMenu");
+            shiftF10Classic = classic2 != nullptr;
+            delete classic2;
+        }
+        ARENTO_ASSERT(menuKeyClassic && shiftF10Classic,
+                      "Contextmenu Verkenner: Menutoets en Shift+F10 openen direct het klassieke menu");
+
+        // Menu key in the split pane: folder actions target the split pane's folder
+        cmEx.toggleSplitView();
+        QTreeView *cmSplit = nullptr;
+        for (QTreeView *tv : cmEx.findChildren<QTreeView *>())
+            if (tv->objectName() != "detailsView" && !qobject_cast<QTreeWidget *>(tv) && tv->model())
+                cmSplit = tv;
+        auto *cmModel = cmSplit ? qobject_cast<QFileSystemModel *>(cmSplit->model()) : nullptr;
+        QString splitTarget;
+        QString mainTarget;
+        if (cmSplit && cmModel && cmList) {
+            cmSplit->setRootIndex(cmModel->index(cmTmp.path() + "/map"));
+            QKeyEvent splitKey(QEvent::KeyPress, Qt::Key_Menu, Qt::NoModifier);
+            QApplication::sendEvent(cmSplit, &splitKey);
+            QMenu *splitClassic = cmEx.findChild<QMenu *>("classicContextMenu");
+            if (splitClassic) splitTarget = splitClassic->property("targetDir").toString();
+            delete splitClassic;
+            QKeyEvent mainKey(QEvent::KeyPress, Qt::Key_Menu, Qt::NoModifier);
+            QApplication::sendEvent(cmList, &mainKey);
+            QMenu *mainClassic = cmEx.findChild<QMenu *>("classicContextMenu");
+            if (mainClassic) mainTarget = mainClassic->property("targetDir").toString();
+            delete mainClassic;
+        }
+        ARENTO_ASSERT(QFileInfo(splitTarget) == QFileInfo(cmTmp.path() + "/map")
+                          && QFileInfo(mainTarget) == QFileInfo(cmTmp.path()),
+                      "Contextmenu Verkenner: Plakken en Nieuw in het splitpaneel gebruiken de map van dat paneel");
+        const QList<QPair<QString, QString>> cmNav = cmEx.navigationItems();
+        ARENTO_ASSERT(cmNav.contains(qMakePair(QStringLiteral("Favorieten"), QStringLiteral("tag://Favorieten"))),
+                      "Contextmenu Verkenner: navigatievenster heeft een ingang Favorieten naar de favorietentag");
+
+        QWidget deskHost;
+        QMenu *deskMenu = DesktopView::buildMenu(&deskHost, "medium", "name", true, DesktopView::MenuHandlers());
+        QStringList deskLabels;
+        for (QAction *a : deskMenu->actions())
+            if (!a->isSeparator()) deskLabels << ContextMenu::labelOf(a);
+        const QStringList deskExpected = {"Weergave", "Sorteren op", "Vernieuwen", "Nieuw",
+                                          "Beeldscherminstellingen", "Persoonlijke instellingen",
+                                          "Openen in Terminal", "Meer opties weergeven"};
+        ARENTO_ASSERT(deskLabels == deskExpected,
+                      "Contextmenu bureaublad: Weergave, Sorteren op, Vernieuwen, Nieuw, Beeldscherm, Persoonlijke instellingen, Terminal, Meer opties");
+        delete deskMenu;
+    }
+
+    // ---- Verkenner als Windows 11: tabbladen in de titelbalk, Start, stationsletters, opdrachtbalk ----
+    {
+        const QStringList driveMounts = {"/media/usb", "/", "/home/data", "/mnt/backup"};
+        const QString rootDrive = Explorer::driveDisplayName("/", "", driveMounts);
+        const QString dataDrive = Explorer::driveDisplayName("/home/data", "", driveMounts);
+        const QString usbDrive = Explorer::driveDisplayName("/media/usb", "USB-stick", driveMounts);
+        const QString backupDrive = Explorer::driveDisplayName("/mnt/backup", "Back-up", driveMounts);
+        ARENTO_ASSERT(rootDrive == "Lokale schijf (C:)" && dataDrive == "Gegevens (D:)"
+                          && usbDrive == "USB-stick (E:)" && backupDrive == "Back-up (F:)",
+                      "Verkenner: stations heten als in Windows (Lokale schijf (C:), Gegevens (D:), label (E:))");
+        const QStringList reversedMounts = {"/mnt/backup", "/media/usb", "/home/data", "/"};
+        ARENTO_ASSERT(Explorer::driveLetterFor("/media/usb", reversedMounts) == QChar(u'E')
+                          && Explorer::driveLetterFor("/", reversedMounts) == QChar(u'C')
+                          && Explorer::driveLetterFor("/onbekend", reversedMounts).isNull(),
+                      "Verkenner: stationsletters zijn stabiel, ongeacht de volgorde van de koppelpunten");
+
+        Explorer lookEx(QDir::homePath());
+        ARENTO_ASSERT(Explorer::homePageTitle() == "Start" && lookEx.currentTabTitle() == "Start"
+                          && lookEx.windowTitle().startsWith("Start"),
+                      "Verkenner: de startpagina heet Start (tabblad en venstertitel), niet Thuis");
+
+        // Check rows by their target, so volume labels of the test machine (e.g. a disk
+        // labelled "Thuis") cannot break the test
+        const QList<QPair<QString, QString>> navRows = lookEx.navigationItems();
+        QHash<QString, QString> navTargetByText;
+        bool navHasLinux = false;
+        bool homeRowIsStart = false;
+        for (const auto &row : navRows) {
+            navTargetByText.insert(row.first, row.second);
+            // Raw mount paths as text, or GVFS mounts (they belong on the Netwerk page)
+            if (row.first.startsWith(QLatin1Char('/')) || row.first == row.second
+                || row.second.contains(QLatin1String("/gvfs")))
+                navHasLinux = true;
+            if (row.second == QDir::homePath() && row.first == "Start")
+                homeRowIsStart = true;
+        }
+        const QString networkTarget = navTargetByText.value("Netwerk");
+        ARENTO_ASSERT(!navHasLinux && homeRowIsStart && navTargetByText.contains("Galerij")
+                          && navTargetByText.contains("Deze pc") && !networkTarget.isEmpty()
+                          && navTargetByText.value("Lokale schijf (C:)") == "/",
+                      "Verkenner: navigatievenster zonder Linux-paden of GVFS, met Start, Deze pc, Lokale schijf (C:) en Netwerk");
+
+        QStringList cmdNames;
+        for (QPushButton *b : lookEx.findChildren<QPushButton *>("cmdBtn"))
+            cmdNames << (b->accessibleName().isEmpty() ? b->text().trimmed() : b->accessibleName());
+        bool extraCmdButtons = false;
+        for (const QString &n : cmdNames) {
+            if (n.startsWith("Groeperen") || n.startsWith("Selectie") || n.startsWith("Split"))
+                extraCmdButtons = true;
+        }
+        ARENTO_ASSERT(!extraCmdButtons && cmdNames.size() == 12 && cmdNames.contains("Nieuw")
+                          && cmdNames.contains("Knippen") && cmdNames.contains("Filteren")
+                          && cmdNames.contains("Meer weergeven") && cmdNames.contains("Details"),
+                      "Verkenner: opdrachtbalk zoals Windows 11 (geen Groeperen/Selectie/Split-knoppen)");
+
+        const QStringList moreTexts = lookEx.moreMenuActionTexts();
+        ARENTO_ASSERT(moreTexts.contains("Groeperen op") && moreTexts.contains("Selectievakjes voor items")
+                          && moreTexts.contains("Gesplitste weergave") && moreTexts.contains("Zoeken in bestandsinhoud")
+                          && moreTexts.contains("Netwerkverbinding toevoegen..."),
+                      "Verkenner: Groeperen, Selectie, Split, inhoud zoeken en netwerk staan in Meer weergeven");
+
+        bool inhoudButton = false;
+        for (QPushButton *b : lookEx.findChildren<QPushButton *>()) {
+            if (b->text().trimmed() == "Inhoud")
+                inhoudButton = true;
+        }
+        ARENTO_ASSERT(!inhoudButton && lookEx.findChild<QWidget *>("filterChipsBar") == nullptr,
+                      "Verkenner: geen filterchiprij en geen Inhoud-knop naast het zoekvak");
+
+        const QList<QPushButton *> viewToggles = lookEx.findChildren<QPushButton *>("statusViewBtn");
+        bool detailsToggleWorks = false;
+        if (viewToggles.size() == 2) {
+            viewToggles.first()->click();
+            detailsToggleWorks = viewToggles.first()->isChecked() && !viewToggles.last()->isChecked();
+        }
+        ARENTO_ASSERT(detailsToggleWorks,
+                      "Verkenner: statusbalk heeft de weergaveknoppen Details en Grote pictogrammen");
+        if (viewToggles.size() == 2 && !networkTarget.isEmpty()) {
+            lookEx.navigateToPath(networkTarget);
+            const bool offOnNetwork = !viewToggles.first()->isEnabled() && !viewToggles.first()->isChecked()
+                && !viewToggles.last()->isEnabled() && !viewToggles.last()->isChecked();
+            lookEx.navigateToPath(QDir::homePath());
+            const bool backInFolder = viewToggles.first()->isEnabled() && viewToggles.first()->isChecked()
+                && viewToggles.last()->isEnabled() && !viewToggles.last()->isChecked();
+            ARENTO_ASSERT(offOnNetwork && backInFolder,
+                          "Verkenner: weergaveknoppen staan uit op Netwerk en volgen weer de weergave in een map");
+        }
+
+        ARENTO_ASSERT(!lookEx.tabStripInTitleBar() && lookEx.findChild<QWidget *>("tabStrip") != nullptr,
+                      "Verkenner: zonder WinWindow blijven de tabbladen bovenaan in het eigen venster");
+        auto *hostedEx = new Explorer(QDir::homePath());
+        WinWindow hostWin(7, "Verkenner", hostedEx);
+        auto *hostTitleBar = hostWin.findChild<QWidget *>("titleBar", Qt::FindDirectChildrenOnly);
+        const int titleBarMinBefore = hostTitleBar ? hostTitleBar->minimumHeight() : -1;
+        const int titleBarMaxBefore = hostTitleBar ? hostTitleBar->maximumHeight() : -1;
+        const bool tabsEmbedded = hostedEx->embedTabStripInTitleBar();
+        ARENTO_ASSERT(tabsEmbedded && hostedEx->tabStripInTitleBar()
+                          && hostWin.findChild<QWidget *>("tabStrip") != nullptr
+                          && hostedEx->findChild<QWidget *>("tabStrip") == nullptr && hostedEx->tabCount() == 1,
+                      "Verkenner: de tabbladen staan in de titelbalk van het venster (WinWindow)");
+
+        // The window gets tabbed content: the strip returns to Explorer and stays there
+        hostWin.addTabbedContent("Ander venster", new QWidget);
+        ARENTO_ASSERT(!hostedEx->tabStripInTitleBar() && hostedEx->findChild<QWidget *>("tabStrip") != nullptr
+                          && !hostedEx->embedTabStripInTitleBar(),
+                      "Verkenner: met tabbladen in het venster staan de verkennertabbladen weer in de verkenner");
+        auto *hostTitleLabel = hostTitleBar
+            ? hostTitleBar->findChild<QLabel *>("titleLabel", Qt::FindDirectChildrenOnly) : nullptr;
+        ARENTO_ASSERT(hostTitleLabel && !hostTitleLabel->isHidden()
+                          && hostTitleBar->minimumHeight() == titleBarMinBefore
+                          && hostTitleBar->maximumHeight() == titleBarMaxBefore,
+                      "Verkenner: na het terugnemen van de tabbladen toont de titelbalk weer de venstertitel");
+
+        // Merged as a tab into another window: the old window (and its title bar) is deleted
+        auto *guestEx = new Explorer(QDir::homePath());
+        auto *guestWin = new WinWindow(8, "Verkenner", guestEx);
+        const bool guestEmbedded = guestEx->embedTabStripInTitleBar();
+        WinWindow mergeHost(9, "Host", new QWidget);
+        mergeHost.addTabbedContent(guestWin->title(), guestWin->contentWidget());
+        delete guestWin;
+        ARENTO_ASSERT(guestEmbedded && !guestEx->tabStripInTitleBar()
+                          && guestEx->findChild<QWidget *>("tabStrip") != nullptr,
+                      "Verkenner: samengevoegd als tabblad neemt de verkenner zijn tabbladstrook mee");
+
+        // PiP switched on after embedding: taking the strip back keeps the compact PiP sizes
+        auto *pipEx = new Explorer(QDir::homePath());
+        WinWindow pipHostWin(10, "Verkenner", pipEx);
+        const bool pipEmbedded = pipEx->embedTabStripInTitleBar();
+        pipHostWin.togglePictureInPicture(QRect(0, 0, 1280, 720));
+        pipHostWin.addTabbedContent("Ander venster", new QWidget);
+        auto *pipTitleBar = pipHostWin.findChild<QWidget *>("titleBar", Qt::FindDirectChildrenOnly);
+        auto *pipTitleLabel = pipTitleBar
+            ? pipTitleBar->findChild<QLabel *>("titleLabel", Qt::FindDirectChildrenOnly) : nullptr;
+        bool pipButtonsCompact = pipTitleBar != nullptr;
+        if (pipTitleBar) {
+            for (QPushButton *btn : pipTitleBar->findChildren<QPushButton *>(QString(), Qt::FindDirectChildrenOnly)) {
+                if (btn->minimumSize() != QSize(32, 26) || btn->maximumSize() != QSize(32, 26))
+                    pipButtonsCompact = false;
+            }
+        }
+        ARENTO_ASSERT(pipEmbedded && pipHostWin.isPictureInPicture() && !pipEx->tabStripInTitleBar()
+                          && pipTitleLabel && !pipTitleLabel->isHidden()
+                          && pipTitleBar->minimumHeight() == 26 && pipTitleBar->maximumHeight() == 26
+                          && pipButtonsCompact,
+                      "Verkenner: in PiP houdt de titelbalk na het terugnemen van de tabbladen de compacte maten");
+    }
+
     // ---- Account picture and full name (Windows: Start, Settings, lock screen) ----
     {
         ARENTO_ASSERT(UserAccount::chooseDisplayName("Jan de Vries", "Jan,,,", "jan") == "Jan de Vries"
@@ -2368,6 +3365,131 @@ int main(int argc, char *argv[])
                           && setName->text().contains(UserAccount::displayName().toHtmlEscaped())
                           && setName->text().contains("Lokaal account"),
                       "Instellingen: accountfoto, volledige naam en 'Lokaal account' linksboven");
+    }
+
+    // ---- Start menu like Windows 11 24H2: Vastgemaakt / Aanbevolen, "Alle apps" page, neutral acrylic ----
+    {
+        StartMenu w11Start;
+        w11Start.setLayoutMode(StartMenu::LayoutMode::Standard);
+        bool hasPinnedHeader = false;
+        bool hasRecHeader = false;
+        bool hasOldAllSection = false;
+        for (QLabel *lbl : w11Start.findChildren<QLabel *>()) {
+            if (lbl->text() == "Vastgemaakt") hasPinnedHeader = true;
+            if (lbl->text() == "Aanbevolen") hasRecHeader = true;
+            if (lbl->text() == "Alle" || lbl->text() == "<b>Alle</b>") hasOldAllSection = true;
+        }
+        QPushButton *allAppsBtn = nullptr;
+        QPushButton *backBtn = nullptr;
+        bool hasLayoutBtn = false;
+        bool hasMoreBtn = false;
+        for (QPushButton *btn : w11Start.findChildren<QPushButton *>()) {
+            if (btn->text().startsWith("Alle apps")) allAppsBtn = btn;
+            if (btn->text().contains("Terug")) backBtn = btn;
+            if (btn->text().contains("Indeling")) hasLayoutBtn = true;
+            if (btn->text().startsWith("Meer")) hasMoreBtn = true;
+        }
+        ARENTO_ASSERT(hasPinnedHeader && hasRecHeader && allAppsBtn && hasMoreBtn && backBtn
+                          && !hasLayoutBtn && !hasOldAllSection,
+                      "Startmenu: 'Vastgemaakt' + 'Alle apps', 'Aanbevolen' + 'Meer', geen 'Indeling' of 'Alle'-sectie");
+
+        QWidget *phonePanel = w11Start.findChild<QWidget *>("phonePanel");
+        ARENTO_ASSERT(!w11Start.isPhoneLinkPanelEnabled() && phonePanel && phonePanel->isHidden()
+                          && w11Start.width() <= 642,
+                      "Startmenu: geen 'Je mobiele apparaat'-paneel standaard, één paneel van max. 642 px");
+
+        int activeDots = 0;
+        for (QPushButton *dot : w11Start.findChildren<QPushButton *>("startPinDotActive")) {
+            if (!dot->isHidden()) ++activeDots;
+        }
+        w11Start.setPinnedPage(1);
+        int pageTwoTiles = 0;
+        if (QWidget *pinGrid = w11Start.findChild<QWidget *>("startPinnedGrid")) {
+            for (QToolButton *tile : pinGrid->findChildren<QToolButton *>()) {
+                if (!tile->isHidden()) ++pageTwoTiles;
+            }
+        }
+        ARENTO_ASSERT(w11Start.pinnedPageCount() == 2 && activeDots == 1 && w11Start.pinnedPage() == 1
+                          && pageTwoTiles == 2,
+                      "Startmenu: 18 vastgemaakte apps per pagina (6x3) met paginapuntjes");
+        w11Start.setPinnedPage(0);
+
+        QWidget *allPage = w11Start.findChild<QWidget *>("startAllAppsPage");
+        QWidget *homePage = w11Start.findChild<QWidget *>("startHomePage");
+        if (allAppsBtn) allAppsBtn->click();
+        const bool allAppsOpened = w11Start.isAllAppsShown() && allPage && !allPage->isHidden()
+                                   && homePage && homePage->isHidden() && w11Start.allAppsCount() >= 18;
+        ARENTO_ASSERT(allAppsOpened, "Startmenu: 'Alle apps' toont de alfabetische lijst in hetzelfde paneel");
+        auto *allList = w11Start.findChild<QListWidget *>("startAllApps");
+        const bool listKeyboard = allList && allList->focusPolicy() != Qt::NoFocus && allList->currentItem()
+                                  && allList->currentItem()->flags().testFlag(Qt::ItemIsSelectable);
+        if (allList) {
+            QKeyEvent typeK(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier, QStringLiteral("k"));
+            QCoreApplication::sendEvent(allList, &typeK);
+        }
+        ARENTO_ASSERT(listKeyboard && w11Start.searchText() == "k",
+                      "Startmenu: 'Alle apps' is met het toetsenbord te bedienen; typen start zoeken");
+        w11Start.setSearchText(QString());
+        DesktopAppEntry ownNotepad;
+        ownNotepad.name = "Kladblok";
+        ownNotepad.execCmd = "/usr/local/bin/arento --app=notepad %F";
+        DesktopAppEntry projectExplorer;
+        projectExplorer.name = "Projectbestanden";
+        projectExplorer.execCmd = "/usr/local/bin/arento --app=explorer --dir=/home/alice/project";
+        DesktopAppEntry otherTerminal;
+        otherTerminal.name = "Terminal";
+        otherTerminal.execCmd = "gnome-terminal";
+        ARENTO_ASSERT(StartMenu::builtinIdForDesktopEntry(ownNotepad) == "notepad"
+                          && StartMenu::builtinIdForDesktopEntry(otherTerminal).isEmpty()
+                          && StartMenu::builtinIdForDesktopEntry(projectExplorer).isEmpty(),
+                      "Startmenu: 'Alle apps' ontdubbelt op app-identiteit en startargumenten, niet op weergavenaam");
+        if (backBtn) backBtn->click();
+        ARENTO_ASSERT(!w11Start.isAllAppsShown() && allPage && allPage->isHidden() && homePage && !homePage->isHidden(),
+                      "Startmenu: 'Terug' keert terug naar Vastgemaakt / Aanbevolen");
+
+        const QDateTime refNow(QDate(2026, 3, 10), QTime(15, 0));
+        ARENTO_ASSERT(StartMenu::relativeTimeText(refNow.addSecs(-30), refNow) == "Zojuist"
+                          && StartMenu::relativeTimeText(refNow.addSecs(-7200), refNow) == "2 uur geleden"
+                          && StartMenu::relativeTimeText(refNow.addDays(-1), refNow) == "Gisteren om 15:00",
+                      "Startmenu: Aanbevolen toont relatieve tijd ('2 uur geleden')");
+        w11Start.refreshRecommendedTimes(QDateTime::currentDateTime().addYears(2));
+        bool staleRelative = false;
+        for (QLabel *sub : w11Start.findChildren<QLabel *>("startRecSub")) {
+            if (sub->text().contains("geleden") || sub->text() == "Zojuist" || sub->text().startsWith("Gisteren"))
+                staleRelative = true;
+        }
+        ARENTO_ASSERT(!staleRelative, "Startmenu: relatieve tijd in Aanbevolen wordt bij openen herberekend");
+
+        const StartMenu::HomeRows smallRows = StartMenu::homeRowsForHeight(528, 3, 3);
+        const StartMenu::HomeRows fullRows = StartMenu::homeRowsForHeight(726, 3, 3);
+        const StartMenu::HomeRows tinyRows = StartMenu::homeRowsForHeight(400, 3, 3);
+        ARENTO_ASSERT(StartMenu::pinColumnsForWidth(642) == 6 && StartMenu::pinColumnsForWidth(480) == 4
+                          && fullRows.pins == 3 && fullRows.recs == 3 && smallRows.pins == 3 && smallRows.recs == 1
+                          && tinyRows.pins == 2 && tinyRows.recs == 0,
+                      "Startmenu: pinraster en Aanbevolen passen zich aan kleine schermen aan");
+
+        const QColor lightTint = Acrylic::flyoutTint(false);
+        const QColor darkTint = Acrylic::flyoutTint(true);
+        ARENTO_ASSERT(qAbs(lightTint.red() - lightTint.blue()) <= 2 && qAbs(lightTint.green() - lightTint.blue()) <= 2
+                          && qAbs(darkTint.red() - darkTint.blue()) <= 2 && lightTint.lightness() > 240
+                          && Acrylic::flyoutTintAlpha(false) >= 230,
+                      "Acrylic: neutrale (grijze, niet blauwe) flyout-tint met hoge dekking");
+
+        QPixmap blueWp(160, 160);
+        blueWp.fill(QColor(15, 110, 220));
+        Acrylic::updateBackdrop(blueWp, QColor(15, 110, 220), QSize(320, 240));
+        Acrylic::invalidateLiveRegion();
+        QImage flyoutImg(64, 64, QImage::Format_ARGB32);
+        flyoutImg.fill(Qt::transparent);
+        {
+            QPainter fp(&flyoutImg);
+            Acrylic::SurfaceOptions flyoutOpts;
+            flyoutOpts.radius = 0;
+            Acrylic::paintMaterial(fp, nullptr, QRect(0, 0, 64, 64), flyoutOpts);
+        }
+        const QColor flyoutPx = flyoutImg.pixelColor(32, 32);
+        ARENTO_ASSERT(flyoutPx.red() >= 220 && flyoutPx.blue() - flyoutPx.red() <= 24,
+                      "Acrylic: lichte flyouts boven een blauwe achtergrond blijven bijna wit-grijs");
     }
 
     // ---- Account picture: save keeps the old one on failure, Settings refreshes in place ----
@@ -2439,6 +3561,269 @@ int main(int argc, char *argv[])
                 noJargon = false;
         ARENTO_ASSERT(noJargon, "Instellingen: geen '(/)' of 'Debian' in zichtbare teksten");
         polishSt.hide();
+    }
+
+    {
+        // Block A: Windows 11 neutral Mica title bars + app icon, neutral taskbar, paged Quick Settings tiles
+        auto baNeutral = [](const QColor &c) {
+            const int hi = qMax(c.red(), qMax(c.green(), c.blue()));
+            const int lo = qMin(c.red(), qMin(c.green(), c.blue()));
+            return hi - lo <= 6;
+        };
+        auto baNear = [](const QColor &a, const QColor &b) {
+            return qAbs(a.red() - b.red()) <= 8 && qAbs(a.green() - b.green()) <= 8 && qAbs(a.blue() - b.blue()) <= 8;
+        };
+
+        auto *baContent = new QWidget;
+        WinWindow baWin(301, "Kladblok", baContent);
+        baWin.resize(640, 400);
+        baWin.setDarkTheme(false);
+        baWin.toggleMaximize(); // no work area: stays in place, drops the shadow effect for grab()
+        baWin.show();
+        QApplication::processEvents();
+        const QImage baLightImg = baWin.grab().toImage();
+        const QColor baLightTitle = baLightImg.pixelColor(baLightImg.width() / 2, 12);
+        ARENTO_ASSERT(baNeutral(baLightTitle) && baLightTitle.red() >= 235,
+                      "WinWindow: lichte titelbalk is neutraal Mica-grijs (geen blauwe tint)");
+        const QColor baLightClient = baLightImg.pixelColor(baLightImg.width() / 2, baLightImg.height() - 6);
+        ARENTO_ASSERT(baNeutral(baLightClient) && baLightClient.red() >= 240,
+                      "WinWindow: lichte clientruimte is neutraal (#f9f9f9)");
+
+        baWin.setDarkTheme(true);
+        QApplication::processEvents();
+        const QImage baDarkImg = baWin.grab().toImage();
+        const QColor baDarkTitle = baDarkImg.pixelColor(baDarkImg.width() / 2, 12);
+        ARENTO_ASSERT(baNeutral(baDarkTitle) && baDarkTitle.red() <= 48,
+                      "WinWindow: donkere titelbalk is neutraal (#202020)");
+        const QColor baActiveBar = baWin.titleBarColor();
+        baWin.setActive(false);
+        const QColor baInactiveBar = baWin.titleBarColor();
+        ARENTO_ASSERT(baNeutral(baInactiveBar) && baInactiveBar != baActiveBar,
+                      "WinWindow: inactieve titelbalk is lichter/grijzer en blijft neutraal");
+        baWin.setActive(true);
+        baWin.setDarkTheme(false);
+
+        auto *baCaptionClose = baWin.findChild<QPushButton *>("closeBtn");
+        const QSize baCloseSize = baCaptionClose ? baCaptionClose->size() : QSize();
+        ARENTO_ASSERT(baCloseSize == QSize(46, 32),
+                      "WinWindow: bijschriftknoppen zijn 46x32 zoals Windows 11");
+
+        auto *baIconLabel = baWin.findChild<QLabel *>("titleIcon");
+        const bool baIconHiddenBefore = baIconLabel && baIconLabel->isHidden();
+        baWin.setTitleIcon(WinIcons::notepad(32));
+        const bool baIconShown = baIconLabel && !baIconLabel->isHidden() && !baIconLabel->pixmap().isNull();
+        ARENTO_ASSERT(baIconHiddenBefore && baIconShown && !baWin.titleIcon().isNull(),
+                      "WinWindow::setTitleIcon toont het 16px app-pictogram links van de titel");
+
+        auto *baAutoContent = new QWidget;
+        WinWindow baAutoWin(302, "Rekenmachine", baAutoContent);
+        baAutoWin.setProperty("arentoAppId", QStringLiteral("calculator"));
+        auto *baAutoIcon = baAutoWin.findChild<QLabel *>("titleIcon");
+        ARENTO_ASSERT(!baAutoWin.titleIcon().isNull() && baAutoIcon && !baAutoIcon->isHidden(),
+                      "WinWindow pakt het app-pictogram automatisch op via de arentoAppId-eigenschap");
+        baAutoWin.setTitleBarContent(new QWidget);
+        ARENTO_ASSERT(baAutoIcon->isHidden(),
+                      "WinWindow verbergt het app-pictogram bij eigen titelbalkinhoud (Verkenner-tabbladen)");
+        baWin.hide();
+
+        const QColor baBarLight = Taskbar::surfaceColor(false);
+        const QColor baBarDark = Taskbar::surfaceColor(true);
+        ARENTO_ASSERT(baNeutral(baBarLight) && baBarLight.red() >= 0xe8 && baNeutral(baBarDark) && baBarDark.red() <= 0x24,
+                      "Taakbalk is neutraal lichtgrijs/donkergrijs, niet blauw");
+
+        QuickSettingsPopup baQs;
+        baQs.setDarkTheme(false);
+        baQs.show();
+        QApplication::processEvents();
+        int baVisibleVBars = 0;
+        const auto baBars = baQs.findChildren<QScrollBar *>();
+        for (QScrollBar *sb : baBars) {
+            if (sb->orientation() == Qt::Vertical && sb->isVisible())
+                ++baVisibleVBars;
+        }
+        ARENTO_ASSERT(baVisibleVBars == 0, "Snelle instellingen: geen zichtbare schuifbalk bij de tegels");
+
+        const int baTileCount = baQs.visibleTileIds().size();
+        const int baPages = baQs.findChildren<QWidget *>("qsTilePage").size();
+        const int baExpectedPages = (baTileCount + 5) / 6;
+        auto *baDots = baQs.findChild<QWidget *>("qsPageDots");
+        const bool baDotsOk = baDots && (baDots->isVisible() == (baPages > 1));
+        ARENTO_ASSERT(baPages == baExpectedPages && baDotsOk,
+                      "Snelle instellingen: pagina's van 3x2 tegels met paginapuntjes");
+
+        auto *baPagesWidget = baQs.findChild<QWidget *>("qsTilePages");
+        int baVisibleTiles = 0;
+        bool baAllInside = baPagesWidget != nullptr;
+        const auto baWraps = baQs.findChildren<QWidget *>("qsTileWrap");
+        for (QWidget *w : baWraps) {
+            if (!w->isVisible() || !baPagesWidget)
+                continue;
+            ++baVisibleTiles;
+            const int bottom = w->mapTo(baPagesWidget, QPoint(0, w->height())).y();
+            if (bottom > baPagesWidget->height())
+                baAllInside = false;
+        }
+        ARENTO_ASSERT(baVisibleTiles >= 1 && baVisibleTiles <= 6 && baAllInside,
+                      "Snelle instellingen: maximaal 6 tegels per pagina, geen afgesneden derde rij");
+
+        auto findActiveTile = [](QWidget *root) -> QPushButton * {
+            const auto tiles = root->findChildren<QPushButton *>("qsTile");
+            for (QPushButton *t : tiles) {
+                if (t->isVisible() && t->property("active").toBool())
+                    return t;
+            }
+            return nullptr;
+        };
+        QPushButton *baActive = findActiveTile(&baQs);
+        QColor baActiveFill;
+        if (baActive) {
+            const QImage img = baActive->grab().toImage();
+            baActiveFill = img.pixelColor(6, img.height() / 2);
+        }
+        ARENTO_ASSERT(baActive && baNear(baActiveFill, QColor("#005fb8")),
+                      "Snelle instellingen: actieve tegel is gevuld met de accentkleur (#005fb8)");
+
+        QPushButton *baInactive = nullptr;
+        const auto baAllTiles = baQs.findChildren<QPushButton *>("qsTile");
+        for (QPushButton *t : baAllTiles) {
+            if (t->isVisible() && !t->property("active").toBool()) { baInactive = t; break; }
+        }
+        QColor baInactiveFill;
+        if (baInactive) {
+            const QImage img = baInactive->grab().toImage();
+            baInactiveFill = img.pixelColor(6, img.height() / 2);
+        }
+        ARENTO_ASSERT(baInactive && baNeutral(baInactiveFill) && baInactiveFill.red() >= 240,
+                      "Snelle instellingen: inactieve tegel is een gevulde lichte rechthoek (#fbfbfb)");
+
+        // "Mobiele hotspot" has no system side effect: toggle it and check the state survives a theme rebuild
+        QPushButton *baHotspot = nullptr;
+        for (QPushButton *t : baAllTiles) {
+            if (t->property("tileId").toString() == QLatin1String("hotspot")) { baHotspot = t; break; }
+        }
+        const bool baHotspotBefore = baHotspot && baHotspot->property("active").toBool();
+        if (baHotspot)
+            baHotspot->click();
+        baQs.setDarkTheme(true);
+        QApplication::processEvents();
+        bool baHotspotAfter = baHotspotBefore;
+        const auto baDarkTiles = baQs.findChildren<QPushButton *>("qsTile");
+        for (QPushButton *t : baDarkTiles) {
+            if (t->property("tileId").toString() == QLatin1String("hotspot"))
+                baHotspotAfter = t->property("active").toBool();
+        }
+        ARENTO_ASSERT(baHotspot && baHotspotAfter != baHotspotBefore,
+                      "Snelle instellingen: tegelstatus blijft behouden na wisselen van thema");
+
+        QPushButton *baDarkActive = findActiveTile(&baQs);
+        QColor baDarkFill;
+        if (baDarkActive) {
+            const QImage img = baDarkActive->grab().toImage();
+            baDarkFill = img.pixelColor(6, img.height() / 2);
+        }
+        ARENTO_ASSERT(baDarkActive && baNear(baDarkFill, QColor("#60cdff")),
+                      "Snelle instellingen: actieve tegel in donker thema is #60cdff");
+        if (baHotspot) {
+            for (QPushButton *t : baQs.findChildren<QPushButton *>("qsTile")) {
+                if (t->property("tileId").toString() == QLatin1String("hotspot") && t->property("active").toBool() != baHotspotBefore)
+                    t->click(); // restore
+            }
+        }
+
+        const int baFooterBtns = baQs.findChildren<QPushButton *>("qsFooterBtn").size();
+        auto *baBattery = baQs.findChild<QPushButton *>("qsBattery");
+        ARENTO_ASSERT(baFooterBtns == 2 && baBattery != nullptr,
+                      "Snelle instellingen: voettekst met batterij links, potlood en tandwiel rechts");
+        ARENTO_ASSERT(baQs.height() <= 400 && baQs.width() == 376,
+                      "Snelle instellingen: compact Windows 11-formaat");
+
+        // Keyboard access: tiles and page dots are reachable with Tab
+        const auto baKbDots = baQs.findChildren<QPushButton *>("qsPageDot");
+        bool baKbFocusOk = !baKbDots.isEmpty();
+        for (QPushButton *d : baKbDots)
+            baKbFocusOk = baKbFocusOk && d->focusPolicy() == Qt::TabFocus;
+        const auto baKbTiles = baQs.findChildren<QPushButton *>("qsTile");
+        for (QPushButton *t : baKbTiles)
+            baKbFocusOk = baKbFocusOk && t->focusPolicy() == Qt::TabFocus;
+        ARENTO_ASSERT(baKbFocusOk, "Snelle instellingen: paginapuntjes en tegels hebben focusPolicy TabFocus");
+
+        // PageDown on the first page dot switches to tile page 2
+        QPushButton *baKbFirstDot = nullptr;
+        for (QPushButton *d : baKbDots) {
+            if (d->property("pageIndex").toInt() == 0) { baKbFirstDot = d; break; }
+        }
+        bool baKbPageSwitched = baKbDots.size() <= 1; // nothing to switch with a single page
+        if (baKbFirstDot && baKbDots.size() > 1) {
+            baKbFirstDot->click(); // start on page 1
+            QKeyEvent baKbPgDn(QEvent::KeyPress, Qt::Key_PageDown, Qt::NoModifier);
+            QApplication::sendEvent(baKbFirstDot, &baKbPgDn);
+            for (QPushButton *d : baKbDots) {
+                if (d->property("pageIndex").toInt() == 1)
+                    baKbPageSwitched = d->property("current").toBool();
+            }
+            baKbFirstDot->click(); // back to page 1
+        }
+        ARENTO_ASSERT(baKbPageSwitched, "Snelle instellingen: PageDown op een paginapuntje toont tegelpagina 2");
+
+        // Wi-Fi subpage: after the (async) scan fills the list on the visible page, the popup
+        // must be tall enough for all rows (they used to be measured while still hidden).
+        // A fixed scan result of six networks keeps this independent of nmcli and its speed.
+        QList<SysBackends::WifiEntry> baFakeNets;
+        for (int i = 0; i < 6; ++i) {
+            SysBackends::WifiEntry e;
+            e.ssid = QStringLiteral("TestNet%1").arg(i + 1);
+            e.signal = 90 - i * 10;
+            e.security = QStringLiteral("WPA2");
+            baFakeNets.append(e);
+        }
+        SysBackends::setWifiScanResultForTests(&baFakeNets);
+        QPushButton *baWifiArrow = nullptr;
+        for (QPushButton *t : baQs.findChildren<QPushButton *>("qsTile")) {
+            if (t->property("tileId").toString() == QLatin1String("wifi") && t->parentWidget())
+                baWifiArrow = t->parentWidget()->findChild<QPushButton *>("qsArrow");
+        }
+        const auto baStacks = baQs.findChildren<QStackedWidget *>(QString(), Qt::FindDirectChildrenOnly);
+        QStackedWidget *baMainStack = baStacks.isEmpty() ? nullptr : baStacks.first();
+        bool baWifiScanDone = false;
+        bool baWifiFits = false;
+        if (baWifiArrow && baMainStack) {
+            baWifiArrow->click();
+            auto baScanPending = [&baQs] {
+                for (QLabel *l : baQs.findChildren<QLabel *>()) {
+                    // Taken out of the layout (and deleteLater'd) once the scan result arrived
+                    QLayout *pl = l->parentWidget() ? l->parentWidget()->layout() : nullptr;
+                    if (l->text().contains(QLatin1String("netwerken scannen")) && pl && pl->indexOf(l) >= 0)
+                        return true;
+                }
+                return false;
+            };
+            QElapsedTimer baWifiTimer;
+            baWifiTimer.start();
+            while (baScanPending() && baWifiTimer.elapsed() < 5000)
+                QApplication::processEvents(QEventLoop::AllEvents, 50);
+            QApplication::processEvents(); // queued child shows, deferred deletes, resize
+            QApplication::processEvents(); // layout requests posted by the resize
+            baWifiScanDone = !baScanPending();
+            QWidget *baWifiPage = baMainStack->currentWidget();
+            if (baWifiScanDone && baMainStack->currentIndex() == 1 && baWifiPage) {
+                // Every scanned row must be shown and lie completely inside the popup
+                int baRowsInside = 0;
+                for (QPushButton *b : baWifiPage->findChildren<QPushButton *>()) {
+                    if (!b->text().contains(QLatin1String("TestNet")))
+                        continue;
+                    const int bottom = b->mapTo(&baQs, QPoint(0, b->height())).y();
+                    if (b->isVisible() && b->height() > 0 && bottom <= baQs.height())
+                        ++baRowsInside;
+                }
+                baWifiFits = baRowsInside == 6
+                             && baQs.height() >= baWifiPage->minimumSizeHint().height();
+            }
+            baQs.resetToMain();
+        }
+        SysBackends::setWifiScanResultForTests(nullptr);
+        ARENTO_ASSERT(baWifiScanDone, "Snelle instellingen: Wi-Fi-scan is voltooid voor de hoogtecontrole");
+        ARENTO_ASSERT(baWifiFits, "Snelle instellingen: Wi-Fi-pagina groeit mee met de zes gescande netwerken");
+        baQs.hide();
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

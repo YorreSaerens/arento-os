@@ -1,10 +1,17 @@
 #pragma once
+#include <QColor>
 #include <QList>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
 #include <QWidget>
 #include <functional>
+
+class QLabel;
+class QLineEdit;
+class QListWidget;
+class QPushButton;
+class QStackedWidget;
 
 namespace UxOobe {
 
@@ -86,5 +93,99 @@ struct LiveIsoBuildProfile {
 
 LiveIsoBuildProfile debian13LiveIsoProfile(const QString &arch = "amd64");
 QStringList supportedArm64Targets(); // Raspberry Pi 5, Apple Silicon (Asahi), Snapdragon
+
+// ----------------------------------------------------------------------------
+// Windows 11-style first-run setup (OOBE): illustration on the left, a 28 px
+// question title with rounded list rows on the right, accent "Ja"/"Volgende"
+// button bottom right and "Overslaan" where Windows offers it. Covers the same
+// steps as the classic OobeWizard (region/language, keyboard, network,
+// personalisation, app packs, privacy, summary) plus setup type and name, and
+// emits the same signals so it can replace it 1:1.
+// ----------------------------------------------------------------------------
+class OobeIllustration;
+
+class SetupWizard : public QWidget
+{
+    Q_OBJECT
+public:
+    enum Page {
+        RegionPage = 0,
+        KeyboardPage,
+        NetworkPage,
+        SetupTypePage,
+        UserPage,
+        PersonalizePage,
+        ExperiencePage,
+        PrivacyPage,
+        DonePage,
+        PageCount
+    };
+
+    explicit SetupWizard(QWidget *parent = nullptr);
+
+    static QStringList pageTitles();
+    int pageCount() const { return PageCount; }
+    int currentPage() const { return m_page; }
+    QString currentTitle() const;
+    void setCurrentPage(int page);
+    void goNext();
+    void goBack();
+
+    QPushButton *primaryButton() const { return m_primary; }
+    QPushButton *skipButton() const { return m_skip; }
+    QColor accentColor() const { return m_accent; }
+    bool isDarkTheme() const { return m_dark; }
+    void setDarkTheme(bool dark);
+
+signals:
+    void themeSelected(bool dark);
+    void alignmentSelected(bool centered);
+    void finishedWizard();
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    QWidget *buildRegionPage();
+    QWidget *buildKeyboardPage();
+    QWidget *buildNetworkPage();
+    QWidget *buildSetupTypePage();
+    QWidget *buildUserPage();
+    QWidget *buildPersonalizePage();
+    QWidget *buildExperiencePage();
+    QWidget *buildPrivacyPage();
+    QWidget *buildDonePage();
+    QListWidget *makeList(QWidget *parent);
+    void applyStyle();
+    void scanNetworks();
+    void updateSummary();
+    void finish();
+
+    int m_page = 0;
+    bool m_dark = false;
+    bool m_networkScanned = false;
+    QColor m_accent;
+    QString m_language = QStringLiteral("Nederlands (België)");
+    QString m_keyboard = QStringLiteral("Belgisch (punt)");
+    QString m_usage = QStringLiteral("personal");
+    bool m_centered = true;
+
+    OobeIllustration *m_art = nullptr;
+    QPushButton *m_back = nullptr;
+    QLabel *m_title = nullptr;
+    QLabel *m_subtitle = nullptr;
+    QStackedWidget *m_stack = nullptr;
+    QPushButton *m_skip = nullptr;
+    QPushButton *m_primary = nullptr;
+
+    QListWidget *m_wifiList = nullptr;
+    QLineEdit *m_wifiPass = nullptr;
+    QLabel *m_netStatus = nullptr;
+    QLineEdit *m_nameEdit = nullptr;
+    QListWidget *m_appList = nullptr;
+    QListWidget *m_privacyList = nullptr;
+    QLabel *m_summary = nullptr;
+    QList<QPushButton *> m_swatches;
+};
 
 } // namespace UxOobe
