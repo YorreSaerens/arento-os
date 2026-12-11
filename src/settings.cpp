@@ -685,7 +685,7 @@ SettingsApp::SettingsApp(QWidget *parent)
     m_backBtn->setIconSize(QSize(16, 16));
     m_backBtn->setToolTip("Terug");
     m_backBtn->setAccessibleName("Terug");
-    connect(m_backBtn, &QPushButton::clicked, this, &SettingsApp::goBack);
+    connect(m_backBtn.data(), &QPushButton::clicked, this, &SettingsApp::goBack);
     m_titleLabel = new QLabel(windowTitle(), m_headerBar);
     m_titleLabel->setObjectName("settingsTitle");
     tbl->addWidget(m_backBtn);
@@ -848,8 +848,40 @@ QWidget *SettingsApp::takeHeaderBar()
         if (auto *vl = qobject_cast<QVBoxLayout *>(layout()))
             vl->removeWidget(m_headerBar);
         m_headerBar->setParent(nullptr);
+        m_headerInTitleBar = true;
     }
     return m_headerBar;
+}
+
+bool SettingsApp::event(QEvent *event)
+{
+    // "Samenvoegen als tabblad" moves Settings into another window (or gives its own window tabs)
+    // and may delete the old WinWindow together with its title bar: take the header back first
+    if (event->type() == QEvent::ParentAboutToChange || event->type() == QEvent::ParentChange)
+        reclaimHeaderBar();
+    return QWidget::event(event);
+}
+
+void SettingsApp::reclaimHeaderBar()
+{
+    if (!m_headerInTitleBar)
+        return;
+    m_headerInTitleBar = false;
+    if (!m_headerBar)
+        return;
+    if (QWidget *oldHost = m_headerBar->parentWidget()) {
+        if (QLayout *hostLayout = oldHost->layout())
+            hostLayout->removeWidget(m_headerBar);
+        // setTitleBarContent() hid the window title: show it again in the title bar left behind
+        if (oldHost->objectName() == QLatin1String("titleBar")) {
+            if (auto *label = oldHost->findChild<QLabel *>(QStringLiteral("titleLabel"), Qt::FindDirectChildrenOnly))
+                label->show();
+        }
+    }
+    m_headerBar->setParent(this);
+    if (auto *vl = qobject_cast<QVBoxLayout *>(layout()))
+        vl->insertWidget(0, m_headerBar);
+    m_headerBar->show();
 }
 
 void SettingsApp::refreshAccountPicture()
@@ -874,7 +906,8 @@ void SettingsApp::setDarkTheme(bool dark)
                               "<span style='font-size:12px;color:%3;'>%2</span>")
                           .arg(UserAccount::displayName().toHtmlEscaped(), UserAccount::accountTypeLabel(),
                                dark ? QStringLiteral("#cfcfcf") : QStringLiteral("#5f5f5f")));
-    m_backBtn->setIcon(WinIcons::fluentGlyph("back", 16, ink));
+    if (m_backBtn)
+        m_backBtn->setIcon(WinIcons::fluentGlyph("back", 16, ink));
     if (m_searchIcon)
         m_searchIcon->setIcon(WinIcons::fluentGlyph("search", 14, dark ? QColor("#cfcfcf") : QColor("#5f5f5f")));
     if (m_headerBar) {
@@ -2221,7 +2254,8 @@ QWidget *SettingsApp::createAboutSubpage()
     vl->addWidget(makeSectionLabel("Arento OS-specificaties", page));
     vl->addWidget(makeInfoCard("Editie", QStringLiteral("Arento OS"), page));
     vl->addWidget(makeInfoCard("Versie", QStringLiteral(ARENTO_VERSION), page));
-    vl->addWidget(makeInfoCard("Build van besturingssysteem", QSysInfo::kernelVersion().section('-', 0, 0), page));
+    // No separate Arento OS build number exists: show the full kernel release under its own name
+    vl->addWidget(makeInfoCard("Kernelversie", QSysInfo::kernelVersion(), page));
     vl->addWidget(makeInfoCard("Auteur & Licentie", "Yorre Saerens — GNU GPLv3", page));
     vl->addStretch();
     return page;
@@ -3170,7 +3204,7 @@ QWidget *SettingsApp::createSignInOptionsSubpage()
     const bool hasFprint = !QStandardPaths::findExecutable("fprintd-enroll").isEmpty();
     auto *fpLbl = new QLabel(QString("<b>Vingerafdrukherkenning (Windows Hello)</b><br><span style='color:#71717a;font-size:11px;'>%1</span>")
         .arg(hasFprint ? "Aanmelden met de vingerafdruklezer van uw apparaat (vereist een compatibele lezer)"
-                       : "Deze optie is momenteel niet beschikbaar"), fpCard);
+                       : "Niet beschikbaar: installeer de vingerafdrukondersteuning (pakket fprintd) en open Instellingen opnieuw"), fpCard);
     auto *fpBtn = new QPushButton("Vingerafdruk registreren", fpCard);
     fpBtn->setObjectName("actionBtn");
     // Only the enrolment software is detected, not a reader: without it there is nothing to start
