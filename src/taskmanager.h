@@ -41,6 +41,8 @@ public:
     static QColor heatColor(double percent, bool dark);
     // Resource column header: the total percentage above the column name ("12%\nCPU").
     static QString columnHeader(const QString &name, double percent);
+    // Services status column from systemd's active and sub state ("active"/"exited" -> "Actief").
+    static QString serviceStatusLabel(const QString &activeState, const QString &subState);
 
     // Introspection (tests / accessibility)
     QStringList navLabels() const;            // rail items, "Instellingen" last
@@ -49,9 +51,11 @@ public:
 
 protected:
     void showEvent(QShowEvent *event) override;
+    bool event(QEvent *event) override;
 
 private:
     QWidget *buildTitleStrip();
+    void reclaimTitleStrip();
     QWidget *buildNavRail();
     QWidget *buildPageHeader(QWidget *page, const QString &title, const QList<QWidget *> &commands);
     QToolButton *makeCommand(QWidget *parent, const QString &glyph, const QString &text);
@@ -75,12 +79,13 @@ private:
 
     void refresh();
     void refreshServices();
+    void showServices(int exitCode, const QString &output);
     void refreshStartup();
     void runNewTask();
     void endSelectedTask(QTableWidget *table);
     void endSelectedProcess();
-    void toggleEfficiencyMode(int pid);
-    int selectedProcessPid() const;
+    void toggleEfficiencyMode(int pid, quint64 startTime);
+    const QTreeWidgetItem *selectedProcessItem() const;
     void updateCommandState();
     void trackExpansion(QTreeWidgetItem *item, bool expanded);
     void setAllExpanded(bool expanded);
@@ -101,6 +106,7 @@ private:
     QStackedWidget *m_pages;
     bool m_navCollapsed = false;
     bool m_servicesLoaded = false;
+    bool m_servicesLoading = false;
 
     QTreeWidget *m_procTree = nullptr;
     QTableWidget *m_detailsTable = nullptr;
@@ -118,6 +124,7 @@ private:
     QLabel *m_perfTitle = nullptr;
     QLabel *m_perfSub = nullptr;
     QLabel *m_graphTopLeft = nullptr;
+    QLabel *m_graphSpan = nullptr;
     QLabel *m_perfFoot = nullptr;
     QVector<QLabel *> m_statKeys;
     QVector<QLabel *> m_statVals;
@@ -145,9 +152,15 @@ private:
     QTimer *m_timer;
     int m_intervalMs = 1500;
     QElapsedTimer m_sampleClock;
+    QElapsedTimer m_monoClock;      // time stamps of the graph samples
+    QVector<qint64> m_sampleTimes;
     quint64 m_prevIdle = 0;
     quint64 m_prevTotal = 0;
     quint64 m_prevDiskSectors = 0;
+    quint64 m_prevDiskIoMs = 0;
+    QString m_diskDev;  // whole disk holding the root file system, empty when unknown
+    QString m_diskType; // "SSD", "HDD" or empty
+    QHash<QString, int> m_ecoOriginalNice; // "pid:start" -> priority before Efficiëntiemodus
     quint64 m_prevNetRx = 0;
     quint64 m_prevNetTx = 0;
     QHash<int, quint64> m_prevProcTicks;

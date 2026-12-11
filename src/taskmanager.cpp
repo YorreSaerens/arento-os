@@ -2,6 +2,7 @@
 #include "icons.h"
 #include "theme.h"
 #include "winwindow.h"
+#include "asyncproc.h"
 #include <QCoreApplication>
 #include <QPointer>
 #include <QVBoxLayout>
@@ -40,11 +41,14 @@
 #include <QMessageBox>
 #include <QThread>
 #include <QStorageInfo>
+#include <QDesktopServices>
+#include <QUrl>
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <csignal>
 #include <sys/resource.h>
+#include <unistd.h>
 
 class LiveGraphWidget : public QWidget
 {
@@ -150,6 +154,7 @@ constexpr int kWinRole = Qt::UserRole + 1;    // WinWindow id of a built-in app 
 constexpr int kKeyRole = Qt::UserRole + 2;    // stable key to restore selection/expansion
 constexpr int kNameRole = Qt::UserRole + 3;   // nav item: full label
 constexpr int kGlyphRole = Qt::UserRole + 4;  // nav item: icon key
+constexpr int kStartRole = Qt::UserRole + 5;  // process start time: with the PID its identity
 
 enum ProcCategory { CatApp = 0, CatBackground = 1, CatShell = 2 };
 
@@ -164,6 +169,7 @@ struct ProcInfo {
     quint64 cpuTicks = 0;
     int nice = 0;
     int threads = 0;
+    quint64 startTime = 0; // clock ticks after boot: a reused PID gets another start time
     int category = CatBackground;
     bool isApp = false;
     QString appId;       // Arento app id for "arento --app=<id>" processes
@@ -313,11 +319,12 @@ QString resolveProcName(int pid, const QString &comm)
 }
 
 // utime+stime, nice value and thread count from /proc/PID/stat.
-void readProcStat(int pid, quint64 &ticks, int &nice, int &threads)
+void readProcStat(int pid, quint64 &ticks, int &nice, int &threads, quint64 &startTime)
 {
     ticks = 0;
     nice = 0;
     threads = 0;
+    startTime = 0;
     QFile f(QString("/proc/%1/stat").arg(pid));
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
         return;
@@ -325,13 +332,62 @@ void readProcStat(int pid, quint64 &ticks, int &nice, int &threads)
     const int rp = int(txt.lastIndexOf(')'));
     if (rp < 0) return;
     const auto fields = txt.mid(rp + 2).simplified().split(' ');
-    // fields[11] = utime, [12] = stime, [16] = nice, [17] = num_threads (0-based after comm)
+    // fields[11] = utime, [12] = stime, [16] = nice, [17] = num_threads, [19] = starttime (0-based after comm)
     if (fields.size() > 13)
         ticks = fields[11].toULongLong() + fields[12].toULongLong();
     if (fields.size() > 17) {
         nice = fields[16].toInt();
         threads = fields[17].toInt();
     }
+    if (fields.size() > 19)
+        startTime = fields[19].toULongLong();
+}
+
+// Start time of a process (0 when it is gone): with the PID it identifies the process, so a PID
+// reused by a new process is never taken for the one the user selected.
+quint64 readProcStartTime(int pid)
+{
+    quint64 ticks = 0;
+    quint64 start = 0;
+    int nice = 0;
+    int threads = 0;
+    readProcStat(pid, ticks, nice, threads, start);
+    return start;
+}
+
+// Lowest nice value the process may get back without privileges (its RLIMIT_NICE): lowering the
+// priority is always allowed, raising it again only down to this value.
+int lowestNiceAllowed(int pid)
+{
+    if (::geteuid() == 0)
+        return -20;
+    QFile f(QString("/proc/%1/limits").arg(pid));
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return 20; // unknown: assume there is no way back
+    const QString key = QStringLiteral("Max nice priority");
+    for (const QString &line : QString::fromUtf8(f.readAll()).split('\n')) {
+        if (!line.startsWith(key))
+            continue;
+        const QString soft = line.mid(key.size()).simplified().section(' ', 0, 0);
+        if (soft == QLatin1String("unlimited"))
+            return -20;
+        bool ok = false;
+        const int lim = soft.toInt(&ok);
+        return ok ? qBound(-20, 20 - lim, 20) : 20;
+    }
+    return 20;
+}
+
+// A row is only a target for process actions while the user can see it: all parent groups open
+bool rowShown(const QTreeWidgetItem *it)
+{
+    if (!it)
+        return false;
+    for (const QTreeWidgetItem *p = it->parent(); p; p = p->parent()) {
+        if (!p->isExpanded())
+            return false;
+    }
+    return true;
 }
 
 // Bytes read + written to storage (only readable for our own processes).
@@ -397,7 +453,7 @@ QList<ProcInfo> readProcesses(const QHash<int, quint64> &prevTicks, quint64 tota
             continue;
         info.name = resolveProcName(pid, info.name);
 
-        readProcStat(pid, info.cpuTicks, info.nice, info.threads);
+        readProcStat(pid, info.cpuTicks, info.nice, info.threads, info.startTime);
         outTicks.insert(pid, info.cpuTicks);
         if (totalCpuDelta > 0 && prevTicks.contains(pid) && info.cpuTicks >= prevTicks.value(pid)) {
             const quint64 dt = info.cpuTicks - prevTicks.value(pid);
@@ -532,6 +588,86 @@ void detectNetAdapter(QString &iface, bool &wireless)
         wireless = QFileInfo::exists(net.filePath(iface + "/wireless"));
 }
 
+// Whether the adapter has a link right now (read on every refresh: cables come and go).
+bool netAdapterConnected(const QString &iface)
+{
+    if (iface.isEmpty())
+        return false;
+    QFile st("/sys/class/net/" + iface + "/operstate");
+    if (!st.open(QIODevice::ReadOnly | QIODevice::Text))
+        return false;
+    const QString state = QString::fromUtf8(st.readAll()).trimmed();
+    if (state == QLatin1String("up"))
+        return true;
+    if (state != QLatin1String("unknown"))
+        return false;
+    QFile carrier("/sys/class/net/" + iface + "/carrier");
+    return carrier.open(QIODevice::ReadOnly | QIODevice::Text)
+           && QString::fromUtf8(carrier.readAll()).trimmed() == QLatin1String("1");
+}
+
+// Whole disk ("sda", "nvme0n1") holding the root file system (C:), or empty when unknown.
+QString rootDiskName()
+{
+    const QString dev = QFileInfo(QString::fromLocal8Bit(QStorageInfo::root().device())).canonicalFilePath();
+    if (!dev.startsWith(QLatin1String("/dev/")))
+        return QString();
+    QString name = dev.mid(5);
+    for (int depth = 0; depth < 4 && !name.isEmpty(); ++depth) {
+        const QString sys = "/sys/class/block/" + name;
+        if (!QFileInfo::exists(sys))
+            return QString();
+        // Encrypted or LVM volume: follow it to the device underneath
+        const QStringList slaves = QDir(sys + "/slaves").entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+        if (!slaves.isEmpty()) {
+            name = slaves.first();
+            continue;
+        }
+        // Partition: its parent directory in sysfs is the whole disk
+        if (QFileInfo::exists(sys + "/partition"))
+            return QFileInfo(QFileInfo(sys).canonicalFilePath()).dir().dirName();
+        return name;
+    }
+    return QString();
+}
+
+// "SSD" or "HDD" from the kernel's rotational flag, or empty when unknown.
+QString diskTypeOf(const QString &disk)
+{
+    if (disk.isEmpty())
+        return QString();
+    QFile f("/sys/block/" + disk + "/queue/rotational");
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return QString();
+    const QString v = QString::fromUtf8(f.readAll()).trimmed();
+    if (v == QLatin1String("0"))
+        return QStringLiteral("SSD");
+    if (v == QLatin1String("1"))
+        return QStringLiteral("HDD");
+    return QString();
+}
+
+// Sectors read + written and milliseconds spent doing I/O for one whole disk.
+bool readDiskStat(const QString &disk, quint64 &sectors, quint64 &ioMs)
+{
+    sectors = 0;
+    ioMs = 0;
+    if (disk.isEmpty())
+        return false;
+    QFile f("/proc/diskstats");
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return false;
+    for (const QString &line : QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts)) {
+        const auto p = line.simplified().split(' ');
+        if (p.size() >= 13 && p[2] == disk) {
+            sectors = p[5].toULongLong() + p[9].toULongLong();
+            ioMs = p[12].toULongLong();
+            return true;
+        }
+    }
+    return false;
+}
+
 // Busy percentage of the first GPU that reports it, or -1 when none does.
 int gpuBusyPercent()
 {
@@ -620,6 +756,9 @@ TaskManager::TaskManager(QWidget *parent)
     resize(1020, 650);
     readCpuDetails(m_cpuCores, m_cpuBaseGhz, m_cpuVirt, m_isVm);
     detectNetAdapter(m_netIface, m_netWireless);
+    m_diskDev = rootDiskName();
+    m_diskType = diskTypeOf(m_diskDev);
+    m_monoClock.start();
 
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
@@ -668,7 +807,13 @@ TaskManager::TaskManager(QWidget *parent)
     refreshKey->setShortcut(QKeySequence(Qt::Key_F5));
     refreshKey->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     addAction(refreshKey);
-    connect(refreshKey, &QAction::triggered, this, &TaskManager::refresh);
+    // The title strip may move into the WinWindow title bar, outside this widget: F5 from the search box too
+    m_titleStrip->addAction(refreshKey);
+    connect(refreshKey, &QAction::triggered, this, [this] {
+        refresh();
+        if (m_pages->currentIndex() == 6)
+            refreshServices();
+    });
 
     setDarkTheme(false);
 
@@ -723,7 +868,8 @@ void TaskManager::showEvent(QShowEvent *event)
         auto *win = qobject_cast<WinWindow *>(w);
         if (!win)
             continue;
-        if (win->contentWidget() == this) {
+        // Not as one tab of several: the strip would stay in the title bar for the other tabs
+        if (win->contentWidget() == this && win->tabCount() <= 1) {
             if (auto *vl = qobject_cast<QVBoxLayout *>(layout()))
                 vl->removeWidget(m_titleStrip);
             win->setTitleBarContent(m_titleStrip);
@@ -734,6 +880,38 @@ void TaskManager::showEvent(QShowEvent *event)
         }
         break;
     }
+}
+
+bool TaskManager::event(QEvent *event)
+{
+    // "Samenvoegen als tabblad" moves Taakbeheer into another window (or gives its own window tabs)
+    // and may delete the old WinWindow with its title bar: take the title strip (search box) back first
+    if (event->type() == QEvent::ParentAboutToChange || event->type() == QEvent::ParentChange)
+        reclaimTitleStrip();
+    return QWidget::event(event);
+}
+
+void TaskManager::reclaimTitleStrip()
+{
+    if (!m_inTitleBar || !m_titleStrip)
+        return;
+    m_inTitleBar = false;
+    if (QWidget *oldHost = m_titleStrip->parentWidget()) {
+        if (QLayout *hostLayout = oldHost->layout())
+            hostLayout->removeWidget(m_titleStrip);
+        // setTitleBarContent() hid the window title: show it again in the title bar left behind
+        if (oldHost->objectName() == QLatin1String("titleBar")) {
+            if (auto *label = oldHost->findChild<QLabel *>(QStringLiteral("titleLabel"), Qt::FindDirectChildrenOnly))
+                label->show();
+        }
+    }
+    m_titleStrip->setParent(this);
+    m_titleIcon->hide();
+    m_titleText->hide();
+    if (auto *vl = qobject_cast<QVBoxLayout *>(layout()))
+        vl->insertWidget(0, m_titleStrip);
+    m_titleStrip->show();
+    setDarkTheme(m_dark); // back inside our style sheet's scope
 }
 
 QWidget *TaskManager::buildNavRail()
@@ -751,7 +929,7 @@ QWidget *TaskManager::buildNavRail()
     m_hamburger->setIconSize(QSize(16, 16));
     m_hamburger->setFixedSize(40, 36);
     m_hamburger->setAutoRaise(true);
-    m_hamburger->setFocusPolicy(Qt::NoFocus);
+    m_hamburger->setFocusPolicy(Qt::StrongFocus);
     connect(m_hamburger, &QToolButton::clicked, this, [this] { setNavCollapsed(!m_navCollapsed); });
     vl->addWidget(m_hamburger, 0, Qt::AlignLeft);
 
@@ -804,10 +982,15 @@ void TaskManager::applyNavTexts()
             const QString name = it->data(kNameRole).toString();
             it->setText(m_navCollapsed ? QString() : name);
             it->setToolTip(m_navCollapsed ? name : QString());
+            // Screen readers keep the name when the collapsed rail hides the text
+            it->setData(Qt::AccessibleTextRole, name);
         }
     }
-    if (m_hamburger)
-        m_hamburger->setToolTip(m_navCollapsed ? "Navigatie uitvouwen" : "Navigatie samenvouwen");
+    if (m_hamburger) {
+        const QString action = m_navCollapsed ? QStringLiteral("Navigatie uitvouwen") : QStringLiteral("Navigatie samenvouwen");
+        m_hamburger->setToolTip(action);
+        m_hamburger->setAccessibleName(action);
+    }
 }
 
 void TaskManager::setNavCollapsed(bool collapsed)
@@ -835,7 +1018,7 @@ QToolButton *TaskManager::makeCommand(QWidget *parent, const QString &glyph, con
     b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     b->setIconSize(QSize(16, 16));
     b->setAutoRaise(true);
-    b->setFocusPolicy(Qt::NoFocus);
+    b->setFocusPolicy(Qt::StrongFocus); // reachable with Tab, activated with Space
     return b;
 }
 
@@ -1064,7 +1247,10 @@ QWidget *TaskManager::buildProcessesPage()
 
     connect(btnRun, &QToolButton::clicked, this, &TaskManager::runNewTask);
     connect(m_endBtn, &QToolButton::clicked, this, &TaskManager::endSelectedProcess);
-    connect(m_ecoBtn, &QToolButton::clicked, this, [this] { toggleEfficiencyMode(selectedProcessPid()); });
+    connect(m_ecoBtn, &QToolButton::clicked, this, [this] {
+        if (const QTreeWidgetItem *it = selectedProcessItem())
+            toggleEfficiencyMode(it->data(0, kPidRole).toInt(), it->data(0, kStartRole).toULongLong());
+    });
     connect(m_groupAction, &QAction::toggled, this, &TaskManager::refresh);
     connect(expandAll, &QAction::triggered, this, [this] { setAllExpanded(true); });
     connect(collapseAll, &QAction::triggered, this, [this] { setAllExpanded(false); });
@@ -1075,8 +1261,14 @@ QWidget *TaskManager::buildProcessesPage()
         m_selectedKey = curKey.startsWith("g:") ? QString() : curKey;
         updateCommandState();
     });
-    connect(m_procTree, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem *it) { trackExpansion(it, true); });
-    connect(m_procTree, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem *it) { trackExpansion(it, false); });
+    connect(m_procTree, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem *it) {
+        trackExpansion(it, true);
+        updateCommandState();
+    });
+    connect(m_procTree, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem *it) {
+        trackExpansion(it, false);
+        updateCommandState(); // a selected row inside a closed group is no target any more
+    });
     updateCommandState();
     return page;
 }
@@ -1107,18 +1299,20 @@ void TaskManager::setAllExpanded(bool expanded)
         if (top->childCount() > 0)
             top->setExpanded(expanded);
     }
+    updateCommandState();
 }
 
-int TaskManager::selectedProcessPid() const
+const QTreeWidgetItem *TaskManager::selectedProcessItem() const
 {
     const QTreeWidgetItem *it = m_procTree ? m_procTree->currentItem() : nullptr;
-    return it ? it->data(0, kPidRole).toInt() : 0;
+    // Qt keeps the current row when its group collapses: a hidden row is no target
+    return rowShown(it) ? it : nullptr;
 }
 
 void TaskManager::updateCommandState()
 {
     if (!m_endBtn || !m_ecoBtn) return;
-    const QTreeWidgetItem *it = m_procTree ? m_procTree->currentItem() : nullptr;
+    const QTreeWidgetItem *it = selectedProcessItem();
     const bool isWindow = it && it->data(0, kWinRole).isValid();
     const int pid = it ? it->data(0, kPidRole).toInt() : 0;
     m_endBtn->setEnabled(isWindow || pid > 0);
@@ -1183,7 +1377,8 @@ QWidget *TaskManager::buildPerformancePage()
     };
     ll->addWidget(makeMini("CPU", m_cpuMini, m_cpuSpark, 0));
     ll->addWidget(makeMini("Geheugen", m_ramMini, m_ramSpark, 1));
-    ll->addWidget(makeMini("Schijf 0 (C:)", m_diskMini, m_diskSpark, 2));
+    ll->addWidget(makeMini(m_diskDev.isEmpty() ? QStringLiteral("Schijven") : QStringLiteral("Schijf 0 (C:)"),
+                           m_diskMini, m_diskSpark, 2));
     ll->addWidget(makeMini(m_netWireless ? "Wi-Fi" : "Ethernet", m_netMini, m_netSpark, 3));
     if (gpuBusyPercent() >= 0)
         ll->addWidget(makeMini("GPU 0", m_gpuMini, m_gpuSpark, 4));
@@ -1221,7 +1416,8 @@ QWidget *TaskManager::buildPerformancePage()
     rl->addLayout(axisRow(m_graphTopLeft, "100%"));
     m_graph = new LiveGraphWidget(false, rightCol);
     rl->addWidget(m_graph, 1);
-    rl->addLayout(axisRow(new QLabel("60 seconden", rightCol), "0"));
+    m_graphSpan = new QLabel(rightCol);
+    rl->addLayout(axisRow(m_graphSpan, "0"));
 
     auto *grid = new QGridLayout;
     grid->setContentsMargins(0, 10, 0, 0);
@@ -1437,7 +1633,7 @@ QWidget *TaskManager::buildDetailsPage()
     auto *btnEco = makeCommand(page, "leaf", QString::fromUtf8("Efficiëntiemodus"));
     vl->addWidget(buildPageHeader(page, "Details", {btnRun, btnEnd, btnEco}));
 
-    m_detailsTable = makeTable(page, 0, {"Naam", "PID", "Status", "CPU", QString::fromUtf8("Geheugen (actieve privéwerkset)")});
+    m_detailsTable = makeTable(page, 0, {"Naam", "PID", "Status", "CPU", QStringLiteral("Werkset (geheugen)")});
     addBody(vl, m_detailsTable);
     connect(btnRun, &QToolButton::clicked, this, &TaskManager::runNewTask);
     connect(btnEnd, &QToolButton::clicked, this, [this] { endSelectedTask(m_detailsTable); });
@@ -1445,7 +1641,7 @@ QWidget *TaskManager::buildDetailsPage()
         const int row = m_detailsTable->currentRow();
         const QTableWidgetItem *pidItem = row >= 0 ? m_detailsTable->item(row, 1) : nullptr;
         if (pidItem)
-            toggleEfficiencyMode(pidItem->text().toInt());
+            toggleEfficiencyMode(pidItem->text().toInt(), pidItem->data(kStartRole).toULongLong());
     });
     return page;
 }
@@ -1541,14 +1737,49 @@ void TaskManager::applyUpdateSpeed(int speed)
         m_timer->stop();
 }
 
+QString TaskManager::serviceStatusLabel(const QString &activeState, const QString &subState)
+{
+    // systemd's active state decides; "active (exited)" is a finished one-shot unit, still active
+    if (activeState == QLatin1String("active"))
+        return subState == QLatin1String("running") ? QStringLiteral("Wordt uitgevoerd") : QStringLiteral("Actief");
+    if (activeState == QLatin1String("activating"))
+        return QStringLiteral("Wordt gestart");
+    if (activeState == QLatin1String("reloading"))
+        return QStringLiteral("Wordt opnieuw geladen");
+    if (activeState == QLatin1String("deactivating"))
+        return QStringLiteral("Wordt gestopt");
+    if (activeState == QLatin1String("failed"))
+        return QStringLiteral("Mislukt");
+    return QStringLiteral("Gestopt");
+}
+
 void TaskManager::refreshServices()
 {
+    if (!m_servicesTable || m_servicesLoading) return;
+    m_servicesLoading = true;
+    // Asynchronous: systemctl may take a while and must not freeze the window
+    AsyncProc::run("systemctl", {"list-units", "--type=service", "--no-pager", "--no-legend", "--plain"}, this,
+                   [this](int code, const QString &out, const QString &) { showServices(code, out); });
+}
+
+void TaskManager::showServices(int exitCode, const QString &output)
+{
+    m_servicesLoading = false;
     if (!m_servicesTable) return;
-    m_servicesLoaded = true;
-    QProcess proc;
-    proc.start("systemctl", {"list-units", "--type=service", "--no-pager", "--no-legend", "--plain"});
-    proc.waitForFinished(2000);
-    const auto lines = QString::fromUtf8(proc.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
+    m_servicesTable->clearSpans();
+    m_servicesTable->setRowCount(0);
+    if (exitCode != 0) {
+        // Not marked as loaded: opening the page again or F5 tries again
+        m_servicesLoaded = false;
+        m_servicesTable->setRowCount(1);
+        auto *err = new QTableWidgetItem("De services kunnen niet worden geladen. Druk op F5 om het opnieuw te proberen.");
+        err->setFlags(Qt::ItemIsEnabled);
+        m_servicesTable->setItem(0, 0, err);
+        m_servicesTable->setSpan(0, 0, 1, m_servicesTable->columnCount());
+        return;
+    }
+    m_servicesLoaded = true; // also when the query succeeded without any unit
+    const auto lines = output.split('\n', Qt::SkipEmptyParts);
     const int n = int(qMin(qsizetype(50), lines.size()));
     m_servicesTable->setRowCount(n);
     for (int i = 0; i < n; ++i) {
@@ -1564,7 +1795,9 @@ void TaskManager::refreshServices()
         it0->setData(Qt::UserRole, unit);
         m_servicesTable->setItem(i, 0, it0);
         m_servicesTable->setItem(i, 1, new QTableWidgetItem(parts.mid(4).join(' ')));
-        m_servicesTable->setItem(i, 2, new QTableWidgetItem(parts[3] == "running" ? "Wordt uitgevoerd" : "Gestopt"));
+        auto *stateItem = new QTableWidgetItem(serviceStatusLabel(parts[2], parts[3]));
+        stateItem->setToolTip(QString("%1 (%2)").arg(parts[2], parts[3]));
+        m_servicesTable->setItem(i, 2, stateItem);
     }
 }
 
@@ -1573,9 +1806,9 @@ void TaskManager::controlService(const QString &action)
     if (!m_servicesTable || m_servicesTable->currentRow() < 0) return;
     const QTableWidgetItem *it = m_servicesTable->item(m_servicesTable->currentRow(), 0);
     if (!it) return;
-    QString svc = it->data(Qt::UserRole).toString();
+    const QString svc = it->data(Qt::UserRole).toString();
     if (svc.isEmpty())
-        svc = it->text();
+        return; // the error row, not a service
     QProcess::startDetached("pkexec", {"systemctl", action, svc});
     QTimer::singleShot(1200, this, &TaskManager::refreshServices);
 }
@@ -1660,13 +1893,24 @@ void TaskManager::refresh()
         commitLimitGb = commitLimitKb / gb;
     }
 
-    // Disk activity (KB/s -> scaled 0-100)
-    const quint64 curSectors = readDiskSectors();
+    // Disk: transfer rate, and the real active time of the disk holding C: when it is known
+    quint64 curSectors = 0;
+    quint64 curIoMs = 0;
+    const bool perDisk = readDiskStat(m_diskDev, curSectors, curIoMs);
+    if (!perDisk)
+        curSectors = readDiskSectors(); // all disks together
     double diskKbPerSec = 0.0;
     if (m_prevDiskSectors > 0 && curSectors >= m_prevDiskSectors)
         diskKbPerSec = double(curSectors - m_prevDiskSectors) * 0.5 / secs; // 512-byte sectors
     m_prevDiskSectors = curSectors;
-    const double diskPct = qBound(0.0, diskKbPerSec / 50.0, 100.0);
+    double diskPct = 0.0;
+    if (perDisk) {
+        if (m_prevDiskIoMs > 0 && curIoMs >= m_prevDiskIoMs)
+            diskPct = qBound(0.0, 100.0 * double(curIoMs - m_prevDiskIoMs) / (secs * 1000.0), 100.0);
+        m_prevDiskIoMs = curIoMs;
+    } else {
+        diskPct = qBound(0.0, diskKbPerSec / 50.0, 100.0); // no per-disk data: scaled transfer rate
+    }
 
     // Network throughput (KB/s -> scaled 0-100)
     quint64 curRx = 0, curTx = 0;
@@ -1692,6 +1936,8 @@ void TaskManager::refresh()
     pushHist(m_diskHist, diskPct);
     pushHist(m_netHist, netPct);
     if (m_gpuSpark) pushHist(m_gpuHist, qMax(0, gpuPct));
+    m_sampleTimes << m_monoClock.elapsed();
+    if (m_sampleTimes.size() > 60) m_sampleTimes.removeFirst();
 
     QHash<int, quint64> newTicks;
     QHash<int, quint64> newIo;
@@ -1733,7 +1979,9 @@ void TaskManager::refresh()
     const double dFree = double(st.bytesAvailable()) / (1024.0 * 1024.0 * 1024.0);
     if (m_cpuMini) m_cpuMini->setText(QString("%1%  %2").arg(cpuPct).arg(speedTxt).trimmed());
     if (m_ramMini) m_ramMini->setText(QString("%1/%2 GB (%3%)").arg(fmtNum(usedGb, 1), fmtNum(totGb, 1)).arg(ramPct));
-    if (m_diskMini) m_diskMini->setText(QString("SSD  %1%").arg(qRound(diskPct)));
+    if (m_diskMini)
+        m_diskMini->setText(perDisk ? QString("%1  %2%").arg(m_diskType).arg(qRound(diskPct)).trimmed()
+                                    : fmtNum(diskKbPerSec, 0) + " kB/s");
     if (m_netMini) m_netMini->setText(QString("Verz.: %1  Ontv.: %2 Kbps").arg(fmtNum(txKbps, 0), fmtNum(rxKbps, 0)));
     if (m_gpuMini) m_gpuMini->setText(QString("%1%").arg(qMax(0, gpuPct)));
     if (m_cpuSpark) m_cpuSpark->setData(m_cpuHist, m_accent);
@@ -1746,6 +1994,14 @@ void TaskManager::refresh()
     if (m_graph) {
         const int nProcs = int(allProcs.size());
         QString foot;
+        // The graph holds the last 60 samples: name the time they really span (the interval can change)
+        qint64 spanMs = m_sampleTimes.size() >= 2 ? m_sampleTimes.last() - m_sampleTimes.first() : 0;
+        const int missing = 60 - int(m_sampleTimes.size());
+        if (missing > 0 && m_intervalMs > 0)
+            spanMs += qint64(missing) * m_intervalMs;
+        const qint64 spanSecs = qMax<qint64>(1, (spanMs + 500) / 1000);
+        if (m_graphSpan)
+            m_graphSpan->setText(spanSecs == 1 ? QStringLiteral("1 seconde") : QString("%1 seconden").arg(spanSecs));
         if (m_perfMode == 0) {
             m_perfTitle->setText("CPU");
             m_perfSub->setText(m_cpuModel);
@@ -1797,18 +2053,22 @@ void TaskManager::refresh()
                 {"Gebruik", QString("%1%").arg(ramPct)},
             });
         } else if (m_perfMode == 2) {
-            m_perfTitle->setText("Schijf 0 (C:)");
-            m_perfSub->setText(QString("%1 GB SSD").arg(fmtNum(dTot, 0)));
-            m_graphTopLeft->setText("Actieve tijd");
+            // Measured for the disk holding C: when known, otherwise the throughput of all disks
+            m_perfTitle->setText(perDisk ? QStringLiteral("Schijf 0 (C:)") : QStringLiteral("Schijven"));
+            m_perfSub->setText(m_diskType);
+            m_graphTopLeft->setText(perDisk ? QStringLiteral("Actieve tijd") : QStringLiteral("Overdrachtsnelheid"));
             m_graph->setData(m_diskHist, m_accent);
-            setStats({
-                {"Actieve tijd", QString("%1%").arg(qRound(diskPct))},
-                {"Overdrachtsnelheid", fmtNum(diskKbPerSec, 0) + " kB/s"},
-                {"Capaciteit", fmtNum(dTot, 0) + " GB"},
-                {"Vrij", fmtNum(dFree, 1) + " GB"},
-                {"Systeemschijf", "Ja"},
-                {"Type", "SSD"},
-            });
+            QList<QPair<QString, QString>> diskStats;
+            if (perDisk)
+                diskStats.append(qMakePair(QString("Actieve tijd"), QString("%1%").arg(qRound(diskPct))));
+            diskStats.append(qMakePair(QString("Overdrachtsnelheid"), fmtNum(diskKbPerSec, 0) + " kB/s"));
+            diskStats.append(qMakePair(QString("Capaciteit van C:"), fmtNum(dTot, 0) + " GB"));
+            diskStats.append(qMakePair(QString("Vrij op C:"), fmtNum(dFree, 1) + " GB"));
+            if (perDisk)
+                diskStats.append(qMakePair(QString("Systeemschijf"), QString("Ja")));
+            if (!m_diskType.isEmpty())
+                diskStats.append(qMakePair(QString("Type"), m_diskType));
+            setStats(diskStats);
         } else if (m_perfMode == 3) {
             const QString kind = m_netWireless ? "Wi-Fi" : "Ethernet";
             m_perfTitle->setText(kind);
@@ -1820,7 +2080,7 @@ void TaskManager::refresh()
                 {"Ontvangen", fmtNum(rxKbps, 0) + " Kbps"},
                 {"Adapternaam", kind},
                 {"Verbindingstype", kind},
-                {"Status", m_netIface.isEmpty() ? QString("Niet verbonden") : QString("Verbonden")},
+                {"Status", netAdapterConnected(m_netIface) ? QString("Verbonden") : QString("Niet verbonden")},
             });
         } else {
             m_perfTitle->setText("GPU 0");
@@ -1888,11 +2148,13 @@ void TaskManager::refresh()
             };
             auto addProc = [&](QTreeWidgetItem *parent, const ProcInfo &p) {
                 auto *it = new QTreeWidgetItem;
-                const QString key = QString("p:%1").arg(p.pid);
+                // PID plus start time: a reused PID never restores the selection onto another process
+                const QString key = QString("p:%1:%2").arg(p.pid).arg(p.startTime);
                 it->setIcon(0, p.appId.isEmpty() ? procIcon : WinIcons::forAppId(p.appId, 16));
                 it->setText(0, p.displayName.isEmpty() ? p.name : p.displayName);
                 it->setToolTip(0, QString("%1 (PID %2)").arg(p.name).arg(p.pid));
                 it->setData(0, kPidRole, p.pid);
+                it->setData(0, kStartRole, QVariant(qulonglong(p.startTime)));
                 it->setData(0, kKeyRole, key);
                 it->setText(1, processStatus(p));
                 it->setText(2, fmtNum(p.cpuPct, 1) + "%");
@@ -1909,7 +2171,8 @@ void TaskManager::refresh()
                     auto *child = new QTreeWidgetItem;
                     child->setText(0, p.windowTitle);
                     child->setData(0, kPidRole, p.pid);
-                    child->setData(0, kKeyRole, QString("t:%1").arg(p.pid));
+                    child->setData(0, kStartRole, QVariant(qulonglong(p.startTime)));
+                    child->setData(0, kKeyRole, QString("t:%1:%2").arg(p.pid).arg(p.startTime));
                     place(child, it);
                     it->setExpanded(m_expandedRows.contains(key));
                 }
@@ -1948,16 +2211,37 @@ void TaskManager::refresh()
     // Details table
     if (m_detailsTable) {
         const QLocale nl(QLocale::Dutch, QLocale::Netherlands);
+        // Rows are re-sorted on every refresh: remember the chosen process itself, not its row
+        int selPid = 0;
+        quint64 selStart = 0;
+        const int curRow = m_detailsTable->currentRow();
+        if (const QTableWidgetItem *cur = curRow >= 0 ? m_detailsTable->item(curRow, 1) : nullptr) {
+            selPid = cur->text().toInt();
+            selStart = cur->data(kStartRole).toULongLong();
+        }
+        const int curCol = qMax(0, m_detailsTable->currentColumn());
         QList<ProcInfo> combined = appProcs + bgProcs + shellProcs;
         const int n = int(qMin(qsizetype(45), combined.size()));
+        int selRow = -1;
         m_detailsTable->setRowCount(n);
         for (int i = 0; i < n; ++i) {
             const auto &p = combined[i];
             m_detailsTable->setItem(i, 0, new QTableWidgetItem(p.name));
-            m_detailsTable->setItem(i, 1, new QTableWidgetItem(QString::number(p.pid)));
+            auto *pidItem = new QTableWidgetItem(QString::number(p.pid));
+            pidItem->setData(kStartRole, QVariant(qulonglong(p.startTime)));
+            m_detailsTable->setItem(i, 1, pidItem);
+            if (selPid > 0 && p.pid == selPid && p.startTime == selStart)
+                selRow = i;
             m_detailsTable->setItem(i, 2, new QTableWidgetItem(isSuspended(p) ? "Onderbroken" : "Wordt uitgevoerd"));
             m_detailsTable->setItem(i, 3, new QTableWidgetItem(QString("%1").arg(qRound(p.cpuPct), 2, 10, QChar('0'))));
             m_detailsTable->setItem(i, 4, new QTableWidgetItem(nl.toString(qlonglong(p.memMb * 1024.0)) + " K"));
+        }
+        if (selRow >= 0) {
+            m_detailsTable->setCurrentCell(selRow, curCol);
+        } else {
+            // The process is gone (or nothing was chosen): no other process may inherit the row
+            m_detailsTable->clearSelection();
+            m_detailsTable->setCurrentItem(nullptr);
         }
     }
 }
@@ -1968,14 +2252,30 @@ void TaskManager::runNewTask()
     const QString cmd = QInputDialog::getText(this, "Nieuwe taak maken",
         "Typ de naam van een programma, map, document of internetbron en Arento OS opent deze voor je.",
         QLineEdit::Normal, QString(), &ok);
-    if (ok && !cmd.trimmed().isEmpty())
-        QProcess::startDetached("/bin/sh", {"-c", cmd});
+    const QString in = cmd.trimmed();
+    if (!ok || in.isEmpty())
+        return;
+    // Folders, documents and web addresses open in their default app; anything else runs as a command
+    QString path = in;
+    if (path == QLatin1String("~") || path.startsWith(QLatin1String("~/")))
+        path = QDir::homePath() + path.mid(1);
+    const QFileInfo fi(QDir::home().absoluteFilePath(path));
+    const QUrl url(in, QUrl::StrictMode);
+    const QString scheme = url.scheme().toLower();
+    if (fi.exists() && (fi.isDir() || !fi.isExecutable()))
+        QDesktopServices::openUrl(QUrl::fromLocalFile(fi.absoluteFilePath()));
+    else if (url.isValid() && (scheme == "http" || scheme == "https" || scheme == "ftp" || scheme == "mailto" || scheme == "file"))
+        QDesktopServices::openUrl(url);
+    else if (in.startsWith(QLatin1String("www."), Qt::CaseInsensitive) && !in.contains(' '))
+        QDesktopServices::openUrl(QUrl("https://" + in));
+    else
+        QProcess::startDetached("/bin/sh", {"-c", in});
 }
 
 void TaskManager::endSelectedProcess()
 {
-    if (!m_procTree) return;
-    const QTreeWidgetItem *it = m_procTree->currentItem();
+    // Only a row the user can see: not one hidden in a collapsed group
+    const QTreeWidgetItem *it = selectedProcessItem();
     if (!it) return;
     // Built-in Arento window row: close that window instead of killing the shell.
     const QVariant winId = it->data(0, kWinRole);
@@ -1993,25 +2293,60 @@ void TaskManager::endSelectedProcess()
     }
     const int pid = it->data(0, kPidRole).toInt();
     if (pid <= 0 || pid == int(QCoreApplication::applicationPid())) return;
+    const quint64 start = it->data(0, kStartRole).toULongLong();
     const QTreeWidgetItem *procItem = it->parent() && it->parent()->data(0, kPidRole).toInt() == pid ? it->parent() : it;
     const QString name = procItem->text(0).trimmed();
     if (QMessageBox::question(this, QString::fromUtf8("Taak beëindigen"),
             QString("Weet je zeker dat je '%1' (PID %2) wilt afsluiten?").arg(name).arg(pid))
         == QMessageBox::Yes) {
-        ::kill(pid, SIGTERM);
+        // The process may have ended while the dialog was open and its PID been reused
+        if (start == 0 || readProcStartTime(pid) == start)
+            ::kill(pid, SIGTERM);
         QTimer::singleShot(400, this, &TaskManager::refresh);
     }
 }
 
-void TaskManager::toggleEfficiencyMode(int pid)
+void TaskManager::toggleEfficiencyMode(int pid, quint64 startTime)
 {
-    // Efficiëntiemodus = lowest scheduling priority; selecting it again restores normal priority
-    // (raising priority again only works where the user is allowed to).
+    // Efficiëntiemodus = lowest scheduling priority; selecting it again restores the priority the
+    // process had before (raising a priority again only works within the process's nice limit).
     if (pid <= 0 || pid == int(QCoreApplication::applicationPid())) return;
+    const QString title = QString::fromUtf8("Efficiëntiemodus");
+    // The PID must still belong to the process the user chose (PIDs are reused)
+    if (startTime == 0 || readProcStartTime(pid) != startTime) {
+        QMessageBox::information(this, title, "Dit proces wordt niet meer uitgevoerd.");
+        refresh();
+        return;
+    }
     errno = 0;
     const int cur = getpriority(PRIO_PROCESS, id_t(pid));
-    if (cur == -1 && errno != 0) return;
-    if (setpriority(PRIO_PROCESS, id_t(pid), cur >= 19 ? 0 : 19) != 0) return;
+    if (cur == -1 && errno != 0) {
+        QMessageBox::warning(this, title, "De prioriteit van dit proces kan niet worden gelezen.");
+        return;
+    }
+    const QString key = QString("%1:%2").arg(pid).arg(startTime);
+    if (cur >= 19) {
+        const int target = m_ecoOriginalNice.value(key, 0);
+        if (setpriority(PRIO_PROCESS, id_t(pid), target) != 0) {
+            QMessageBox::warning(this, title,
+                QString::fromUtf8("Efficiëntiemodus kan voor dit proces niet worden uitgeschakeld: daarvoor zijn beheerdersrechten nodig."));
+            return;
+        }
+        m_ecoOriginalNice.remove(key);
+    } else {
+        if (cur < lowestNiceAllowed(pid)
+            && QMessageBox::question(this, title,
+                   QString::fromUtf8("Na het inschakelen kan Efficiëntiemodus voor dit proces alleen met "
+                                     "beheerdersrechten weer worden uitgeschakeld. Toch inschakelen?"))
+                   != QMessageBox::Yes)
+            return;
+        if (setpriority(PRIO_PROCESS, id_t(pid), 19) != 0) {
+            QMessageBox::warning(this, title,
+                "De prioriteit van dit proces kan niet worden gewijzigd: daarvoor zijn beheerdersrechten nodig.");
+            return;
+        }
+        m_ecoOriginalNice.insert(key, cur);
+    }
     QTimer::singleShot(300, this, &TaskManager::refresh);
 }
 
@@ -2024,11 +2359,14 @@ void TaskManager::endSelectedTask(QTableWidget *table)
     if (!pidItem || !nameItem || pidItem->text().isEmpty()) return;
     const QString name = nameItem->text().trimmed();
     const int pid = pidItem->text().toInt();
+    const quint64 start = pidItem->data(kStartRole).toULongLong();
     if (pid <= 0 || pid == int(QCoreApplication::applicationPid())) return;
     if (QMessageBox::question(this, QString::fromUtf8("Taak beëindigen"),
             QString("Weet je zeker dat je '%1' (PID %2) wilt afsluiten?").arg(name).arg(pid))
         == QMessageBox::Yes) {
-        ::kill(pid, SIGTERM);
+        // The process may have ended while the dialog was open and its PID been reused
+        if (start == 0 || readProcStartTime(pid) == start)
+            ::kill(pid, SIGTERM);
         QTimer::singleShot(400, this, &TaskManager::refresh);
     }
 }

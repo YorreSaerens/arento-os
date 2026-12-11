@@ -2821,6 +2821,81 @@ int main(int argc, char *argv[])
         const QColor tmHeatHigh = TaskManager::heatColor(90.0, false);
         ARENTO_ASSERT(tmHeatHigh.lightness() < tmHeatLow.lightness(), "Taakbeheer: hoger gebruik krijgt een donkerdere heatmap-kleur");
         ARENTO_ASSERT(TaskManager::columnHeader("CPU", 12.4) == "12%\nCPU", "Taakbeheer: kolomkop toont het totaalpercentage boven de naam");
+        ARENTO_ASSERT(TaskManager::serviceStatusLabel("active", "exited") == "Actief"
+                          && TaskManager::serviceStatusLabel("active", "running") == "Wordt uitgevoerd"
+                          && TaskManager::serviceStatusLabel("inactive", "dead") == "Gestopt",
+                      "Taakbeheer: Services toont een actieve 'exited'-service niet als gestopt");
+        {
+            // Collapsed rail: items keep their accessible names; rail toggle and commands take keyboard focus
+            auto *tmHamb = tmWin.findChild<QToolButton *>("tmHamburger");
+            if (tmHamb)
+                tmHamb->click();
+            auto *tmNavList = tmWin.findChild<QListWidget *>("tmNav");
+            bool tmAccNames = tmNavList && tmNavList->count() == 7;
+            for (int i = 0; tmNavList && i < tmNavList->count(); ++i)
+                tmAccNames = tmAccNames && tmNavList->item(i)->text().isEmpty()
+                             && tmNavList->item(i)->data(Qt::AccessibleTextRole).toString() == tmNavWant.at(i);
+            ARENTO_ASSERT(tmHamb && tmHamb->focusPolicy() == Qt::StrongFocus
+                              && tmHamb->accessibleName() == "Navigatie uitvouwen" && tmAccNames,
+                          "Taakbeheer: ingeklapte navigatie behoudt toegankelijke namen en de knop is met Tab bereikbaar");
+            if (tmHamb)
+                tmHamb->click();
+            const auto tmCmdBtns = tmWin.findChildren<QToolButton *>("cmdBtn");
+            bool tmCmdFocus = !tmCmdBtns.isEmpty();
+            for (QToolButton *b : tmCmdBtns)
+                tmCmdFocus = tmCmdFocus && b->focusPolicy() == Qt::StrongFocus;
+            ARENTO_ASSERT(tmCmdFocus, "Taakbeheer: opdrachtknoppen zijn met het toetsenbord bereikbaar");
+        }
+        {
+            // A selected process hidden by "Alles samenvouwen" is no target for the process commands
+            auto *tmTree = tmWin.findChild<QTreeWidget *>("tmProcessTree");
+            QTreeWidgetItem *tmBg = nullptr;
+            for (int i = 0; tmTree && i < tmTree->topLevelItemCount(); ++i) {
+                QTreeWidgetItem *top = tmTree->topLevelItem(i);
+                if (top->text(0).startsWith("Achtergrondprocessen (") && top->childCount() > 0)
+                    tmBg = top;
+            }
+            QToolButton *tmEco = nullptr;
+            QAction *tmCollapse = nullptr;
+            for (QToolButton *b : tmWin.findChildren<QToolButton *>("cmdBtn")) {
+                QWidget *bPage = b->parentWidget() ? b->parentWidget()->parentWidget() : nullptr;
+                if (b->text() == QString::fromUtf8("Efficiëntiemodus") && bPage && tmTree && bPage->isAncestorOf(tmTree))
+                    tmEco = b;
+                if (b->text() == "Weergave" && b->menu()) {
+                    for (QAction *a : b->menu()->actions())
+                        if (a->text() == "Alles samenvouwen")
+                            tmCollapse = a;
+                }
+            }
+            if (tmBg) {
+                tmBg->setExpanded(true);
+                tmTree->setCurrentItem(tmBg->child(0));
+            }
+            const bool tmEcoBefore = tmEco && tmEco->isEnabled();
+            if (tmCollapse)
+                tmCollapse->trigger();
+            const bool tmEcoAfter = tmEco && tmEco->isEnabled();
+            ARENTO_ASSERT(tmBg && tmCollapse && tmEcoBefore && !tmEcoAfter,
+                          "Taakbeheer: verborgen procesrij na Alles samenvouwen is geen doel voor Efficiëntiemodus");
+        }
+    }
+
+    // ---- Taakbeheer: "Samenvoegen als tabblad" keeps the title-bar search box alive ----
+    {
+        auto *tmMerge = new TaskManager;
+        auto *tmOld = new WinWindow(321, "Taakbeheer", tmMerge);
+        tmOld->resize(900, 600);
+        tmOld->show();
+        QCoreApplication::processEvents();
+        const bool tmEmbedded = tmMerge->findChild<QLineEdit *>("tmSearch") == nullptr;
+        auto *tmHost = new WinWindow(322, "Kladblok", new QWidget);
+        tmHost->addTabbedContent("Taakbeheer", tmMerge);
+        delete tmOld; // like Desktop::mergeWindowAsTab: the old window and its title bar go away
+        auto *tmSearchBack = tmMerge->findChild<QLineEdit *>("tmSearch");
+        if (tmSearchBack)
+            tmSearchBack->setText("arento"); // runs refresh(), which reads the search box
+        ARENTO_ASSERT(tmEmbedded && tmSearchBack, "Taakbeheer: zoekvak blijft werken na samenvoegen als tabblad");
+        delete tmHost;
     }
 
     // ---- Windows 11 context menus (shared builder) ----
@@ -3555,11 +3630,15 @@ int main(int argc, char *argv[])
                       "Instellingen: terugknop met pijl linksboven in de titelbalk");
         polishSt.openPage("display");
         QCoreApplication::processEvents();
-        bool noJargon = true;
-        for (QLabel *lbl : polishSt.findChildren<QLabel *>())
+        // Only the fixed texts of the active page: the account card shows the user's own name
+        auto *polishPages = polishSt.findChild<QStackedWidget *>("settingsPages");
+        QWidget *displayPage = polishPages ? polishPages->currentWidget() : nullptr;
+        const QList<QLabel *> displayLabels = displayPage ? displayPage->findChildren<QLabel *>() : QList<QLabel *>();
+        bool noJargon = !displayLabels.isEmpty();
+        for (QLabel *lbl : displayLabels)
             if (lbl->text().contains("(/)") || lbl->text().contains("Debian"))
                 noJargon = false;
-        ARENTO_ASSERT(noJargon, "Instellingen: geen '(/)' of 'Debian' in zichtbare teksten");
+        ARENTO_ASSERT(displayPage && noJargon, "Instellingen: geen '(/)' of 'Debian' in zichtbare teksten van Beeldscherm");
         polishSt.openPage("yourinfo");
         QCoreApplication::processEvents();
         bool homeShown = false;

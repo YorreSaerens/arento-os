@@ -751,6 +751,7 @@ SettingsApp::SettingsApp(QWidget *parent)
     bodyRow->setContentsMargins(0, 0, 0, 0);
     bodyRow->setSpacing(0);
     bodyRow->addWidget(leftCol);
+    m_pageStack->setObjectName("settingsPages");
     bodyRow->addWidget(m_pageStack, 1);
     outer->addLayout(bodyRow, 1);
 
@@ -1605,7 +1606,8 @@ QWidget *SettingsApp::createDisplaySubpage()
     vl->addWidget(makeSectionLabel("Kleur en helderheid", page));
     vl->addWidget(makeNavRow("night", "Nachtlamp", "Warmere kleuren gebruiken om u te helpen slapen", page,
         [this] { pushSubpage("Nachtlamp", createNightLightSubpage()); }));
-    vl->addWidget(makeInfoCard("HDR", "HDR wordt niet ondersteund op dit beeldscherm", page));
+    // The display's HDR capability is not probed: the limit is the current desktop session
+    vl->addWidget(makeInfoCard("HDR", "HDR is niet beschikbaar in de huidige bureaubladsessie", page));
 
     vl->addWidget(makeSectionLabel("Schaal en indeling", page));
     const QStringList scales = {"100% (aanbevolen)", "125%", "150%", "175%", "200%"};
@@ -4208,8 +4210,8 @@ QWidget *SettingsApp::createUserInfoSubpage()
     vl->addWidget(makeSectionLabel("Accountgegevens", page));
     vl->addWidget(makeInfoCard("Gebruikersnaam", UserAccount::userName(), page));
     vl->addWidget(makeInfoCard("Gebruikersmap", QDir::homePath(), page));
-    const QStringList groups = runQuickCmd("id", {"-Gn"}).split(' ', Qt::SkipEmptyParts);
-    const bool isAdmin = groups.contains("sudo") || groups.contains("wheel") || groups.contains("admin");
+    // Same account data as the account header (not the possibly stale groups of this session)
+    const bool isAdmin = UserAccount::isAdministrator();
     vl->addWidget(makeInfoCard("Accounttype", isAdmin ? QStringLiteral("Administrator") : QStringLiteral("Standaardgebruiker"), page));
     auto *pwBtn = new QPushButton("Wachtwoord wijzigen", page);
     pwBtn->setObjectName("secondaryBtn");
