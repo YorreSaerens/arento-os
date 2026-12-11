@@ -3542,6 +3542,22 @@ int main(int argc, char *argv[])
         polishSt.hide();
     }
 
+    // ---- Instellingen: "Samenvoegen als tabblad" keeps the title-bar header alive ----
+    {
+        auto *mergeSt = new SettingsApp;
+        auto *mergeOld = new WinWindow(311, "Instellingen", mergeSt);
+        mergeOld->setTitleBarContent(mergeSt->takeHeaderBar());
+        auto *mergeHost = new WinWindow(312, "Kladblok", new QWidget);
+        mergeHost->addTabbedContent("Instellingen", mergeSt);
+        delete mergeOld; // like Desktop::mergeWindowAsTab: the old window and its title bar go away
+        mergeSt->openPage("display");
+        mergeSt->setDarkTheme(true);
+        auto *mergeBack = mergeSt->findChild<QPushButton *>("backBtn");
+        ARENTO_ASSERT(mergeBack && mergeBack->isEnabled(),
+                      "Instellingen: terugknop blijft werken na samenvoegen als tabblad");
+        delete mergeHost;
+    }
+
     {
         // Block A: Windows 11 neutral Mica title bars + app icon, neutral taskbar, paged Quick Settings tiles
         auto baNeutral = [](const QColor &c) {
