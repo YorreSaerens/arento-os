@@ -404,11 +404,27 @@ void WinWindow::addTabbedContent(const QString &tabTitle, QWidget *otherContent)
             vl->addWidget(m_tabContainer, 1);
         }
         connect(m_tabContainer, &QTabWidget::tabCloseRequested, this, [this](int idx) {
-            if (m_tabContainer && m_tabContainer->count() > 1) {
-                QWidget *w = m_tabContainer->widget(idx);
-                m_tabContainer->removeTab(idx);
-                if (w && w != m_content) w->deleteLater();
+            if (!m_tabContainer || m_tabContainer->count() <= 1)
+                return;
+            QWidget *w = m_tabContainer->widget(idx);
+            m_tabContainer->removeTab(idx);
+            if (!w)
+                return;
+            if (w == m_content) {
+                // The window's original content closed: a remaining tab takes its place, so
+                // contentWidget() (used by "Samenvoegen als tabblad") never returns a closed widget
+                disconnect(w, &QWidget::windowTitleChanged, this, &WinWindow::setTitle);
+                QWidget *next = m_tabContainer->currentWidget();
+                if (!next)
+                    next = m_tabContainer->widget(0);
+                m_content = next;
+                if (m_content) {
+                    setTitle(m_tabContainer->tabText(m_tabContainer->indexOf(m_content)));
+                    connect(m_content, &QWidget::windowTitleChanged, this, &WinWindow::setTitle);
+                }
             }
+            // A closed tab is gone, just like a closed window: it is deleted with its app
+            w->deleteLater();
         });
     }
     otherContent->setParent(m_tabContainer);

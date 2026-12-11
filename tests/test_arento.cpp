@@ -1786,6 +1786,30 @@ int main(int argc, char *argv[])
         }
 
         {
+            // Notepad is the window's own content and another window was merged in as a tab:
+            // closing Notepad hands the window (and contentWidget()) to the remaining tab
+            QPointer<NotepadAppV2> npHostNp = new NotepadAppV2;
+            WinWindow npHostWin(83, "Kladblok", npHostNp.data());
+            QPointer<QWidget> npHostOther = new QWidget;
+            npHostWin.addTabbedContent(QStringLiteral("Ander venster"), npHostOther.data());
+            bool npHostCloseReq = false;
+            QObject::connect(&npHostWin, &WinWindow::closeRequested, &npHostWin, [&npHostCloseReq](int) { npHostCloseReq = true; });
+            QAction *npHostCloseWin = nullptr;
+            for (QAction *a : npHostNp->findChildren<QAction *>()) {
+                if (a->text() == QLatin1String("Venster sluiten")) npHostCloseWin = a;
+            }
+            NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Discard);
+            if (npHostCloseWin) npHostCloseWin->trigger();
+            const bool npHostHandedOver = npHostWin.tabCount() == 1 && npHostOther
+                                          && npHostWin.contentWidget() == npHostOther.data()
+                                          && npHostWin.title() == QLatin1String("Ander venster");
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            ARENTO_ASSERT(npHostCloseWin && npHostHandedOver && !npHostCloseReq && !npHostNp && npHostOther,
+                          "Kladblok: sluiten van het oorspronkelijke venstertabblad geeft de inhoud door aan het resterende tabblad");
+            NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Save);
+        }
+
+        {
             NotepadAppV2 npSave;
             QAction *npSaveAct = nullptr;
             QAction *npCloseAct = nullptr;
