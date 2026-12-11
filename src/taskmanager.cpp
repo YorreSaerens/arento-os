@@ -166,6 +166,8 @@ struct ProcInfo {
     int threads = 0;
     int category = CatBackground;
     bool isApp = false;
+    QString appId;       // Arento app id for "arento --app=<id>" processes
+    QString displayName; // name shown in the Apps group (window title / app name)
 };
 
 QString fmtNum(double v, int prec)
@@ -347,6 +349,24 @@ quint64 readProcIo(int pid)
     return sum;
 }
 
+// App id of a separate Arento app process ("arento --app=terminal --standalone"), or empty.
+QString arentoAppArg(int pid, const QString &name)
+{
+    if (!name.toLower().startsWith(QLatin1String("arento")))
+        return QString();
+    QFile cf(QString("/proc/%1/cmdline").arg(pid));
+    if (!cf.open(QIODevice::ReadOnly))
+        return QString();
+    const QList<QByteArray> args = cf.read(8192).split('\0');
+    for (const QByteArray &a : args) {
+        if (a == "--")
+            break;
+        if (a.startsWith("--app="))
+            return QString::fromLocal8Bit(a.mid(6));
+    }
+    return QString();
+}
+
 QList<ProcInfo> readProcesses(const QHash<int, quint64> &prevTicks, quint64 totalCpuDelta, QHash<int, quint64> &outTicks,
                               const QHash<int, QString> &guiPids, const QHash<int, quint64> &prevIo,
                               QHash<int, quint64> &outIo, double secs)
@@ -387,11 +407,15 @@ QList<ProcInfo> readProcesses(const QHash<int, quint64> &prevTicks, quint64 tota
         outIo.insert(pid, io);
         if (secs > 0.0 && prevIo.contains(pid) && io >= prevIo.value(pid))
             info.diskMbps = double(io - prevIo.value(pid)) / (1024.0 * 1024.0) / secs;
-        if (pid == selfPid || isShellProcess(info.name)) {
-            info.category = CatShell;
-        } else if (guiPids.contains(pid)) {
+        // Apps: separate Arento app processes and any non-shell process that owns a top-level window
+        info.appId = arentoAppArg(pid, info.name);
+        if (!info.appId.isEmpty() || (guiPids.contains(pid) && pid != selfPid && !isShellProcess(info.name))) {
             info.category = CatApp;
             info.windowTitle = guiPids.value(pid);
+            if (!info.appId.isEmpty())
+                info.displayName = info.windowTitle.isEmpty() ? info.name + " (" + info.appId + ")" : info.windowTitle;
+        } else if (pid == selfPid || isShellProcess(info.name)) {
+            info.category = CatShell;
         }
         info.isApp = info.category == CatApp;
         list << info;
@@ -1046,7 +1070,9 @@ QWidget *TaskManager::buildProcessesPage()
     connect(collapseAll, &QAction::triggered, this, [this] { setAllExpanded(false); });
     connect(refreshNow, &QAction::triggered, this, &TaskManager::refresh);
     connect(m_procTree, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *cur) {
-        m_selectedKey = cur ? cur->data(0, kKeyRole).toString() : QString();
+        // Group headers are not selectable: never remember them as the selection to restore
+        const QString curKey = cur ? cur->data(0, kKeyRole).toString() : QString();
+        m_selectedKey = curKey.startsWith("g:") ? QString() : curKey;
         updateCommandState();
     });
     connect(m_procTree, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem *it) { trackExpansion(it, true); });
@@ -1830,7 +1856,8 @@ void TaskManager::refresh()
             auto place = [&](QTreeWidgetItem *it, QTreeWidgetItem *parent) {
                 if (parent) parent->addChild(it);
                 else m_procTree->addTopLevelItem(it);
-                if (!m_selectedKey.isEmpty() && it->data(0, kKeyRole).toString() == m_selectedKey)
+                const QString itemKey = it->data(0, kKeyRole).toString();
+                if (!m_selectedKey.isEmpty() && !itemKey.startsWith("g:") && itemKey == m_selectedKey)
                     toSelect = it;
             };
             auto addGroup = [&](const QString &key, const QString &label) -> QTreeWidgetItem * {
@@ -1838,6 +1865,8 @@ void TaskManager::refresh()
                 auto *g = new QTreeWidgetItem;
                 g->setText(0, label);
                 g->setData(0, kKeyRole, key);
+                // Group headers never take the row selection highlight
+                g->setFlags(g->flags() & ~Qt::ItemIsSelectable);
                 QFont f = g->font(0);
                 f.setWeight(QFont::DemiBold);
                 g->setFont(0, f);
@@ -1860,8 +1889,8 @@ void TaskManager::refresh()
             auto addProc = [&](QTreeWidgetItem *parent, const ProcInfo &p) {
                 auto *it = new QTreeWidgetItem;
                 const QString key = QString("p:%1").arg(p.pid);
-                it->setIcon(0, procIcon);
-                it->setText(0, p.name);
+                it->setIcon(0, p.appId.isEmpty() ? procIcon : WinIcons::forAppId(p.appId, 16));
+                it->setText(0, p.displayName.isEmpty() ? p.name : p.displayName);
                 it->setToolTip(0, QString("%1 (PID %2)").arg(p.name).arg(p.pid));
                 it->setData(0, kPidRole, p.pid);
                 it->setData(0, kKeyRole, key);
@@ -1876,7 +1905,7 @@ void TaskManager::refresh()
                 shade(it, 5, 0.0);
                 place(it, parent);
                 // Expandable app row: its window underneath, like Windows lists an app's windows.
-                if (!p.windowTitle.isEmpty() && p.windowTitle != p.name) {
+                if (!p.windowTitle.isEmpty() && p.windowTitle != p.name && p.windowTitle != p.displayName) {
                     auto *child = new QTreeWidgetItem;
                     child->setText(0, p.windowTitle);
                     child->setData(0, kPidRole, p.pid);
@@ -1909,6 +1938,8 @@ void TaskManager::refresh()
             }
             if (toSelect)
                 m_procTree->setCurrentItem(toSelect);
+            else
+                m_procTree->clearSelection();
             m_procTree->verticalScrollBar()->setValue(scroll);
         }
         updateCommandState();

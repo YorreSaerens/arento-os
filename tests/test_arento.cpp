@@ -2068,6 +2068,18 @@ int main(int argc, char *argv[])
         const bool tmGroupsOk = tmGroups.size() >= 2 && tmGroups.at(0).startsWith("Apps (")
                                 && tmGroups.at(1).startsWith("Achtergrondprocessen (");
         ARENTO_ASSERT(tmGroupsOk, "Taakbeheer: processen gegroepeerd in Apps en Achtergrondprocessen");
+        {
+            // No row selected on start; group header rows never take the selection highlight
+            auto *tmTree = tmWin.findChild<QTreeWidget *>("tmProcessTree");
+            const bool tmNoInitialSel = tmTree && tmTree->selectedItems().isEmpty();
+            QTreeWidgetItem *tmGroupRow = tmTree && tmTree->topLevelItemCount() > 0 ? tmTree->topLevelItem(0) : nullptr;
+            if (tmGroupRow)
+                tmTree->setCurrentItem(tmGroupRow);
+            const bool tmGroupUnselectable = tmGroupRow && !(tmGroupRow->flags() & Qt::ItemIsSelectable)
+                                             && tmTree->selectedItems().isEmpty();
+            ARENTO_ASSERT(tmNoInitialSel && tmGroupUnselectable,
+                          "Taakbeheer: geen rij geselecteerd bij start en groepskoppen krijgen geen selectiemarkering");
+        }
         const QColor tmHeatLow = TaskManager::heatColor(5.0, false);
         const QColor tmHeatHigh = TaskManager::heatColor(90.0, false);
         ARENTO_ASSERT(tmHeatHigh.lightness() < tmHeatLow.lightness(), "Taakbeheer: hoger gebruik krijgt een donkerdere heatmap-kleur");
