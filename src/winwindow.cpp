@@ -657,8 +657,10 @@ void WinWindow::animateOpen()
     grp->addAnimation(gAnim);
     grp->addAnimation(oAnim);
     connect(grp, &QParallelAnimationGroup::finished, this, [this, seq] {
-        if (seq == m_animSeq)
-            settleOpaque();
+        if (seq != m_animSeq)
+            return;
+        ++m_animSeq; // finished normally: the safety-net timer must not snap the window back later
+        settleOpaque();
     });
     grp->start(QAbstractAnimation::DeleteWhenStopped);
     // Safety net: force the final opaque state even if the last frame never arrives
@@ -782,8 +784,10 @@ void WinWindow::animateRestoreFrom(const QRect &taskbarRect)
     grp->addAnimation(gAnim);
     grp->addAnimation(oAnim);
     connect(grp, &QParallelAnimationGroup::finished, this, [this, seq] {
-        if (seq == m_animSeq)
-            settleOpaque();
+        if (seq != m_animSeq)
+            return;
+        ++m_animSeq; // finished normally: the safety-net timer must not snap the window back later
+        settleOpaque();
     });
     grp->start(QAbstractAnimation::DeleteWhenStopped);
     QTimer::singleShot(285, this, [this, seq, finalGeom] {
