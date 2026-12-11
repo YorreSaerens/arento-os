@@ -130,6 +130,8 @@ public:
 
     QList<WindowThumbCard *> cards() const { return m_cards; }
     int selectedIndex() const { return m_sel; }
+    // Desktop card of the mounted strip that has the keyboard (-1 = the window cards)
+    int focusedDesktopCard() const { return m_deskFocus; }
     void setSelectedIndex(int idx);
     int thumbHeight() const { return m_thumbH; }
     QRect cardsArea() const;
@@ -154,8 +156,8 @@ protected:
     void keyPressEvent(QKeyEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
     void resizeEvent(QResizeEvent *e) override;
-    // Tab / Shift+Tab always cycle the window cards (keyPressEvent), also when the mounted
-    // desktop strip has focusable cards
+    // Tab / Shift+Tab are handled in keyPressEvent: they cycle the window cards and move on
+    // into the cards of a mounted VirtualDesktopStrip
     bool focusNextPrevChild(bool next) override;
 
 private:
@@ -173,6 +175,7 @@ private:
     QWidget *m_content = nullptr;
     QTimer *m_refresh = nullptr;
     int m_sel = -1;
+    int m_deskFocus = -1;
     int m_thumbH = 200;
     bool m_dark = true;
     // A key handed to the rename editor that it ignores bubbles back up to this overlay

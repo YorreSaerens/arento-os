@@ -45,6 +45,8 @@
 #include <QDBusInterface>
 #include <QPropertyAnimation>
 #include <QSaveFile>
+#include <QTemporaryDir>
+#include <memory>
 #include <QRegularExpression>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -1259,17 +1261,22 @@ void Desktop::captureScreen(const std::function<void(const QPixmap &, const QStr
         return;
     }
     const QRect g = scr->geometry();
-    const QString file = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
-                             .filePath(QStringLiteral("arento-snip-%1-%2.png")
-                                           .arg(QCoreApplication::applicationPid())
-                                           .arg(QDateTime::currentMSecsSinceEpoch()));
+    // grim writes the PNG with the umask's mode (often 0644): the capture goes into a private
+    // directory (0700) that lives until the callback and is removed with the file afterwards
+    auto tmpDir = std::make_shared<QTemporaryDir>(
+        QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)).filePath(QStringLiteral("arento-snip-XXXXXX")));
+    if (!tmpDir->isValid()) {
+        done(QPixmap(), QStringLiteral("Het scherm kon niet worden vastgelegd."));
+        return;
+    }
+    const QString file = tmpDir->filePath(QStringLiteral("snip.png"));
     const QString region = QStringLiteral("%1,%2 %3x%4").arg(g.x()).arg(g.y()).arg(g.width()).arg(g.height());
     AsyncProc::run(grim, {QStringLiteral("-g"), region, QStringLiteral("-t"), QStringLiteral("png"), file}, this,
-                   [done, file](int exitCode, const QString &, const QString &) {
+                   [done, file, tmpDir](int exitCode, const QString &, const QString &) {
                        QPixmap pm;
                        if (exitCode == 0)
                            pm.load(file);
-                       QFile::remove(file);
+                       tmpDir->remove();
                        done(pm, pm.isNull() ? QStringLiteral("Het scherm kon niet worden vastgelegd.") : QString());
                    });
 }
@@ -3043,10 +3050,53 @@ void Desktop::rebuildVirtualDesktopBar()
         m_vdeskBar = nullptr;
     }
     const bool inTaskView = m_taskView && m_taskView->isVisible();
-    m_vdeskBar = new QWidget(inTaskView ? static_cast<QWidget *>(m_taskView) : this);
+    if (inTaskView) {
+        // Task View: the Windows 11 desktop strip (inline rename, drop targets for the window
+        // cards, Tab focus, scrolls horizontally when the desktops do not fit)
+        QSettings names("Arento", "ArentoOS");
+        QList<DesktopInfo> desks;
+        for (int i = 0; i < m_desktopCount; ++i) {
+            DesktopInfo d;
+            d.name = names.value(QString("desktops/name_%1").arg(i), QString("Bureaublad %1").arg(i + 1)).toString();
+            d.current = i == m_currentDesktop;
+            desks.append(d);
+        }
+        auto *strip = new VirtualDesktopStrip(m_taskView);
+        strip->setDesktops(desks, m_dark);
+        connect(strip, &VirtualDesktopStrip::desktopActivated, this, [this](int i) { switchVirtualDesktop(i); });
+        connect(strip, &VirtualDesktopStrip::newDesktopRequested, this, [this] {
+            ++m_desktopCount;
+            switchVirtualDesktop(m_desktopCount - 1);
+        });
+        connect(strip, &VirtualDesktopStrip::desktopRenamed, this, [](int i, const QString &name) {
+            QSettings("Arento", "ArentoOS").setValue(QString("desktops/name_%1").arg(i), name);
+        });
+        connect(strip, &VirtualDesktopStrip::windowDropped, this,
+                [this](int winId, int desk) { moveWindowToDesktop(winId, desk); });
+        const QPointer<VirtualDesktopStrip> stripGuard(strip);
+        connect(strip, &VirtualDesktopStrip::contextMenuRequested, this,
+                [this, stripGuard](int i, const QPoint &globalPos) {
+            QMenu m(stripGuard.data());
+            m.addAction("Hernoemen", this, [stripGuard, i] {
+                if (stripGuard && i >= 0 && i < stripGuard->cards().size())
+                    stripGuard->cards().at(i)->beginRename();
+            });
+            m.addAction("Achtergrond kiezen...", this, [this, i] {
+                closeTaskView();
+                const QString wp = QFileDialog::getOpenFileName(this, "Achtergrond voor bureaublad kiezen",
+                    QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+                    "Afbeeldingen (*.png *.jpg *.jpeg *.webp)");
+                if (!wp.isEmpty()) setWallpaperForDesktop(i, wp);
+            });
+            m.exec(globalPos);
+        });
+        m_vdeskBar = strip;
+        m_taskView->setBottomWidget(strip);
+        return;
+    }
+    m_vdeskBar = new QWidget(this);
     m_vdeskBar->setObjectName("vdeskBar");
-    // In Task View the window cards are dragged onto a desktop instead of chips
-    const bool hasWins = !m_windows.isEmpty() && !inTaskView;
+    const bool hasWins = !m_windows.isEmpty();
     const int barH = hasWins ? 132 : 88;
     m_vdeskBar->setFixedHeight(barH);
     m_vdeskBar->setStyleSheet(m_dark
@@ -3105,8 +3155,7 @@ void Desktop::rebuildVirtualDesktopBar()
         }
         const QString deskName = QSettings("Arento", "ArentoOS")
             .value(QString("desktops/name_%1").arg(i), QString("Bureaublad %1").arg(i + 1)).toString();
-        auto *b = new DropDesktopCard(inTaskView ? deskName
-                                                 : QString("%1\n%2 venster(s)").arg(deskName).arg(winCount), m_vdeskBar);
+        auto *b = new DropDesktopCard(QString("%1\n%2 venster(s)").arg(deskName).arg(winCount), m_vdeskBar);
         b->setObjectName("deskCard");
         b->setProperty("active", i == m_currentDesktop);
         b->setFixedSize(160, 60);
@@ -3152,13 +3201,7 @@ void Desktop::rebuildVirtualDesktopBar()
     hl->addStretch();
     outer->addLayout(hl);
 
-    if (inTaskView) {
-        m_vdeskBar->setStyleSheet(m_vdeskBar->styleSheet().replace(
-            QRegularExpression("QWidget#vdeskBar \\{[^}]*\\}"), "QWidget#vdeskBar { background: transparent; }"));
-        m_taskView->setBottomWidget(m_vdeskBar);
-    } else {
-        m_vdeskBar->setGeometry(0, height() - m_taskbar->height() - barH, width(), barH);
-    }
+    m_vdeskBar->setGeometry(0, height() - m_taskbar->height() - barH, width(), barH);
 }
 
 void Desktop::switchVirtualDesktop(int desktopIndex)

@@ -2852,6 +2852,38 @@ int main(int argc, char *argv[])
             renameCard->cancelRename();
             renameTv.hide();
         }
+        {
+            // Keyboard route to the mounted strip: Tab moves from the window cards into the
+            // desktop cards; arrows move between them and Space / F2 reach the focused card
+            TaskViewOverlay keyTv;
+            keyTv.resize(1200, 700);
+            auto *keyStrip = new VirtualDesktopStrip;
+            keyStrip->setDesktops(desks, true);
+            keyTv.setBottomWidget(keyStrip);
+            keyTv.show();
+            keyTv.activateWindow();
+            int keyActivated = -1;
+            QObject::connect(keyStrip, &VirtualDesktopStrip::desktopActivated, [&](int i) { keyActivated = i; });
+            QKeyEvent tabKey(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+            QApplication::sendEvent(&keyTv, &tabKey);
+            const int afterTab = keyTv.focusedDesktopCard();
+            QKeyEvent rightKey(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+            QApplication::sendEvent(&keyTv, &rightKey);
+            const int afterRight = keyTv.focusedDesktopCard();
+            QKeyEvent spaceKey(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+            QApplication::sendEvent(&keyTv, &spaceKey);
+            QKeyEvent deskF2(QEvent::KeyPress, Qt::Key_F2, Qt::NoModifier);
+            QApplication::sendEvent(&keyTv, &deskF2);
+            const bool f2Renames = keyStrip->cards().at(1)->isRenaming();
+            keyStrip->cards().at(1)->cancelRename();
+            QKeyEvent backKey(QEvent::KeyPress, Qt::Key_Backtab, Qt::ShiftModifier);
+            QApplication::sendEvent(&keyTv, &backKey);
+            QApplication::sendEvent(&keyTv, &backKey);
+            ARENTO_ASSERT(afterTab == 0 && afterRight == 1 && keyActivated == 1 && f2Renames
+                              && keyTv.focusedDesktopCard() == -1,
+                          "Taakweergave: Tab bereikt de bureaubladkaarten en Spatie en F2 werken op de gefocuste kaart");
+            keyTv.hide();
+        }
 
         // Alt+Tab / Task View cards: 2 px accent selection ring and a close button
         QPixmap ringShot(320, 200);

@@ -554,8 +554,10 @@ void TaskViewOverlay::open(const QRect &area)
     m_backdrop = wasVisible ? m_backdrop : blurredScreenBackdrop(area);
     setGeometry(area);
     relayout();
-    if (!wasVisible)
+    if (!wasVisible) {
+        m_deskFocus = -1; // the keyboard starts on the window cards
         animateOpen();
+    }
     show();
     raise();
     activateWindow();
@@ -651,15 +653,81 @@ void TaskViewOverlay::keyPressEvent(QKeyEvent *e)
         }
     }
     const int n = m_cards.size();
+    // Desktop strip (setBottomWidget): Tab moves on from the last window card into the desktop
+    // cards and back. The keyboard grab sends every key here, so the keys for the focused
+    // desktop card (Enter, Space, F2) are forwarded to it.
+    QList<DesktopStripCard *> desks;
+    if (auto *strip = qobject_cast<VirtualDesktopStrip *>(m_bottom.data())) {
+        desks = strip->cards();
+        if (strip->newDesktopCard())
+            desks.append(strip->newDesktopCard());
+    }
+    const int d = desks.size();
+    if (m_deskFocus >= d)
+        m_deskFocus = d - 1; // strip rebuilt with fewer cards
+    const auto focusDesk = [&](int idx) {
+        m_deskFocus = idx;
+        if (idx >= 0) {
+            desks.at(idx)->setFocus(Qt::TabFocusReason);
+            for (auto *c : m_cards)
+                c->setSelected(false);
+        } else {
+            setFocus(Qt::TabFocusReason);
+        }
+    };
+    if (m_deskFocus >= 0) {
+        switch (e->key()) {
+        case Qt::Key_Escape:
+            dismiss();
+            return;
+        case Qt::Key_Tab:
+            if (e->modifiers() & Qt::MetaModifier) { dismiss(); return; }
+            if (m_deskFocus + 1 < d) {
+                focusDesk(m_deskFocus + 1);
+            } else {
+                focusDesk(-1);
+                if (n) setSelectedIndex(0);
+            }
+            return;
+        case Qt::Key_Backtab:
+            if (m_deskFocus > 0) {
+                focusDesk(m_deskFocus - 1);
+            } else {
+                focusDesk(-1);
+                if (n) setSelectedIndex(n - 1);
+            }
+            return;
+        case Qt::Key_Right:
+        case Qt::Key_Down:
+            focusDesk(qMin(d - 1, m_deskFocus + 1));
+            return;
+        case Qt::Key_Left:
+        case Qt::Key_Up:
+            focusDesk(qMax(0, m_deskFocus - 1));
+            return;
+        case Qt::Key_Return:
+        case Qt::Key_Enter:
+        case Qt::Key_Space:
+        case Qt::Key_F2:
+            m_forwardingKey = true;
+            QApplication::sendEvent(desks.at(m_deskFocus), e);
+            m_forwardingKey = false;
+            return;
+        default:
+            return;
+        }
+    }
     switch (e->key()) {
     case Qt::Key_Escape:
         dismiss();
         return;
     case Qt::Key_Tab:
         if (e->modifiers() & Qt::MetaModifier) { dismiss(); return; } // Win+Tab toggles
+        if (d && (n == 0 || m_sel >= n - 1)) { focusDesk(0); return; }
         if (n) setSelectedIndex((m_sel + 1) % n);
         return;
     case Qt::Key_Backtab:
+        if (d && (n == 0 || m_sel <= 0)) { focusDesk(d - 1); return; }
         if (n) setSelectedIndex((m_sel - 1 + n) % n);
         return;
     case Qt::Key_Right:
