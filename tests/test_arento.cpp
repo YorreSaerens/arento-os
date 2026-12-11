@@ -2407,6 +2407,28 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(guestEmbedded && !guestEx->tabStripInTitleBar()
                           && guestEx->findChild<QWidget *>("tabStrip") != nullptr,
                       "Verkenner: samengevoegd als tabblad neemt de verkenner zijn tabbladstrook mee");
+
+        // PiP switched on after embedding: taking the strip back keeps the compact PiP sizes
+        auto *pipEx = new Explorer(QDir::homePath());
+        WinWindow pipHostWin(10, "Verkenner", pipEx);
+        const bool pipEmbedded = pipEx->embedTabStripInTitleBar();
+        pipHostWin.togglePictureInPicture(QRect(0, 0, 1280, 720));
+        pipHostWin.addTabbedContent("Ander venster", new QWidget);
+        auto *pipTitleBar = pipHostWin.findChild<QWidget *>("titleBar", Qt::FindDirectChildrenOnly);
+        auto *pipTitleLabel = pipTitleBar
+            ? pipTitleBar->findChild<QLabel *>("titleLabel", Qt::FindDirectChildrenOnly) : nullptr;
+        bool pipButtonsCompact = pipTitleBar != nullptr;
+        if (pipTitleBar) {
+            for (QPushButton *btn : pipTitleBar->findChildren<QPushButton *>(QString(), Qt::FindDirectChildrenOnly)) {
+                if (btn->minimumSize() != QSize(32, 26) || btn->maximumSize() != QSize(32, 26))
+                    pipButtonsCompact = false;
+            }
+        }
+        ARENTO_ASSERT(pipEmbedded && pipHostWin.isPictureInPicture() && !pipEx->tabStripInTitleBar()
+                          && pipTitleLabel && !pipTitleLabel->isHidden()
+                          && pipTitleBar->minimumHeight() == 26 && pipTitleBar->maximumHeight() == 26
+                          && pipButtonsCompact,
+                      "Verkenner: in PiP houdt de titelbalk na het terugnemen van de tabbladen de compacte maten");
     }
 
     // ---- Account picture and full name (Windows: Start, Settings, lock screen) ----

@@ -190,6 +190,7 @@ private:
     struct SavedTitleBar {
         QPointer<QWidget> bar;
         bool valid = false;
+        bool pip = false; // WinWindow's PiP state when recorded (its sizes differ per mode)
         int minHeight = 0;
         int maxHeight = 0;
         bool hasMargins = false;

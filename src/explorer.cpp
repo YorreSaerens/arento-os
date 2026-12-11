@@ -1279,17 +1279,22 @@ void Explorer::reclaimTabStrip()
             hostLayout->removeWidget(m_tabStrip);
         // setTitleBarContent() hid the title label and enlarged the bar: restore WinWindow's
         // own title bar (as recorded before embedding) so it does not stay empty above the tabs
-        if (qobject_cast<WinWindow *>(oldHost->parentWidget())
-            && oldHost->objectName() == QLatin1String("titleBar")) {
+        auto *oldFrame = qobject_cast<WinWindow *>(oldHost->parentWidget());
+        if (oldFrame && oldHost->objectName() == QLatin1String("titleBar")) {
             if (m_savedTitleBar.valid && m_savedTitleBar.bar == oldHost) {
-                oldHost->setMaximumHeight(QWIDGETSIZE_MAX);
-                oldHost->setMinimumHeight(m_savedTitleBar.minHeight);
-                oldHost->setMaximumHeight(m_savedTitleBar.maxHeight);
-                for (const auto &saved : std::as_const(m_savedTitleBar.buttons)) {
-                    if (QWidget *btn = saved.first.data()) {
-                        btn->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
-                        btn->setMinimumSize(saved.second.first);
-                        btn->setMaximumSize(saved.second.second);
+                // Toggling PiP since embedding already gave the bar and its buttons the sizes of
+                // the current mode (26 px compact or 36 px normal): only restore the recorded
+                // sizes when they belong to that same mode
+                if (m_savedTitleBar.pip == oldFrame->isPictureInPicture()) {
+                    oldHost->setMaximumHeight(QWIDGETSIZE_MAX);
+                    oldHost->setMinimumHeight(m_savedTitleBar.minHeight);
+                    oldHost->setMaximumHeight(m_savedTitleBar.maxHeight);
+                    for (const auto &saved : std::as_const(m_savedTitleBar.buttons)) {
+                        if (QWidget *btn = saved.first.data()) {
+                            btn->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+                            btn->setMinimumSize(saved.second.first);
+                            btn->setMaximumSize(saved.second.second);
+                        }
                     }
                 }
                 if (m_savedTitleBar.hasMargins && oldHost->layout())
@@ -1329,6 +1334,7 @@ bool Explorer::embedTabStripInTitleBar()
     if (auto *bar = frame->findChild<QWidget *>(QStringLiteral("titleBar"), Qt::FindDirectChildrenOnly)) {
         m_savedTitleBar.bar = bar;
         m_savedTitleBar.valid = true;
+        m_savedTitleBar.pip = frame->isPictureInPicture();
         m_savedTitleBar.minHeight = bar->minimumHeight();
         m_savedTitleBar.maxHeight = bar->maximumHeight();
         if (QLayout *barLayout = bar->layout()) {
