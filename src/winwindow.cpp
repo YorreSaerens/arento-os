@@ -419,7 +419,10 @@ void WinWindow::addTabbedContent(const QString &tabTitle, QWidget *otherContent)
                     next = m_tabContainer->widget(0);
                 m_content = next;
                 if (m_content) {
-                    setTitle(m_tabContainer->tabText(m_tabContainer->indexOf(m_content)));
+                    // The tab text is fixed at merge time; the app's own title may have changed since
+                    const QString current = m_content->windowTitle();
+                    setTitle(current.isEmpty() ? m_tabContainer->tabText(m_tabContainer->indexOf(m_content))
+                                               : current);
                     connect(m_content, &QWidget::windowTitleChanged, this, &WinWindow::setTitle);
                 }
             }

@@ -1792,6 +1792,8 @@ int main(int argc, char *argv[])
             WinWindow npHostWin(83, "Kladblok", npHostNp.data());
             QPointer<QWidget> npHostOther = new QWidget;
             npHostWin.addTabbedContent(QStringLiteral("Ander venster"), npHostOther.data());
+            // The merged app changes its title after merging (e.g. Paint opens another image)
+            npHostOther->setWindowTitle(QStringLiteral("b.png"));
             bool npHostCloseReq = false;
             QObject::connect(&npHostWin, &WinWindow::closeRequested, &npHostWin, [&npHostCloseReq](int) { npHostCloseReq = true; });
             QAction *npHostCloseWin = nullptr;
@@ -1802,10 +1804,10 @@ int main(int argc, char *argv[])
             if (npHostCloseWin) npHostCloseWin->trigger();
             const bool npHostHandedOver = npHostWin.tabCount() == 1 && npHostOther
                                           && npHostWin.contentWidget() == npHostOther.data()
-                                          && npHostWin.title() == QLatin1String("Ander venster");
+                                          && npHostWin.title() == QLatin1String("b.png");
             QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
             ARENTO_ASSERT(npHostCloseWin && npHostHandedOver && !npHostCloseReq && !npHostNp && npHostOther,
-                          "Kladblok: sluiten van het oorspronkelijke venstertabblad geeft de inhoud door aan het resterende tabblad");
+                          "Kladblok: sluiten van het oorspronkelijke venstertabblad geeft de inhoud en actuele titel door aan het resterende tabblad");
             NotepadAppV2::setUnsavedAnswerForTests(NotepadAppV2::UnsavedAnswer::Save);
         }
 
