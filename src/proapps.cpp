@@ -346,7 +346,7 @@ CrashReporterApp::CrashReporterApp(QWidget *parent) : QWidget(parent)
     vl->setSpacing(10);
 
     auto *top = new QHBoxLayout();
-    top->addWidget(new QLabel("<b style='font-size:15px;'>Crash-rapportage</b>  <span style='font-size:11px; color:#71717a;'>systemd-coredump</span>", this));
+    top->addWidget(new QLabel("<b style='font-size:15px;'>Crash-rapportage</b>  <span style='font-size:11px; color:#71717a;'>Foutrapportage</span>", this));
     top->addStretch();
     auto *refBtn = new QPushButton("Vernieuwen", this);
     top->addWidget(refBtn);
@@ -385,7 +385,7 @@ void CrashReporterApp::refreshCrashes()
                    [self](int code, const QString &out, const QString &) {
         if (!self) return;
         if (code != 0 || out.trimmed().isEmpty()) {
-            self->m_status->setText("Geen crashes geregistreerd (of systemd-coredump niet actief).");
+            self->m_status->setText("Geen crashes geregistreerd (of foutrapportage is niet actief).");
             return;
         }
         int cnt = 0;

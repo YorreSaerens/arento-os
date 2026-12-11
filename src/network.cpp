@@ -552,11 +552,11 @@ QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
     cl->setSpacing(8);
 
     cl->addWidget(new QLabel(QString("<b style='font-size:15px;color:%1;'>Verbinden met een andere pc (RDP / VNC)</b><br>"
-        "<span style='color:%2;font-size:12px;'>Neem een Windows-pc (RDP) of Linux-server (VNC) direct over.</span>").arg(fg, muted), clientCard));
+        "<span style='color:%2;font-size:12px;'>Neem een andere pc via RDP of VNC direct over.</span>").arg(fg, muted), clientCard));
 
     auto *row1 = new QHBoxLayout();
     auto *protoCombo = new QComboBox(clientCard);
-    protoCombo->addItems({"RDP (Windows Extern Bureaublad)", "VNC (Linux / macOS)"});
+    protoCombo->addItems({"RDP (Windows Extern Bureaublad)", "VNC (andere apparaten)"});
     auto *hostEdit = new QLineEdit(clientCard);
     hostEdit->setPlaceholderText("IP-adres of hostnaam (bv. 192.168.1.50)");
     auto *userEdit = new QLineEdit(clientCard);

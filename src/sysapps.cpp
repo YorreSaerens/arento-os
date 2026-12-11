@@ -32,7 +32,7 @@ EventViewerApp::EventViewerApp(QWidget *parent)
 
     // Header & controls
     auto *top = new QHBoxLayout();
-    auto *title = new QLabel("<b style='font-size:15px;'>Logboeken</b>  <span style='font-size:11px; color:#71717a;'>systemd journal</span>", this);
+    auto *title = new QLabel("<b style='font-size:15px;'>Logboeken</b>  <span style='font-size:11px; color:#71717a;'>Systeemlogboeken</span>", this);
     top->addWidget(title);
     top->addStretch();
 
@@ -142,7 +142,7 @@ QList<EventViewerApp::LogRecord> EventViewerApp::parseJournalJsonLines(const QSt
 
 void EventViewerApp::refreshLogs()
 {
-    m_status->setText("Gebeurtenissen ophalen uit systemd journal...");
+    m_status->setText("Gebeurtenissen ophalen...");
     QStringList args = {"-n", "200", "-r", "--output=json", "--no-pager"};
     const int idx = m_levelCombo->currentIndex();
     if (idx == 1) args << "-p" << "err";

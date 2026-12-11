@@ -273,7 +273,7 @@ StackStatus probeGamingStack()
         }
     }
     if (st.gpuName.isEmpty())
-        st.gpuName = "Standaard Linux GPU / Mesa";
+        st.gpuName = "Standaard grafische adapter";
     return st;
 }
 
