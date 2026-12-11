@@ -2405,6 +2405,18 @@ int main(int argc, char *argv[])
             if (lbl->text().contains("(/)") || lbl->text().contains("Debian"))
                 noJargon = false;
         ARENTO_ASSERT(noJargon, "Instellingen: geen '(/)' of 'Debian' in zichtbare teksten");
+        polishSt.openPage("yourinfo");
+        QCoreApplication::processEvents();
+        bool homeShown = false;
+        bool fakeWinPath = false;
+        for (QLabel *lbl : polishSt.findChildren<QLabel *>("cardVal")) {
+            if (lbl->text() == QDir::homePath())
+                homeShown = true;
+            if (lbl->text().startsWith(QStringLiteral("C:\\Gebruikers")))
+                fakeWinPath = true;
+        }
+        ARENTO_ASSERT(homeShown && !fakeWinPath,
+                      "Instellingen: Uw info toont de werkelijke gebruikersmap (te openen in Verkenner)");
         polishSt.hide();
     }
 

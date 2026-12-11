@@ -3169,10 +3169,12 @@ QWidget *SettingsApp::createSignInOptionsSubpage()
     fpl->setContentsMargins(16, 12, 16, 12);
     const bool hasFprint = !QStandardPaths::findExecutable("fprintd-enroll").isEmpty();
     auto *fpLbl = new QLabel(QString("<b>Vingerafdrukherkenning (Windows Hello)</b><br><span style='color:#71717a;font-size:11px;'>%1</span>")
-        .arg(hasFprint ? "Vingerafdruklezer gereed — registreer uw vingerafdruk om u aan te melden"
-                       : "Geen compatibele vingerafdruklezer gevonden"), fpCard);
+        .arg(hasFprint ? "Aanmelden met de vingerafdruklezer van uw apparaat (vereist een compatibele lezer)"
+                       : "Deze optie is momenteel niet beschikbaar"), fpCard);
     auto *fpBtn = new QPushButton("Vingerafdruk registreren", fpCard);
     fpBtn->setObjectName("actionBtn");
+    // Only the enrolment software is detected, not a reader: without it there is nothing to start
+    fpBtn->setEnabled(hasFprint);
     connect(fpBtn, &QPushButton::clicked, this, [] {
         QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c", "fprintd-enroll; read -p 'Klaar. Druk op Enter...'"});
     });
@@ -4171,7 +4173,7 @@ QWidget *SettingsApp::createUserInfoSubpage()
 
     vl->addWidget(makeSectionLabel("Accountgegevens", page));
     vl->addWidget(makeInfoCard("Gebruikersnaam", UserAccount::userName(), page));
-    vl->addWidget(makeInfoCard("Gebruikersmap", QStringLiteral("C:\\Gebruikers\\") + UserAccount::userName(), page));
+    vl->addWidget(makeInfoCard("Gebruikersmap", QDir::homePath(), page));
     const QStringList groups = runQuickCmd("id", {"-Gn"}).split(' ', Qt::SkipEmptyParts);
     const bool isAdmin = groups.contains("sudo") || groups.contains("wheel") || groups.contains("admin");
     vl->addWidget(makeInfoCard("Accounttype", isAdmin ? QStringLiteral("Administrator") : QStringLiteral("Standaardgebruiker"), page));
