@@ -28,6 +28,7 @@
 #include <QPainterPath>
 #include <QPaintEvent>
 #include <cmath>
+#include <memory>
 
 WinWindow::WinWindow(int id, const QString &title, QWidget *content, QWidget *parent)
     : QWidget(parent)
@@ -601,25 +602,53 @@ int WinWindow::tabCount() const
     return m_tabContainer ? m_tabContainer->count() : 1;
 }
 
+// Ends any open/restore fade: the window must always end fully opaque and repainted, also when it was
+// never activated/exposed or the event loop was too busy to deliver the animation's last frame.
+void WinWindow::settleOpaque()
+{
+    if (m_closing)
+        return;
+    if (qobject_cast<QGraphicsOpacityEffect *>(graphicsEffect()))
+        setGraphicsEffect(nullptr);
+    if (isWindow() && windowOpacity() < 1.0)
+        setWindowOpacity(1.0);
+    syncElevationShadow();
+    update();
+    if (isVisible())
+        repaint();
+}
+
+// Top-level windows (standalone apps, X11 compositing) fade via windowOpacity: a QGraphicsOpacityEffect
+// on a translucent top-level can leave a stale, half-transparent backing store until the next activation.
+static QPropertyAnimation *makeFadeAnimation(WinWindow *w, QParallelAnimationGroup *grp, qreal from)
+{
+    if (w->isWindow()) {
+        w->setWindowOpacity(from);
+        return new QPropertyAnimation(w, "windowOpacity", grp);
+    }
+    auto *eff = new QGraphicsOpacityEffect(w);
+    eff->setOpacity(from);
+    w->setGraphicsEffect(eff);
+    return new QPropertyAnimation(eff, "opacity", grp);
+}
+
 void WinWindow::animateOpen()
 {
     const QRect finalGeom = geometry();
     const QRect startGeom = computeScaleRect(finalGeom, 0.96);
+    const quint64 seq = ++m_animSeq;
 
-    auto *eff = new QGraphicsOpacityEffect(this);
-    eff->setOpacity(0.0);
-    setGraphicsEffect(eff);
+    auto *grp = new QParallelAnimationGroup(this);
+    auto *oAnim = makeFadeAnimation(this, grp, 0.0);
     setGeometry(startGeom);
     show();
 
-    auto *grp = new QParallelAnimationGroup(this);
     auto *gAnim = new QPropertyAnimation(this, "geometry", grp);
     gAnim->setDuration(150);
     gAnim->setEasingCurve(QEasingCurve::OutCubic);
     gAnim->setStartValue(startGeom);
     gAnim->setEndValue(finalGeom);
 
-    auto *oAnim = new QPropertyAnimation(eff, "opacity", grp);
     oAnim->setDuration(150);
     oAnim->setEasingCurve(QEasingCurve::OutCubic);
     oAnim->setStartValue(0.0);
@@ -627,11 +656,20 @@ void WinWindow::animateOpen()
 
     grp->addAnimation(gAnim);
     grp->addAnimation(oAnim);
-    connect(grp, &QParallelAnimationGroup::finished, this, [this] {
-        setGraphicsEffect(nullptr);
-        syncElevationShadow();
+    connect(grp, &QParallelAnimationGroup::finished, this, [this, seq] {
+        if (seq == m_animSeq)
+            settleOpaque();
     });
     grp->start(QAbstractAnimation::DeleteWhenStopped);
+    // Safety net: force the final opaque state even if the last frame never arrives
+    QTimer::singleShot(250, this, [this, seq, finalGeom] {
+        if (seq != m_animSeq || m_closing)
+            return;
+        if (geometry() != finalGeom && !m_dragging && m_resizeEdges == EdgeNone && !m_maximized
+            && m_snapZone == SnapNone)
+            setGeometry(finalGeom);
+        settleOpaque();
+    });
 }
 
 void WinWindow::animateClose(std::function<void()> onFinished)
@@ -639,23 +677,20 @@ void WinWindow::animateClose(std::function<void()> onFinished)
     if (m_closing)
         return;
     m_closing = true;
+    ++m_animSeq;
     hideSnapFlyout();
 
     const QRect cur = geometry();
     const QRect endGeom = computeScaleRect(cur, 0.96);
 
-    auto *eff = new QGraphicsOpacityEffect(this);
-    eff->setOpacity(1.0);
-    setGraphicsEffect(eff);
-
     auto *grp = new QParallelAnimationGroup(this);
+    auto *oAnim = makeFadeAnimation(this, grp, 1.0);
     auto *gAnim = new QPropertyAnimation(this, "geometry", grp);
     gAnim->setDuration(150);
     gAnim->setEasingCurve(QEasingCurve::InCubic);
     gAnim->setStartValue(cur);
     gAnim->setEndValue(endGeom);
 
-    auto *oAnim = new QPropertyAnimation(eff, "opacity", grp);
     oAnim->setDuration(150);
     oAnim->setEasingCurve(QEasingCurve::InCubic);
     oAnim->setStartValue(1.0);
@@ -663,10 +698,17 @@ void WinWindow::animateClose(std::function<void()> onFinished)
 
     grp->addAnimation(gAnim);
     grp->addAnimation(oAnim);
-    connect(grp, &QParallelAnimationGroup::finished, this, [onFinished] {
+    auto done = std::make_shared<bool>(false);
+    auto finish = [done, onFinished] {
+        if (*done)
+            return;
+        *done = true;
         if (onFinished) onFinished();
-    });
+    };
+    connect(grp, &QParallelAnimationGroup::finished, this, finish);
     grp->start(QAbstractAnimation::DeleteWhenStopped);
+    // Safety net: a stalled animation must not leave a half-transparent window behind
+    QTimer::singleShot(250, this, finish);
 }
 
 void WinWindow::animateMinimizeTo(const QRect &taskbarRect)
@@ -675,23 +717,20 @@ void WinWindow::animateMinimizeTo(const QRect &taskbarRect)
         return;
     hideSnapFlyout();
     m_preMinimizeGeom = geometry();
+    const quint64 seq = ++m_animSeq;
 
     const QRect target = taskbarRect.isValid()
         ? QRect(taskbarRect.center().x() - 60, taskbarRect.top() - 10, 120, 40)
         : QRect(x() + width() / 2 - 60, y() + height(), 120, 40);
 
-    auto *eff = new QGraphicsOpacityEffect(this);
-    eff->setOpacity(1.0);
-    setGraphicsEffect(eff);
-
     auto *grp = new QParallelAnimationGroup(this);
+    auto *oAnim = makeFadeAnimation(this, grp, 1.0);
     auto *gAnim = new QPropertyAnimation(this, "geometry", grp);
     gAnim->setDuration(175);
     gAnim->setEasingCurve(QEasingCurve::InCubic);
     gAnim->setStartValue(m_preMinimizeGeom);
     gAnim->setEndValue(target);
 
-    auto *oAnim = new QPropertyAnimation(eff, "opacity", grp);
     oAnim->setDuration(160);
     oAnim->setEasingCurve(QEasingCurve::InCubic);
     oAnim->setStartValue(1.0);
@@ -699,13 +738,20 @@ void WinWindow::animateMinimizeTo(const QRect &taskbarRect)
 
     grp->addAnimation(gAnim);
     grp->addAnimation(oAnim);
-    connect(grp, &QParallelAnimationGroup::finished, this, [this] {
+    auto finish = [this, seq] {
+        if (seq != m_animSeq)
+            return;
+        ++m_animSeq; // run once (animation end or safety net)
         hide();
         setGraphicsEffect(nullptr);
+        if (isWindow())
+            setWindowOpacity(1.0);
         if (m_preMinimizeGeom.isValid())
             setGeometry(m_preMinimizeGeom);
-    });
+    };
+    connect(grp, &QParallelAnimationGroup::finished, this, finish);
     grp->start(QAbstractAnimation::DeleteWhenStopped);
+    QTimer::singleShot(275, this, finish);
 }
 
 void WinWindow::animateRestoreFrom(const QRect &taskbarRect)
@@ -714,22 +760,20 @@ void WinWindow::animateRestoreFrom(const QRect &taskbarRect)
     const QRect startGeom = taskbarRect.isValid()
         ? QRect(taskbarRect.center().x() - 60, taskbarRect.top() - 10, 120, 40)
         : QRect(finalGeom.center().x() - 60, finalGeom.bottom(), 120, 40);
+    const quint64 seq = ++m_animSeq;
 
-    auto *eff = new QGraphicsOpacityEffect(this);
-    eff->setOpacity(0.0);
-    setGraphicsEffect(eff);
+    auto *grp = new QParallelAnimationGroup(this);
+    auto *oAnim = makeFadeAnimation(this, grp, 0.0);
     setGeometry(startGeom);
     show();
     raise();
 
-    auto *grp = new QParallelAnimationGroup(this);
     auto *gAnim = new QPropertyAnimation(this, "geometry", grp);
     gAnim->setDuration(185);
     gAnim->setEasingCurve(QEasingCurve::OutCubic);
     gAnim->setStartValue(startGeom);
     gAnim->setEndValue(finalGeom);
 
-    auto *oAnim = new QPropertyAnimation(eff, "opacity", grp);
     oAnim->setDuration(170);
     oAnim->setEasingCurve(QEasingCurve::OutCubic);
     oAnim->setStartValue(0.0);
@@ -737,11 +781,18 @@ void WinWindow::animateRestoreFrom(const QRect &taskbarRect)
 
     grp->addAnimation(gAnim);
     grp->addAnimation(oAnim);
-    connect(grp, &QParallelAnimationGroup::finished, this, [this] {
-        setGraphicsEffect(nullptr);
-        syncElevationShadow();
+    connect(grp, &QParallelAnimationGroup::finished, this, [this, seq] {
+        if (seq == m_animSeq)
+            settleOpaque();
     });
     grp->start(QAbstractAnimation::DeleteWhenStopped);
+    QTimer::singleShot(285, this, [this, seq, finalGeom] {
+        if (seq != m_animSeq || m_closing)
+            return;
+        if (geometry() != finalGeom && !m_dragging && m_resizeEdges == EdgeNone)
+            setGeometry(finalGeom);
+        settleOpaque();
+    });
 }
 
 void WinWindow::showSnapFlyout()

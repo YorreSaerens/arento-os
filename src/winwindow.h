@@ -128,6 +128,7 @@ private:
     void paintCaptionButton(QPushButton *btn);
     QColor titleTextColor() const;
     void syncElevationShadow();
+    void settleOpaque();
     int hitTestEdges(const QPoint &localPos) const;
     void updateCursorForEdges(int edges);
     void showSnapFlyout();
@@ -168,6 +169,7 @@ private:
     int m_shakeReversals = 0;
     QElapsedTimer m_shakeTimer;
     bool m_closing = false;
+    quint64 m_animSeq = 0; // bumped by every open/close/minimize/restore animation
     bool m_standalone = false;
     bool m_pendingSystemMove = false;
     QPointer<QWidget> m_lastFocus;

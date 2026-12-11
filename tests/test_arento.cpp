@@ -639,6 +639,22 @@ int main(int argc, char *argv[])
         soloContent->setWindowTitle("Documenten");
         ARENTO_ASSERT(soloWin.windowTitle() == "Documenten" && soloWin.title() == "Documenten",
                       "Standalone WinWindow follows the app's title (taskbar/Alt+Tab)");
+        {
+            // Open fade must always end fully opaque without the window ever being activated
+            auto *fadeContent = new QWidget;
+            WinWindow fadeWin(101, "Terminal", fadeContent);
+            fadeWin.setStandalone(true);
+            fadeWin.resize(640, 420);
+            fadeWin.animateOpen();
+            QElapsedTimer fadeTimer;
+            fadeTimer.start();
+            while (fadeTimer.elapsed() < 450)
+                QApplication::processEvents(QEventLoop::AllEvents, 20);
+            const bool noFadeEffect = fadeWin.graphicsEffect() == nullptr
+                                      || qobject_cast<QGraphicsDropShadowEffect *>(fadeWin.graphicsEffect()) != nullptr;
+            ARENTO_ASSERT(noFadeEffect && qFuzzyCompare(fadeWin.windowOpacity(), 1.0) && fadeWin.isVisible(),
+                          "WinWindow::animateOpen ends fully opaque with no leftover opacity effect");
+        }
 
         // 22. External Snap Flyout, Multi-App Snap Assist, Snap Group Divider & XWayland Fractional DPI tests
         const QRect extWinGeom(100, 80, 1200, 800);
