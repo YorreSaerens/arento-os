@@ -218,6 +218,19 @@ int main(int argc, char *argv[])
                 if (ShellIpc::sendSetting("wallpaper", {wp}))
                     ShellIpc::notify("Foto's", "Foto's", "Bureaubladachtergrond bijgewerkt.");
             });
+            // "Openen met > Paint" when separate app processes are off: the running shell opens
+            // it, else Paint opens in this process (no extra process needed).
+            QObject::connect(pv, &PhotoViewer::openWithRequested, pv, [](const QString &appId, const QStringList &files) {
+                if (ShellIpc::forwardToRunningShell(appId, files) || appId != QLatin1String("paint"))
+                    return;
+                auto *pa = new PaintApp;
+                pa->setAttribute(Qt::WA_DeleteOnClose);
+                pa->setDarkTheme(QSettings("Arento", "ArentoOS").value("theme/dark", false).toBool());
+                if (!files.isEmpty())
+                    (void)pa->openImage(files.first());
+                pa->resize(980, 640);
+                pa->show();
+            });
             w = pv;
         } else if (standaloneApp == "paint") {
             auto *pa = themed(new PaintApp, darkInit, applyDark);

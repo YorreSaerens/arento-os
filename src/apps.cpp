@@ -253,13 +253,17 @@ QToolButton *iconButton(QWidget *parent, const QString &glyph, const QString &ti
 }
 
 // QFile::moveToTrash() can report success while the source stays behind (read-only folder) or
-// while the .trashinfo restore metadata is cut short (disk full). Verify both and undo the move
-// when either is wrong, so a photo is only gone from its folder when it can be restored.
+// while the .trashinfo restore metadata is cut short (disk full). It can also pick the trash
+// folder of another volume, which Verkenner cannot show or restore. Verify all three and undo
+// the move when one is wrong, so a photo is only gone from its folder when it can be restored.
 bool moveToTrashVerified(const QString &path)
 {
     const QFileInfo src(path);
     const QString absPath = QDir::cleanPath(src.absoluteFilePath());
     const QString canonPath = src.canonicalFilePath();
+    // Identity of the original, read before the move (QFileInfo caches lazily).
+    const qint64 srcSize = src.size();
+    const QDateTime srcModified = src.lastModified();
     QString trashed;
     if (!QFile::moveToTrash(path, &trashed) || trashed.isEmpty())
         return false;
@@ -273,11 +277,19 @@ bool moveToTrashVerified(const QString &path)
         info.close();
     }
     const bool metaOk = !recorded.isEmpty() && (recorded == absPath || recorded == canonPath);
-    const bool sourceGone = !QFileInfo::exists(absPath);
-    if (metaOk && sourceGone)
+    // Only the home trash is shown (and restored) by Verkenner's Prullenbak.
+    const QString homeTrash = QFileInfo(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                                        + QStringLiteral("/Trash")).canonicalFilePath();
+    const bool homeOk = !homeTrash.isEmpty() && QFileInfo(trashDir).canonicalFilePath() == homeTrash;
+    // A file at the old path is only "left behind" when it is still the original; a new file
+    // that took the name (e.g. a sync tool) must not cost us the trashed photo.
+    const QFileInfo now(absPath);
+    const bool sourceKept = now.exists() && now.size() == srcSize && now.lastModified() == srcModified;
+    if (metaOk && homeOk && !sourceKept)
         return true;
-    if (sourceGone) {
-        // Metadata is incomplete: put the photo back before dropping the broken entry.
+    if (!sourceKept) {
+        // Metadata incomplete or a trash Arento cannot restore from: put the photo back first.
+        // rename() refuses an occupied name, so the trash entry is kept in that case.
         if (!QFile::rename(trashed, absPath))
             return false;
     } else {
@@ -535,20 +547,48 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
         if (m_currentPath.isEmpty())
             return;
         // Keep a managed copy so the wallpaper still loads after the photo is deleted or moved.
-        QString wp = m_currentPath;
-        const QString wpDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-                              + QStringLiteral("/arento/wallpapers");
-        const QString copy = wpDir + QLatin1Char('/') + QFileInfo(m_currentPath).fileName();
-        if (QFileInfo(copy).absoluteFilePath() == QFileInfo(m_currentPath).absoluteFilePath()) {
-            wp = copy;
-        } else if (QDir().mkpath(wpDir)) {
-            QFile::remove(copy);
-            if (QFile::copy(m_currentPath, copy))
-                wp = copy;
-        }
+        // The copy gets a fresh name, so the current wallpaper stays intact until the new one
+        // is fully written and saved; on any failure nothing changes.
+        const QString wpDir = QDir::cleanPath(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                                              + QStringLiteral("/arento/wallpapers"));
+        const QFileInfo srcInfo(m_currentPath);
         QSettings cfg("Arento", "ArentoOS");
+        const QString prev = cfg.value("desktop/wallpaper").toString();
+        QString wp = m_currentPath;
+        bool fresh = false;
+        if (QDir::cleanPath(srcInfo.absolutePath()) != wpDir) {
+            if (!QDir().mkpath(wpDir)) {
+                m_infoLabel->setText("Kan de achtergrond niet instellen.");
+                return;
+            }
+            const QString base = srcInfo.completeBaseName();
+            const QString suffix = srcInfo.suffix().isEmpty() ? QString() : QStringLiteral(".") + srcInfo.suffix();
+            wp = wpDir + QLatin1Char('/') + srcInfo.fileName();
+            for (int n = 2; QFileInfo::exists(wp); ++n)
+                wp = wpDir + QLatin1Char('/') + base + QStringLiteral("-%1").arg(n) + suffix;
+            if (!QFile::copy(m_currentPath, wp)) {
+                QFile::remove(wp);
+                m_infoLabel->setText("Kan de achtergrond niet instellen.");
+                return;
+            }
+            fresh = true;
+        }
         cfg.setValue("desktop/wallpaper", wp);
+        cfg.sync();
+        if (cfg.status() != QSettings::NoError) {
+            if (prev.isEmpty())
+                cfg.remove("desktop/wallpaper");
+            else
+                cfg.setValue("desktop/wallpaper", prev);
+            if (fresh)
+                QFile::remove(wp);
+            m_infoLabel->setText("Kan de achtergrond niet instellen.");
+            return;
+        }
         emit wallpaperSelected(wp);
+        // The previous managed copy is no longer used.
+        if (fresh && !prev.isEmpty() && prev != wp && QDir::cleanPath(QFileInfo(prev).absolutePath()) == wpDir)
+            QFile::remove(prev);
     });
     connect(actCopy, &QAction::triggered, this, copyImage);
     connect(actPaint, &QAction::triggered, this, [this] {
@@ -753,13 +793,21 @@ void PhotoViewer::toggleFavorite()
     }
     const bool on = m_favBtn->isChecked();
     QSettings cfg("Arento", "ArentoOS");
-    QStringList favs = cfg.value("photos/favorites").toStringList();
+    const bool hadFavs = cfg.contains("photos/favorites");
+    const QVariant prevFavs = cfg.value("photos/favorites");
+    QStringList favs = prevFavs.toStringList();
     favs.removeAll(m_currentPath);
     if (on)
         favs << m_currentPath;
     cfg.setValue("photos/favorites", favs);
     cfg.sync();
     if (cfg.status() != QSettings::NoError) {
+        // QSettings keeps the unsaved value in memory: restore it so a reopen (or a later sync)
+        // never shows or stores the change that failed.
+        if (hadFavs)
+            cfg.setValue("photos/favorites", prevFavs);
+        else
+            cfg.remove("photos/favorites");
         const QSignalBlocker block(m_favBtn);
         m_favBtn->setChecked(!on);
         m_infoLabel->setText("Kan de favorieten niet opslaan. Probeer het opnieuw.");
@@ -985,6 +1033,7 @@ public:
 
     void newImage()
     {
+        m_drawing = false; // a drag in progress must not finish on the new document
         pushUndo();
         m_doc = m_nextDoc++;
         m_bgLayer = QImage(960, 560, QImage::Format_ARGB32_Premultiplied);
@@ -1026,6 +1075,7 @@ public:
     {
         QImage loaded(path);
         if (loaded.isNull()) return false;
+        m_drawing = false;
         pushUndo();
         m_doc = m_nextDoc++;
         m_docPaths.insert(m_doc, path);
@@ -1374,8 +1424,20 @@ PaintApp::PaintApp(QWidget *parent)
         QString p = QFileDialog::getSaveFileName(this, "Opslaan als", start, "PNG (*.png);;JPEG (*.jpg);;BMP (*.bmp)");
         if (p.isEmpty())
             return;
-        if (QFileInfo(p).suffix().isEmpty())
+        if (QFileInfo(p).suffix().isEmpty()) {
             p += ".png";
+            // The dialog only confirmed the name without extension: ask again for the real target.
+            if (QFileInfo::exists(p)) {
+                QMessageBox box(QMessageBox::NoIcon, "Opslaan als",
+                                QFileInfo(p).fileName() + " bestaat al.\nWilt u het bestand vervangen?",
+                                QMessageBox::NoButton, this);
+                QPushButton *replace = box.addButton("Vervangen", QMessageBox::AcceptRole);
+                box.addButton("Annuleren", QMessageBox::RejectRole);
+                box.exec();
+                if (box.clickedButton() != replace)
+                    return;
+            }
+        }
         if (!m_canvas->saveImage(p)) {
             m_status->setText("Kan het bestand niet opslaan: " + p);
             return;
@@ -2474,17 +2536,35 @@ void ClockApp::addAlarmCard(const QTime &time, const QString &name, int dayMask,
     const bool restored = !existingUnit.isEmpty();
     const QString unit = restored ? existingUnit
         : QString("arento-alarm-%1-%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(++m_alarmCount);
-    if (!restored) {
+    // Saves the card; false when it could not be written (the in-memory value is restored then).
+    // No timer is ever started for an unsaved card: it could not be switched off after a reopen.
+    const auto persist = [unit, hhmm, name, dayMask]() -> bool {
         QSettings cfg("Arento", "ArentoOS");
-        QVariantList list = cfg.value("clock/alarms").toList();
-        QVariantMap m;
-        m.insert("unit", unit);
-        m.insert("time", hhmm);
-        m.insert("name", name);
-        m.insert("days", dayMask & 0x7f);
-        list << m;
-        cfg.setValue("clock/alarms", list);
-    }
+        const bool had = cfg.contains("clock/alarms");
+        const QVariant prev = cfg.value("clock/alarms");
+        QVariantList list = prev.toList();
+        bool present = false;
+        for (const QVariant &v : list)
+            present = present || v.toMap().value("unit").toString() == unit;
+        if (!present) {
+            QVariantMap m;
+            m.insert("unit", unit);
+            m.insert("time", hhmm);
+            m.insert("name", name);
+            m.insert("days", dayMask & 0x7f);
+            list << m;
+            cfg.setValue("clock/alarms", list);
+        }
+        cfg.sync();
+        if (cfg.status() == QSettings::NoError)
+            return true;
+        if (had)
+            cfg.setValue("clock/alarms", prev);
+        else
+            cfg.remove("clock/alarms");
+        return false;
+    };
+    auto saved = std::make_shared<bool>(restored || persist());
 
     // systemd-run / systemctl run asynchronously. The switch stays disabled until the command has
     // finished, so a stop never overtakes a start that is still running, and the card only shows a
@@ -2519,7 +2599,7 @@ void ClockApp::addAlarmCard(const QTime &time, const QString &name, int dayMask,
     const QString scheduledText = "Gepland om " + hhmm + " (blijft actief op de achtergrond).";
 
     connect(sw, &QAbstractButton::toggled, card,
-            [status, unit, hhmm, name, dayMask, runCommand, setConfirmed, scheduledText](bool on) {
+            [status, unit, hhmm, name, dayMask, runCommand, setConfirmed, scheduledText, persist, saved](bool on) {
         if (!on) {
             status->setText("Uitschakelen…");
             runCommand("systemctl", {"--user", "stop", unit + ".timer"}, [setConfirmed](int code) {
@@ -2529,6 +2609,10 @@ void ClockApp::addAlarmCard(const QTime &time, const QString &name, int dayMask,
                 else
                     setConfirmed(true, "Kan het alarm niet uitschakelen. Probeer het opnieuw.");
             });
+            return;
+        }
+        if (!*saved && !(*saved = persist())) {
+            setConfirmed(false, "Kan het alarm niet opslaan. Probeer het opnieuw.");
             return;
         }
         QStringList args = buildSystemdAlarmArgs(hhmm, name, dayMask);
@@ -2547,7 +2631,15 @@ void ClockApp::addAlarmCard(const QTime &time, const QString &name, int dayMask,
         status->setText("Status controleren…");
         runCommand("systemctl", {"--user", "is-active", "--quiet", unit + ".timer"},
                    [setConfirmed, scheduledText](int code) {
-            setConfirmed(code == 0, code == 0 ? scheduledText : QStringLiteral("Uit"));
+            // 0: active. 3/4: systemctl answered that the timer is inactive or unknown.
+            // Anything else (-1: systemctl did not run) leaves the state open: keep the switch
+            // on, so the next click asks for an explicit stop and never starts a second timer.
+            if (code == 0)
+                setConfirmed(true, scheduledText);
+            else if (code == 3 || code == 4)
+                setConfirmed(false, QStringLiteral("Uit"));
+            else
+                setConfirmed(true, QStringLiteral("Status onbekend. Schakel uit om het alarm zeker te stoppen."));
         });
     } else if (enabled) {
         sw->setChecked(true);
