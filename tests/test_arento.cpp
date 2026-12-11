@@ -2825,6 +2825,131 @@ int main(int argc, char *argv[])
                       "Instellingen: accountfoto, volledige naam en 'Lokaal account' linksboven");
     }
 
+    // ---- Start menu like Windows 11 24H2: Vastgemaakt / Aanbevolen, "Alle apps" page, neutral acrylic ----
+    {
+        StartMenu w11Start;
+        w11Start.setLayoutMode(StartMenu::LayoutMode::Standard);
+        bool hasPinnedHeader = false;
+        bool hasRecHeader = false;
+        bool hasOldAllSection = false;
+        for (QLabel *lbl : w11Start.findChildren<QLabel *>()) {
+            if (lbl->text() == "Vastgemaakt") hasPinnedHeader = true;
+            if (lbl->text() == "Aanbevolen") hasRecHeader = true;
+            if (lbl->text() == "Alle" || lbl->text() == "<b>Alle</b>") hasOldAllSection = true;
+        }
+        QPushButton *allAppsBtn = nullptr;
+        QPushButton *backBtn = nullptr;
+        bool hasLayoutBtn = false;
+        bool hasMoreBtn = false;
+        for (QPushButton *btn : w11Start.findChildren<QPushButton *>()) {
+            if (btn->text().startsWith("Alle apps")) allAppsBtn = btn;
+            if (btn->text().contains("Terug")) backBtn = btn;
+            if (btn->text().contains("Indeling")) hasLayoutBtn = true;
+            if (btn->text().startsWith("Meer")) hasMoreBtn = true;
+        }
+        ARENTO_ASSERT(hasPinnedHeader && hasRecHeader && allAppsBtn && hasMoreBtn && backBtn
+                          && !hasLayoutBtn && !hasOldAllSection,
+                      "Startmenu: 'Vastgemaakt' + 'Alle apps', 'Aanbevolen' + 'Meer', geen 'Indeling' of 'Alle'-sectie");
+
+        QWidget *phonePanel = w11Start.findChild<QWidget *>("phonePanel");
+        ARENTO_ASSERT(!w11Start.isPhoneLinkPanelEnabled() && phonePanel && phonePanel->isHidden()
+                          && w11Start.width() <= 642,
+                      "Startmenu: geen 'Je mobiele apparaat'-paneel standaard, één paneel van max. 642 px");
+
+        int activeDots = 0;
+        for (QPushButton *dot : w11Start.findChildren<QPushButton *>("startPinDotActive")) {
+            if (!dot->isHidden()) ++activeDots;
+        }
+        w11Start.setPinnedPage(1);
+        int pageTwoTiles = 0;
+        if (QWidget *pinGrid = w11Start.findChild<QWidget *>("startPinnedGrid")) {
+            for (QToolButton *tile : pinGrid->findChildren<QToolButton *>()) {
+                if (!tile->isHidden()) ++pageTwoTiles;
+            }
+        }
+        ARENTO_ASSERT(w11Start.pinnedPageCount() == 2 && activeDots == 1 && w11Start.pinnedPage() == 1
+                          && pageTwoTiles == 2,
+                      "Startmenu: 18 vastgemaakte apps per pagina (6x3) met paginapuntjes");
+        w11Start.setPinnedPage(0);
+
+        QWidget *allPage = w11Start.findChild<QWidget *>("startAllAppsPage");
+        QWidget *homePage = w11Start.findChild<QWidget *>("startHomePage");
+        if (allAppsBtn) allAppsBtn->click();
+        const bool allAppsOpened = w11Start.isAllAppsShown() && allPage && !allPage->isHidden()
+                                   && homePage && homePage->isHidden() && w11Start.allAppsCount() >= 18;
+        ARENTO_ASSERT(allAppsOpened, "Startmenu: 'Alle apps' toont de alfabetische lijst in hetzelfde paneel");
+        auto *allList = w11Start.findChild<QListWidget *>("startAllApps");
+        const bool listKeyboard = allList && allList->focusPolicy() != Qt::NoFocus && allList->currentItem()
+                                  && allList->currentItem()->flags().testFlag(Qt::ItemIsSelectable);
+        if (allList) {
+            QKeyEvent typeK(QEvent::KeyPress, Qt::Key_K, Qt::NoModifier, QStringLiteral("k"));
+            QCoreApplication::sendEvent(allList, &typeK);
+        }
+        ARENTO_ASSERT(listKeyboard && w11Start.searchText() == "k",
+                      "Startmenu: 'Alle apps' is met het toetsenbord te bedienen; typen start zoeken");
+        w11Start.setSearchText(QString());
+        DesktopAppEntry ownNotepad;
+        ownNotepad.name = "Kladblok";
+        ownNotepad.execCmd = "/usr/local/bin/arento --app=notepad %F";
+        DesktopAppEntry projectExplorer;
+        projectExplorer.name = "Projectbestanden";
+        projectExplorer.execCmd = "/usr/local/bin/arento --app=explorer --dir=/home/alice/project";
+        DesktopAppEntry otherTerminal;
+        otherTerminal.name = "Terminal";
+        otherTerminal.execCmd = "gnome-terminal";
+        ARENTO_ASSERT(StartMenu::builtinIdForDesktopEntry(ownNotepad) == "notepad"
+                          && StartMenu::builtinIdForDesktopEntry(otherTerminal).isEmpty()
+                          && StartMenu::builtinIdForDesktopEntry(projectExplorer).isEmpty(),
+                      "Startmenu: 'Alle apps' ontdubbelt op app-identiteit en startargumenten, niet op weergavenaam");
+        if (backBtn) backBtn->click();
+        ARENTO_ASSERT(!w11Start.isAllAppsShown() && allPage && allPage->isHidden() && homePage && !homePage->isHidden(),
+                      "Startmenu: 'Terug' keert terug naar Vastgemaakt / Aanbevolen");
+
+        const QDateTime refNow(QDate(2026, 3, 10), QTime(15, 0));
+        ARENTO_ASSERT(StartMenu::relativeTimeText(refNow.addSecs(-30), refNow) == "Zojuist"
+                          && StartMenu::relativeTimeText(refNow.addSecs(-7200), refNow) == "2 uur geleden"
+                          && StartMenu::relativeTimeText(refNow.addDays(-1), refNow) == "Gisteren om 15:00",
+                      "Startmenu: Aanbevolen toont relatieve tijd ('2 uur geleden')");
+        w11Start.refreshRecommendedTimes(QDateTime::currentDateTime().addYears(2));
+        bool staleRelative = false;
+        for (QLabel *sub : w11Start.findChildren<QLabel *>("startRecSub")) {
+            if (sub->text().contains("geleden") || sub->text() == "Zojuist" || sub->text().startsWith("Gisteren"))
+                staleRelative = true;
+        }
+        ARENTO_ASSERT(!staleRelative, "Startmenu: relatieve tijd in Aanbevolen wordt bij openen herberekend");
+
+        const StartMenu::HomeRows smallRows = StartMenu::homeRowsForHeight(528, 3, 3);
+        const StartMenu::HomeRows fullRows = StartMenu::homeRowsForHeight(726, 3, 3);
+        const StartMenu::HomeRows tinyRows = StartMenu::homeRowsForHeight(400, 3, 3);
+        ARENTO_ASSERT(StartMenu::pinColumnsForWidth(642) == 6 && StartMenu::pinColumnsForWidth(480) == 4
+                          && fullRows.pins == 3 && fullRows.recs == 3 && smallRows.pins == 3 && smallRows.recs == 1
+                          && tinyRows.pins == 2 && tinyRows.recs == 0,
+                      "Startmenu: pinraster en Aanbevolen passen zich aan kleine schermen aan");
+
+        const QColor lightTint = Acrylic::flyoutTint(false);
+        const QColor darkTint = Acrylic::flyoutTint(true);
+        ARENTO_ASSERT(qAbs(lightTint.red() - lightTint.blue()) <= 2 && qAbs(lightTint.green() - lightTint.blue()) <= 2
+                          && qAbs(darkTint.red() - darkTint.blue()) <= 2 && lightTint.lightness() > 240
+                          && Acrylic::flyoutTintAlpha(false) >= 230,
+                      "Acrylic: neutrale (grijze, niet blauwe) flyout-tint met hoge dekking");
+
+        QPixmap blueWp(160, 160);
+        blueWp.fill(QColor(15, 110, 220));
+        Acrylic::updateBackdrop(blueWp, QColor(15, 110, 220), QSize(320, 240));
+        Acrylic::invalidateLiveRegion();
+        QImage flyoutImg(64, 64, QImage::Format_ARGB32);
+        flyoutImg.fill(Qt::transparent);
+        {
+            QPainter fp(&flyoutImg);
+            Acrylic::SurfaceOptions flyoutOpts;
+            flyoutOpts.radius = 0;
+            Acrylic::paintMaterial(fp, nullptr, QRect(0, 0, 64, 64), flyoutOpts);
+        }
+        const QColor flyoutPx = flyoutImg.pixelColor(32, 32);
+        ARENTO_ASSERT(flyoutPx.red() >= 220 && flyoutPx.blue() - flyoutPx.red() <= 24,
+                      "Acrylic: lichte flyouts boven een blauwe achtergrond blijven bijna wit-grijs");
+    }
+
     // ---- Account picture: save keeps the old one on failure, Settings refreshes in place ----
     {
         QTemporaryDir picHome;
