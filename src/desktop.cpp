@@ -4001,7 +4001,8 @@ void Desktop::contextMenuEvent(QContextMenuEvent *e)
     const QPoint at = e->globalPos();
     e->accept();
     auto classic = [this](QMenu *m) { fillClassicDesktopMenu(m); };
-    if (ContextMenu::classicRequested()) {
+    // Shift+right-click, Shift+F10 and the Menu key open the classic menu directly
+    if (ContextMenu::classicRequested() || e->reason() == QContextMenuEvent::Keyboard) {
         QTimer::singleShot(0, this, [this, at, classic] { ContextMenu::showClassic(this, at, classic); });
         return;
     }
@@ -4011,49 +4012,27 @@ void Desktop::contextMenuEvent(QContextMenuEvent *e)
     const QString sortKey = st.value("desktop/sortKey", "name").toString();
     const bool iconsShown = st.value("desktop/showIcons", true).toBool();
 
-    QMenu *menu = ContextMenu::create(this);
-    QMenu *view = ContextMenu::addSubmenu(menu, "view", "Beeld");
-    auto setSize = [this](const QString &k) {
+    DesktopView::MenuHandlers h;
+    h.setIconSize = [this](const QString &k) {
         QSettings("Arento", "ArentoOS").setValue("desktop/iconSizeKey", k);
         rebuildDesktopIcons();
     };
-    ContextMenu::addChoice(view, "Grote pictogrammen", sizeKey == "large", [setSize] { setSize("large"); });
-    ContextMenu::addChoice(view, "Normale pictogrammen", sizeKey == "medium", [setSize] { setSize("medium"); });
-    ContextMenu::addChoice(view, "Kleine pictogrammen", sizeKey == "small", [setSize] { setSize("small"); });
-    view->addSeparator();
-    QAction *showIcons = view->addAction("Bureaubladpictogrammen weergeven");
-    showIcons->setCheckable(true);
-    showIcons->setChecked(iconsShown);
-    connect(showIcons, &QAction::toggled, this, [this](bool on) {
-        QSettings("Arento", "ArentoOS").setValue("desktop/showIcons", on);
-        if (m_iconArea) m_iconArea->setVisible(on);
-    });
-
-    QMenu *sort = ContextMenu::addSubmenu(menu, "sort", "Sorteren op");
-    auto setSort = [this](const QString &k) {
+    h.setSort = [this](const QString &k) {
         QSettings("Arento", "ArentoOS").setValue("desktop/sortKey", k);
         rebuildDesktopIcons();
     };
-    ContextMenu::addChoice(sort, "Naam", sortKey == "name", [setSort] { setSort("name"); });
-    ContextMenu::addChoice(sort, "Grootte", sortKey == "size", [setSort] { setSort("size"); });
-    ContextMenu::addChoice(sort, "Itemtype", sortKey == "type", [setSort] { setSort("type"); });
-    ContextMenu::addChoice(sort, "Datum gewijzigd", sortKey == "date", [setSort] { setSort("date"); });
-
-    ContextMenu::addItem(menu, "refresh", "Vernieuwen", [this] { rebuildDesktopIcons(); update(); });
-    menu->addSeparator();
-    QMenu *nw = ContextMenu::addSubmenu(menu, "add", "Nieuw");
-    ContextMenu::addItem(nw, "folder", "Map", [this] { newDesktopFolder(); });
-    nw->addSeparator();
-    ContextMenu::addItem(nw, "document", "Tekstdocument", [this] { newDesktopTextFile(); });
-    menu->addSeparator();
-    ContextMenu::addItem(menu, "display", "Beeldscherminstellingen", [this] { openSettingsPage("display"); });
-    ContextMenu::addItem(menu, "brush", "Aan persoonlijke voorkeur aanpassen", [this] { openSettingsPage("personalization"); });
-    menu->addSeparator();
-    ContextMenu::addItem(menu, "terminal", "Openen in Terminal", [this] {
-        openTerminal(QStandardPaths::writableLocation(QStandardPaths::DesktopLocation));
-    });
-    menu->addSeparator();
-    ContextMenu::addShowMoreOptions(menu, classic);
+    h.showIcons = [this](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("desktop/showIcons", on);
+        if (m_iconArea) m_iconArea->setVisible(on);
+    };
+    h.refresh = [this] { rebuildDesktopIcons(); update(); };
+    h.newFolder = [this] { newDesktopFolder(); };
+    h.newTextFile = [this] { newDesktopTextFile(); };
+    h.displaySettings = [this] { openSettingsPage("display"); };
+    h.personalization = [this] { openSettingsPage("personalization"); };
+    h.openTerminal = [this] { openTerminal(QStandardPaths::writableLocation(QStandardPaths::DesktopLocation)); };
+    h.fillClassic = classic;
+    QMenu *menu = DesktopView::buildMenu(this, sizeKey, sortKey, iconsShown, h);
 
     QPointer<QMenu> guard(menu);
     QTimer::singleShot(0, this, [guard, at] {

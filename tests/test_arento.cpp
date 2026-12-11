@@ -2881,6 +2881,119 @@ int main(int argc, char *argv[])
                       "Verkenner: sorteren via de kolomkop van het splitpaneel herschikt de zichtbare groepering");
     }
 
+    // ---- Windows 11 contextmenu's: icoonrij, sneltoetsen, Meer opties weergeven, bureaublad ----
+    {
+        QTemporaryDir cmTmp;
+        QDir(cmTmp.path()).mkpath("map");
+        {
+            QFile cmFile(cmTmp.path() + "/notitie.txt");
+            if (cmFile.open(QIODevice::WriteOnly)) cmFile.write("x");
+        }
+        Explorer cmEx(cmTmp.path());
+        QMenu *fileMenu = cmEx.contextMenuForPath(cmTmp.path() + "/notitie.txt");
+        QWidget *iconRow = ContextMenu::commandBarOf(fileMenu);
+        QStringList rowTips;
+        if (iconRow)
+            for (QToolButton *b : iconRow->findChildren<QToolButton *>())
+                rowTips << b->toolTip();
+        const bool rowOk = rowTips.size() == 5 && rowTips.at(0).startsWith("Knippen")
+            && rowTips.at(1).startsWith(QString::fromUtf8("Kopiëren")) && rowTips.at(2).startsWith("Naam wijzigen")
+            && rowTips.at(3) == "Delen" && rowTips.at(4).startsWith("Verwijderen");
+        ARENTO_ASSERT(rowOk && fileMenu->actions().first()->objectName() == "contextCommandBarAction",
+                      "Contextmenu Verkenner: icoonrij met Knippen, Kopiëren, Naam wijzigen, Delen, Verwijderen (tooltips)");
+        QStringList fileEntries;
+        for (QAction *a : fileMenu->actions())
+            if (!a->isSeparator()) fileEntries << ContextMenu::labelOf(a) + "|" + ContextMenu::shortcutOf(a);
+        const QList<QAction *> fileActs = fileMenu->actions();
+        const bool moreLast = fileActs.last()->objectName() == "showMoreOptions"
+            && fileActs.at(fileActs.size() - 2)->isSeparator();
+        ARENTO_ASSERT(fileEntries.contains("Openen|Enter") && fileEntries.contains("Openen met|")
+                          && fileEntries.contains("Toevoegen aan favorieten|")
+                          && fileEntries.contains("Comprimeren naar ZIP-bestand|")
+                          && fileEntries.contains(QString::fromUtf8("Als pad kopiëren|Ctrl+Shift+C"))
+                          && fileEntries.contains("Eigenschappen|Alt+Enter")
+                          && fileEntries.contains("Meer opties weergeven|Shift+F10") && moreLast,
+                      "Contextmenu Verkenner: Windows 11-items met sneltoetsen rechts en Meer opties weergeven onderaan");
+        QMenu *openWithSub = cmEx.findChild<QMenu *>("openWithSubmenu");
+        ARENTO_ASSERT(openWithSub && !openWithSub->actions().isEmpty()
+                          && ContextMenu::labelOf(openWithSub->actions().last()) == "Een andere app kiezen",
+                      "Contextmenu Verkenner: Openen met is een submenu met Een andere app kiezen");
+        delete fileMenu;
+
+        QMenu *bgMenu = cmEx.contextMenuForPath(QString());
+        QStringList bgEntries;
+        for (QAction *a : bgMenu->actions())
+            if (!a->isSeparator()) bgEntries << ContextMenu::labelOf(a) + "|" + ContextMenu::shortcutOf(a);
+        ARENTO_ASSERT(bgEntries.contains("Weergave|") && bgEntries.contains("Sorteren op|")
+                          && bgEntries.contains("Groeperen op|") && bgEntries.contains("Nieuw|")
+                          && bgEntries.contains("Eigenschappen|Alt+Enter") && bgEntries.contains("Openen in Terminal|")
+                          && bgEntries.last() == "Meer opties weergeven|Shift+F10",
+                      "Contextmenu Verkenner: lege ruimte toont Weergave, Sorteren op, Groeperen op, Nieuw, Eigenschappen, Terminal");
+        delete bgMenu;
+
+        QListView *cmList = nullptr;
+        for (QListView *lv : cmEx.findChildren<QListView *>())
+            if (!qobject_cast<QListWidget *>(lv) && qobject_cast<QFileSystemModel *>(lv->model()))
+                cmList = lv;
+        bool menuKeyClassic = false;
+        bool shiftF10Classic = false;
+        if (cmList) {
+            QKeyEvent menuKey(QEvent::KeyPress, Qt::Key_Menu, Qt::NoModifier);
+            QApplication::sendEvent(cmList, &menuKey);
+            QMenu *classic1 = cmEx.findChild<QMenu *>("classicContextMenu");
+            menuKeyClassic = classic1 != nullptr;
+            delete classic1;
+            QKeyEvent shiftKey(QEvent::KeyPress, Qt::Key_F10, Qt::ShiftModifier);
+            QApplication::sendEvent(cmList, &shiftKey);
+            QMenu *classic2 = cmEx.findChild<QMenu *>("classicContextMenu");
+            shiftF10Classic = classic2 != nullptr;
+            delete classic2;
+        }
+        ARENTO_ASSERT(menuKeyClassic && shiftF10Classic,
+                      "Contextmenu Verkenner: Menutoets en Shift+F10 openen direct het klassieke menu");
+
+        // Menu key in the split pane: folder actions target the split pane's folder
+        cmEx.toggleSplitView();
+        QTreeView *cmSplit = nullptr;
+        for (QTreeView *tv : cmEx.findChildren<QTreeView *>())
+            if (tv->objectName() != "detailsView" && !qobject_cast<QTreeWidget *>(tv) && tv->model())
+                cmSplit = tv;
+        auto *cmModel = cmSplit ? qobject_cast<QFileSystemModel *>(cmSplit->model()) : nullptr;
+        QString splitTarget;
+        QString mainTarget;
+        if (cmSplit && cmModel && cmList) {
+            cmSplit->setRootIndex(cmModel->index(cmTmp.path() + "/map"));
+            QKeyEvent splitKey(QEvent::KeyPress, Qt::Key_Menu, Qt::NoModifier);
+            QApplication::sendEvent(cmSplit, &splitKey);
+            QMenu *splitClassic = cmEx.findChild<QMenu *>("classicContextMenu");
+            if (splitClassic) splitTarget = splitClassic->property("targetDir").toString();
+            delete splitClassic;
+            QKeyEvent mainKey(QEvent::KeyPress, Qt::Key_Menu, Qt::NoModifier);
+            QApplication::sendEvent(cmList, &mainKey);
+            QMenu *mainClassic = cmEx.findChild<QMenu *>("classicContextMenu");
+            if (mainClassic) mainTarget = mainClassic->property("targetDir").toString();
+            delete mainClassic;
+        }
+        ARENTO_ASSERT(QFileInfo(splitTarget) == QFileInfo(cmTmp.path() + "/map")
+                          && QFileInfo(mainTarget) == QFileInfo(cmTmp.path()),
+                      "Contextmenu Verkenner: Plakken en Nieuw in het splitpaneel gebruiken de map van dat paneel");
+        const QList<QPair<QString, QString>> cmNav = cmEx.navigationItems();
+        ARENTO_ASSERT(cmNav.contains(qMakePair(QStringLiteral("Favorieten"), QStringLiteral("tag://Favorieten"))),
+                      "Contextmenu Verkenner: navigatievenster heeft een ingang Favorieten naar de favorietentag");
+
+        QWidget deskHost;
+        QMenu *deskMenu = DesktopView::buildMenu(&deskHost, "medium", "name", true, DesktopView::MenuHandlers());
+        QStringList deskLabels;
+        for (QAction *a : deskMenu->actions())
+            if (!a->isSeparator()) deskLabels << ContextMenu::labelOf(a);
+        const QStringList deskExpected = {"Weergave", "Sorteren op", "Vernieuwen", "Nieuw",
+                                          "Beeldscherminstellingen", "Persoonlijke instellingen",
+                                          "Openen in Terminal", "Meer opties weergeven"};
+        ARENTO_ASSERT(deskLabels == deskExpected,
+                      "Contextmenu bureaublad: Weergave, Sorteren op, Vernieuwen, Nieuw, Beeldscherm, Persoonlijke instellingen, Terminal, Meer opties");
+        delete deskMenu;
+    }
+
     // ---- Verkenner als Windows 11: tabbladen in de titelbalk, Start, stationsletters, opdrachtbalk ----
     {
         const QStringList driveMounts = {"/media/usb", "/", "/home/data", "/mnt/backup"};
