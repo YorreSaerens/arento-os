@@ -72,6 +72,10 @@ need_text session/arento-session "QT_QPA_PLATFORMTHEME=gtk3"
 need_text session/arento-session "QT_QPA_PLATFORMTHEME=qt5ct"
 need_text packaging/deps.sh '"qt5ct"'
 need_text packaging/deps.sh '"qt6ct"'
+# qt5ct/qt6ct config: a monospace FixedFont next to the Selawik UI font
+need_text src/desktop.cpp '"[Fonts]\n"'
+need_text src/desktop.cpp 'general=\"Selawik,10,'
+need_text src/desktop.cpp 'fixed=\"Monospace,10,'
 need_text session/arento-session "/etc/xdg/arento:"
 need_text session/picom.conf "corner-radius = 8;"
 need_text session/picom.conf "class_g = 'Arento OS'"

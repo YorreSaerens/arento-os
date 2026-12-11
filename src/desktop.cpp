@@ -3630,7 +3630,14 @@ void Desktop::syncExternalThemes(bool dark)
             "icon_theme=%1\n"
             "standard_dialogs=gtk3\n"
             "custom_palette=true\n"
-            "color_scheme_path=/usr/share/%2/colors/%3.conf\n")
+            "color_scheme_path=/usr/share/%2/colors/%3.conf\n"
+            "\n"
+            // Without [Fonts] qt5ct/qt6ct use the UI font for FixedFont as well, so text columns
+            // in external apps lose their alignment. QFont::toString() 10-field form (read by Qt 5
+            // and Qt 6); quoted, or QSettings splits the value at the commas into a list.
+            "[Fonts]\n"
+            "general=\"Selawik,10,-1,5,50,0,0,0,0,0\"\n"
+            "fixed=\"Monospace,10,-1,2,50,0,0,0,1,0\"\n")
             .arg(iconTheme, tool, dark ? QStringLiteral("darker") : QStringLiteral("airy"));
         const QString full = QDir::homePath() + "/.config/" + tool + "/" + tool + ".conf";
         QDir().mkpath(QFileInfo(full).absolutePath());
