@@ -259,7 +259,9 @@ QStringList detectLuksDevices()
 bool enrollTpm2ForLuks(const QString &luksDev, QWidget *parent)
 {
     if (QStandardPaths::findExecutable("systemd-cryptenroll").isEmpty()) {
-        QMessageBox::information(parent, "TPM2-ontgrendeling", "Apparaatversleuteling is niet beschikbaar op dit systeem.");
+        QMessageBox::information(parent, "TPM2-ontgrendeling",
+                                 "Automatisch ontgrendelen met de TPM-chip kan op dit systeem niet worden ingesteld: "
+                                 "het onderdeel voor sleutelbeheer ontbreekt. De versleuteling zelf blijft actief.");
         return false;
     }
     QString out;
@@ -273,7 +275,9 @@ bool enrollTpm2ForLuks(const QString &luksDev, QWidget *parent)
 bool generateLuksRecoveryKey(const QString &luksDev, QWidget *parent)
 {
     if (QStandardPaths::findExecutable("systemd-cryptenroll").isEmpty()) {
-        QMessageBox::information(parent, "Herstelsleutel", "Apparaatversleuteling is niet beschikbaar op dit systeem.");
+        QMessageBox::information(parent, "Herstelsleutel",
+                                 "Een herstelsleutel aanmaken is op dit systeem niet mogelijk: "
+                                 "het onderdeel voor sleutelbeheer ontbreekt. De versleuteling zelf blijft actief.");
         return false;
     }
     QString out;

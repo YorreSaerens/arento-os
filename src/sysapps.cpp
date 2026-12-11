@@ -32,7 +32,7 @@ EventViewerApp::EventViewerApp(QWidget *parent)
 
     // Header & controls
     auto *top = new QHBoxLayout();
-    auto *title = new QLabel("<b style='font-size:15px;'>Logboeken</b>  <span style='font-size:11px; color:#71717a;'>Windows-logboeken</span>", this);
+    auto *title = new QLabel("<b style='font-size:15px;'>Logboeken</b>  <span style='font-size:11px; color:#71717a;'>Systeemlogboeken</span>", this);
     top->addWidget(title);
     top->addStretch();
 
