@@ -1706,7 +1706,7 @@ void TaskManager::refresh()
     for (const auto &p : allProcs) {
         totalThreads += p.threads;
         if (!filter.isEmpty() && !p.name.toLower().contains(filter) && !QString::number(p.pid).contains(filter)
-            && !p.windowTitle.toLower().contains(filter))
+            && !p.windowTitle.toLower().contains(filter) && !p.displayName.toLower().contains(filter))
             continue;
         if (p.category == CatApp) appProcs << p;
         else if (p.category == CatShell) shellProcs << p;
