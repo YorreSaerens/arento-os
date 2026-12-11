@@ -382,11 +382,16 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     m_scroll = new QScrollArea(body);
     m_scroll->setObjectName("photoCanvas");
     m_scroll->setAlignment(Qt::AlignCenter);
-    m_scroll->setWidgetResizable(false);
+    // Empty state: the label fills the viewport and wraps, so the hint is never clipped (the label's
+    // initial size was computed before the style sheet font applied). renderImage() switches back to a
+    // pixmap-sized, scrollable label.
+    m_scroll->setWidgetResizable(true);
     m_scroll->setFrameShape(QFrame::NoFrame);
     m_imgLabel = new QLabel(kPhotoEmptyText, m_scroll);
     m_imgLabel->setObjectName("photoImage");
     m_imgLabel->setAlignment(Qt::AlignCenter);
+    m_imgLabel->setWordWrap(true);
+    m_imgLabel->setContentsMargins(24, 0, 24, 0);
     m_scroll->setWidget(m_imgLabel);
 
     // Round previous/next buttons on the left/right edge of the image.
@@ -648,7 +653,9 @@ void PhotoViewer::deleteCurrent()
     m_origPixmap = QPixmap();
     m_imgLabel->setPixmap(QPixmap());
     m_imgLabel->setText(kPhotoEmptyText);
-    m_imgLabel->adjustSize();
+    m_imgLabel->setWordWrap(true);
+    m_imgLabel->setContentsMargins(24, 0, 24, 0);
+    m_scroll->setWidgetResizable(true);
     m_titleLabel->setText("Foto's");
     setWindowTitle("Foto's");
     m_infoLabel->setText("Verplaatst naar de Prullenbak.");
@@ -761,6 +768,9 @@ void PhotoViewer::renderImage()
     const QPixmap pm = buildProcessedPixmap();
     const QSize targetSize(qMax(16, int(pm.width() * m_zoom)), qMax(16, int(pm.height() * m_zoom)));
     const QPixmap scaled = pm.scaled(targetSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    m_imgLabel->setWordWrap(false);
+    m_imgLabel->setContentsMargins(0, 0, 0, 0);
+    m_scroll->setWidgetResizable(false);
     m_imgLabel->setPixmap(scaled);
     m_imgLabel->resize(scaled.size());
     m_zoomLabel->setText(QString("%1%").arg(qRound(m_zoom * 100)));

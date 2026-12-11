@@ -1753,6 +1753,18 @@ int main(int argc, char *argv[])
                                   && w11Photos.findChild<QToolButton *>("photoInfo");
         ARENTO_ASSERT(photoButtons && photoWallpaper,
                       "Foto's heeft knoppen Draaien/Verwijderen/Info en een menu met 'Instellen als achtergrond'");
+
+        // Empty state hint wraps inside the canvas and is never clipped
+        w11Photos.resize(520, 420);
+        w11Photos.show();
+        QApplication::processEvents();
+        auto *photoCanvas = w11Photos.findChild<QScrollArea *>("photoCanvas");
+        auto *photoHint = w11Photos.findChild<QLabel *>("photoImage");
+        const bool hintFits = photoCanvas && photoHint && photoCanvas->widgetResizable() && photoHint->wordWrap()
+                              && photoHint->width() <= photoCanvas->viewport()->width()
+                              && photoHint->text().endsWith("om een afbeelding te bekijken.");
+        ARENTO_ASSERT(hintFits, "Foto's lege staat: tekst loopt door binnen het canvas en wordt niet afgekapt");
+        w11Photos.hide();
     }
 
     {
