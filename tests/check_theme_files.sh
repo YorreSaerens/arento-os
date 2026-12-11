@@ -69,6 +69,9 @@ need_text session/gtk-settings.ini "gtk-decoration-layout=:minimize,maximize,clo
 need_text session/gtk-settings.ini "gtk-cursor-theme-size=24"
 need_text session/90_arento.gschema.override "[org.gnome.desktop.interface:Arento]"
 need_text session/arento-session "QT_QPA_PLATFORMTHEME=gtk3"
+need_text session/arento-session "QT_QPA_PLATFORMTHEME=qt5ct"
+need_text packaging/deps.sh '"qt5ct"'
+need_text packaging/deps.sh '"qt6ct"'
 need_text session/arento-session "/etc/xdg/arento:"
 need_text session/picom.conf "corner-radius = 8;"
 need_text session/picom.conf "class_g = 'Arento OS'"

@@ -45,6 +45,9 @@
 
 /* ---- Base ---- */
 * { outline-color: alpha(#1a1a1a, 0.9); outline-width: 2px; outline-offset: -2px; -gtk-secondary-caret-color: #005fb8; }
+/* GTK 4 draws outlines whenever the style is set and also flags focus-visible on the
+   ancestors of the focus widget, so only the focused widget gets the keyboard focus ring. */
+*:focus:focus-visible { outline-style: solid; }
 window, .background { background-color: #f3f3f3; color: #1a1a1a; }
 window:backdrop, .background:backdrop { color: #1a1a1a; }
 .view, textview text, iconview, treeview.view, list, listview, columnview, gridview, sheet { background-color: #ffffff; color: #1a1a1a; }

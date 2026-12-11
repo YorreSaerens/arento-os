@@ -36,25 +36,44 @@ export GTK_CSD=1
 #   written by the shell on a light/dark switch, still takes precedence.
 #   GTK_THEME is deliberately NOT exported: it would pin one variant and stop
 #   the live light/dark switch.
-# - Qt 5/6: the gtk3 platform theme (qt5-/qt6-gtk-platformtheme) gives external
-#   Qt apps the GTK palette, fonts, icons and file dialogs. Only exported when
-#   the plugin is installed; the shell itself drops it for its own QApplication.
+# - Qt 5/6: one QT_QPA_PLATFORMTHEME serves both Qt versions. Qt 5's gtk3
+#   platform theme only takes fonts, icons and dialogs from GTK, not the palette
+#   (that arrived in Qt 6.5), so Qt 5 apps would stay light in dark mode. When
+#   qt5ct (Qt 5) and qt6ct (Qt 6, which also answers to the "qt5ct" key) are both
+#   installed we export qt5ct: both read the palette the shell writes to
+#   ~/.config/qt{5,6}ct on a light/dark switch. Otherwise gtk3 (qt5-/qt6-gtk-
+#   platformtheme). qt5ct is never exported without qt6ct, or Qt 6 apps would
+#   lose their platform theme. The shell drops it for its own QApplication.
 # - Cursor: Adwaita at 24 px (Win11-style cursor theme is future work).
 # ---------------------------------------------------------------------------
 case ":${XDG_CONFIG_DIRS:-/etc/xdg}:" in
     *:/etc/xdg/arento:*) ;;
     *) export XDG_CONFIG_DIRS="/etc/xdg/arento:${XDG_CONFIG_DIRS:-/etc/xdg}" ;;
 esac
-if [ -z "${QT_QPA_PLATFORMTHEME:-}" ]; then
-    for qpa in /usr/lib/*/qt6/plugins/platformthemes/libqgtk3.so \
-               /usr/lib/*/qt5/plugins/platformthemes/libqgtk3.so \
-               /usr/lib/qt6/plugins/platformthemes/libqgtk3.so \
-               /usr/lib/qt/plugins/platformthemes/libqgtk3.so; do
+# Prints 1 when one of the given plugin paths (globs) exists.
+arento_has_plugin() {
+    for qpa in "$@"; do
         if [ -e "$qpa" ]; then
-            export QT_QPA_PLATFORMTHEME=gtk3
-            break
+            echo 1
+            return
         fi
     done
+}
+if [ -z "${QT_QPA_PLATFORMTHEME:-}" ]; then
+    has_qt5ct=$(arento_has_plugin /usr/lib/*/qt5/plugins/platformthemes/libqt5ct.so \
+                                  /usr/lib/qt/plugins/platformthemes/libqt5ct.so)
+    has_qt6ct=$(arento_has_plugin /usr/lib/*/qt6/plugins/platformthemes/libqt6ct.so \
+                                  /usr/lib/qt6/plugins/platformthemes/libqt6ct.so)
+    has_gtk3=$(arento_has_plugin /usr/lib/*/qt6/plugins/platformthemes/libqgtk3.so \
+                                 /usr/lib/*/qt5/plugins/platformthemes/libqgtk3.so \
+                                 /usr/lib/qt6/plugins/platformthemes/libqgtk3.so \
+                                 /usr/lib/qt/plugins/platformthemes/libqgtk3.so)
+    if [ -n "$has_qt5ct" ] && [ -n "$has_qt6ct" ]; then
+        export QT_QPA_PLATFORMTHEME=qt5ct
+    elif [ -n "$has_gtk3" ]; then
+        export QT_QPA_PLATFORMTHEME=gtk3
+    fi
+    unset has_qt5ct has_qt6ct has_gtk3
 fi
 export XCURSOR_THEME="${XCURSOR_THEME:-Adwaita}"
 export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"

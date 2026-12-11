@@ -44,7 +44,9 @@
 @define-color content_view_bg #2b2b2b;
 
 /* ---- Base ---- */
-* { outline-color: alpha(#ffffff, 0.9); outline-width: 2px; outline-offset: -2px; -gtk-secondary-caret-color: #60cdff; }
+/* GTK 3 draws the outline only around the widget with visible keyboard focus; the
+   initial outline-style is none, so the style is needed for a visible focus ring. */
+* { outline-color: alpha(#ffffff, 0.9); outline-style: solid; outline-width: 2px; outline-offset: -2px; -gtk-secondary-caret-color: #60cdff; }
 window, .background { background-color: #202020; color: #ffffff; }
 window:backdrop, .background:backdrop { color: #ffffff; }
 .view, textview text, iconview, treeview.view, list, listview, columnview, gridview, sheet { background-color: #2b2b2b; color: #ffffff; }

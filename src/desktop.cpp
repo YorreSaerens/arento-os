@@ -3620,16 +3620,19 @@ void Desktop::syncExternalThemes(bool dark)
     QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "font-name", "Selawik 10"});
     QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "icon-theme", iconTheme});
 
-    // 3. Sync Qt5 & Qt6 external apps (qt5ct / qt6ct)
-    const QString qtIni = QString(
-        "[Appearance]\n"
-        "style=Fusion\n"
-        "icon_theme=Adwaita\n"
-        "custom_palette=true\n"
-        "color_scheme_path=%1\n")
-        .arg(dark ? "/usr/share/qt6ct/colors/darker.conf" : "/usr/share/qt6ct/colors/airy.conf");
-    for (const QString &sub : QStringList{"/.config/qt5ct/qt5ct.conf", "/.config/qt6ct/qt6ct.conf"}) {
-        const QString full = QDir::homePath() + sub;
+    // 3. Sync Qt5 & Qt6 external apps (qt5ct / qt6ct; arento-session selects them when both
+    //    are installed, because Qt 5's gtk3 platform theme does not apply the GTK palette).
+    //    Each tool ships its own colour schemes; file dialogs stay GTK.
+    for (const QString &tool : QStringList{QStringLiteral("qt5ct"), QStringLiteral("qt6ct")}) {
+        const QString qtIni = QString(
+            "[Appearance]\n"
+            "style=Fusion\n"
+            "icon_theme=%1\n"
+            "standard_dialogs=gtk3\n"
+            "custom_palette=true\n"
+            "color_scheme_path=/usr/share/%2/colors/%3.conf\n")
+            .arg(iconTheme, tool, dark ? QStringLiteral("darker") : QStringLiteral("airy"));
+        const QString full = QDir::homePath() + "/.config/" + tool + "/" + tool + ".conf";
         QDir().mkpath(QFileInfo(full).absolutePath());
         QSaveFile f(full);
         if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {

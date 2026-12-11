@@ -133,8 +133,8 @@ int main(int argc, char *argv[])
     if (cliRc >= 0)
         return cliRc;
 
-    // arento-session exports QT_QPA_PLATFORMTHEME=gtk3 so external Qt apps follow the
-    // Arento GTK theme. The shell styles itself (ArentoTheme), so it starts without that
+    // arento-session exports QT_QPA_PLATFORMTHEME (qt5ct or gtk3) so external Qt apps follow
+    // the Arento light/dark theme. The shell styles itself (ArentoTheme), so it starts without that
     // platform theme and restores the variable afterwards for the apps it launches.
     const QByteArray extPlatformTheme = qgetenv("QT_QPA_PLATFORMTHEME");
     if (!extPlatformTheme.isEmpty())

@@ -90,11 +90,14 @@ ARENTO_RECOMMENDS=(
     "gamemode"
     "at-spi2-core"
     # External apps in the Windows 11 look (Arento GTK theme): Adwaita fallback
-    # icons/cursor, gsettings + glib-compile-schemas, gtk3 platform theme for Qt apps
+    # icons/cursor, gsettings + glib-compile-schemas, gtk3 platform theme for Qt apps;
+    # qt5ct + qt6ct give Qt 5 apps the light/dark palette (see session/arento-session)
     "adwaita-icon-theme"
     "libglib2.0-bin"
     "qt6-gtk-platformtheme"
     "qt5-gtk-platformtheme"
+    "qt5ct"
+    "qt6ct"
 )
 
 # shellcheck disable=SC2034
