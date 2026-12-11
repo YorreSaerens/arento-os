@@ -19,6 +19,7 @@ class QTextEdit;
 class QStackedWidget;
 class QComboBox;
 class QTimer;
+class QDateTime;
 class QProcess;
 class QListWidget;
 class QTabBar;
@@ -62,6 +63,14 @@ public:
     ~SnippingToolApp() override;
     void setDarkTheme(bool dark);
     void setSnip(const QPixmap &pm);
+    // The capture asked for with newSnipRequested() ended: shows the window again (it hides
+    // itself before the grab) and reports a cancellation or error. Ignored without a request.
+    void snipRequestFinished(bool captured, const QString &error = QString());
+    bool snipRequestPending() const { return m_snipPending; }
+    // "Knipsel-<yyyyMMdd-HHmmss>.png" in dir, with "-2", "-3", ... when that file exists already
+    static QString uniqueSnipPath(const QString &dir, const QDateTime &when);
+    // Writes the PNG through QSaveFile: true only when the file is complete on disk
+    static bool saveSnipPng(const QPixmap &snip, const QString &path);
 
 signals:
     // fullScreen: capture the whole screen at once instead of a rectangle selection
@@ -69,6 +78,8 @@ signals:
     void toastRequested(const QString &title, const QString &message);
 
 private:
+    void requestSnip(bool fullScreen);
+    QWidget *snipHostWindow();
     void startNew();
     void toggleScreenRecording();
     void setSnipMode(int mode);
@@ -82,7 +93,10 @@ private:
     QToolButton *m_videoBtn = nullptr;
     QComboBox *m_delayCombo = nullptr;
     QTimer *m_delayTimer = nullptr;
+    QTimer *m_snipWatchdog = nullptr; // shows the window again when no answer ever comes
     bool m_pendingFullScreen = false;
+    bool m_snipPending = false;
+    QPointer<QWidget> m_hiddenHost;
     QWidget *m_editBar = nullptr;
     QProcess *m_recProc = nullptr;
     QString m_recPath;
@@ -224,12 +238,15 @@ public:
 
 private:
     void toggleRecording();
+    // Timer, record button and waveform back in the stopped state
+    void resetRecordingUi();
     void refreshRecordings();
     void loadMicrophones();
 
     class WaveWidget;
     WaveWidget *m_wave = nullptr;
     QLabel *m_timerLbl = nullptr;
+    QLabel *m_statusLbl = nullptr;
     QAbstractButton *m_recBtn = nullptr;
     QComboBox *m_micCombo = nullptr;
     QListWidget *m_list = nullptr;
@@ -293,6 +310,9 @@ public:
     explicit CameraApp(QWidget *parent = nullptr);
     ~CameraApp() override;
     void setDarkTheme(bool dark);
+    // True when the MP4 has a movie index (moov) with a video track: ffmpeg stopped with
+    // SIGTERM exits with 255 both with a finished file and with an unreadable one
+    static bool mp4HasVideoTrack(const QString &path);
 
 private:
     void detectCameras();

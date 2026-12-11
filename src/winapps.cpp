@@ -510,7 +510,14 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
     // screen recording starts.
     m_delayTimer = new QTimer(this);
     m_delayTimer->setSingleShot(true);
-    connect(m_delayTimer, &QTimer::timeout, this, [this] { emit newSnipRequested(m_pendingFullScreen); });
+    connect(m_delayTimer, &QTimer::timeout, this, [this] { requestSnip(m_pendingFullScreen); });
+    // Region selection can take a while; without any answer the window still comes back
+    m_snipWatchdog = new QTimer(this);
+    m_snipWatchdog->setSingleShot(true);
+    m_snipWatchdog->setInterval(120000);
+    connect(m_snipWatchdog, &QTimer::timeout, this, [this] {
+        snipRequestFinished(false, QStringLiteral("Er is geen knipsel gemaakt."));
+    });
 
     // Photo / video segmented toggle
     auto *seg = new QWidget(bar);
@@ -698,7 +705,75 @@ void SnippingToolApp::startNew()
         return;
     }
     m_delayTimer->stop();
+    requestSnip(fullScreen);
+}
+
+QWidget *SnippingToolApp::snipHostWindow()
+{
+    // In the shell the hosting WinWindow (a child of the desktop), in its own process the
+    // top-level frame; never the shell's desktop itself
+    for (QWidget *p = this; p; p = p->parentWidget()) {
+        if (p->inherits("WinWindow"))
+            return p;
+    }
+    return isWindow() ? this : nullptr;
+}
+
+void SnippingToolApp::requestSnip(bool fullScreen)
+{
+    if (m_snipPending)
+        return; // one capture at a time
+    m_snipPending = true;
+    // Like Windows: the Knipprogramma itself is not in the screenshot
+    QWidget *host = snipHostWindow();
+    if (host && host->isVisible()) {
+        m_hiddenHost = host;
+        host->hide();
+    }
+    m_snipWatchdog->start();
     emit newSnipRequested(fullScreen);
+}
+
+void SnippingToolApp::snipRequestFinished(bool captured, const QString &error)
+{
+    if (!m_snipPending)
+        return;
+    m_snipPending = false;
+    m_snipWatchdog->stop();
+    if (QWidget *host = m_hiddenHost.data()) {
+        host->show();
+        host->raise();
+    }
+    m_hiddenHost.clear();
+    if (!error.isEmpty())
+        m_status->setText(error);
+    else if (!captured)
+        m_status->setText(QStringLiteral("Knipsel geannuleerd."));
+    else
+        m_status->setText(QStringLiteral("Knipsel gemaakt en geopend."));
+}
+
+QString SnippingToolApp::uniqueSnipPath(const QString &dir, const QDateTime &when)
+{
+    const QString base = QDir(dir).filePath(QStringLiteral("Knipsel-") + when.toString(QStringLiteral("yyyyMMdd-HHmmss")));
+    QString path = base + QStringLiteral(".png");
+    for (int n = 2; QFileInfo::exists(path); ++n)
+        path = base + QStringLiteral("-%1.png").arg(n);
+    return path;
+}
+
+bool SnippingToolApp::saveSnipPng(const QPixmap &snip, const QString &path)
+{
+    if (snip.isNull() || path.isEmpty())
+        return false;
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly))
+        return false;
+    if (!snip.save(&out, "PNG")) {
+        out.cancelWriting();
+        return false;
+    }
+    return out.commit();
 }
 
 void SnippingToolApp::toggleScreenRecording()
@@ -711,6 +786,11 @@ void SnippingToolApp::toggleScreenRecording()
         updateNewButton();
         m_status->setText("Schermopname opgeslagen: " + m_recPath);
         emit toastRequested("Knipprogramma", "Schermopname opgeslagen in Video's.");
+        return;
+    }
+    // A photo snip already handed to the shell must not be grabbed while the video runs
+    if (m_snipPending) {
+        m_status->setText(QStringLiteral("Wacht tot het knipsel klaar is en start dan de video-opname."));
         return;
     }
     if (QStandardPaths::findExecutable("ffmpeg").isEmpty()) {
@@ -2129,6 +2209,15 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
                 *fresh = true;
                 expr->clear();
             }
+            // Backspace edits the typed text before it is converted: an entry too large for a
+            // double (e.g. 2 followed by 308 zeros) can then be corrected one digit at a time
+            if (t == "⌫") {
+                if (*fresh) return;
+                QString s = disp->text();
+                s.chop(1);
+                disp->setText((s.isEmpty() || s == "-") ? "0" : s);
+                return;
+            }
             bool ok = false;
             const double cur = calcParse(disp->text(), &ok);
             if (!ok && !digitKey) return;
@@ -2146,13 +2235,6 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
                 else if (std::isinf(v)) fail(QStringLiteral("Overloop"));
                 else { disp->setText(calcFormat(v, precision)); *fresh = true; }
             };
-            if (t == "⌫") {
-                if (*fresh) return;
-                QString s = disp->text();
-                s.chop(1);
-                disp->setText((s.isEmpty() || s == "-") ? "0" : s);
-                return;
-            }
             if (t == "%") {
                 // Like Windows: a percentage of the left operand for + and −,
                 // a plain fraction (cur / 100) for ×, ÷ and xʸ
@@ -2720,7 +2802,9 @@ void StickyNotesApp::saveAllNotes()
     QJsonArray arr;
     for (int i = 0; i < vl->count(); ++i) {
         QWidget *card = vl->itemAt(i)->widget();
-        if (!card || card->isHidden() || card->property("noteRemoved").toBool())
+        // Only removed notes are skipped: a card just added to the open window is still hidden
+        // until Qt shows it (queued), but must be saved right away
+        if (!card || card->property("noteRemoved").toBool())
             continue;
         if (auto *ed = card->findChild<QTextEdit *>()) {
             QJsonObject o;
@@ -2862,6 +2946,12 @@ SoundRecorderApp::SoundRecorderApp(QWidget *parent)
     mvl->addWidget(m_wave);
     mvl->addStretch(3);
     mvl->addWidget(m_recBtn, 0, Qt::AlignHCenter);
+    // Why a recording ended on its own (e.g. the microphone was disconnected)
+    m_statusLbl = new QLabel(mainPane);
+    m_statusLbl->setObjectName("recStatus");
+    m_statusLbl->setAlignment(Qt::AlignCenter);
+    m_statusLbl->setWordWrap(true);
+    mvl->addWidget(m_statusLbl);
 
     root->addWidget(left);
     root->addWidget(mainPane, 1);
@@ -2877,22 +2967,33 @@ SoundRecorderApp::SoundRecorderApp(QWidget *parent)
 
 SoundRecorderApp::~SoundRecorderApp()
 {
-    if (m_proc) { m_proc->terminate(); m_proc->waitForFinished(500); }
+    if (m_proc) {
+        m_proc->disconnect(this); // no "recording stopped" handling while being destroyed
+        m_proc->terminate();
+        m_proc->waitForFinished(500);
+    }
+}
+
+void SoundRecorderApp::resetRecordingUi()
+{
+    m_tick->stop();
+    m_wave->setRecording(false);
+    m_recBtn->setProperty("active", false);
+    m_recBtn->setAccessibleName("Opnemen");
+    m_recBtn->setToolTip("Opname starten (Ctrl+R)");
+    m_recBtn->update();
 }
 
 void SoundRecorderApp::toggleRecording()
 {
     if (m_proc) {
-        m_tick->stop();
+        // Stopped by the user: no "recording stopped" message from finished()
+        m_proc->disconnect(this);
         m_proc->terminate();
         m_proc->waitForFinished(1500);
         m_proc->deleteLater();
         m_proc = nullptr;
-        m_wave->setRecording(false);
-        m_recBtn->setProperty("active", false);
-        m_recBtn->setAccessibleName("Opnemen");
-        m_recBtn->setToolTip("Opname starten (Ctrl+R)");
-        m_recBtn->update();
+        resetRecordingUi();
         refreshRecordings();
         return;
     }
@@ -2900,6 +3001,28 @@ void SoundRecorderApp::toggleRecording()
     QDir().mkpath(dir);
     m_currentFile = QDir(dir).filePath("Opname_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".wav");
     m_proc = new QProcess(this);
+    // The recorder can end on its own (microphone gone, program missing or crashed): then the
+    // stopped state returns and the user is told; no other microphone is picked silently
+    QProcess *proc = m_proc;
+    auto ended = [this, proc](const QString &message) {
+        if (m_proc != proc)
+            return;
+        m_proc = nullptr;
+        proc->disconnect(this);
+        proc->deleteLater();
+        resetRecordingUi();
+        m_statusLbl->setText(message);
+        refreshRecordings();
+    };
+    connect(proc, &QProcess::finished, this, [ended](int, QProcess::ExitStatus) {
+        ended(QStringLiteral("De opname is gestopt. Controleer de microfoon en start opnieuw."));
+    });
+    connect(proc, &QProcess::errorOccurred, this, [ended, proc](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            ended(QStringLiteral("De opname kon niet worden gestart (pw-record of arecord ontbreekt)."));
+        else if (proc->state() == QProcess::NotRunning)
+            ended(QStringLiteral("De opname is gestopt. Controleer de microfoon en start opnieuw."));
+    });
     const QString source = m_micCombo ? m_micCombo->currentData().toString() : QString();
     if (!QStandardPaths::findExecutable("pw-record").isEmpty()) {
         QStringList args;
@@ -2915,6 +3038,9 @@ void SoundRecorderApp::toggleRecording()
     } else {
         m_proc->start("arecord", {"-f", "cd", m_currentFile});
     }
+    if (!m_proc)
+        return; // could not start: ended() already restored the stopped state
+    m_statusLbl->clear();
     m_seconds = 0;
     m_timerLbl->setText("00:00");
     m_wave->setRecording(true);
@@ -3692,6 +3818,87 @@ void CameraApp::stopVideo()
     });
 }
 
+namespace {
+// Walks the ISO-BMFF boxes in data[begin, end): true when a moov/trak/mdia/hdlr chain with
+// handler type "vide" is found
+bool mp4BoxesHaveVideo(const QByteArray &data, qint64 begin, qint64 end, int depth)
+{
+    if (depth > 4)
+        return false;
+    auto readU32 = [&data](qint64 at) -> quint64 {
+        const auto *b = reinterpret_cast<const uchar *>(data.constData() + at);
+        return (quint64(b[0]) << 24) | (quint64(b[1]) << 16) | (quint64(b[2]) << 8) | quint64(b[3]);
+    };
+    qint64 pos = begin;
+    while (pos + 8 <= end) {
+        quint64 size = readU32(pos);
+        const QByteArray type = data.mid(pos + 4, 4);
+        qint64 header = 8;
+        if (size == 1) {
+            if (pos + 16 > end)
+                return false;
+            size = (readU32(pos + 8) << 32) | readU32(pos + 12);
+            header = 16;
+        } else if (size == 0) {
+            size = quint64(end - pos);
+        }
+        if (size < quint64(header) || size > quint64(end - pos))
+            return false; // truncated or corrupt box
+        const qint64 boxEnd = pos + qint64(size);
+        if (type == "moov" || type == "trak" || type == "mdia") {
+            if (mp4BoxesHaveVideo(data, pos + header, boxEnd, depth + 1))
+                return true;
+        } else if (type == "hdlr" && depth == 3) {
+            // version/flags (4) + pre_defined (4), then the handler type
+            if (pos + header + 12 <= boxEnd && data.mid(pos + header + 8, 4) == "vide")
+                return true;
+        }
+        pos = boxEnd;
+    }
+    return false;
+}
+} // namespace
+
+bool CameraApp::mp4HasVideoTrack(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    // Find the top-level moov box without reading the (large) media data
+    qint64 pos = 0;
+    const qint64 fileSize = f.size();
+    while (pos + 8 <= fileSize) {
+        if (!f.seek(pos))
+            return false;
+        const QByteArray hdr = f.read(16);
+        if (hdr.size() < 8)
+            return false;
+        const auto *b = reinterpret_cast<const uchar *>(hdr.constData());
+        quint64 size = (quint64(b[0]) << 24) | (quint64(b[1]) << 16) | (quint64(b[2]) << 8) | quint64(b[3]);
+        if (size == 1) {
+            if (hdr.size() < 16)
+                return false;
+            size = 0;
+            for (int i = 8; i < 16; ++i)
+                size = (size << 8) | quint64(b[i]);
+        } else if (size == 0) {
+            size = quint64(fileSize - pos);
+        }
+        if (size < 8 || size > quint64(fileSize - pos))
+            return false;
+        if (hdr.mid(4, 4) == "moov") {
+            if (size > 64ull * 1024 * 1024)
+                return false;
+            if (!f.seek(pos))
+                return false;
+            const QByteArray moov = f.read(qint64(size));
+            return moov.size() == qint64(size) && mp4BoxesHaveVideo(moov, 0, moov.size(), 0);
+        }
+        pos += qint64(size);
+    }
+    return false;
+}
+
 void CameraApp::videoEnded(int exitCode, bool normalExit)
 {
     const bool requested = m_videoStopping;
@@ -3705,9 +3912,11 @@ void CameraApp::videoEnded(int exitCode, bool normalExit)
     m_shutter->setEnabled(true);
     setRecordingUi(false);
     // Saved only after a requested stop with a finished, non-empty file.
-    // ffmpeg exits with 0 after "q" and with 255 after SIGTERM (still finalized).
+    // ffmpeg exits with 0 after "q" and with 255 after SIGTERM: that code alone does not
+    // prove the MP4 was finalized, so then the file must have a readable video track.
     const QFileInfo fi(path);
-    const bool saved = requested && normalExit && (exitCode == 0 || exitCode == 255) && fi.exists() && fi.size() > 0;
+    const bool finished = exitCode == 0 || (exitCode == 255 && mp4HasVideoTrack(path));
+    const bool saved = requested && normalExit && fi.exists() && fi.size() > 0 && finished;
     if (saved)
         m_status->setText("Video opgeslagen: " + path);
     else if (requested)

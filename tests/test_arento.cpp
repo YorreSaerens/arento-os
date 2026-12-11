@@ -1493,7 +1493,7 @@ int main(int argc, char *argv[])
                 }
                 return caDisp->text();
             };
-            QString caMul, caAdd, caInv, caInvEq, caAfterErr, caDiv0, caDiv, caTiny, caPow;
+            QString caMul, caAdd, caInv, caInvEq, caAfterErr, caDiv0, caDiv, caTiny, caPow, caHuge;
             int caHistAfterInvEq = -1, caHistAfterDiv0 = -1, caHistAfterDiv = -1;
             if (caKeysFound) {
                 caMul = caPress("2 0 0 × 1 0 % =");
@@ -1509,6 +1509,10 @@ int main(int argc, char *argv[])
                 caHistAfterDiv = caHist->count() - before;
                 caTiny = caPress("C 0 , 0 0 0 0 0 0 0 0 0 0 0 0 1 1/x");
                 caPow = caPress("C 2 xʸ 3 =");
+                caPress("C 2");
+                for (int z = 0; z < 308; ++z)
+                    caPress("0");
+                caHuge = caPress("⌫");
             }
             const QString caDivZeroMsg = QStringLiteral("Kan niet delen door nul");
             ARENTO_ASSERT(caKeysFound && caMul == QLatin1String("20") && caAdd == QLatin1String("55"),
@@ -1520,6 +1524,8 @@ int main(int argc, char *argv[])
                           "Rekenmachine: delen door nul is een fout zonder geschiedenisregel; 7 ÷ 2 wel");
             ARENTO_ASSERT(caTiny == QLatin1String("1e+13") && caPow == QLatin1String("8"),
                           "Rekenmachine: 1/x van een kleine waarde werkt en xʸ staat in Standaard");
+            ARENTO_ASSERT(caHuge == QLatin1String("2") + QString(307, QLatin1Char('0')),
+                          "Rekenmachine: Backspace corrigeert ook een invoer die te groot is voor een getal");
 
             SnippingToolApp w11Snip;
             const QList<QPushButton *> w11SnipButtons = w11Snip.findChildren<QPushButton *>();
@@ -1533,12 +1539,67 @@ int main(int argc, char *argv[])
                               && w11SnipModes->actions().value(1)->text() == QLatin1String("Volledig scherm"),
                           "Knipprogramma: alleen werkende knipmodi (Rechthoek en Volledig scherm)");
 
+            // Nieuw: the hosting window hides for the grab and comes back when the capture ends;
+            // a video cannot start while a photo capture handed to the shell is still pending
+            int snipRequests = 0;
+            auto *snipReq = new SnippingToolApp;
+            WinWindow snipHost(79, "Knipprogramma", snipReq);
+            snipHost.show();
+            QObject::connect(snipReq, &SnippingToolApp::newSnipRequested, snipReq, [&snipRequests](bool) { ++snipRequests; });
+            QPushButton *snipNewBtn = snipReq->findChild<QPushButton *>("primaryBtn");
+            QToolButton *snipVideoBtn = snipReq->findChild<QToolButton *>("snipVideoMode");
+            QLabel *snipStatus = snipReq->findChild<QLabel *>("snipStatus");
+            if (snipNewBtn)
+                snipNewBtn->click();
+            const bool snipHiddenWhilePending = snipRequests == 1 && snipReq->snipRequestPending() && snipHost.isHidden();
+            bool snipVideoBlocked = false;
+            if (snipNewBtn && snipVideoBtn && snipStatus) {
+                snipVideoBtn->setChecked(true);
+                snipNewBtn->click();
+                snipVideoBlocked = snipStatus->text().startsWith(QLatin1String("Wacht tot het knipsel klaar is"))
+                    && snipNewBtn->text() != QLatin1String("Stoppen");
+                snipVideoBtn->setChecked(false);
+            }
+            snipReq->snipRequestFinished(false, QStringLiteral("Het scherm kon niet worden vastgelegd."));
+            ARENTO_ASSERT(snipHiddenWhilePending && snipVideoBlocked && !snipReq->snipRequestPending()
+                              && snipHost.isVisible() && snipStatus
+                              && snipStatus->text() == QLatin1String("Het scherm kon niet worden vastgelegd."),
+                          "Knipprogramma: venster verborgen tijdens de opname, geen video zolang die loopt, daarna terug met de foutmelding");
+            snipHost.hide();
+
+            // Every knipsel gets its own file, written completely before its path is handed on
+            QTemporaryDir snipDir;
+            const QDateTime snipWhen(QDate(2026, 12, 11), QTime(10, 20, 30));
+            QPixmap snipPm(8, 8);
+            snipPm.fill(Qt::red);
+            const QString snipFirst = SnippingToolApp::uniqueSnipPath(snipDir.path(), snipWhen);
+            const bool snipFirstSaved = SnippingToolApp::saveSnipPng(snipPm, snipFirst);
+            const QString snipSecond = SnippingToolApp::uniqueSnipPath(snipDir.path(), snipWhen);
+            ARENTO_ASSERT(snipDir.isValid() && snipFirstSaved && QFileInfo(snipFirst).fileName() == QLatin1String("Knipsel-20261211-102030.png")
+                              && QFileInfo(snipSecond).fileName() == QLatin1String("Knipsel-20261211-102030-2.png")
+                              && !QPixmap(snipFirst).isNull()
+                              && !SnippingToolApp::saveSnipPng(QPixmap(), snipSecond) && !QFileInfo::exists(snipSecond),
+                          "Knipprogramma: uniek pad per knipsel binnen dezelfde seconde en opslaan via QSaveFile");
+
             StickyNotesApp w11Sticky;
             QWidget *w11FmtBar = w11Sticky.findChild<QWidget *>("stickyFormatBar");
             ARENTO_ASSERT(w11FmtBar && w11FmtBar->findChild<QToolButton *>("stickyBold") && w11FmtBar->findChild<QToolButton *>("stickyStrike")
                               && w11FmtBar->findChild<QToolButton *>("stickyBullets") && w11FmtBar->findChild<QToolButton *>("stickyImage")
                               && w11Sticky.findChild<QToolButton *>("stickyNoteMore"),
                           "Plaknotities: notitie met bovenbalk en opmaakbalk (vet, doorhalen, opsomming, afbeelding)");
+            {
+                // + in the open window: the new card is saved before Qt has shown it
+                StickyNotesApp stickyOpen;
+                stickyOpen.show();
+                if (auto *stickyAdd = stickyOpen.findChild<QToolButton *>("stickyAddNote"))
+                    stickyAdd->click();
+                const QByteArray stickySaved = QSettings("Arento", "ArentoOS").value("stickyNotes/json").toByteArray();
+                const int stickyCards = stickyOpen.findChildren<QFrame *>("stickyNote").size();
+                ARENTO_ASSERT(stickyCards > 0 && QJsonDocument::fromJson(stickySaved).array().size() == stickyCards,
+                              "Plaknotities: een nieuwe notitie wordt meteen bewaard, ook voordat ze zichtbaar is");
+                stickyOpen.hide();
+                QSettings("Arento", "ArentoOS").remove("stickyNotes/json");
+            }
 
             SoundRecorderApp w11Rec;
             ARENTO_ASSERT(w11Rec.findChild<QAbstractButton *>("recRecordBtn") && w11Rec.findChild<QComboBox *>("recMicCombo")
@@ -1561,6 +1622,34 @@ int main(int argc, char *argv[])
             ARENTO_ASSERT(w11Cam.findChild<QAbstractButton *>("camShutter") && w11Cam.findChild<QWidget *>("camControlStrip")
                               && w11Cam.findChildren<QPushButton *>().isEmpty(),
                           "Camera: verticale bedieningsstrook met ronde sluiterknop");
+
+            // Exit code 255 after SIGTERM: only an MP4 with a moov index and a video track counts
+            QTemporaryDir camDir;
+            auto mp4Box = [](const QByteArray &type, const QByteArray &payload) -> QByteArray {
+                QByteArray box;
+                const quint32 size = quint32(8 + payload.size());
+                box.append(char((size >> 24) & 0xff));
+                box.append(char((size >> 16) & 0xff));
+                box.append(char((size >> 8) & 0xff));
+                box.append(char(size & 0xff));
+                return box + type + payload;
+            };
+            auto writeCamFile = [&camDir](const QString &name, const QByteArray &bytes) -> QString {
+                const QString path = camDir.filePath(name);
+                QFile f(path);
+                if (f.open(QIODevice::WriteOnly))
+                    f.write(bytes);
+                return path;
+            };
+            const QByteArray camFtyp = mp4Box("ftyp", QByteArray("isom") + QByteArray(4, '\0'));
+            const QByteArray camHdlr = mp4Box("hdlr", QByteArray(8, '\0') + QByteArray("vide") + QByteArray(12, '\0'));
+            const QByteArray camMoov = mp4Box("moov", mp4Box("trak", mp4Box("mdia", camHdlr)));
+            const QString camGood = writeCamFile("good.mp4", camFtyp + mp4Box("mdat", QByteArray(32, 'x')) + camMoov);
+            const QString camNoIndex = writeCamFile("noindex.mp4", camFtyp + mp4Box("mdat", QByteArray(32, 'x')));
+            const QString camTruncated = writeCamFile("truncated.mp4", camFtyp + camMoov.left(camMoov.size() - 6));
+            ARENTO_ASSERT(camDir.isValid() && CameraApp::mp4HasVideoTrack(camGood) && !CameraApp::mp4HasVideoTrack(camNoIndex)
+                              && !CameraApp::mp4HasVideoTrack(camTruncated) && !CameraApp::mp4HasVideoTrack(camDir.filePath("missing.mp4")),
+                          "Camera: na een SIGTERM telt alleen een MP4 met index en videospoor als opgeslagen");
         }
 
         ProApps2::ProAlarm alm{"a1", 7, 30, 0x1F, "/usr/share/sounds/alarm.ogg", true, 9};

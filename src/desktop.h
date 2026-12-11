@@ -8,6 +8,7 @@
 #include <QPoint>
 #include <QRect>
 #include <QSet>
+#include <QPointer>
 #include "powertoys.h"
 
 class Taskbar;
@@ -38,6 +39,7 @@ class OsdPopup;
 class MagnifierOverlay;
 class OnScreenKeyboard;
 class LiveCaptionsBar;
+class SnippingToolApp;
 class GlobalHotkeyManager;
 class SniHost;
 class SettingsDaemon;
@@ -173,6 +175,9 @@ private:
     void takeFullScreenshot();
     // Copies, saves and opens a captured knipsel in the Knipprogramma
     void deliverSnip(const QPixmap &snip);
+    // Ends a capture started by takeScreenshot()/takeFullScreenshot(): the requesting
+    // Knipprogramma (in the shell or in its own process) shows itself again; an error is reported
+    void finishSnipFlow(bool captured, const QString &error = QString());
     void showToast(const QString &title, const QString &message);
     void launchPinnedApp(const QString &appId);
     void openWindow(const QString &appId, const QString &title, QWidget *content, const QSize &initialSize);
@@ -299,4 +304,8 @@ private:
     QLabel *m_toastTitle = nullptr;
     QLabel *m_toastBody = nullptr;
     QTimer *m_toastTimer = nullptr;
+    // Knipprogramma windows in the shell that are hidden while their capture runs
+    QList<QPointer<SnippingToolApp>> m_snipRequesters;
+    // Primary screen as a pixmap (empty with an error text when that is not possible)
+    void captureScreen(const std::function<void(const QPixmap &, const QString &)> &done);
 };

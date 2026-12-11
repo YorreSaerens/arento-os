@@ -100,6 +100,17 @@ bool ShellIpc::notify(const QString &appName, const QString &summary, const QStr
     return bus.send(msg);
 }
 
+bool ShellIpc::broadcastSnipFinished(bool captured, const QString &error)
+{
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return false;
+    QDBusMessage msg = QDBusMessage::createSignal(QString::fromLatin1(kPath), QString::fromLatin1(kInterface),
+                                                  QStringLiteral("SnipFinished"));
+    msg << captured << error;
+    return bus.send(msg);
+}
+
 bool ShellIpc::ApplySetting(const QString &key, const QStringList &values)
 {
     if (!isKnownSetting(key))
@@ -137,4 +148,20 @@ bool ShellIpc::OpenApp(const QString &app, const QStringList &files)
     }
     emit openAppRequested(id, clean);
     return true;
+}
+
+SnipFollower::SnipFollower(QObject *parent)
+    : QObject(parent)
+{
+    auto bus = QDBusConnection::sessionBus();
+    if (bus.isConnected()) {
+        m_connected = bus.connect(QString(), QString::fromLatin1(ShellIpc::kPath),
+                                  QString::fromLatin1(ShellIpc::kInterface), QStringLiteral("SnipFinished"),
+                                  this, SLOT(onSnipFinished(bool,QString)));
+    }
+}
+
+void SnipFollower::onSnipFinished(bool captured, const QString &error)
+{
+    emit snipFinished(captured, error);
 }

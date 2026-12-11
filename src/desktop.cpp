@@ -29,6 +29,7 @@
 #include "snihost.h"
 #include "settingsdaemon.h"
 #include "shellipc.h"
+#include "asyncproc.h"
 #include "idlelock.h"
 #include "displaybackend.h"
 #include "fluentchrome.h"
@@ -1238,30 +1239,71 @@ void Desktop::showEmojiPicker()
     PopupHost::present(dlg);
 }
 
+void Desktop::captureScreen(const std::function<void(const QPixmap &, const QString &)> &done)
+{
+    QScreen *scr = QGuiApplication::primaryScreen();
+    if (!scr) {
+        done(QPixmap(), QStringLiteral("Er is geen scherm gevonden om vast te leggen."));
+        return;
+    }
+    if (!DisplayBackend::isWayland()) {
+        const QPixmap pm = scr->grabWindow(0);
+        done(pm, pm.isNull() ? QStringLiteral("Het scherm kon niet worden vastgelegd.") : QString());
+        return;
+    }
+    // Wayland: a root-window grab returns an empty pixmap. grim captures through the
+    // compositor's screencopy protocol (wlroots, like the ScreenCast portal we configure).
+    const QString grim = QStandardPaths::findExecutable(QStringLiteral("grim"));
+    if (grim.isEmpty()) {
+        done(QPixmap(), QStringLiteral("Schermopname is in deze Wayland-sessie niet mogelijk: installeer grim."));
+        return;
+    }
+    const QRect g = scr->geometry();
+    const QString file = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
+                             .filePath(QStringLiteral("arento-snip-%1-%2.png")
+                                           .arg(QCoreApplication::applicationPid())
+                                           .arg(QDateTime::currentMSecsSinceEpoch()));
+    const QString region = QStringLiteral("%1,%2 %3x%4").arg(g.x()).arg(g.y()).arg(g.width()).arg(g.height());
+    AsyncProc::run(grim, {QStringLiteral("-g"), region, QStringLiteral("-t"), QStringLiteral("png"), file}, this,
+                   [done, file](int exitCode, const QString &, const QString &) {
+                       QPixmap pm;
+                       if (exitCode == 0)
+                           pm.load(file);
+                       QFile::remove(file);
+                       done(pm, pm.isNull() ? QStringLiteral("Het scherm kon niet worden vastgelegd.") : QString());
+                   });
+}
+
 void Desktop::takeScreenshot()
 {
     hidePopups();
     QTimer::singleShot(140, this, [this] {
-        auto *scr = QGuiApplication::primaryScreen();
-        if (!scr) return;
-        const QPixmap pm = scr->grabWindow(0);
-        if (pm.isNull()) return;
-        auto *ov = new SnipOverlay(pm, this);
-        if (DisplayBackend::isX11()) {
-            // Fullscreen top-level so it covers external (focused) apps too.
-            PopupHost::makeFloating(ov, this, PopupHost::Options{false, false});
-            ov->setGeometry(scr->geometry());
-            PopupHost::present(ov);
-        } else {
-            ov->setGeometry(rect());
-            ov->show();
-            ov->raise();
-        }
-        ov->setFocus();
-        connect(ov, &SnipOverlay::cancelled, ov, &QWidget::deleteLater);
-        connect(ov, &SnipOverlay::regionCaptured, this, [this, ov](const QPixmap &cropped) {
-            ov->deleteLater();
-            deliverSnip(cropped);
+        captureScreen([this](const QPixmap &pm, const QString &error) {
+            if (pm.isNull()) {
+                finishSnipFlow(false, error);
+                return;
+            }
+            auto *ov = new SnipOverlay(pm, this);
+            QScreen *scr = QGuiApplication::primaryScreen();
+            if (DisplayBackend::isX11() && scr) {
+                // Fullscreen top-level so it covers external (focused) apps too.
+                PopupHost::makeFloating(ov, this, PopupHost::Options{false, false});
+                ov->setGeometry(scr->geometry());
+                PopupHost::present(ov);
+            } else {
+                ov->setGeometry(rect());
+                ov->show();
+                ov->raise();
+            }
+            ov->setFocus();
+            connect(ov, &SnipOverlay::cancelled, this, [this, ov] {
+                ov->deleteLater();
+                finishSnipFlow(false);
+            });
+            connect(ov, &SnipOverlay::regionCaptured, this, [this, ov](const QPixmap &cropped) {
+                ov->deleteLater();
+                deliverSnip(cropped);
+            });
         });
     });
 }
@@ -1271,12 +1313,27 @@ void Desktop::takeFullScreenshot()
     // Knipprogramma "Volledig scherm": capture the whole primary screen without a selection
     hidePopups();
     QTimer::singleShot(140, this, [this] {
-        auto *scr = QGuiApplication::primaryScreen();
-        if (!scr) return;
-        const QPixmap pm = scr->grabWindow(0);
-        if (!pm.isNull())
-            deliverSnip(pm);
+        captureScreen([this](const QPixmap &pm, const QString &error) {
+            if (pm.isNull())
+                finishSnipFlow(false, error);
+            else
+                deliverSnip(pm);
+        });
     });
+}
+
+void Desktop::finishSnipFlow(bool captured, const QString &error)
+{
+    const QList<QPointer<SnippingToolApp>> requesters = m_snipRequesters;
+    m_snipRequesters.clear();
+    for (const QPointer<SnippingToolApp> &sn : requesters) {
+        if (sn)
+            sn->snipRequestFinished(captured, error);
+    }
+    // A Knipprogramma in its own process hid itself as well and waits for this signal
+    ShellIpc::broadcastSnipFinished(captured, error);
+    if (!error.isEmpty())
+        showToast(QStringLiteral("Knipprogramma"), error);
 }
 
 void Desktop::deliverSnip(const QPixmap &snip)
@@ -1284,8 +1341,11 @@ void Desktop::deliverSnip(const QPixmap &snip)
     QApplication::clipboard()->setPixmap(snip);
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/Schermafbeeldingen";
     QDir().mkpath(dir);
-    const QString file = dir + "/Knipsel-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".png";
-    const bool saved = snip.save(file, "PNG");
+    // A path of its own per knipsel (two captures within one second do not overwrite each
+    // other), written through QSaveFile: the path is only handed on once the PNG is complete
+    const QString file = SnippingToolApp::uniqueSnipPath(dir, QDateTime::currentDateTime());
+    const bool saved = SnippingToolApp::saveSnipPng(snip, file);
+    finishSnipFlow(true);
     // Only hand the file to the Knipprogramma process when it exists; otherwise the
     // in-shell window opens with the knipsel itself.
     openSnippingTool(snip, saved ? file : QString());
@@ -1301,7 +1361,9 @@ void Desktop::openSnippingTool(const QPixmap &initialSnip, const QString &snipFi
         return;
     auto *sn = new SnippingToolApp(initialSnip);
     sn->setDarkTheme(m_dark);
-    connect(sn, &SnippingToolApp::newSnipRequested, this, [this](bool fullScreen) {
+    connect(sn, &SnippingToolApp::newSnipRequested, this, [this, sn](bool fullScreen) {
+        // The window hid itself for the grab; finishSnipFlow() shows it again
+        m_snipRequesters.append(QPointer<SnippingToolApp>(sn));
         if (fullScreen)
             takeFullScreenshot();
         else
