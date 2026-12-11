@@ -2025,6 +2025,50 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(missingRejected && bigOpened && zoomLabelsMatch,
                       "Foto's: openImage meldt mislukken en zoomknop en statusbalk tonen hetzelfde percentage");
 
+        // "Instellen als achtergrond": a copy a virtual desktop still uses is kept, and a source
+        // that no longer holds an image leaves the current wallpaper setting alone.
+        QAction *photoWpAct = nullptr;
+        if (photoMore && photoMore->menu()) {
+            const auto acts = photoMore->menu()->actions();
+            for (QAction *a : acts)
+                if (a->text().startsWith("Instellen als achtergrond"))
+                    photoWpAct = a;
+        }
+        bool wpKeptForDesktop = false;
+        bool wpInvalidIgnored = false;
+        const QString smallPhoto = photoTmp.path() + "/klein.png";
+        QImage smallImg(64, 48, QImage::Format_RGB32);
+        smallImg.fill(Qt::darkBlue);
+        if (photoWpAct && bigOpened && smallImg.save(smallPhoto)) {
+            photoWpAct->trigger();
+            QSettings wpCfg("Arento", "ArentoOS");
+            const QString firstWp = wpCfg.value("desktop/wallpaper").toString();
+            wpCfg.setValue("desktops/wallpaper_1", firstWp);
+            wpCfg.sync();
+            if (!firstWp.isEmpty() && w11Photos.openImage(smallPhoto)) {
+                photoWpAct->trigger();
+                wpCfg.sync();
+                const QString secondWp = wpCfg.value("desktop/wallpaper").toString();
+                wpKeptForDesktop = !secondWp.isEmpty() && secondWp != firstWp && QFile::exists(firstWp);
+                QFile emptied(smallPhoto);
+                if (emptied.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    emptied.close();
+                    const int before = QDir(QFileInfo(secondWp).absolutePath()).entryList(QDir::Files).size();
+                    photoWpAct->trigger();
+                    wpCfg.sync();
+                    const int after = QDir(QFileInfo(secondWp).absolutePath()).entryList(QDir::Files).size();
+                    wpInvalidIgnored = wpCfg.value("desktop/wallpaper").toString() == secondWp
+                                       && QFile::exists(secondWp) && before == after;
+                }
+            }
+            wpCfg.remove("desktops/wallpaper_1");
+            wpCfg.remove("desktop/wallpaper");
+        }
+        ARENTO_ASSERT(wpKeptForDesktop,
+                      "Foto's: een achtergrondkopie die een virtueel bureaublad gebruikt blijft bestaan");
+        ARENTO_ASSERT(wpInvalidIgnored,
+                      "Foto's: een onleesbare foto wijzigt de achtergrondinstelling niet en laat geen kopie achter");
+
         // Alarm: weekdays only change the calendar argument, never the alarm name
         const QStringList weekdayArgs = ClockApp::buildSystemdAlarmArgs("06:45", "--on-calendar=naam", 0x1f);
         ARENTO_ASSERT(weekdayArgs.contains("--on-calendar=Mon,Tue,Wed,Thu,Fri *-*-* 06:45:00")

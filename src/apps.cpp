@@ -75,6 +75,7 @@
 #include <QMetaMethod>
 #include <QHash>
 #include <QSaveFile>
+#include <QImageReader>
 #include <QImageWriter>
 #include "fileops.h"
 #include <QtMath>
@@ -566,12 +567,20 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
             wp = wpDir + QLatin1Char('/') + srcInfo.fileName();
             for (int n = 2; QFileInfo::exists(wp); ++n)
                 wp = wpDir + QLatin1Char('/') + base + QStringLiteral("-%1").arg(n) + suffix;
+            // QFile::copy() never overwrites, and on failure it leaves no file behind: a name
+            // that is taken meanwhile belongs to someone else and must not be removed here.
             if (!QFile::copy(m_currentPath, wp)) {
-                QFile::remove(wp);
                 m_infoLabel->setText("Kan de achtergrond niet instellen.");
                 return;
             }
             fresh = true;
+        }
+        // The photo on disk may have changed since it was shown: only switch to a readable image.
+        if (!QImageReader(wp).canRead()) {
+            if (fresh)
+                QFile::remove(wp);
+            m_infoLabel->setText("Kan de achtergrond niet instellen.");
+            return;
         }
         cfg.setValue("desktop/wallpaper", wp);
         cfg.sync();
@@ -586,8 +595,15 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
             return;
         }
         emit wallpaperSelected(wp);
-        // The previous managed copy is no longer used.
-        if (fresh && !prev.isEmpty() && prev != wp && QDir::cleanPath(QFileInfo(prev).absolutePath()) == wpDir)
+        // The previous managed copy is no longer used, unless a virtual desktop still shows it.
+        bool prevInUse = false;
+        cfg.beginGroup(QStringLiteral("desktops"));
+        const QStringList deskKeys = cfg.childKeys();
+        for (const QString &k : deskKeys)
+            prevInUse = prevInUse || (k.startsWith(QLatin1String("wallpaper_")) && cfg.value(k).toString() == prev);
+        cfg.endGroup();
+        if (fresh && !prevInUse && !prev.isEmpty() && prev != wp
+            && QDir::cleanPath(QFileInfo(prev).absolutePath()) == wpDir)
             QFile::remove(prev);
     });
     connect(actCopy, &QAction::triggered, this, copyImage);
@@ -652,6 +668,11 @@ void PhotoViewer::printImage(bool preview)
     const QString name = QFileInfo(m_currentPath).fileName();
     if (ArentoPrint::printImage(this, buildProcessedPixmap().toImage(), name, preview) && !preview)
         m_infoLabel->setText("Afgedrukt: " + name);
+}
+
+void PhotoViewer::showInfo(const QString &text)
+{
+    m_infoLabel->setText(text);
 }
 
 void PhotoViewer::setDarkTheme(bool dark)
@@ -1431,6 +1452,7 @@ PaintApp::PaintApp(QWidget *parent)
                 QMessageBox box(QMessageBox::NoIcon, "Opslaan als",
                                 QFileInfo(p).fileName() + " bestaat al.\nWilt u het bestand vervangen?",
                                 QMessageBox::NoButton, this);
+                box.setTextFormat(Qt::PlainText); // the file name is shown literally, never as markup
                 QPushButton *replace = box.addButton("Vervangen", QMessageBox::AcceptRole);
                 box.addButton("Annuleren", QMessageBox::RejectRole);
                 box.exec();

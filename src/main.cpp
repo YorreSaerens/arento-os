@@ -220,14 +220,17 @@ int main(int argc, char *argv[])
             });
             // "Openen met > Paint" when separate app processes are off: the running shell opens
             // it, else Paint opens in this process (no extra process needed).
-            QObject::connect(pv, &PhotoViewer::openWithRequested, pv, [](const QString &appId, const QStringList &files) {
+            QObject::connect(pv, &PhotoViewer::openWithRequested, pv, [pv](const QString &appId, const QStringList &files) {
                 if (ShellIpc::forwardToRunningShell(appId, files) || appId != QLatin1String("paint"))
                     return;
                 auto *pa = new PaintApp;
                 pa->setAttribute(Qt::WA_DeleteOnClose);
                 pa->setDarkTheme(QSettings("Arento", "ArentoOS").value("theme/dark", false).toBool());
-                if (!files.isEmpty())
-                    (void)pa->openImage(files.first());
+                if (!files.isEmpty() && !pa->openImage(files.first())) {
+                    delete pa; // never shown: no empty Paint document for a photo that did not open
+                    pv->showInfo(QStringLiteral("Paint kan de foto niet openen."));
+                    return;
+                }
                 pa->resize(980, 640);
                 pa->show();
             });

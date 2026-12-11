@@ -33,6 +33,8 @@ public:
     bool openImage(const QString &path);
     void setDarkTheme(bool dark);
     void printImage(bool preview);
+    // Short status text in the info line (e.g. a failed "Openen met").
+    void showInfo(const QString &text);
 
     static QImage applyFilter(const QImage &src, int filterIdx);
     static QImage cropAspect(const QImage &src, double aspectRatio);
