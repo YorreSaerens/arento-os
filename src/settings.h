@@ -1,6 +1,7 @@
 #pragma once
 #include <QWidget>
 #include <QList>
+#include <QPointer>
 #include <QStringList>
 #include <functional>
 
@@ -8,6 +9,7 @@ class QListWidget;
 class QStackedWidget;
 class QLineEdit;
 class QPushButton;
+class QLabel;
 
 class SettingsApp : public QWidget
 {
@@ -33,6 +35,7 @@ signals:
 
 protected:
     void changeEvent(QEvent *event) override;
+    bool event(QEvent *event) override;
 
 private:
     struct NavEntry {
@@ -94,9 +97,12 @@ private:
     QWidget *createOtherUsersSubpage();
     QWidget *createLockScreenSubpage();
 
-    QWidget *m_headerBar = nullptr;
+    // The header usually lives in the WinWindow title bar (outside SettingsApp): guarded pointers
+    QPointer<QWidget> m_headerBar;
+    bool m_headerInTitleBar = false;
+    void reclaimHeaderBar();
     QLineEdit *m_search;
-    QPushButton *m_backBtn;
+    QPointer<QPushButton> m_backBtn;
     QListWidget *m_nav;
     QObject *m_navDelegate = nullptr;
     QStackedWidget *m_pageStack;
@@ -104,5 +110,9 @@ private:
     int m_currentSection = 0;
     bool m_dark = false;
     class QLabel *m_accountPicture = nullptr;
+    QPointer<QLabel> m_titleLabel;
+    class QAction *m_searchIcon = nullptr;
     void refreshAccountPicture();
+    void refreshNavIcons();
+    void updateBackButton();
 };

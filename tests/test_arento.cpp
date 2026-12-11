@@ -3070,6 +3070,160 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(secCancelled && !sec.isVisible(), "Ctrl+Alt+Del: Esc annuleert");
     }
 
+    // ---- Taakbeheer: Windows 11 24H2 layout ----
+    {
+        TaskManager tmWin;
+        const QStringList tmNav = tmWin.navLabels();
+        const QStringList tmNavWant = {"Processen", "Prestaties", "App-geschiedenis", "Opstart-apps",
+                                       "Gebruikers", "Details", "Services", "Instellingen"};
+        ARENTO_ASSERT(tmNav == tmNavWant, "Taakbeheer: navigatiebalk met zeven pagina's en Instellingen onderaan");
+        const QStringList tmCmds = tmWin.commandLabels();
+        const QStringList tmCmdsWant = {"Nieuwe taak uitvoeren", QString::fromUtf8("Taak beëindigen"),
+                                        QString::fromUtf8("Efficiëntiemodus"), "Weergave"};
+        ARENTO_ASSERT(tmCmds == tmCmdsWant, "Taakbeheer: opdrachtbalk van Processen zoals Windows 11");
+        const QStringList tmGroups = tmWin.processGroupLabels();
+        const bool tmGroupsOk = tmGroups.size() >= 2 && tmGroups.at(0).startsWith("Apps (")
+                                && tmGroups.at(1).startsWith("Achtergrondprocessen (");
+        ARENTO_ASSERT(tmGroupsOk, "Taakbeheer: processen gegroepeerd in Apps en Achtergrondprocessen");
+        {
+            // No row selected on start; group header rows never take the selection highlight
+            auto *tmTree = tmWin.findChild<QTreeWidget *>("tmProcessTree");
+            const bool tmNoInitialSel = tmTree && tmTree->selectedItems().isEmpty();
+            QTreeWidgetItem *tmGroupRow = tmTree && tmTree->topLevelItemCount() > 0 ? tmTree->topLevelItem(0) : nullptr;
+            if (tmGroupRow)
+                tmTree->setCurrentItem(tmGroupRow);
+            const bool tmGroupUnselectable = tmGroupRow && !(tmGroupRow->flags() & Qt::ItemIsSelectable)
+                                             && tmTree->selectedItems().isEmpty();
+            ARENTO_ASSERT(tmNoInitialSel && tmGroupUnselectable,
+                          "Taakbeheer: geen rij geselecteerd bij start en groepskoppen krijgen geen selectiemarkering");
+        }
+        const QColor tmHeatLow = TaskManager::heatColor(5.0, false);
+        const QColor tmHeatHigh = TaskManager::heatColor(90.0, false);
+        ARENTO_ASSERT(tmHeatHigh.lightness() < tmHeatLow.lightness(), "Taakbeheer: hoger gebruik krijgt een donkerdere heatmap-kleur");
+        ARENTO_ASSERT(TaskManager::columnHeader("CPU", 12.4) == "12%\nCPU", "Taakbeheer: kolomkop toont het totaalpercentage boven de naam");
+        ARENTO_ASSERT(TaskManager::serviceStatusLabel("active", "exited") == "Actief"
+                          && TaskManager::serviceStatusLabel("active", "running") == "Wordt uitgevoerd"
+                          && TaskManager::serviceStatusLabel("inactive", "dead") == "Gestopt",
+                      "Taakbeheer: Services toont een actieve 'exited'-service niet als gestopt");
+        {
+            // Services query deadline: a hung program is killed and reports exactly one result
+            int tmHungCalls = 0;
+            int tmHungCode = 0;
+            AsyncProc::run("sleep", {"5"}, &tmWin, [&](int code, const QString &, const QString &) {
+                ++tmHungCalls;
+                tmHungCode = code;
+            }, 150);
+            QElapsedTimer tmHungClock;
+            tmHungClock.start();
+            while (tmHungCalls == 0 && tmHungClock.elapsed() < 3000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            const qint64 tmHungMs = tmHungClock.elapsed();
+            while (tmHungClock.elapsed() < tmHungMs + 200)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            ARENTO_ASSERT(tmHungCalls == 1 && tmHungCode == -1 && tmHungMs < 3000,
+                          "Taakbeheer: een vastgelopen Services-query stopt na de deadline met precies een resultaat");
+        }
+        {
+            // Collapsed rail: items keep their accessible names; rail toggle and commands take keyboard focus
+            auto *tmHamb = tmWin.findChild<QToolButton *>("tmHamburger");
+            if (tmHamb)
+                tmHamb->click();
+            auto *tmNavList = tmWin.findChild<QListWidget *>("tmNav");
+            bool tmAccNames = tmNavList && tmNavList->count() == 7;
+            for (int i = 0; tmNavList && i < tmNavList->count(); ++i)
+                tmAccNames = tmAccNames && tmNavList->item(i)->text().isEmpty()
+                             && tmNavList->item(i)->data(Qt::AccessibleTextRole).toString() == tmNavWant.at(i);
+            ARENTO_ASSERT(tmHamb && tmHamb->focusPolicy() == Qt::StrongFocus
+                              && tmHamb->accessibleName() == "Navigatie uitvouwen" && tmAccNames,
+                          "Taakbeheer: ingeklapte navigatie behoudt toegankelijke namen en de knop is met Tab bereikbaar");
+            if (tmHamb)
+                tmHamb->click();
+            const auto tmCmdBtns = tmWin.findChildren<QToolButton *>("cmdBtn");
+            bool tmCmdFocus = !tmCmdBtns.isEmpty();
+            for (QToolButton *b : tmCmdBtns)
+                tmCmdFocus = tmCmdFocus && b->focusPolicy() == Qt::StrongFocus;
+            ARENTO_ASSERT(tmCmdFocus, "Taakbeheer: opdrachtknoppen zijn met het toetsenbord bereikbaar");
+        }
+        {
+            // A selected process hidden by "Alles samenvouwen" is no target for the process commands.
+            // Fixed fixture row: the background group may be empty (minimal PID namespace)
+            auto *tmTree = tmWin.findChild<QTreeWidget *>("tmProcessTree");
+            QTreeWidgetItem *tmBg = nullptr;
+            for (int i = 0; tmTree && i < tmTree->topLevelItemCount(); ++i) {
+                QTreeWidgetItem *top = tmTree->topLevelItem(i);
+                if (top->text(0).startsWith("Achtergrondprocessen ("))
+                    tmBg = top;
+            }
+            QTreeWidgetItem *tmFixture = nullptr;
+            if (tmBg) {
+                tmFixture = new QTreeWidgetItem(tmBg);
+                tmFixture->setText(0, "fixture");
+                tmFixture->setData(0, Qt::UserRole, 4242); // process id role
+            }
+            QToolButton *tmEco = nullptr;
+            QAction *tmCollapse = nullptr;
+            for (QToolButton *b : tmWin.findChildren<QToolButton *>("cmdBtn")) {
+                QWidget *bPage = b->parentWidget() ? b->parentWidget()->parentWidget() : nullptr;
+                if (b->text() == QString::fromUtf8("Efficiëntiemodus") && bPage && tmTree && bPage->isAncestorOf(tmTree))
+                    tmEco = b;
+                if (b->text() == "Weergave" && b->menu()) {
+                    for (QAction *a : b->menu()->actions())
+                        if (a->text() == "Alles samenvouwen")
+                            tmCollapse = a;
+                }
+            }
+            if (tmBg) {
+                tmBg->setExpanded(true);
+                tmTree->setCurrentItem(tmFixture);
+            }
+            const bool tmEcoBefore = tmEco && tmEco->isEnabled();
+            if (tmCollapse)
+                tmCollapse->trigger();
+            const bool tmEcoAfter = tmEco && tmEco->isEnabled();
+            ARENTO_ASSERT(tmBg && tmCollapse && tmEcoBefore && !tmEcoAfter,
+                          "Taakbeheer: verborgen procesrij na Alles samenvouwen is geen doel voor Efficiëntiemodus");
+        }
+    }
+
+    // ---- Taakbeheer: "Samenvoegen als tabblad" keeps the title-bar search box alive ----
+    {
+        auto *tmMerge = new TaskManager;
+        auto *tmOld = new WinWindow(321, "Taakbeheer", tmMerge);
+        tmOld->resize(900, 600);
+        tmOld->show();
+        QCoreApplication::processEvents();
+        const bool tmEmbedded = tmMerge->findChild<QLineEdit *>("tmSearch") == nullptr;
+        auto *tmHost = new WinWindow(322, "Kladblok", new QWidget);
+        tmHost->addTabbedContent("Taakbeheer", tmMerge);
+        delete tmOld; // like Desktop::mergeWindowAsTab: the old window and its title bar go away
+        auto *tmSearchBack = tmMerge->findChild<QLineEdit *>("tmSearch");
+        if (tmSearchBack)
+            tmSearchBack->setText("arento"); // runs refresh(), which reads the search box
+        ARENTO_ASSERT(tmEmbedded && tmSearchBack, "Taakbeheer: zoekvak blijft werken na samenvoegen als tabblad");
+        delete tmHost;
+    }
+
+    // ---- Taakbeheer: a title bar left behind gets its own title, icon and height back ----
+    {
+        auto *tmKeep = new TaskManager;
+        auto *tmKeepWin = new WinWindow(323, "Taakbeheer", tmKeep);
+        tmKeepWin->setTitleIcon(QIcon(QPixmap(16, 16)));
+        tmKeepWin->resize(900, 600);
+        tmKeepWin->show();
+        QCoreApplication::processEvents();
+        auto *tmKeepBar = tmKeepWin->findChild<QWidget *>("titleBar", Qt::FindDirectChildrenOnly);
+        const bool tmKeepTall = tmKeepBar && tmKeepBar->maximumHeight() == 48;
+        tmKeep->setParent(nullptr); // like moving the content into another window as a tab
+        QCoreApplication::processEvents();
+        auto *tmKeepLabel = tmKeepBar ? tmKeepBar->findChild<QLabel *>("titleLabel", Qt::FindDirectChildrenOnly) : nullptr;
+        auto *tmKeepIcon = tmKeepBar ? tmKeepBar->findChild<QLabel *>("titleIcon", Qt::FindDirectChildrenOnly) : nullptr;
+        ARENTO_ASSERT(tmKeepTall && tmKeepBar->maximumHeight() == WinWindow::kTitleBarHeight
+                          && tmKeepLabel && !tmKeepLabel->isHidden() && tmKeepIcon && !tmKeepIcon->isHidden(),
+                      "Taakbeheer: achtergebleven titelbalk krijgt titel, pictogram en hoogte terug");
+        delete tmKeepWin;
+        delete tmKeep;
+    }
+
     // ---- Windows 11 context menus (shared builder) ----
     {
         QWidget host;
@@ -3783,6 +3937,68 @@ int main(int argc, char *argv[])
         const QStringList infoCrumb = picSettings.breadcrumb();
         ARENTO_ASSERT(headers >= 1 && infoCrumb.size() == 2 && infoCrumb.last() == "Uw info",
                       "Instellingen: Accounts > Uw info met grote accountfoto");
+    }
+
+    // ---- Instellingen: Win11 left pane, title-bar back button, no Linux jargon ----
+    {
+        SettingsApp polishSt;
+        polishSt.resize(1060, 680);
+        polishSt.show();
+        QCoreApplication::processEvents();
+        auto *acctCard = polishSt.findChild<QWidget *>("settingsAccountCard");
+        auto *searchW = polishSt.findChild<QWidget *>("searchBox");
+        const int cardBottom = acctCard ? acctCard->mapTo(&polishSt, QPoint(0, acctCard->height())).y() : -1;
+        const int searchTop = searchW ? searchW->mapTo(&polishSt, QPoint(0, 0)).y() : -1;
+        ARENTO_ASSERT(acctCard && searchW && cardBottom >= 0 && searchTop >= cardBottom,
+                      "Instellingen: zoekvak staat onder de accountkaart");
+        auto *polishNav = polishSt.findChild<QListWidget *>("settingsNav");
+        bool allIcons = polishNav && polishNav->count() == 12;
+        for (int i = 0; polishNav && i < polishNav->count(); ++i)
+            allIcons = allIcons && !polishNav->item(i)->icon().isNull();
+        ARENTO_ASSERT(allIcons, "Instellingen: elk navigatie-item heeft een gekleurd pictogram");
+        auto *polishBack = polishSt.findChild<QPushButton *>("backBtn");
+        ARENTO_ASSERT(polishBack && !polishBack->icon().isNull() && polishBack->text().isEmpty(),
+                      "Instellingen: terugknop met pijl linksboven in de titelbalk");
+        polishSt.openPage("display");
+        QCoreApplication::processEvents();
+        // Only the fixed texts of the active page: the account card shows the user's own name
+        auto *polishPages = polishSt.findChild<QStackedWidget *>("settingsPages");
+        QWidget *displayPage = polishPages ? polishPages->currentWidget() : nullptr;
+        const QList<QLabel *> displayLabels = displayPage ? displayPage->findChildren<QLabel *>() : QList<QLabel *>();
+        bool noJargon = !displayLabels.isEmpty();
+        for (QLabel *lbl : displayLabels)
+            if (lbl->text().contains("(/)") || lbl->text().contains("Debian"))
+                noJargon = false;
+        ARENTO_ASSERT(displayPage && noJargon, "Instellingen: geen '(/)' of 'Debian' in zichtbare teksten van Beeldscherm");
+        polishSt.openPage("yourinfo");
+        QCoreApplication::processEvents();
+        bool homeShown = false;
+        bool fakeWinPath = false;
+        for (QLabel *lbl : polishSt.findChildren<QLabel *>("cardVal")) {
+            if (lbl->text() == QDir::homePath())
+                homeShown = true;
+            if (lbl->text().startsWith(QStringLiteral("C:\\Gebruikers")))
+                fakeWinPath = true;
+        }
+        ARENTO_ASSERT(homeShown && !fakeWinPath,
+                      "Instellingen: Uw info toont de werkelijke gebruikersmap (te openen in Verkenner)");
+        polishSt.hide();
+    }
+
+    // ---- Instellingen: "Samenvoegen als tabblad" keeps the title-bar header alive ----
+    {
+        auto *mergeSt = new SettingsApp;
+        auto *mergeOld = new WinWindow(311, "Instellingen", mergeSt);
+        mergeOld->setTitleBarContent(mergeSt->takeHeaderBar());
+        auto *mergeHost = new WinWindow(312, "Kladblok", new QWidget);
+        mergeHost->addTabbedContent("Instellingen", mergeSt);
+        delete mergeOld; // like Desktop::mergeWindowAsTab: the old window and its title bar go away
+        mergeSt->openPage("display");
+        mergeSt->setDarkTheme(true);
+        auto *mergeBack = mergeSt->findChild<QPushButton *>("backBtn");
+        ARENTO_ASSERT(mergeBack && mergeBack->isEnabled(),
+                      "Instellingen: terugknop blijft werken na samenvoegen als tabblad");
+        delete mergeHost;
     }
 
     {

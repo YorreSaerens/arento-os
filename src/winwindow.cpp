@@ -134,6 +134,22 @@ void WinWindow::setTitleBarContent(QWidget *customWidget)
     }
 }
 
+void WinWindow::clearTitleBarContent()
+{
+    if (!m_customTitleContent)
+        return;
+    m_customTitleContent = false;
+    if (!m_pipMode) { // picture-in-picture keeps its own compact sizes
+        m_titleBar->setFixedHeight(kTitleBarHeight);
+        for (auto *btn : {m_minBtn, m_maxBtn, m_closeBtn})
+            btn->setFixedSize(kCaptionButtonWidth, kTitleBarHeight);
+    }
+    if (auto *hl = qobject_cast<QHBoxLayout *>(m_titleBar->layout()))
+        hl->setContentsMargins(12, 0, 0, 0);
+    m_titleLabel->show();
+    applyTitleIcon(m_titleIcon); // shows the app icon again and restyles the title padding
+}
+
 void WinWindow::setTitleIcon(const QIcon &icon)
 {
     m_explicitIcon = !icon.isNull();
