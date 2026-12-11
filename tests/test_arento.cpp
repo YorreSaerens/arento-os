@@ -66,6 +66,8 @@
 #include "idlelock.h"
 #include <QKeyEvent>
 #include <QEventLoop>
+#include <QElapsedTimer>
+#include <QStackedWidget>
 #include <QPainter>
 #include <QMessageBox>
 #include <QMenu>
@@ -86,6 +88,7 @@
 #include <QFileSystemModel>
 #include <QHeaderView>
 #include <QItemSelectionModel>
+#include <QLayout>
 #include <QComboBox>
 #include <QMenu>
 #include <QPushButton>
@@ -636,6 +639,22 @@ int main(int argc, char *argv[])
         soloContent->setWindowTitle("Documenten");
         ARENTO_ASSERT(soloWin.windowTitle() == "Documenten" && soloWin.title() == "Documenten",
                       "Standalone WinWindow follows the app's title (taskbar/Alt+Tab)");
+        {
+            // Open fade must always end fully opaque without the window ever being activated
+            auto *fadeContent = new QWidget;
+            WinWindow fadeWin(101, "Terminal", fadeContent);
+            fadeWin.setStandalone(true);
+            fadeWin.resize(640, 420);
+            fadeWin.animateOpen();
+            QElapsedTimer fadeTimer;
+            fadeTimer.start();
+            while (fadeTimer.elapsed() < 450)
+                QApplication::processEvents(QEventLoop::AllEvents, 20);
+            const bool noFadeEffect = fadeWin.graphicsEffect() == nullptr
+                                      || qobject_cast<QGraphicsDropShadowEffect *>(fadeWin.graphicsEffect()) != nullptr;
+            ARENTO_ASSERT(noFadeEffect && qFuzzyCompare(fadeWin.windowOpacity(), 1.0) && fadeWin.isVisible(),
+                          "WinWindow::animateOpen ends fully opaque with no leftover opacity effect");
+        }
 
         // 22. External Snap Flyout, Multi-App Snap Assist, Snap Group Divider & XWayland Fractional DPI tests
         const QRect extWinGeom(100, 80, 1200, 800);
@@ -2376,6 +2395,269 @@ int main(int argc, char *argv[])
         const QStringList infoCrumb = picSettings.breadcrumb();
         ARENTO_ASSERT(headers >= 1 && infoCrumb.size() == 2 && infoCrumb.last() == "Uw info",
                       "Instellingen: Accounts > Uw info met grote accountfoto");
+    }
+
+    {
+        // Block A: Windows 11 neutral Mica title bars + app icon, neutral taskbar, paged Quick Settings tiles
+        auto baNeutral = [](const QColor &c) {
+            const int hi = qMax(c.red(), qMax(c.green(), c.blue()));
+            const int lo = qMin(c.red(), qMin(c.green(), c.blue()));
+            return hi - lo <= 6;
+        };
+        auto baNear = [](const QColor &a, const QColor &b) {
+            return qAbs(a.red() - b.red()) <= 8 && qAbs(a.green() - b.green()) <= 8 && qAbs(a.blue() - b.blue()) <= 8;
+        };
+
+        auto *baContent = new QWidget;
+        WinWindow baWin(301, "Kladblok", baContent);
+        baWin.resize(640, 400);
+        baWin.setDarkTheme(false);
+        baWin.toggleMaximize(); // no work area: stays in place, drops the shadow effect for grab()
+        baWin.show();
+        QApplication::processEvents();
+        const QImage baLightImg = baWin.grab().toImage();
+        const QColor baLightTitle = baLightImg.pixelColor(baLightImg.width() / 2, 12);
+        ARENTO_ASSERT(baNeutral(baLightTitle) && baLightTitle.red() >= 235,
+                      "WinWindow: lichte titelbalk is neutraal Mica-grijs (geen blauwe tint)");
+        const QColor baLightClient = baLightImg.pixelColor(baLightImg.width() / 2, baLightImg.height() - 6);
+        ARENTO_ASSERT(baNeutral(baLightClient) && baLightClient.red() >= 240,
+                      "WinWindow: lichte clientruimte is neutraal (#f9f9f9)");
+
+        baWin.setDarkTheme(true);
+        QApplication::processEvents();
+        const QImage baDarkImg = baWin.grab().toImage();
+        const QColor baDarkTitle = baDarkImg.pixelColor(baDarkImg.width() / 2, 12);
+        ARENTO_ASSERT(baNeutral(baDarkTitle) && baDarkTitle.red() <= 48,
+                      "WinWindow: donkere titelbalk is neutraal (#202020)");
+        const QColor baActiveBar = baWin.titleBarColor();
+        baWin.setActive(false);
+        const QColor baInactiveBar = baWin.titleBarColor();
+        ARENTO_ASSERT(baNeutral(baInactiveBar) && baInactiveBar != baActiveBar,
+                      "WinWindow: inactieve titelbalk is lichter/grijzer en blijft neutraal");
+        baWin.setActive(true);
+        baWin.setDarkTheme(false);
+
+        auto *baCaptionClose = baWin.findChild<QPushButton *>("closeBtn");
+        const QSize baCloseSize = baCaptionClose ? baCaptionClose->size() : QSize();
+        ARENTO_ASSERT(baCloseSize == QSize(46, 32),
+                      "WinWindow: bijschriftknoppen zijn 46x32 zoals Windows 11");
+
+        auto *baIconLabel = baWin.findChild<QLabel *>("titleIcon");
+        const bool baIconHiddenBefore = baIconLabel && baIconLabel->isHidden();
+        baWin.setTitleIcon(WinIcons::notepad(32));
+        const bool baIconShown = baIconLabel && !baIconLabel->isHidden() && !baIconLabel->pixmap().isNull();
+        ARENTO_ASSERT(baIconHiddenBefore && baIconShown && !baWin.titleIcon().isNull(),
+                      "WinWindow::setTitleIcon toont het 16px app-pictogram links van de titel");
+
+        auto *baAutoContent = new QWidget;
+        WinWindow baAutoWin(302, "Rekenmachine", baAutoContent);
+        baAutoWin.setProperty("arentoAppId", QStringLiteral("calculator"));
+        auto *baAutoIcon = baAutoWin.findChild<QLabel *>("titleIcon");
+        ARENTO_ASSERT(!baAutoWin.titleIcon().isNull() && baAutoIcon && !baAutoIcon->isHidden(),
+                      "WinWindow pakt het app-pictogram automatisch op via de arentoAppId-eigenschap");
+        baAutoWin.setTitleBarContent(new QWidget);
+        ARENTO_ASSERT(baAutoIcon->isHidden(),
+                      "WinWindow verbergt het app-pictogram bij eigen titelbalkinhoud (Verkenner-tabbladen)");
+        baWin.hide();
+
+        const QColor baBarLight = Taskbar::surfaceColor(false);
+        const QColor baBarDark = Taskbar::surfaceColor(true);
+        ARENTO_ASSERT(baNeutral(baBarLight) && baBarLight.red() >= 0xe8 && baNeutral(baBarDark) && baBarDark.red() <= 0x24,
+                      "Taakbalk is neutraal lichtgrijs/donkergrijs, niet blauw");
+
+        QuickSettingsPopup baQs;
+        baQs.setDarkTheme(false);
+        baQs.show();
+        QApplication::processEvents();
+        int baVisibleVBars = 0;
+        const auto baBars = baQs.findChildren<QScrollBar *>();
+        for (QScrollBar *sb : baBars) {
+            if (sb->orientation() == Qt::Vertical && sb->isVisible())
+                ++baVisibleVBars;
+        }
+        ARENTO_ASSERT(baVisibleVBars == 0, "Snelle instellingen: geen zichtbare schuifbalk bij de tegels");
+
+        const int baTileCount = baQs.visibleTileIds().size();
+        const int baPages = baQs.findChildren<QWidget *>("qsTilePage").size();
+        const int baExpectedPages = (baTileCount + 5) / 6;
+        auto *baDots = baQs.findChild<QWidget *>("qsPageDots");
+        const bool baDotsOk = baDots && (baDots->isVisible() == (baPages > 1));
+        ARENTO_ASSERT(baPages == baExpectedPages && baDotsOk,
+                      "Snelle instellingen: pagina's van 3x2 tegels met paginapuntjes");
+
+        auto *baPagesWidget = baQs.findChild<QWidget *>("qsTilePages");
+        int baVisibleTiles = 0;
+        bool baAllInside = baPagesWidget != nullptr;
+        const auto baWraps = baQs.findChildren<QWidget *>("qsTileWrap");
+        for (QWidget *w : baWraps) {
+            if (!w->isVisible() || !baPagesWidget)
+                continue;
+            ++baVisibleTiles;
+            const int bottom = w->mapTo(baPagesWidget, QPoint(0, w->height())).y();
+            if (bottom > baPagesWidget->height())
+                baAllInside = false;
+        }
+        ARENTO_ASSERT(baVisibleTiles >= 1 && baVisibleTiles <= 6 && baAllInside,
+                      "Snelle instellingen: maximaal 6 tegels per pagina, geen afgesneden derde rij");
+
+        auto findActiveTile = [](QWidget *root) -> QPushButton * {
+            const auto tiles = root->findChildren<QPushButton *>("qsTile");
+            for (QPushButton *t : tiles) {
+                if (t->isVisible() && t->property("active").toBool())
+                    return t;
+            }
+            return nullptr;
+        };
+        QPushButton *baActive = findActiveTile(&baQs);
+        QColor baActiveFill;
+        if (baActive) {
+            const QImage img = baActive->grab().toImage();
+            baActiveFill = img.pixelColor(6, img.height() / 2);
+        }
+        ARENTO_ASSERT(baActive && baNear(baActiveFill, QColor("#005fb8")),
+                      "Snelle instellingen: actieve tegel is gevuld met de accentkleur (#005fb8)");
+
+        QPushButton *baInactive = nullptr;
+        const auto baAllTiles = baQs.findChildren<QPushButton *>("qsTile");
+        for (QPushButton *t : baAllTiles) {
+            if (t->isVisible() && !t->property("active").toBool()) { baInactive = t; break; }
+        }
+        QColor baInactiveFill;
+        if (baInactive) {
+            const QImage img = baInactive->grab().toImage();
+            baInactiveFill = img.pixelColor(6, img.height() / 2);
+        }
+        ARENTO_ASSERT(baInactive && baNeutral(baInactiveFill) && baInactiveFill.red() >= 240,
+                      "Snelle instellingen: inactieve tegel is een gevulde lichte rechthoek (#fbfbfb)");
+
+        // "Mobiele hotspot" has no system side effect: toggle it and check the state survives a theme rebuild
+        QPushButton *baHotspot = nullptr;
+        for (QPushButton *t : baAllTiles) {
+            if (t->property("tileId").toString() == QLatin1String("hotspot")) { baHotspot = t; break; }
+        }
+        const bool baHotspotBefore = baHotspot && baHotspot->property("active").toBool();
+        if (baHotspot)
+            baHotspot->click();
+        baQs.setDarkTheme(true);
+        QApplication::processEvents();
+        bool baHotspotAfter = baHotspotBefore;
+        const auto baDarkTiles = baQs.findChildren<QPushButton *>("qsTile");
+        for (QPushButton *t : baDarkTiles) {
+            if (t->property("tileId").toString() == QLatin1String("hotspot"))
+                baHotspotAfter = t->property("active").toBool();
+        }
+        ARENTO_ASSERT(baHotspot && baHotspotAfter != baHotspotBefore,
+                      "Snelle instellingen: tegelstatus blijft behouden na wisselen van thema");
+
+        QPushButton *baDarkActive = findActiveTile(&baQs);
+        QColor baDarkFill;
+        if (baDarkActive) {
+            const QImage img = baDarkActive->grab().toImage();
+            baDarkFill = img.pixelColor(6, img.height() / 2);
+        }
+        ARENTO_ASSERT(baDarkActive && baNear(baDarkFill, QColor("#60cdff")),
+                      "Snelle instellingen: actieve tegel in donker thema is #60cdff");
+        if (baHotspot) {
+            for (QPushButton *t : baQs.findChildren<QPushButton *>("qsTile")) {
+                if (t->property("tileId").toString() == QLatin1String("hotspot") && t->property("active").toBool() != baHotspotBefore)
+                    t->click(); // restore
+            }
+        }
+
+        const int baFooterBtns = baQs.findChildren<QPushButton *>("qsFooterBtn").size();
+        auto *baBattery = baQs.findChild<QPushButton *>("qsBattery");
+        ARENTO_ASSERT(baFooterBtns == 2 && baBattery != nullptr,
+                      "Snelle instellingen: voettekst met batterij links, potlood en tandwiel rechts");
+        ARENTO_ASSERT(baQs.height() <= 400 && baQs.width() == 376,
+                      "Snelle instellingen: compact Windows 11-formaat");
+
+        // Keyboard access: tiles and page dots are reachable with Tab
+        const auto baKbDots = baQs.findChildren<QPushButton *>("qsPageDot");
+        bool baKbFocusOk = !baKbDots.isEmpty();
+        for (QPushButton *d : baKbDots)
+            baKbFocusOk = baKbFocusOk && d->focusPolicy() == Qt::TabFocus;
+        const auto baKbTiles = baQs.findChildren<QPushButton *>("qsTile");
+        for (QPushButton *t : baKbTiles)
+            baKbFocusOk = baKbFocusOk && t->focusPolicy() == Qt::TabFocus;
+        ARENTO_ASSERT(baKbFocusOk, "Snelle instellingen: paginapuntjes en tegels hebben focusPolicy TabFocus");
+
+        // PageDown on the first page dot switches to tile page 2
+        QPushButton *baKbFirstDot = nullptr;
+        for (QPushButton *d : baKbDots) {
+            if (d->property("pageIndex").toInt() == 0) { baKbFirstDot = d; break; }
+        }
+        bool baKbPageSwitched = baKbDots.size() <= 1; // nothing to switch with a single page
+        if (baKbFirstDot && baKbDots.size() > 1) {
+            baKbFirstDot->click(); // start on page 1
+            QKeyEvent baKbPgDn(QEvent::KeyPress, Qt::Key_PageDown, Qt::NoModifier);
+            QApplication::sendEvent(baKbFirstDot, &baKbPgDn);
+            for (QPushButton *d : baKbDots) {
+                if (d->property("pageIndex").toInt() == 1)
+                    baKbPageSwitched = d->property("current").toBool();
+            }
+            baKbFirstDot->click(); // back to page 1
+        }
+        ARENTO_ASSERT(baKbPageSwitched, "Snelle instellingen: PageDown op een paginapuntje toont tegelpagina 2");
+
+        // Wi-Fi subpage: after the (async) scan fills the list on the visible page, the popup
+        // must be tall enough for all rows (they used to be measured while still hidden).
+        // A fixed scan result of six networks keeps this independent of nmcli and its speed.
+        QList<SysBackends::WifiEntry> baFakeNets;
+        for (int i = 0; i < 6; ++i) {
+            SysBackends::WifiEntry e;
+            e.ssid = QStringLiteral("TestNet%1").arg(i + 1);
+            e.signal = 90 - i * 10;
+            e.security = QStringLiteral("WPA2");
+            baFakeNets.append(e);
+        }
+        SysBackends::setWifiScanResultForTests(&baFakeNets);
+        QPushButton *baWifiArrow = nullptr;
+        for (QPushButton *t : baQs.findChildren<QPushButton *>("qsTile")) {
+            if (t->property("tileId").toString() == QLatin1String("wifi") && t->parentWidget())
+                baWifiArrow = t->parentWidget()->findChild<QPushButton *>("qsArrow");
+        }
+        const auto baStacks = baQs.findChildren<QStackedWidget *>(QString(), Qt::FindDirectChildrenOnly);
+        QStackedWidget *baMainStack = baStacks.isEmpty() ? nullptr : baStacks.first();
+        bool baWifiScanDone = false;
+        bool baWifiFits = false;
+        if (baWifiArrow && baMainStack) {
+            baWifiArrow->click();
+            auto baScanPending = [&baQs] {
+                for (QLabel *l : baQs.findChildren<QLabel *>()) {
+                    // Taken out of the layout (and deleteLater'd) once the scan result arrived
+                    QLayout *pl = l->parentWidget() ? l->parentWidget()->layout() : nullptr;
+                    if (l->text().contains(QLatin1String("netwerken scannen")) && pl && pl->indexOf(l) >= 0)
+                        return true;
+                }
+                return false;
+            };
+            QElapsedTimer baWifiTimer;
+            baWifiTimer.start();
+            while (baScanPending() && baWifiTimer.elapsed() < 5000)
+                QApplication::processEvents(QEventLoop::AllEvents, 50);
+            QApplication::processEvents(); // queued child shows, deferred deletes, resize
+            QApplication::processEvents(); // layout requests posted by the resize
+            baWifiScanDone = !baScanPending();
+            QWidget *baWifiPage = baMainStack->currentWidget();
+            if (baWifiScanDone && baMainStack->currentIndex() == 1 && baWifiPage) {
+                // Every scanned row must be shown and lie completely inside the popup
+                int baRowsInside = 0;
+                for (QPushButton *b : baWifiPage->findChildren<QPushButton *>()) {
+                    if (!b->text().contains(QLatin1String("TestNet")))
+                        continue;
+                    const int bottom = b->mapTo(&baQs, QPoint(0, b->height())).y();
+                    if (b->isVisible() && b->height() > 0 && bottom <= baQs.height())
+                        ++baRowsInside;
+                }
+                baWifiFits = baRowsInside == 6
+                             && baQs.height() >= baWifiPage->minimumSizeHint().height();
+            }
+            baQs.resetToMain();
+        }
+        SysBackends::setWifiScanResultForTests(nullptr);
+        ARENTO_ASSERT(baWifiScanDone, "Snelle instellingen: Wi-Fi-scan is voltooid voor de hoogtecontrole");
+        ARENTO_ASSERT(baWifiFits, "Snelle instellingen: Wi-Fi-pagina groeit mee met de zes gescande netwerken");
+        baQs.hide();
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
