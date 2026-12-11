@@ -334,4 +334,42 @@ int iconSize(const QString &key)
     return 48;
 }
 
+QMenu *buildMenu(QWidget *parent, const QString &sizeKey, const QString &sortKey, bool iconsShown,
+                 const MenuHandlers &h)
+{
+    QMenu *menu = ContextMenu::create(parent);
+    QMenu *view = ContextMenu::addSubmenu(menu, QStringLiteral("view"), QStringLiteral("Weergave"));
+    auto size = [h](const QString &k) { return [h, k] { if (h.setIconSize) h.setIconSize(k); }; };
+    ContextMenu::addChoice(view, QStringLiteral("Grote pictogrammen"), sizeKey == QLatin1String("large"), size(QStringLiteral("large")));
+    ContextMenu::addChoice(view, QStringLiteral("Normale pictogrammen"), sizeKey == QLatin1String("medium"), size(QStringLiteral("medium")));
+    ContextMenu::addChoice(view, QStringLiteral("Kleine pictogrammen"), sizeKey == QLatin1String("small"), size(QStringLiteral("small")));
+    view->addSeparator();
+    QAction *showIcons = view->addAction(QStringLiteral("Bureaubladpictogrammen weergeven"));
+    showIcons->setCheckable(true);
+    showIcons->setChecked(iconsShown);
+    QObject::connect(showIcons, &QAction::toggled, view, [h](bool on) { if (h.showIcons) h.showIcons(on); });
+
+    QMenu *sort = ContextMenu::addSubmenu(menu, QStringLiteral("sort"), QStringLiteral("Sorteren op"));
+    auto sortBy = [h](const QString &k) { return [h, k] { if (h.setSort) h.setSort(k); }; };
+    ContextMenu::addChoice(sort, QStringLiteral("Naam"), sortKey == QLatin1String("name"), sortBy(QStringLiteral("name")));
+    ContextMenu::addChoice(sort, QStringLiteral("Grootte"), sortKey == QLatin1String("size"), sortBy(QStringLiteral("size")));
+    ContextMenu::addChoice(sort, QStringLiteral("Itemtype"), sortKey == QLatin1String("type"), sortBy(QStringLiteral("type")));
+    ContextMenu::addChoice(sort, QStringLiteral("Datum gewijzigd"), sortKey == QLatin1String("date"), sortBy(QStringLiteral("date")));
+
+    ContextMenu::addItem(menu, QStringLiteral("refresh"), QStringLiteral("Vernieuwen"), h.refresh);
+    menu->addSeparator();
+    QMenu *nw = ContextMenu::addSubmenu(menu, QStringLiteral("add"), QStringLiteral("Nieuw"));
+    ContextMenu::addItem(nw, QStringLiteral("folder"), QStringLiteral("Map"), h.newFolder);
+    nw->addSeparator();
+    ContextMenu::addItem(nw, QStringLiteral("document"), QStringLiteral("Tekstdocument"), h.newTextFile);
+    menu->addSeparator();
+    ContextMenu::addItem(menu, QStringLiteral("display"), QStringLiteral("Beeldscherminstellingen"), h.displaySettings);
+    ContextMenu::addItem(menu, QStringLiteral("brush"), QStringLiteral("Persoonlijke instellingen"), h.personalization);
+    menu->addSeparator();
+    ContextMenu::addItem(menu, QStringLiteral("terminal"), QStringLiteral("Openen in Terminal"), h.openTerminal);
+    menu->addSeparator();
+    ContextMenu::addShowMoreOptions(menu, h.fillClassic);
+    return menu;
+}
+
 } // namespace DesktopView

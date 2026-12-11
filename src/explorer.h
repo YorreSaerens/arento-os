@@ -97,6 +97,12 @@ public:
     // "Lokale schijf (C:)" for the root, else "<label> (D:)" or "Gegevens (D:)" without a label
     static QString driveDisplayName(const QString &mountPoint, const QString &label,
                                     const QStringList &mountPoints);
+    // Windows 11 context menu (icon row, Fluent items, "Meer opties weergeven") for a file or
+    // folder in the current view, or for the folder background when path is empty. Not shown;
+    // the menu deletes itself when closed (or delete it yourself if never shown).
+    QMenu *contextMenuForPath(const QString &path);
+    // Shift+F10 / Menu key in a file view: opens the classic ("Meer opties") menu directly
+    QMenu *openClassicContextMenuFromKeyboard(QAbstractItemView *view);
 
 signals:
     void openImageRequested(const QString &path);
@@ -131,6 +137,7 @@ private:
     void openItem(const QModelIndex &index);
     void showContextMenu(const QPoint &pos);
     void popupContextMenu(const QPersistentModelIndex &idx, const QPoint &globalPos);
+    QMenu *createContextMenu(const QPersistentModelIndex &idx);
     void buildItemContextMenu(QMenu *menu, const QPersistentModelIndex &idx);
     void buildBackgroundContextMenu(QMenu *menu);
     void fillClassicContextMenu(QMenu *menu, const QPersistentModelIndex &idx);

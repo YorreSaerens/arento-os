@@ -886,6 +886,9 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
 
     m_view->viewport()->installEventFilter(this);
     m_treeView->viewport()->installEventFilter(this);
+    // Shift+F10 / Menu key reach the views themselves (not their viewports)
+    m_view->installEventFilter(this);
+    m_treeView->installEventFilter(this);
     static_cast<FileDragListView *>(m_view)->dragStarter = [this](QAbstractItemView *v) { startFileDrag(v); };
     static_cast<FileDragTreeView *>(m_treeView)->dragStarter = [this](QAbstractItemView *v) { startFileDrag(v); };
     m_places->setAcceptDrops(true);
@@ -1100,6 +1103,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_splitView->setAcceptDrops(true);
     m_splitView->setDragDropMode(QAbstractItemView::DragDrop);
     m_splitView->viewport()->installEventFilter(this);
+    m_splitView->installEventFilter(this);
     m_splitView->setItemsExpandable(false);
     m_splitView->setRootIsDecorated(false);
     m_splitView->setSortingEnabled(true);
@@ -1648,6 +1652,17 @@ void Explorer::setDarkTheme(bool dark)
 
 bool Explorer::eventFilter(QObject *watched, QEvent *event)
 {
+    if (event->type() == QEvent::KeyPress
+        && (watched == m_view || watched == m_treeView || (m_splitView && watched == m_splitView))) {
+        auto *ke = static_cast<QKeyEvent *>(event);
+        const Qt::KeyboardModifiers mods = ke->modifiers() & ~Qt::KeypadModifier;
+        const bool menuKey = (ke->key() == Qt::Key_Menu && mods == Qt::NoModifier)
+                             || (ke->key() == Qt::Key_F10 && mods == Qt::ShiftModifier);
+        if (menuKey) {
+            openClassicContextMenuFromKeyboard(qobject_cast<QAbstractItemView *>(watched));
+            return true;
+        }
+    }
     if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove || event->type() == QEvent::Drop) {
         const bool fileViewport = watched == m_view->viewport() || watched == m_treeView->viewport()
             || (m_splitView && watched == m_splitView->viewport()) || watched == m_places->viewport();
@@ -2894,19 +2909,57 @@ void Explorer::showContextMenu(const QPoint &pos)
 
 void Explorer::popupContextMenu(const QPersistentModelIndex &idx, const QPoint &gpos)
 {
-    auto classic = [this, idx](QMenu *m) { fillClassicContextMenu(m, idx); };
     if (ContextMenu::classicRequested()) {
-        ContextMenu::showClassic(this, gpos, classic);
+        ContextMenu::showClassic(this, gpos, [this, idx](QMenu *m) { fillClassicContextMenu(m, idx); });
         return;
     }
+    createContextMenu(idx)->exec(gpos);
+}
+
+QMenu *Explorer::createContextMenu(const QPersistentModelIndex &idx)
+{
     QMenu *menu = ContextMenu::create(this);
     if (idx.isValid())
         buildItemContextMenu(menu, idx);
     else
         buildBackgroundContextMenu(menu);
     menu->addSeparator();
-    ContextMenu::addShowMoreOptions(menu, classic);
-    menu->exec(gpos);
+    ContextMenu::addShowMoreOptions(menu, [this, idx](QMenu *m) { fillClassicContextMenu(m, idx); });
+    return menu;
+}
+
+QMenu *Explorer::contextMenuForPath(const QString &path)
+{
+    return createContextMenu(path.isEmpty() ? QPersistentModelIndex() : QPersistentModelIndex(m_model->index(path)));
+}
+
+QMenu *Explorer::openClassicContextMenuFromKeyboard(QAbstractItemView *view)
+{
+    // Shift+F10 / Menu key: straight to the classic menu (as in Windows 11), for the
+    // focused item when it is selected, else for the folder itself
+    if (!view)
+        return nullptr;
+    QModelIndex idx = view->currentIndex();
+    if (idx.isValid())
+        idx = idx.siblingAtColumn(0);
+    if (!idx.isValid() || !view->selectionModel() || !view->selectionModel()->isSelected(idx)) {
+        idx = QModelIndex();
+        if (view->selectionModel()) {
+            for (const QModelIndex &i : view->selectionModel()->selectedIndexes()) {
+                if (i.column() == 0) {
+                    idx = i;
+                    break;
+                }
+            }
+        }
+    }
+    const QRect itemRect = idx.isValid() ? view->visualRect(idx) : QRect();
+    const QPoint local = (itemRect.isValid() && view->viewport()->rect().intersects(itemRect))
+                             ? itemRect.center()
+                             : view->viewport()->rect().center();
+    const QPersistentModelIndex pidx(idx);
+    return ContextMenu::showClassic(this, view->viewport()->mapToGlobal(local),
+                                    [this, pidx](QMenu *m) { fillClassicContextMenu(m, pidx); });
 }
 
 void Explorer::buildItemContextMenu(QMenu *menu, const QPersistentModelIndex &idx)
@@ -2924,6 +2977,9 @@ void Explorer::buildItemContextMenu(QMenu *menu, const QPersistentModelIndex &id
         return;
     }
 
+    // Windows 11 order: Openen, Openen met >, (Vastmaken aan Start), Toevoegen aan favorieten,
+    // Comprimeren naar ZIP-bestand, Als pad kopiëren, Eigenschappen. "Vastmaken aan Start" is
+    // left out: Start pins apps only, not files or folders.
     ContextMenu::addItem(menu, "open", "Openen", [this, idx] { if (idx.isValid()) openItem(idx); }, "Enter");
     if (fi.isDir()) {
         ContextMenu::addItem(menu, "new_tab", "Openen in nieuw tabblad", [this, path] { addTab(path); });
@@ -2931,9 +2987,25 @@ void Explorer::buildItemContextMenu(QMenu *menu, const QPersistentModelIndex &id
         ContextMenu::addItem(menu, "pin", pinned.contains(path) ? "Losmaken van Snelle toegang" : "Aan Snelle toegang vastmaken",
                              [this, path] { togglePinFolder(path); });
     } else {
-        ContextMenu::addItem(menu, "apps", "Openen met...", [this, path] { showOpenWithDialog(path); });
+        QMenu *openWith = ContextMenu::addSubmenu(menu, "apps", "Openen met");
+        openWith->setObjectName(QStringLiteral("openWithSubmenu"));
+        static const QStringList photoExts = {"png", "jpg", "jpeg", "webp", "bmp", "gif"};
+        if (photoExts.contains(fi.suffix().toLower()))
+            ContextMenu::addItem(openWith, "image", QString::fromUtf8("Foto's"), [this, path] { emit openImageRequested(path); });
+        ContextMenu::addItem(openWith, "apps", "Een andere app kiezen", [this, path] { showOpenWithDialog(path); });
+        // Favorites are the "Favorieten" file tag (shown under Tags in the navigation pane)
+        const bool favorite = ExplorerExtras::FileTagStore::tagsForFile(path).contains(QStringLiteral("Favorieten"));
+        ContextMenu::addItem(menu, "star", favorite ? "Verwijderen uit favorieten" : "Toevoegen aan favorieten",
+                             [this, path, favorite] {
+            if (favorite)
+                ExplorerExtras::FileTagStore::removeTag(path, QStringLiteral("Favorieten"));
+            else
+                ExplorerExtras::FileTagStore::addTag(path, QStringLiteral("Favorieten"));
+            m_status->setText(favorite ? "Verwijderd uit favorieten" : "Toegevoegd aan favorieten");
+            rebuildPlaces();
+            updateDetailsPane();
+        });
     }
-    menu->addSeparator();
     const bool isArchive = lower.endsWith(".zip") || lower.endsWith(".tar") || lower.endsWith(".tar.gz")
                            || lower.endsWith(".tar.xz") || lower.endsWith(".tgz") || lower.endsWith(".7z")
                            || lower.endsWith(".rar");
@@ -2966,7 +3038,9 @@ void Explorer::buildItemContextMenu(QMenu *menu, const QPersistentModelIndex &id
 
 void Explorer::buildBackgroundContextMenu(QMenu *menu)
 {
-    QMenu *view = ContextMenu::addSubmenu(menu, "view", "Beeld");
+    // Windows 11: Weergave >, Sorteren op >, Groeperen op > | Ongedaan maken | Nieuw > |
+    // Eigenschappen | Openen in Terminal | Meer opties weergeven; Plakken in the icon row
+    QMenu *view = ContextMenu::addSubmenu(menu, "view", "Weergave");
     const QList<QPair<QString, int>> modes = {
         {"Grote pictogrammen", 0}, {"Normale pictogrammen", 1}, {"Lijst", 2}, {"Details", 3}, {"Compact", 4}};
     for (const auto &m : modes)
@@ -2995,13 +3069,20 @@ void Explorer::buildBackgroundContextMenu(QMenu *menu)
     const bool canWrite = !isVirtualUri(m_currentPath);
     if (canWrite) {
         menu->addSeparator();
-        QAction *paste = ContextMenu::addItem(menu, "paste", "Plakken", [this] { pasteClipboard(); }, "Ctrl+V");
-        paste->setEnabled(!clipboardFilePaths().isEmpty());
         QMenu *nw = ContextMenu::addSubmenu(menu, "add", "Nieuw");
         ContextMenu::addItem(nw, "folder", "Map", [this] { newFolder(); }, "Ctrl+Shift+N");
         nw->addSeparator();
         ContextMenu::addItem(nw, "document", "Tekstdocument", [this] { newTextFile(); });
         menu->addSeparator();
+        // Properties of the folder itself: a right-click on empty space drops the selection
+        ContextMenu::addItem(menu, "properties", "Eigenschappen", [this] {
+            if (QAbstractItemView *v = focusedFileView())
+                v->clearSelection();
+            showProperties();
+        }, "Alt+Enter");
+        menu->addSeparator();
+        if (!clipboardFilePaths().isEmpty())
+            ContextMenu::addCommandBar(menu, {{"paste", "Plakken (Ctrl+V)", [this] { pasteClipboard(); }}});
         const QString dir = currentDirPath();
         ContextMenu::addItem(menu, "terminal", "Openen in Terminal", [dir] {
             if (!AppProcess::launch("terminal", {}, dir))
