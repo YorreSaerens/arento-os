@@ -91,6 +91,8 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QToolButton>
+#include <QSlider>
+#include <QMenuBar>
 #include <QLineEdit>
 #include <QAction>
 #include <QScrollArea>
@@ -1707,6 +1709,50 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(pa.openImage(imgPath) && !pa.openImage(printDir.path() + "/bestaat-niet.png")
                       && pa.windowTitle().contains("foto.png") && pv.windowTitle().contains("foto.png"),
                       "Kladblok, Paint en Foto's openen bestanden uit de commandoregel");
+    }
+
+    {
+        // Windows 11 Paint / Klok / Foto's chrome
+        PaintApp w11Paint;
+        QStringList paintMenus;
+        if (auto *mb = w11Paint.findChild<QMenuBar *>("paintMenuBar")) {
+            const auto acts = mb->actions();
+            for (QAction *a : acts)
+                paintMenus << a->text();
+        }
+        const QStringList wantMenus{"Bestand", "Bewerken", "Weergave"};
+        auto *paintZoom = w11Paint.findChild<QSlider *>("paintZoomSlider");
+        auto *paintSize = w11Paint.findChild<QLabel *>("paintCanvasSizeLabel");
+        auto *paintCursor = w11Paint.findChild<QLabel *>("paintCursorLabel");
+        auto *paintZoomLbl = w11Paint.findChild<QLabel *>("paintZoomLabel");
+        const bool paintZoomOk = paintZoom && paintZoom->value() == 100 && paintZoomLbl && paintZoomLbl->text() == "100%";
+        const bool paintStatusOk = paintCursor && paintSize && paintSize->text().contains("960");
+        ARENTO_ASSERT(paintMenus == wantMenus && paintZoomOk && paintStatusOk,
+                      "Paint heeft de menu's Bestand/Bewerken/Weergave, een zoomschuifregelaar en statusbalklabels");
+
+        ClockApp w11Clock;
+        QStringList clockNav;
+        if (auto *nav = w11Clock.findChild<QListWidget *>("clockNav")) {
+            for (int i = 0; i < nav->count(); ++i)
+                clockNav << nav->item(i)->text();
+        }
+        ARENTO_ASSERT(clockNav.contains("Timer") && clockNav.contains("Alarm") && clockNav.contains("Stopwatch")
+                      && clockNav.contains("Wereldklok"),
+                      "Klok heeft navigatie-items Timer, Alarm, Stopwatch en Wereldklok");
+
+        PhotoViewer w11Photos;
+        bool photoWallpaper = false;
+        auto *photoMore = w11Photos.findChild<QToolButton *>("photoMore");
+        if (photoMore && photoMore->menu()) {
+            const auto acts = photoMore->menu()->actions();
+            for (QAction *a : acts)
+                photoWallpaper = photoWallpaper || a->text().startsWith("Instellen als achtergrond");
+        }
+        const bool photoButtons = w11Photos.findChild<QToolButton *>("photoRotate")
+                                  && w11Photos.findChild<QToolButton *>("photoDelete")
+                                  && w11Photos.findChild<QToolButton *>("photoInfo");
+        ARENTO_ASSERT(photoButtons && photoWallpaper,
+                      "Foto's heeft knoppen Draaien/Verwijderen/Info en een menu met 'Instellen als achtergrond'");
     }
 
     {

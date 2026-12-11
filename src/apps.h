@@ -4,6 +4,7 @@
 #include <QPixmap>
 #include <QStringList>
 #include <QElapsedTimer>
+#include <QTime>
 
 class QLabel;
 class QScrollArea;
@@ -16,6 +17,9 @@ class QCheckBox;
 class QTimer;
 class QToolButton;
 class QPropertyAnimation;
+class QSlider;
+class QGridLayout;
+class QVBoxLayout;
 class PaintCanvas;
 class MagnifierOverlay;
 class OnScreenKeyboard;
@@ -35,14 +39,29 @@ public:
 signals:
     void wallpaperSelected(const QString &path);
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
     void renderImage();
     void stepImage(int delta);
+    void deleteCurrent();
+    void toggleFavorite();
+    void updateInfoPanel();
+    void layoutOverlays();
     QPixmap buildProcessedPixmap() const;
 
     QScrollArea *m_scroll = nullptr;
     QLabel *m_imgLabel = nullptr;
     QLabel *m_infoLabel = nullptr;
+    QLabel *m_titleLabel = nullptr;
+    QToolButton *m_zoomLabel = nullptr;
+    QToolButton *m_favBtn = nullptr;
+    QToolButton *m_infoBtn = nullptr;
+    QToolButton *m_prevBtn = nullptr;
+    QToolButton *m_nextBtn = nullptr;
+    QWidget *m_infoPanel = nullptr;
+    QLabel *m_infoText = nullptr;
     QString m_currentPath;
     QStringList m_siblings;
     QPixmap m_origPixmap;
@@ -50,6 +69,7 @@ private:
     int m_rotation = 0;
     int m_filterIdx = 0;
     bool m_flipH = false;
+    bool m_dark = false;
 };
 
 class PaintApp : public QWidget
@@ -62,9 +82,22 @@ public:
     void printCanvas(bool preview);
 
 private:
+    void selectTool(int tool);
+    void setZoomPercent(int pct);
+    void refreshStatus();
+    void refreshColorSwatches();
+
     PaintCanvas *m_canvas = nullptr;
     QLabel *m_status = nullptr;
     QString m_currentPath;
+    QLabel *m_cursorLabel = nullptr;
+    QLabel *m_sizeLabel = nullptr;
+    QLabel *m_zoomLabel = nullptr;
+    QSlider *m_zoomSlider = nullptr;
+    QPushButton *m_color1Btn = nullptr;
+    QPushButton *m_color2Btn = nullptr;
+    int m_activeColor = 0;
+    bool m_dark = false;
 };
 
 class ClockApp : public QWidget
@@ -81,8 +114,16 @@ signals:
 private:
     QWidget *buildFocusPage();
     QWidget *buildTimerPage();
+    QWidget *buildAlarmPage();
     QWidget *buildStopwatchPage();
     QWidget *buildWorldClockPage();
+    void addTimerCard(const QString &name, int seconds);
+    void addAlarmCard(const QTime &time, const QString &name, int dayMask, bool enabled);
+    void addWorldClockCard(const QString &city, const QByteArray &tz);
+    void refreshNavIcons();
+
+    QListWidget *m_nav = nullptr;
+    bool m_dark = false;
 
     // Focus
     QLabel *m_focusDisp = nullptr;
@@ -91,14 +132,13 @@ private:
     int m_focusSecs = 25 * 60;
     bool m_focusRunning = false;
 
-    // Timer
-    QSpinBox *m_timerMin = nullptr;
-    QSpinBox *m_timerSec = nullptr;
-    QLabel *m_timerDisp = nullptr;
-    QPushButton *m_timerBtn = nullptr;
-    QTimer *m_countdownTimer = nullptr;
-    int m_timerSecs = 300;
-    bool m_timerRunning = false;
+    // Timer cards
+    QGridLayout *m_timerGrid = nullptr;
+    int m_timerCount = 0;
+
+    // Alarm cards
+    QVBoxLayout *m_alarmList = nullptr;
+    int m_alarmCount = 0;
 
     // Stopwatch
     QLabel *m_swDisp = nullptr;
@@ -110,6 +150,7 @@ private:
     bool m_swRunning = false;
 
     // World clock
+    QVBoxLayout *m_worldList = nullptr;
     QList<QPair<QLabel *, QByteArray>> m_worldClocks;
 };
 

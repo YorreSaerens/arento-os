@@ -59,7 +59,201 @@
 #include <QPalette>
 #include <QTime>
 #include "fluentfont.h"
+#include "theme.h"
+#include "appprocess.h"
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QClipboard>
+#include <QTimeEdit>
+#include <QButtonGroup>
+#include <QActionGroup>
+#include <QDialogButtonBox>
+#include <QPainterPath>
+#include <QFrame>
+#include <QSignalBlocker>
+#include <QAbstractButton>
+#include <QtMath>
+#include <functional>
 #include <memory>
+
+// ============================================================================
+// Shared Windows 11 glyph helpers (Foto's, Paint, Klok)
+// ============================================================================
+namespace {
+
+const char *const kPhotoEmptyText = "Kies … > Openen om een afbeelding te bekijken.";
+
+// Dark flag of the nearest themed app ancestor (stored by retintGlyphs()).
+bool appIsDark(const QWidget *w)
+{
+    for (; w; w = w->parentWidget()) {
+        const QVariant v = w->property("arentoDark");
+        if (v.isValid())
+            return v.toBool();
+    }
+    return false;
+}
+
+QColor glyphInk(bool dark, bool onAccent)
+{
+    if (onAccent)
+        return dark ? QColor("#000000") : QColor("#ffffff");
+    return dark ? QColor("#ffffff") : QColor("#1a1a1a");
+}
+
+// Thin-line Fluent-style glyphs the icon font does not provide. Null if unknown.
+QIcon drawnGlyph(const QString &key, int size, const QColor &ink)
+{
+    QPixmap pm(size * 2, size * 2);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    const qreal s = size;
+    QPen pen(ink, qMax(1.2, s * 0.075), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    auto P = [s](qreal px, qreal py) { return QPointF(s * px, s * py); };
+    auto R = [s](qreal rx, qreal ry, qreal rw, qreal rh) { return QRectF(s * rx, s * ry, s * rw, s * rh); };
+    bool known = true;
+    if (key == "heart" || key == "heart_filled") {
+        QPainterPath path;
+        path.moveTo(P(0.50, 0.84));
+        path.cubicTo(P(0.12, 0.58), P(0.08, 0.36), P(0.20, 0.24));
+        path.cubicTo(P(0.32, 0.12), P(0.46, 0.18), P(0.50, 0.30));
+        path.cubicTo(P(0.54, 0.18), P(0.68, 0.12), P(0.80, 0.24));
+        path.cubicTo(P(0.92, 0.36), P(0.88, 0.58), P(0.50, 0.84));
+        if (key == "heart_filled")
+            p.setBrush(ink);
+        p.drawPath(path);
+    } else if (key == "resize") {
+        p.drawRect(R(0.12, 0.40, 0.48, 0.48));
+        p.drawLine(P(0.46, 0.54), P(0.86, 0.14));
+        p.drawPolyline(QPolygonF(QList<QPointF>{P(0.60, 0.14), P(0.86, 0.14), P(0.86, 0.40)}));
+    } else if (key == "pencil") {
+        p.drawPolygon(QPolygonF(QList<QPointF>{P(0.16, 0.84), P(0.22, 0.62), P(0.68, 0.16), P(0.84, 0.32), P(0.38, 0.78)}));
+        p.drawLine(P(0.60, 0.24), P(0.76, 0.40));
+    } else if (key == "fill") {
+        p.drawPolygon(QPolygonF(QList<QPointF>{P(0.12, 0.48), P(0.42, 0.18), P(0.72, 0.48), P(0.42, 0.78)}));
+        p.drawLine(P(0.28, 0.32), P(0.28, 0.08));
+        p.setBrush(ink);
+        p.drawEllipse(R(0.76, 0.58, 0.14, 0.20));
+    } else if (key == "eraser") {
+        p.drawPolygon(QPolygonF(QList<QPointF>{P(0.12, 0.62), P(0.50, 0.22), P(0.86, 0.54), P(0.52, 0.86), P(0.34, 0.86)}));
+        p.drawLine(P(0.30, 0.42), P(0.66, 0.76));
+    } else if (key == "picker") {
+        p.drawLine(P(0.16, 0.84), P(0.56, 0.44));
+        p.drawLine(P(0.44, 0.34), P(0.66, 0.56));
+        QPen thick = pen;
+        thick.setWidthF(s * 0.18);
+        p.setPen(thick);
+        p.drawLine(P(0.62, 0.38), P(0.78, 0.22));
+    } else if (key == "line") {
+        p.drawLine(P(0.16, 0.84), P(0.84, 0.16));
+    } else if (key == "rect") {
+        p.drawRect(R(0.14, 0.24, 0.72, 0.52));
+    } else if (key == "ellipse") {
+        p.drawEllipse(R(0.12, 0.22, 0.76, 0.56));
+    } else if (key == "zoom_in" || key == "zoom_out") {
+        p.drawEllipse(R(0.12, 0.12, 0.56, 0.56));
+        p.drawLine(P(0.60, 0.60), P(0.88, 0.88));
+        p.drawLine(P(0.28, 0.40), P(0.52, 0.40));
+        if (key == "zoom_in")
+            p.drawLine(P(0.40, 0.28), P(0.40, 0.52));
+    } else if (key == "linewidth") {
+        for (int i = 0; i < 3; ++i) {
+            QPen lp = pen;
+            lp.setWidthF(s * (0.05 + 0.05 * i));
+            p.setPen(lp);
+            p.drawLine(P(0.16, 0.24 + 0.25 * i), P(0.84, 0.24 + 0.25 * i));
+        }
+    } else if (key == "timer") {
+        p.drawLine(P(0.24, 0.12), P(0.76, 0.12));
+        p.drawLine(P(0.24, 0.88), P(0.76, 0.88));
+        p.drawPolyline(QPolygonF(QList<QPointF>{P(0.30, 0.12), P(0.30, 0.28), P(0.50, 0.50), P(0.30, 0.72), P(0.30, 0.88)}));
+        p.drawPolyline(QPolygonF(QList<QPointF>{P(0.70, 0.12), P(0.70, 0.28), P(0.50, 0.50), P(0.70, 0.72), P(0.70, 0.88)}));
+    } else if (key == "alarm") {
+        p.drawEllipse(R(0.18, 0.22, 0.64, 0.64));
+        p.drawLine(P(0.50, 0.54), P(0.50, 0.38));
+        p.drawLine(P(0.50, 0.54), P(0.62, 0.60));
+        p.drawLine(P(0.10, 0.24), P(0.24, 0.10));
+        p.drawLine(P(0.90, 0.24), P(0.76, 0.10));
+    } else if (key == "stopwatch") {
+        p.drawEllipse(R(0.18, 0.24, 0.64, 0.64));
+        p.drawLine(P(0.50, 0.56), P(0.50, 0.40));
+        p.drawLine(P(0.40, 0.10), P(0.60, 0.10));
+        p.drawLine(P(0.50, 0.10), P(0.50, 0.24));
+        p.drawLine(P(0.78, 0.26), P(0.86, 0.18));
+    } else if (key == "flag") {
+        p.drawLine(P(0.24, 0.10), P(0.24, 0.90));
+        p.drawPolygon(QPolygonF(QList<QPointF>{P(0.24, 0.14), P(0.80, 0.14), P(0.66, 0.32), P(0.80, 0.50), P(0.24, 0.50)}));
+    } else {
+        known = false;
+    }
+    p.end();
+    return known ? QIcon(pm) : QIcon();
+}
+
+QIcon appGlyph(const QString &key, int size, const QColor &ink)
+{
+    const QIcon drawn = drawnGlyph(key, size, ink);
+    return drawn.isNull() ? WinIcons::fluentGlyph(key, size, ink) : drawn;
+}
+
+void applyGlyph(QWidget *w, bool dark)
+{
+    const QString key = w->property("arentoGlyph").toString();
+    if (key.isEmpty())
+        return;
+    const int size = w->property("arentoGlyphSize").toInt();
+    const QIcon icon = appGlyph(key, size, glyphInk(dark, w->property("arentoGlyphOnAccent").toBool()));
+    if (auto *b = qobject_cast<QAbstractButton *>(w)) {
+        b->setIcon(icon);
+        b->setIconSize(QSize(size, size));
+    } else if (auto *l = qobject_cast<QLabel *>(w)) {
+        l->setPixmap(icon.pixmap(size, size));
+    }
+}
+
+// Tags a button/label with a glyph that retintGlyphs() redraws for light/dark.
+void setGlyph(QWidget *w, const QString &key, int size, bool onAccent = false)
+{
+    w->setProperty("arentoGlyph", key);
+    w->setProperty("arentoGlyphSize", size);
+    w->setProperty("arentoGlyphOnAccent", onAccent);
+    applyGlyph(w, appIsDark(w));
+}
+
+void retintGlyphs(QWidget *root, bool dark)
+{
+    root->setProperty("arentoDark", dark);
+    const auto kids = root->findChildren<QWidget *>();
+    for (QWidget *w : kids)
+        applyGlyph(w, dark);
+    root->update();
+}
+
+// Flat Windows 11 icon button (styled through the [iconBtn="true"] selector).
+QToolButton *iconButton(QWidget *parent, const QString &glyph, const QString &tip, int size = 16)
+{
+    auto *b = new QToolButton(parent);
+    b->setProperty("iconBtn", true);
+    b->setToolTip(tip);
+    b->setAccessibleName(tip);
+    b->setFocusPolicy(Qt::NoFocus);
+    b->setAutoRaise(true);
+    setGlyph(b, glyph, size);
+    return b;
+}
+
+void addShortcut(QWidget *owner, const QKeySequence &seq, const std::function<void()> &fn)
+{
+    auto *sc = new QShortcut(seq, owner);
+    sc->setContext(Qt::WidgetWithChildrenShortcut);
+    QObject::connect(sc, &QShortcut::activated, owner, fn);
+}
+
+} // namespace
 
 // ============================================================================
 // 1. PhotoViewer (Windows 11 Foto's-app)
@@ -68,73 +262,217 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     : QWidget(parent)
 {
     setWindowTitle("Foto's");
-    resize(920, 620);
+    resize(980, 660);
 
     auto *vl = new QVBoxLayout(this);
     vl->setContentsMargins(0, 0, 0, 0);
     vl->setSpacing(0);
 
+    // Top bar: file name on the left, centred command bar (Windows 11 Foto's viewer).
     auto *bar = new QWidget(this);
-    bar->setObjectName("appBar");
-    bar->setFixedHeight(44);
-    auto *bl = new QHBoxLayout(bar);
-    bl->setContentsMargins(12, 4, 12, 4);
-    bl->setSpacing(6);
+    bar->setObjectName("photoTopBar");
+    bar->setAttribute(Qt::WA_StyledBackground, true);
+    bar->setFixedHeight(48);
+    auto *bl = new QGridLayout(bar);
+    bl->setContentsMargins(16, 4, 12, 4);
+    bl->setHorizontalSpacing(8);
 
-    auto makeBtn = [&](const QString &txt, const QString &tip) {
-        auto *b = new QPushButton(txt, bar);
-        b->setObjectName("toolBtn");
-        b->setToolTip(tip);
-        b->setFocusPolicy(Qt::NoFocus);
-        return b;
+    m_titleLabel = new QLabel("Foto's", bar);
+    m_titleLabel->setObjectName("photoTitle");
+    bl->addWidget(m_titleLabel, 0, 0, Qt::AlignLeft | Qt::AlignVCenter);
+
+    auto *tools = new QWidget(bar);
+    auto *tl = new QHBoxLayout(tools);
+    tl->setContentsMargins(0, 0, 0, 0);
+    tl->setSpacing(2);
+    auto makeSep = [tools] {
+        auto *f = new QFrame(tools);
+        f->setObjectName("toolSep");
+        f->setFixedSize(1, 20);
+        return f;
     };
 
-    auto *btnOpen = makeBtn("Openen", "Afbeelding openen");
-    auto *btnPrev = makeBtn("\u25C0", "Vorige afbeelding");
-    auto *btnNext = makeBtn("\u25B6", "Volgende afbeelding");
-    auto *btnZoomOut = makeBtn("\u2212", "Uitzoomen");
-    auto *btnZoom100 = makeBtn("100%", "Ware grootte");
-    auto *btnZoomIn = makeBtn("+", "Inzoomen");
-    auto *btnRot = makeBtn("\u21BB Draaien", "90° rechtsom draaien");
-    auto *btnFlip = makeBtn("\u21C4 Spiegelen", "Horizontaal spiegelen");
-    auto *btnCrop169 = makeBtn("Snijden 16:9", "Midden bijsnijden naar 16:9");
-    auto *btnCrop11 = makeBtn("1:1", "Midden bijsnijden naar vierkant 1:1");
-    auto *filterCombo = new QComboBox(bar);
-    filterCombo->addItems({"Origineel", "Zwart-wit", "Sepia", "Helderder", "Hoog contrast"});
-    filterCombo->setFixedWidth(115);
-    auto *btnSaveAs = makeBtn("Opslaan als...", "Bewerkte afbeelding opslaan");
-    auto *btnPrint = makeBtn("Afdrukken…", "Afbeelding afdrukken, passend op de pagina (Ctrl+P; Ctrl+Shift+P: voorbeeld)");
-    auto *btnWp = makeBtn("Als achtergrond", "Instellen als bureaubladachtergrond");
-    btnWp->setObjectName("primaryBtn");
+    auto *btnZoomOut = iconButton(tools, "zoom_out", "Uitzoomen");
+    btnZoomOut->setObjectName("photoZoomOut");
+    m_zoomLabel = new QToolButton(tools);
+    m_zoomLabel->setObjectName("photoZoomLabel");
+    m_zoomLabel->setProperty("iconBtn", true);
+    m_zoomLabel->setText("100%");
+    m_zoomLabel->setToolTip("Ware grootte (100%)");
+    m_zoomLabel->setFocusPolicy(Qt::NoFocus);
+    m_zoomLabel->setMinimumWidth(52);
+    auto *btnZoomIn = iconButton(tools, "zoom_in", "Inzoomen");
+    btnZoomIn->setObjectName("photoZoomIn");
 
-    connect(btnOpen, &QPushButton::clicked, this, [this] {
+    auto *btnRot = iconButton(tools, "rotate", "Draaien (Ctrl+R)");
+    btnRot->setObjectName("photoRotate");
+
+    auto *btnEdit = iconButton(tools, "edit", "Afbeelding bewerken");
+    btnEdit->setObjectName("photoEdit");
+    btnEdit->setPopupMode(QToolButton::InstantPopup);
+    auto *editMenu = new QMenu(btnEdit);
+    QAction *actCrop169 = editMenu->addAction("Bijsnijden naar 16:9");
+    QAction *actCrop11 = editMenu->addAction("Bijsnijden naar vierkant (1:1)");
+    QAction *actFlip = editMenu->addAction("Horizontaal spiegelen");
+    editMenu->addSeparator();
+    QMenu *filterMenu = editMenu->addMenu("Filter");
+    auto *filterGroup = new QActionGroup(filterMenu);
+    filterGroup->setObjectName("photoFilterGroup");
+    const QStringList filters{"Origineel", "Zwart-wit", "Sepia", "Helderder", "Hoog contrast"};
+    for (int i = 0; i < filters.size(); ++i) {
+        QAction *a = filterMenu->addAction(filters.at(i));
+        a->setCheckable(true);
+        a->setChecked(i == 0);
+        a->setData(i);
+        filterGroup->addAction(a);
+    }
+    btnEdit->setMenu(editMenu);
+
+    auto *btnDel = iconButton(tools, "delete", "Verwijderen (Delete)");
+    btnDel->setObjectName("photoDelete");
+    m_favBtn = iconButton(tools, "heart", "Toevoegen aan favorieten");
+    m_favBtn->setObjectName("photoFavorite");
+    m_favBtn->setCheckable(true);
+    m_infoBtn = iconButton(tools, "info", "Bestandsgegevens");
+    m_infoBtn->setObjectName("photoInfo");
+    m_infoBtn->setCheckable(true);
+
+    auto *btnMore = iconButton(tools, "more", "Meer weergeven");
+    btnMore->setObjectName("photoMore");
+    btnMore->setPopupMode(QToolButton::InstantPopup);
+    auto *moreMenu = new QMenu(btnMore);
+    moreMenu->setObjectName("photoMoreMenu");
+    QAction *actOpen = moreMenu->addAction("Openen…\tCtrl+O");
+    moreMenu->addSeparator();
+    QAction *actSaveAs = moreMenu->addAction("Opslaan als…");
+    QAction *actPrint = moreMenu->addAction("Afdrukken\tCtrl+P");
+    QAction *actWp = moreMenu->addAction("Instellen als achtergrond");
+    QAction *actCopy = moreMenu->addAction("Kopiëren\tCtrl+C");
+    QMenu *openWith = moreMenu->addMenu("Openen met");
+    QAction *actPaint = openWith->addAction("Paint");
+    QAction *actDefault = openWith->addAction("Standaard-app");
+    btnMore->setMenu(moreMenu);
+
+    tl->addWidget(btnZoomOut);
+    tl->addWidget(m_zoomLabel);
+    tl->addWidget(btnZoomIn);
+    tl->addSpacing(4);
+    tl->addWidget(makeSep());
+    tl->addSpacing(4);
+    tl->addWidget(btnRot);
+    tl->addWidget(btnEdit);
+    tl->addWidget(btnDel);
+    tl->addWidget(m_favBtn);
+    tl->addWidget(m_infoBtn);
+    tl->addSpacing(4);
+    tl->addWidget(makeSep());
+    tl->addSpacing(4);
+    tl->addWidget(btnMore);
+    bl->addWidget(tools, 0, 1, Qt::AlignCenter);
+    bl->addWidget(new QWidget(bar), 0, 2);
+    bl->setColumnStretch(0, 1);
+    bl->setColumnStretch(2, 1);
+
+    // Full-bleed image area with the side info pane.
+    auto *body = new QWidget(this);
+    auto *bodyL = new QHBoxLayout(body);
+    bodyL->setContentsMargins(0, 0, 0, 0);
+    bodyL->setSpacing(0);
+
+    m_scroll = new QScrollArea(body);
+    m_scroll->setObjectName("photoCanvas");
+    m_scroll->setAlignment(Qt::AlignCenter);
+    m_scroll->setWidgetResizable(false);
+    m_scroll->setFrameShape(QFrame::NoFrame);
+    m_imgLabel = new QLabel(kPhotoEmptyText, m_scroll);
+    m_imgLabel->setObjectName("photoImage");
+    m_imgLabel->setAlignment(Qt::AlignCenter);
+    m_scroll->setWidget(m_imgLabel);
+
+    // Round previous/next buttons on the left/right edge of the image.
+    m_prevBtn = iconButton(m_scroll, "chevron_left", "Vorige (pijl-links)");
+    m_prevBtn->setObjectName("photoPrev");
+    m_prevBtn->setProperty("photoNav", true);
+    m_prevBtn->setFixedSize(40, 40);
+    m_prevBtn->hide();
+    m_nextBtn = iconButton(m_scroll, "chevron_right", "Volgende (pijl-rechts)");
+    m_nextBtn->setObjectName("photoNext");
+    m_nextBtn->setProperty("photoNav", true);
+    m_nextBtn->setFixedSize(40, 40);
+    m_nextBtn->hide();
+
+    m_infoPanel = new QWidget(body);
+    m_infoPanel->setObjectName("photoInfoPanel");
+    m_infoPanel->setAttribute(Qt::WA_StyledBackground, true);
+    m_infoPanel->setFixedWidth(300);
+    auto *ipl = new QVBoxLayout(m_infoPanel);
+    ipl->setContentsMargins(20, 16, 20, 16);
+    ipl->setSpacing(12);
+    auto *ipTitle = new QLabel("Info", m_infoPanel);
+    ipTitle->setObjectName("infoTitle");
+    m_infoText = new QLabel(m_infoPanel);
+    m_infoText->setObjectName("infoText");
+    m_infoText->setWordWrap(true);
+    m_infoText->setTextFormat(Qt::RichText);
+    m_infoText->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_infoText->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    ipl->addWidget(ipTitle);
+    ipl->addWidget(m_infoText);
+    ipl->addStretch();
+    m_infoPanel->hide();
+
+    bodyL->addWidget(m_scroll, 1);
+    bodyL->addWidget(m_infoPanel);
+
+    m_infoLabel = new QLabel("Geen afbeelding geladen", this);
+    m_infoLabel->setObjectName("statusBar");
+
+    vl->addWidget(bar);
+    vl->addWidget(body, 1);
+    vl->addWidget(m_infoLabel);
+
+    auto openDialog = [this] {
         const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
         const QString p = QFileDialog::getOpenFileName(this, "Afbeelding openen", dir,
             "Afbeeldingen (*.png *.jpg *.jpeg *.webp *.bmp *.gif)");
         if (!p.isEmpty()) openImage(p);
-    });
-    connect(btnPrev, &QPushButton::clicked, this, [this] { stepImage(-1); });
-    connect(btnNext, &QPushButton::clicked, this, [this] { stepImage(1); });
-    connect(btnZoomOut, &QPushButton::clicked, this, [this] { m_zoom = qMax(0.2, m_zoom / 1.25); renderImage(); });
-    connect(btnZoom100, &QPushButton::clicked, this, [this] { m_zoom = 1.0; renderImage(); });
-    connect(btnZoomIn, &QPushButton::clicked, this, [this] { m_zoom = qMin(5.0, m_zoom * 1.25); renderImage(); });
-    connect(btnRot, &QPushButton::clicked, this, [this] { m_rotation = (m_rotation + 90) % 360; renderImage(); });
-    connect(btnFlip, &QPushButton::clicked, this, [this] { m_flipH = !m_flipH; renderImage(); });
-    connect(btnCrop169, &QPushButton::clicked, this, [this] {
+    };
+    auto rotate = [this] { m_rotation = (m_rotation + 90) % 360; renderImage(); };
+    auto copyImage = [this] {
+        if (m_origPixmap.isNull()) return;
+        QApplication::clipboard()->setPixmap(buildProcessedPixmap());
+        m_infoLabel->setText("Afbeelding gekopieerd naar het Klembord.");
+    };
+
+    connect(btnZoomOut, &QToolButton::clicked, this, [this] { m_zoom = qMax(0.2, m_zoom / 1.25); renderImage(); });
+    connect(m_zoomLabel, &QToolButton::clicked, this, [this] { m_zoom = 1.0; renderImage(); });
+    connect(btnZoomIn, &QToolButton::clicked, this, [this] { m_zoom = qMin(5.0, m_zoom * 1.25); renderImage(); });
+    connect(btnRot, &QToolButton::clicked, this, rotate);
+    connect(actFlip, &QAction::triggered, this, [this] { m_flipH = !m_flipH; renderImage(); });
+    connect(actCrop169, &QAction::triggered, this, [this] {
         if (m_origPixmap.isNull()) return;
         m_origPixmap = QPixmap::fromImage(cropAspect(m_origPixmap.toImage(), 16.0 / 9.0));
         renderImage();
     });
-    connect(btnCrop11, &QPushButton::clicked, this, [this] {
+    connect(actCrop11, &QAction::triggered, this, [this] {
         if (m_origPixmap.isNull()) return;
         m_origPixmap = QPixmap::fromImage(cropAspect(m_origPixmap.toImage(), 1.0));
         renderImage();
     });
-    connect(filterCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
-        m_filterIdx = idx;
+    connect(filterGroup, &QActionGroup::triggered, this, [this](QAction *a) {
+        m_filterIdx = a->data().toInt();
         renderImage();
     });
-    connect(btnSaveAs, &QPushButton::clicked, this, [this] {
+    connect(btnDel, &QToolButton::clicked, this, [this] { deleteCurrent(); });
+    connect(m_favBtn, &QToolButton::clicked, this, [this] { toggleFavorite(); });
+    connect(m_infoBtn, &QToolButton::toggled, this, [this](bool on) {
+        m_infoPanel->setVisible(on);
+        updateInfoPanel();
+    });
+    connect(m_prevBtn, &QToolButton::clicked, this, [this] { stepImage(-1); });
+    connect(m_nextBtn, &QToolButton::clicked, this, [this] { stepImage(1); });
+    connect(actOpen, &QAction::triggered, this, openDialog);
+    connect(actSaveAs, &QAction::triggered, this, [this] {
         if (m_origPixmap.isNull()) return;
         const QString out = QFileDialog::getSaveFileName(this, "Bewerkte foto opslaan",
             QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/bewerkt.png",
@@ -142,58 +480,59 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
         if (!out.isEmpty() && buildProcessedPixmap().save(out))
             m_infoLabel->setText("Opgeslagen: " + out);
     });
-    connect(btnPrint, &QPushButton::clicked, this, [this] { printImage(false); });
-    {
-        auto *scPrint = new QShortcut(QKeySequence::Print, this);
-        scPrint->setContext(Qt::WidgetWithChildrenShortcut);
-        connect(scPrint, &QShortcut::activated, this, [this] { printImage(false); });
-        auto *scPreview = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), this);
-        scPreview->setContext(Qt::WidgetWithChildrenShortcut);
-        connect(scPreview, &QShortcut::activated, this, [this] { printImage(true); });
-    }
-    connect(btnWp, &QPushButton::clicked, this, [this] {
+    connect(actPrint, &QAction::triggered, this, [this] { printImage(false); });
+    connect(actWp, &QAction::triggered, this, [this] {
         if (!m_currentPath.isEmpty()) {
             QSettings cfg("Arento", "ArentoOS");
             cfg.setValue("desktop/wallpaper", m_currentPath);
             emit wallpaperSelected(m_currentPath);
         }
     });
+    connect(actCopy, &QAction::triggered, this, copyImage);
+    connect(actPaint, &QAction::triggered, this, [this] {
+        if (!m_currentPath.isEmpty() && !AppProcess::launch("paint", {m_currentPath}))
+            m_infoLabel->setText("Paint kan niet worden gestart.");
+    });
+    connect(actDefault, &QAction::triggered, this, [this] {
+        if (!m_currentPath.isEmpty())
+            (void)QProcess::startDetached("xdg-open", {m_currentPath});
+    });
 
-    bl->addWidget(btnOpen);
-    bl->addWidget(btnPrev);
-    bl->addWidget(btnNext);
-    bl->addWidget(btnZoomOut);
-    bl->addWidget(btnZoom100);
-    bl->addWidget(btnZoomIn);
-    bl->addWidget(btnRot);
-    bl->addWidget(btnFlip);
-    bl->addWidget(btnCrop169);
-    bl->addWidget(btnCrop11);
-    bl->addWidget(filterCombo);
-    bl->addWidget(btnSaveAs);
-    bl->addWidget(btnPrint);
-    bl->addStretch();
-    bl->addWidget(btnWp);
+    addShortcut(this, QKeySequence::Open, openDialog);
+    addShortcut(this, QKeySequence::Copy, copyImage);
+    addShortcut(this, QKeySequence(Qt::CTRL | Qt::Key_R), rotate);
+    addShortcut(this, QKeySequence(Qt::Key_Left), [this] { stepImage(-1); });
+    addShortcut(this, QKeySequence(Qt::Key_Right), [this] { stepImage(1); });
+    addShortcut(this, QKeySequence(Qt::Key_Delete), [this] { deleteCurrent(); });
+    addShortcut(this, QKeySequence::Print, [this] { printImage(false); });
+    addShortcut(this, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), [this] { printImage(true); });
 
-    m_scroll = new QScrollArea(this);
-    m_scroll->setAlignment(Qt::AlignCenter);
-    m_scroll->setWidgetResizable(false);
-    m_scroll->setFrameShape(QFrame::NoFrame);
-    m_imgLabel = new QLabel("Klik op 'Openen' om een afbeelding te bekijken.", m_scroll);
-    m_imgLabel->setAlignment(Qt::AlignCenter);
-    m_scroll->setWidget(m_imgLabel);
-
-    m_infoLabel = new QLabel("Geen afbeelding geladen", this);
-    m_infoLabel->setObjectName("statusBar");
-
-    vl->addWidget(bar);
-    vl->addWidget(m_scroll, 1);
-    vl->addWidget(m_infoLabel);
-
+    m_scroll->installEventFilter(this);
     setFocusPolicy(Qt::StrongFocus);
     setDarkTheme(false);
     if (!initialPath.isEmpty())
         openImage(initialPath);
+}
+
+bool PhotoViewer::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_scroll && event->type() == QEvent::Resize)
+        layoutOverlays();
+    return QWidget::eventFilter(watched, event);
+}
+
+void PhotoViewer::layoutOverlays()
+{
+    if (!m_scroll || !m_prevBtn || !m_nextBtn)
+        return;
+    const int y = (m_scroll->height() - m_prevBtn->height()) / 2;
+    m_prevBtn->move(16, y);
+    m_nextBtn->move(m_scroll->width() - m_nextBtn->width() - 16, y);
+    const bool many = m_siblings.size() > 1;
+    m_prevBtn->setVisible(many);
+    m_nextBtn->setVisible(many);
+    m_prevBtn->raise();
+    m_nextBtn->raise();
 }
 
 void PhotoViewer::printImage(bool preview)
@@ -209,23 +548,36 @@ void PhotoViewer::printImage(bool preview)
 
 void PhotoViewer::setDarkTheme(bool dark)
 {
-    if (dark) {
-        setStyleSheet(
-            "PhotoViewer, QScrollArea { background: #141416; color: #f3f3f3; }"
-            "QWidget#appBar { background: #202024; border-bottom: 1px solid #303036; }"
-            "QPushButton#toolBtn { background: transparent; color: #f3f3f3; border: none; border-radius: 6px; padding: 6px 10px; font-size: 12px; }"
-            "QPushButton#toolBtn:hover { background: rgba(255,255,255,16); }"
-            "QPushButton#primaryBtn { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: bold; }"
-            "QLabel#statusBar { background: #202024; color: #a1a1aa; padding: 5px 14px; font-size: 11px; border-top: 1px solid #303036; }");
-    } else {
-        setStyleSheet(
-            "PhotoViewer, QScrollArea { background: #f3f3f6; color: #1a1a1a; }"
-            "QWidget#appBar { background: #ffffff; border-bottom: 1px solid #e2e2e8; }"
-            "QPushButton#toolBtn { background: transparent; color: #1a1a1a; border: none; border-radius: 6px; padding: 6px 10px; font-size: 12px; }"
-            "QPushButton#toolBtn:hover { background: rgba(0,0,0,10); }"
-            "QPushButton#primaryBtn { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: bold; }"
-            "QLabel#statusBar { background: #ffffff; color: #52525b; padding: 5px 14px; font-size: 11px; border-top: 1px solid #e2e2e8; }");
-    }
+    m_dark = dark;
+    const ArentoTheme::Tokens t = ArentoTheme::tokens(dark);
+    const QString fg = t.textPrimary.name();
+    const QString sub = t.textSecondary.name();
+    const QString chrome = dark ? "#202020" : "#f3f3f3";
+    const QString canvas = dark ? "#161616" : "#e8e8e8";
+    const QString line = dark ? "#2e2e2e" : "#e0e0e0";
+    const QString hover = dark ? "rgba(255,255,255,20)" : "rgba(0,0,0,13)";
+    const QString pressed = dark ? "rgba(255,255,255,12)" : "rgba(0,0,0,8)";
+    const QString navBg = dark ? "rgba(45,45,45,230)" : "rgba(255,255,255,235)";
+    setStyleSheet(
+        "PhotoViewer { background: " + canvas + "; color: " + fg + "; }"
+        "QWidget#photoTopBar { background: " + chrome + "; border-bottom: 1px solid " + line + "; }"
+        "QLabel#photoTitle { color: " + fg + "; font-size: 14px; font-weight: 600; background: transparent; }"
+        "QScrollArea#photoCanvas { background: " + canvas + "; border: none; }"
+        "QLabel#photoImage { background: transparent; color: " + sub + "; font-size: 14px; }"
+        "QToolButton[iconBtn=\"true\"] { background: transparent; color: " + fg + "; border: none; border-radius: 4px; padding: 6px; font-size: 12px; }"
+        "QToolButton[iconBtn=\"true\"]:hover { background: " + hover + "; }"
+        "QToolButton[iconBtn=\"true\"]:pressed { background: " + pressed + "; }"
+        "QToolButton[iconBtn=\"true\"]:checked { background: " + hover + "; }"
+        "QToolButton::menu-indicator { image: none; width: 0px; }"
+        "QToolButton[photoNav=\"true\"] { background: " + navBg + "; border: 1px solid " + line + "; border-radius: 20px; padding: 0px; }"
+        "QToolButton[photoNav=\"true\"]:hover { background: " + chrome + "; }"
+        "QFrame#toolSep { background: " + line + "; border: none; }"
+        "QWidget#photoInfoPanel { background: " + chrome + "; border-left: 1px solid " + line + "; }"
+        "QLabel#infoTitle { color: " + fg + "; font-size: 18px; font-weight: 600; background: transparent; }"
+        "QLabel#infoText { color: " + fg + "; font-size: 13px; background: transparent; }"
+        "QLabel#statusBar { background: " + chrome + "; color: " + sub + "; padding: 5px 16px; font-size: 12px; border-top: 1px solid " + line + "; }");
+    retintGlyphs(this, dark);
+    updateInfoPanel();
 }
 
 void PhotoViewer::openImage(const QString &path)
@@ -239,6 +591,11 @@ void PhotoViewer::openImage(const QString &path)
     m_filterIdx = 0;
     m_flipH = false;
     m_zoom = 1.0;
+    if (auto *grp = findChild<QActionGroup *>("photoFilterGroup")) {
+        const auto acts = grp->actions();
+        if (!acts.isEmpty())
+            acts.first()->setChecked(true);
+    }
 
     // Fit large images nicely into viewport
     if (pm.width() > 820 || pm.height() > 480)
@@ -250,8 +607,93 @@ void PhotoViewer::openImage(const QString &path)
     for (const QFileInfo &e : dir.entryInfoList({"*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif"}, QDir::Files, QDir::Name))
         m_siblings << e.absoluteFilePath();
 
-    setWindowTitle(fi.fileName() + " \u2014 Foto's");
+    const QStringList favs = QSettings("Arento", "ArentoOS").value("photos/favorites").toStringList();
+    const bool fav = favs.contains(m_currentPath);
+    m_favBtn->setChecked(fav);
+    setGlyph(m_favBtn, fav ? "heart_filled" : "heart", 16);
+    m_favBtn->setToolTip(fav ? "Verwijderen uit favorieten" : "Toevoegen aan favorieten");
+
+    m_titleLabel->setText(fi.fileName());
+    setWindowTitle(fi.fileName() + " — Foto's");
     renderImage();
+    updateInfoPanel();
+    layoutOverlays();
+}
+
+void PhotoViewer::deleteCurrent()
+{
+    if (m_currentPath.isEmpty())
+        return;
+    QMessageBox box(QMessageBox::NoIcon, "Bestand verwijderen",
+                    "Weet u zeker dat u dit bestand naar de Prullenbak wilt verplaatsen?",
+                    QMessageBox::NoButton, this);
+    box.setInformativeText(QFileInfo(m_currentPath).fileName());
+    QPushButton *del = box.addButton("Verwijderen", QMessageBox::AcceptRole);
+    box.addButton("Annuleren", QMessageBox::RejectRole);
+    box.exec();
+    if (box.clickedButton() != del)
+        return;
+    const QString victim = m_currentPath;
+    const int idx = int(m_siblings.indexOf(victim));
+    if (!QFile::moveToTrash(victim)) {
+        m_infoLabel->setText("Kan het bestand niet naar de Prullenbak verplaatsen.");
+        return;
+    }
+    m_siblings.removeAll(victim);
+    if (!m_siblings.isEmpty()) {
+        openImage(m_siblings.value(qBound(0, idx, int(m_siblings.size()) - 1)));
+        return;
+    }
+    m_currentPath.clear();
+    m_origPixmap = QPixmap();
+    m_imgLabel->setPixmap(QPixmap());
+    m_imgLabel->setText(kPhotoEmptyText);
+    m_imgLabel->adjustSize();
+    m_titleLabel->setText("Foto's");
+    setWindowTitle("Foto's");
+    m_infoLabel->setText("Verplaatst naar de Prullenbak.");
+    updateInfoPanel();
+    layoutOverlays();
+}
+
+void PhotoViewer::toggleFavorite()
+{
+    if (m_currentPath.isEmpty()) {
+        m_favBtn->setChecked(false);
+        return;
+    }
+    const bool on = m_favBtn->isChecked();
+    QSettings cfg("Arento", "ArentoOS");
+    QStringList favs = cfg.value("photos/favorites").toStringList();
+    favs.removeAll(m_currentPath);
+    if (on)
+        favs << m_currentPath;
+    cfg.setValue("photos/favorites", favs);
+    setGlyph(m_favBtn, on ? "heart_filled" : "heart", 16);
+    m_favBtn->setToolTip(on ? "Verwijderen uit favorieten" : "Toevoegen aan favorieten");
+    m_infoLabel->setText(on ? "Toegevoegd aan favorieten." : "Verwijderd uit favorieten.");
+}
+
+void PhotoViewer::updateInfoPanel()
+{
+    if (!m_infoText)
+        return;
+    if (m_currentPath.isEmpty()) {
+        m_infoText->setText("Geen afbeelding geopend.");
+        return;
+    }
+    const QFileInfo fi(m_currentPath);
+    const QLocale loc;
+    const QString sec = m_dark ? "#c5c5c5" : "#5f5f5f";
+    auto row = [&sec](const QString &k, const QString &v) {
+        return QString("<p style='margin:0 0 10px 0;'><span style='color:%1;'>%2</span><br>%3</p>")
+            .arg(sec, k, v.toHtmlEscaped());
+    };
+    m_infoText->setText(row("Bestandsnaam", fi.fileName())
+        + row("Afmetingen", QString("%1 × %2").arg(m_origPixmap.width()).arg(m_origPixmap.height()))
+        + row("Bestandsgrootte", loc.formattedDataSize(fi.size()))
+        + row("Gewijzigd", loc.toString(fi.lastModified(), QLocale::ShortFormat))
+        + row("Locatie", QDir::toNativeSeparators(fi.absolutePath())));
 }
 
 QImage PhotoViewer::applyFilter(const QImage &src, int filterIdx)
@@ -321,7 +763,8 @@ void PhotoViewer::renderImage()
     const QPixmap scaled = pm.scaled(targetSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     m_imgLabel->setPixmap(scaled);
     m_imgLabel->resize(scaled.size());
-    m_infoLabel->setText(QString("%1   |   %2 \u00D7 %3 px   |   Zoom: %4%")
+    m_zoomLabel->setText(QString("%1%").arg(qRound(m_zoom * 100)));
+    m_infoLabel->setText(QString("%1   |   %2 × %3 px   |   Zoom: %4%")
         .arg(QFileInfo(m_currentPath).fileName())
         .arg(m_origPixmap.width()).arg(m_origPixmap.height())
         .arg(int(m_zoom * 100)));
@@ -330,9 +773,10 @@ void PhotoViewer::renderImage()
 void PhotoViewer::stepImage(int delta)
 {
     if (m_siblings.size() < 2) return;
-    const int idx = m_siblings.indexOf(m_currentPath);
+    const int idx = int(m_siblings.indexOf(m_currentPath));
     if (idx < 0) return;
-    const int next = (idx + delta + m_siblings.size()) % m_siblings.size();
+    const int count = int(m_siblings.size());
+    const int next = (idx + delta + count) % count;
     openImage(m_siblings[next]);
 }
 
@@ -342,29 +786,52 @@ void PhotoViewer::stepImage(int delta)
 class PaintCanvas : public QWidget
 {
 public:
-    enum Tool { Brush, Eraser, Line, Rect, Ellipse, Text };
+    enum Tool { Brush, Eraser, Line, Rect, Ellipse, Text, Pencil, Fill, Picker, Magnifier };
+    static constexpr int kMargin = 14; // workspace gap that holds the page shadow
+
+    std::function<void(const QPoint &)> onCursorMoved;
+    std::function<void()> onGeometryChanged;
+    std::function<void()> onColorPicked;
+    std::function<void(double)> onZoomRequested;
 
     explicit PaintCanvas(QWidget *parent = nullptr) : QWidget(parent)
     {
-        setMinimumSize(780, 480);
         m_bgLayer = QImage(960, 560, QImage::Format_ARGB32_Premultiplied);
         m_bgLayer.fill(Qt::white);
         m_fgLayer = QImage(960, 560, QImage::Format_ARGB32_Premultiplied);
         m_fgLayer.fill(Qt::transparent);
+        setMouseTracking(true);
+        setCursor(Qt::CrossCursor);
+        updateCanvasSize();
     }
 
     void setTool(Tool t) { m_tool = t; }
     void setColor(const QColor &c) { m_color = c; }
+    void setSecondaryColor(const QColor &c) { m_color2 = c; }
     void setBrushSize(int s) { m_brushSize = s; }
     void setActiveLayer(int idx) { m_activeLayer = qBound(0, idx, 1); }
     void setForegroundVisible(bool vis) { m_fgVisible = vis; update(); }
     QColor color() const { return m_color; }
+    QColor secondaryColor() const { return m_color2; }
+    QSize imageSize() const { return m_bgLayer.size(); }
+    double zoom() const { return m_zoom; }
+
+    void setZoom(double z)
+    {
+        z = qBound(0.1, z, 8.0);
+        if (qFuzzyCompare(z, m_zoom))
+            return;
+        m_zoom = z;
+        updateCanvasSize();
+        update();
+    }
 
     void mergeLayers()
     {
         pushUndo();
         QPainter p(&m_bgLayer);
         p.drawImage(0, 0, m_fgLayer);
+        p.end();
         m_fgLayer.fill(Qt::transparent);
         update();
     }
@@ -374,16 +841,31 @@ public:
         m_undo.append({m_bgLayer, m_fgLayer});
         if (m_undo.size() > 20)
             m_undo.removeFirst();
+        m_redo.clear();
     }
 
     void undo()
     {
-        if (!m_undo.isEmpty()) {
-            const auto prev = m_undo.takeLast();
-            m_bgLayer = prev.first;
-            m_fgLayer = prev.second;
-            update();
-        }
+        if (m_undo.isEmpty())
+            return;
+        m_redo.append({m_bgLayer, m_fgLayer});
+        const auto prev = m_undo.takeLast();
+        m_bgLayer = prev.first;
+        m_fgLayer = prev.second;
+        updateCanvasSize();
+        update();
+    }
+
+    void redo()
+    {
+        if (m_redo.isEmpty())
+            return;
+        m_undo.append({m_bgLayer, m_fgLayer});
+        const auto next = m_redo.takeLast();
+        m_bgLayer = next.first;
+        m_fgLayer = next.second;
+        updateCanvasSize();
+        update();
     }
 
     void clearCanvas(const QColor &fill = Qt::white)
@@ -396,6 +878,38 @@ public:
         update();
     }
 
+    void newImage()
+    {
+        pushUndo();
+        m_bgLayer = QImage(960, 560, QImage::Format_ARGB32_Premultiplied);
+        m_bgLayer.fill(Qt::white);
+        m_fgLayer = QImage(960, 560, QImage::Format_ARGB32_Premultiplied);
+        m_fgLayer.fill(Qt::transparent);
+        updateCanvasSize();
+        update();
+    }
+
+    void rotateRight()
+    {
+        pushUndo();
+        const QTransform t = QTransform().rotate(90);
+        m_bgLayer = m_bgLayer.transformed(t);
+        m_fgLayer = m_fgLayer.transformed(t);
+        updateCanvasSize();
+        update();
+    }
+
+    void resizeImage(const QSize &sz)
+    {
+        if (!sz.isValid() || sz == m_bgLayer.size())
+            return;
+        pushUndo();
+        m_bgLayer = m_bgLayer.scaled(sz, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        m_fgLayer = m_fgLayer.scaled(sz, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        updateCanvasSize();
+        update();
+    }
+
     bool loadImage(const QString &path)
     {
         QImage loaded(path);
@@ -404,7 +918,7 @@ public:
         m_bgLayer = loaded.convertToFormat(QImage::Format_ARGB32_Premultiplied);
         m_fgLayer = QImage(m_bgLayer.size(), QImage::Format_ARGB32_Premultiplied);
         m_fgLayer.fill(Qt::transparent);
-        setMinimumSize(m_bgLayer.size());
+        updateCanvasSize();
         update();
         return true;
     }
@@ -430,19 +944,51 @@ protected:
     void paintEvent(QPaintEvent *) override
     {
         QPainter p(this);
+        const QRect page(kMargin, kMargin, width() - 2 * kMargin, height() - 2 * kMargin);
+        // Soft drop shadow lifting the white page off the workspace (Windows 11 Paint).
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        for (int i = 8; i >= 1; --i) {
+            p.setBrush(QColor(0, 0, 0, 7));
+            p.drawRoundedRect(QRectF(page.adjusted(-i, -i + 2, i, i + 2)), i, i);
+        }
+        p.setRenderHint(QPainter::Antialiasing, false);
+        p.save();
+        p.translate(kMargin, kMargin);
+        p.scale(m_zoom, m_zoom);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, m_zoom < 1.0);
         p.drawImage(0, 0, m_bgLayer);
         if (m_fgVisible)
             p.drawImage(0, 0, m_fgLayer);
-        if (m_drawing && (m_tool == Line || m_tool == Rect || m_tool == Ellipse)) {
+        if (m_drawing && isShapeTool()) {
             p.setRenderHint(QPainter::Antialiasing);
-            p.setPen(QPen(m_color, m_brushSize, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.setPen(QPen(m_strokeColor, m_brushSize, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             drawShape(p, m_startPt, m_curPt);
         }
+        p.restore();
     }
 
     void mousePressEvent(QMouseEvent *e) override
     {
-        if (e->button() != Qt::LeftButton) return;
+        const bool left = e->button() == Qt::LeftButton;
+        if (!left && e->button() != Qt::RightButton) return;
+        const QPoint pt = toImage(e->position());
+        if (m_tool == Magnifier) {
+            if (onZoomRequested)
+                onZoomRequested(left ? m_zoom * 2.0 : m_zoom / 2.0);
+            return;
+        }
+        if (m_tool == Picker) {
+            const QImage flat = flattened();
+            if (flat.rect().contains(pt)) {
+                if (left) m_color = flat.pixelColor(pt);
+                else m_color2 = flat.pixelColor(pt);
+                if (onColorPicked) onColorPicked();
+            }
+            return;
+        }
+        // Windows 11 Paint: the right mouse button paints with colour 2.
+        m_strokeColor = left ? m_color : m_color2;
         if (m_tool == Text) {
             bool ok = false;
             const QString txt = QInputDialog::getText(this, "Tekst toevoegen", "Typ tekst voor op het canvas:", QLineEdit::Normal, "", &ok);
@@ -450,41 +996,48 @@ protected:
                 pushUndo();
                 QPainter p(&activeImage());
                 p.setRenderHint(QPainter::TextAntialiasing);
-                p.setPen(m_color);
+                p.setPen(m_strokeColor);
                 QFont f("Sans Serif", qMax(12, m_brushSize * 3));
                 p.setFont(f);
-                p.drawText(e->pos(), txt);
+                p.drawText(pt, txt);
+                p.end();
                 update();
             }
             return;
         }
+        if (m_tool == Fill) {
+            if (!m_bgLayer.rect().contains(pt)) return;
+            pushUndo();
+            floodFill(activeImage(), pt, m_strokeColor);
+            update();
+            return;
+        }
         pushUndo();
         m_drawing = true;
-        m_startPt = e->pos();
-        m_lastPt = e->pos();
-        m_curPt = e->pos();
-        if (m_tool == Brush || m_tool == Eraser) {
+        m_startPt = pt;
+        m_lastPt = pt;
+        m_curPt = pt;
+        if (isFreehand()) {
             QPainter p(&activeImage());
-            p.setRenderHint(QPainter::Antialiasing);
-            if (m_tool == Eraser && m_activeLayer == 1)
-                p.setCompositionMode(QPainter::CompositionMode_Clear);
-            p.setPen(QPen(m_tool == Eraser ? Qt::white : m_color, m_brushSize, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            preparePen(p);
             p.drawPoint(m_lastPt);
+            p.end();
             update();
         }
     }
 
     void mouseMoveEvent(QMouseEvent *e) override
     {
+        const QPoint pt = toImage(e->position());
+        if (onCursorMoved)
+            onCursorMoved(m_bgLayer.rect().contains(pt) ? pt : QPoint(-1, -1));
         if (!m_drawing) return;
-        m_curPt = e->pos();
-        if (m_tool == Brush || m_tool == Eraser) {
+        m_curPt = pt;
+        if (isFreehand()) {
             QPainter p(&activeImage());
-            p.setRenderHint(QPainter::Antialiasing);
-            if (m_tool == Eraser && m_activeLayer == 1)
-                p.setCompositionMode(QPainter::CompositionMode_Clear);
-            p.setPen(QPen(m_tool == Eraser ? Qt::white : m_color, m_brushSize, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            preparePen(p);
             p.drawLine(m_lastPt, m_curPt);
+            p.end();
             m_lastPt = m_curPt;
         }
         update();
@@ -492,19 +1045,53 @@ protected:
 
     void mouseReleaseEvent(QMouseEvent *e) override
     {
-        if (!m_drawing || e->button() != Qt::LeftButton) return;
-        m_curPt = e->pos();
-        if (m_tool == Line || m_tool == Rect || m_tool == Ellipse) {
+        if (!m_drawing) return;
+        if (e->button() != Qt::LeftButton && e->button() != Qt::RightButton) return;
+        m_curPt = toImage(e->position());
+        if (isShapeTool()) {
             QPainter p(&activeImage());
             p.setRenderHint(QPainter::Antialiasing);
-            p.setPen(QPen(m_color, m_brushSize, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.setPen(QPen(m_strokeColor, m_brushSize, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             drawShape(p, m_startPt, m_curPt);
         }
         m_drawing = false;
         update();
     }
 
+    void leaveEvent(QEvent *e) override
+    {
+        if (onCursorMoved)
+            onCursorMoved(QPoint(-1, -1));
+        QWidget::leaveEvent(e);
+    }
+
 private:
+    bool isShapeTool() const { return m_tool == Line || m_tool == Rect || m_tool == Ellipse; }
+    bool isFreehand() const { return m_tool == Brush || m_tool == Eraser || m_tool == Pencil; }
+
+    QPoint toImage(const QPointF &pos) const
+    {
+        const QPointF local = (pos - QPointF(kMargin, kMargin)) / m_zoom;
+        return QPoint(qFloor(local.x()), qFloor(local.y()));
+    }
+
+    void updateCanvasSize()
+    {
+        setFixedSize(int(m_bgLayer.width() * m_zoom) + 2 * kMargin, int(m_bgLayer.height() * m_zoom) + 2 * kMargin);
+        if (onGeometryChanged)
+            onGeometryChanged();
+    }
+
+    void preparePen(QPainter &p) const
+    {
+        p.setRenderHint(QPainter::Antialiasing, m_tool != Pencil);
+        if (m_tool == Eraser && m_activeLayer == 1)
+            p.setCompositionMode(QPainter::CompositionMode_Clear);
+        const QColor ink = m_tool == Eraser ? m_color2 : m_strokeColor;
+        const Qt::PenCapStyle cap = m_tool == Pencil ? Qt::SquareCap : Qt::RoundCap;
+        p.setPen(QPen(ink, m_brushSize, Qt::SolidLine, cap, Qt::RoundJoin));
+    }
+
     void drawShape(QPainter &p, const QPoint &a, const QPoint &b) const
     {
         if (m_tool == Line) p.drawLine(a, b);
@@ -512,13 +1099,58 @@ private:
         else if (m_tool == Ellipse) p.drawEllipse(QRect(a, b).normalized());
     }
 
+    // Scanline flood fill (Opvulling) on the active layer.
+    static void floodFill(QImage &img, const QPoint &start, const QColor &fill)
+    {
+        QImage work = img.convertToFormat(QImage::Format_ARGB32);
+        const QRgb target = work.pixel(start);
+        const QRgb repl = fill.rgba();
+        if (target == repl)
+            return;
+        const int imgW = work.width();
+        const int imgH = work.height();
+        QList<QPoint> stack{start};
+        while (!stack.isEmpty()) {
+            const QPoint seed = stack.takeLast();
+            int sx = seed.x();
+            const int sy = seed.y();
+            QRgb *row = reinterpret_cast<QRgb *>(work.scanLine(sy));
+            if (row[sx] != target)
+                continue;
+            while (sx > 0 && row[sx - 1] == target)
+                --sx;
+            bool upOpen = false;
+            bool downOpen = false;
+            for (; sx < imgW && row[sx] == target; ++sx) {
+                row[sx] = repl;
+                if (sy > 0) {
+                    const bool hit = reinterpret_cast<const QRgb *>(work.constScanLine(sy - 1))[sx] == target;
+                    if (hit && !upOpen)
+                        stack.append(QPoint(sx, sy - 1));
+                    upOpen = hit;
+                }
+                if (sy + 1 < imgH) {
+                    const bool hit = reinterpret_cast<const QRgb *>(work.constScanLine(sy + 1))[sx] == target;
+                    if (hit && !downOpen)
+                        stack.append(QPoint(sx, sy + 1));
+                    downOpen = hit;
+                }
+            }
+        }
+        img = work.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    }
+
     QImage m_bgLayer;
     QImage m_fgLayer;
     QList<QPair<QImage, QImage>> m_undo;
+    QList<QPair<QImage, QImage>> m_redo;
     Tool m_tool = Brush;
-    QColor m_color = QColor("#1a1a1a");
+    QColor m_color = QColor("#000000");
+    QColor m_color2 = QColor("#ffffff");
+    QColor m_strokeColor = QColor("#000000");
     int m_brushSize = 4;
     int m_activeLayer = 0;
+    double m_zoom = 1.0;
     bool m_fgVisible = true;
     bool m_drawing = false;
     QPoint m_startPt;
@@ -529,143 +1161,463 @@ private:
 PaintApp::PaintApp(QWidget *parent)
     : QWidget(parent)
     , m_canvas(new PaintCanvas(this))
-    , m_status(new QLabel("Penseel  |  960 \u00D7 560 px", this))
+    , m_status(new QLabel(this))
 {
     setWindowTitle("Paint");
-    resize(980, 640);
+    resize(1080, 700);
 
     auto *vl = new QVBoxLayout(this);
     vl->setContentsMargins(0, 0, 0, 0);
     vl->setSpacing(0);
 
-    auto *ribbon = new QWidget(this);
-    ribbon->setObjectName("ribbon");
-    auto *rl = new QHBoxLayout(ribbon);
-    rl->setContentsMargins(10, 6, 10, 6);
-    rl->setSpacing(6);
+    // --- Menu row: Bestand / Bewerken / Weergave + undo/redo -------------
+    auto *menuRow = new QWidget(this);
+    menuRow->setObjectName("paintMenuRow");
+    menuRow->setAttribute(Qt::WA_StyledBackground, true);
+    auto *ml = new QHBoxLayout(menuRow);
+    ml->setContentsMargins(6, 2, 6, 2);
+    ml->setSpacing(2);
+    auto *menuBar = new QMenuBar(menuRow);
+    menuBar->setObjectName("paintMenuBar");
+    menuBar->setNativeMenuBar(false);
+    QMenu *fileMenu = menuBar->addMenu("Bestand");
+    QMenu *editMenu = menuBar->addMenu("Bewerken");
+    QMenu *viewMenu = menuBar->addMenu("Weergave");
+    ml->addWidget(menuBar);
+    auto *menuSep = new QFrame(menuRow);
+    menuSep->setObjectName("groupSep");
+    menuSep->setFixedSize(1, 20);
+    ml->addSpacing(4);
+    ml->addWidget(menuSep);
+    ml->addSpacing(4);
+    auto *btnUndo = iconButton(menuRow, "undo", "Ongedaan maken (Ctrl+Z)");
+    btnUndo->setObjectName("paintUndo");
+    auto *btnRedo = iconButton(menuRow, "redo", "Opnieuw (Ctrl+Y)");
+    btnRedo->setObjectName("paintRedo");
+    ml->addWidget(btnUndo);
+    ml->addWidget(btnRedo);
+    ml->addStretch();
 
-    auto makeBtn = [&](const QString &txt) {
-        auto *b = new QPushButton(txt, ribbon);
-        b->setObjectName("toolBtn");
-        b->setFocusPolicy(Qt::NoFocus);
-        return b;
+    // Menu entry + window shortcut; the key is shown via the menu's tab column.
+    auto bind = [this](QMenu *menu, const QString &text, const QKeySequence &seq, const std::function<void()> &fn) {
+        QString label = text;
+        if (!seq.isEmpty()) {
+            label += QStringLiteral("\t") + seq.toString(QKeySequence::NativeText);
+            addShortcut(this, seq, fn);
+        }
+        QAction *a = menu->addAction(label);
+        connect(a, &QAction::triggered, this, fn);
+        return a;
     };
 
-    auto *btnOpen = makeBtn("Openen");
-    auto *btnSave = makeBtn("Opslaan");
-    auto *btnPrint = makeBtn("Afdrukken…");
-    btnPrint->setToolTip("Canvas afdrukken (Ctrl+P; Ctrl+Shift+P: afdrukvoorbeeld)");
-    auto *btnUndo = makeBtn("\u21B6 Ongedaan");
-    auto *btnClear = makeBtn("Wissen");
-    auto *btnBrush = makeBtn("Penseel");
-    auto *btnEraser = makeBtn("Gum");
-    auto *btnLine = makeBtn("Lijn");
-    auto *btnRect = makeBtn("Rechthoek");
-    auto *btnCircle = makeBtn("Cirkel");
-    auto *btnText = makeBtn("Tekst");
-    auto *btnFill = makeBtn("Vullen");
-    auto *layerCombo = new QComboBox(ribbon);
-    layerCombo->addItems({"Laag 1 (Achtergrond)", "Laag 2 (Voorgrond)"});
-    auto *fgVisChk = new QCheckBox("Laag 2", ribbon);
-    fgVisChk->setChecked(true);
-    auto *btnMerge = makeBtn("Samenvoegen");
+    const std::function<void()> doSaveAs = [this] {
+        const QString start = m_currentPath.isEmpty()
+            ? QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/tekening.png" : m_currentPath;
+        const QString p = QFileDialog::getSaveFileName(this, "Opslaan als", start, "PNG (*.png);;JPEG (*.jpg);;BMP (*.bmp)");
+        if (p.isEmpty() || !m_canvas->saveImage(p))
+            return;
+        m_currentPath = p;
+        setWindowTitle(QFileInfo(p).fileName() + " — Paint");
+        m_status->setText("Opgeslagen: " + p);
+    };
+    const std::function<void()> doUndo = [this] { m_canvas->undo(); };
+    const std::function<void()> doRedo = [this] { m_canvas->redo(); };
+    const std::function<void()> doRotate = [this] { m_canvas->rotateRight(); m_status->setText("Afbeelding 90° rechtsom gedraaid."); };
+    const std::function<void()> doResize = [this] {
+        bool ok = false;
+        const int pct = QInputDialog::getInt(this, "Formaat wijzigen", "Percentage (horizontaal en verticaal):", 100, 1, 500, 1, &ok);
+        if (!ok || pct == 100) return;
+        const QSize cur = m_canvas->imageSize();
+        m_canvas->resizeImage(QSize(qMax(1, cur.width() * pct / 100), qMax(1, cur.height() * pct / 100)));
+    };
 
-    connect(btnOpen, &QPushButton::clicked, this, [this] {
-        const QString p = QFileDialog::getOpenFileName(this, "Afbeelding openen", QDir::homePath(), "Afbeeldingen (*.png *.jpg *.bmp)");
+    bind(fileMenu, "Nieuw", QKeySequence::New, [this] {
+        m_canvas->newImage();
+        m_currentPath.clear();
+        setWindowTitle("Paint");
+        m_status->setText(QString());
+    });
+    bind(fileMenu, "Openen…", QKeySequence::Open, [this] {
+        const QString p = QFileDialog::getOpenFileName(this, "Afbeelding openen", QDir::homePath(), "Afbeeldingen (*.png *.jpg *.jpeg *.bmp)");
         if (!p.isEmpty()) openImage(p);
     });
-    connect(btnPrint, &QPushButton::clicked, this, [this] { printCanvas(false); });
+    bind(fileMenu, "Opslaan", QKeySequence::Save, [this, doSaveAs] {
+        if (m_currentPath.isEmpty()) {
+            doSaveAs();
+            return;
+        }
+        if (m_canvas->saveImage(m_currentPath))
+            m_status->setText("Opgeslagen: " + m_currentPath);
+    });
+    bind(fileMenu, "Opslaan als…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), doSaveAs);
+    fileMenu->addSeparator();
+    bind(fileMenu, "Afdrukken…", QKeySequence::Print, [this] { printCanvas(false); });
+    bind(fileMenu, "Afdrukvoorbeeld", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), [this] { printCanvas(true); });
+
+    bind(editMenu, "Ongedaan maken", QKeySequence::Undo, doUndo);
+    bind(editMenu, "Opnieuw", QKeySequence(Qt::CTRL | Qt::Key_Y), doRedo);
+    editMenu->addSeparator();
+    bind(editMenu, "Draaien (90° rechtsom)", QKeySequence(), doRotate);
+    bind(editMenu, "Formaat wijzigen…", QKeySequence(Qt::CTRL | Qt::Key_W), doResize);
+    editMenu->addSeparator();
+    bind(editMenu, "Alles wissen", QKeySequence(), [this] { m_canvas->clearCanvas(Qt::white); });
+
+    connect(btnUndo, &QToolButton::clicked, this, doUndo);
+    connect(btnRedo, &QToolButton::clicked, this, doRedo);
+
+    // --- Ribbon with captioned groups --------------------------------------
+    auto *ribbon = new QWidget(this);
+    ribbon->setObjectName("ribbon");
+    ribbon->setAttribute(Qt::WA_StyledBackground, true);
+    auto *rl = new QHBoxLayout(ribbon);
+    rl->setContentsMargins(12, 6, 12, 4);
+    rl->setSpacing(12);
+
+    auto addGroup = [ribbon, rl](const QString &caption, QLayout *content) {
+        if (rl->count() > 0) {
+            auto *gsep = new QFrame(ribbon);
+            gsep->setObjectName("groupSep");
+            gsep->setFixedWidth(1);
+            rl->addWidget(gsep);
+        }
+        auto *grp = new QWidget(ribbon);
+        auto *gl = new QVBoxLayout(grp);
+        gl->setContentsMargins(0, 0, 0, 0);
+        gl->setSpacing(2);
+        content->setContentsMargins(0, 0, 0, 0);
+        auto *box = new QWidget(grp);
+        box->setLayout(content);
+        gl->addWidget(box, 1, Qt::AlignCenter);
+        auto *cap = new QLabel(caption, grp);
+        cap->setObjectName("groupCaption");
+        cap->setAlignment(Qt::AlignHCenter);
+        gl->addWidget(cap);
+        rl->addWidget(grp);
+    };
+
+    auto *toolGroup = new QButtonGroup(this);
+    toolGroup->setExclusive(true);
+    auto toolBtn = [ribbon, toolGroup](const QString &glyph, const QString &tip, int tool) {
+        auto *b = iconButton(ribbon, glyph, tip, 18);
+        b->setCheckable(true);
+        b->setFixedSize(32, 32);
+        toolGroup->addButton(b, tool);
+        return b;
+    };
+    connect(toolGroup, &QButtonGroup::idClicked, this, [this](int id) { selectTool(id); });
+
+    // Afbeelding (selecting/cropping is not supported and therefore hidden)
     {
-        auto *scPrint = new QShortcut(QKeySequence::Print, this);
-        scPrint->setContext(Qt::WidgetWithChildrenShortcut);
-        connect(scPrint, &QShortcut::activated, this, [this] { printCanvas(false); });
-        auto *scPreview = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), this);
-        scPreview->setContext(Qt::WidgetWithChildrenShortcut);
-        connect(scPreview, &QShortcut::activated, this, [this] { printCanvas(true); });
+        auto *lay = new QVBoxLayout;
+        lay->setSpacing(2);
+        auto *rot = iconButton(ribbon, "rotate", "Draaien (90° rechtsom)", 18);
+        rot->setObjectName("paintRotate");
+        rot->setFixedSize(32, 32);
+        auto *rsz = iconButton(ribbon, "resize", "Formaat wijzigen (Ctrl+W)", 18);
+        rsz->setObjectName("paintResize");
+        rsz->setFixedSize(32, 32);
+        connect(rot, &QToolButton::clicked, this, doRotate);
+        connect(rsz, &QToolButton::clicked, this, doResize);
+        lay->addWidget(rot);
+        lay->addWidget(rsz);
+        addGroup("Afbeelding", lay);
     }
-    connect(btnSave, &QPushButton::clicked, this, [this] {
-        const QString p = QFileDialog::getSaveFileName(this, "Afbeelding opslaan",
-            QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/tekening.png", "PNG (*.png);;JPEG (*.jpg)");
-        if (!p.isEmpty() && m_canvas->saveImage(p))
-            m_status->setText("Opgeslagen: " + p);
-    });
-    connect(btnUndo, &QPushButton::clicked, m_canvas, &PaintCanvas::undo);
-    connect(btnClear, &QPushButton::clicked, this, [this] { m_canvas->clearCanvas(Qt::white); });
-    connect(btnBrush, &QPushButton::clicked, this, [this] { m_canvas->setTool(PaintCanvas::Brush); m_status->setText("Gereedschap: Penseel"); });
-    connect(btnEraser, &QPushButton::clicked, this, [this] { m_canvas->setTool(PaintCanvas::Eraser); m_status->setText("Gereedschap: Gum"); });
-    connect(btnLine, &QPushButton::clicked, this, [this] { m_canvas->setTool(PaintCanvas::Line); m_status->setText("Gereedschap: Lijn"); });
-    connect(btnRect, &QPushButton::clicked, this, [this] { m_canvas->setTool(PaintCanvas::Rect); m_status->setText("Gereedschap: Rechthoek"); });
-    connect(btnCircle, &QPushButton::clicked, this, [this] { m_canvas->setTool(PaintCanvas::Ellipse); m_status->setText("Gereedschap: Cirkel"); });
-    connect(btnText, &QPushButton::clicked, this, [this] { m_canvas->setTool(PaintCanvas::Text); m_status->setText("Gereedschap: Tekst (klik op canvas)"); });
-    connect(btnFill, &QPushButton::clicked, this, [this] { m_canvas->clearCanvas(m_canvas->color()); });
-    connect(layerCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
-        m_canvas->setActiveLayer(idx);
-        m_status->setText(idx == 1 ? "Actieve laag: Voorgrond (transparant)" : "Actieve laag: Achtergrond");
-    });
-    connect(fgVisChk, &QCheckBox::toggled, m_canvas, &PaintCanvas::setForegroundVisible);
-    connect(btnMerge, &QPushButton::clicked, this, [this] {
-        m_canvas->mergeLayers();
-        m_status->setText("Lagen samengevoegd naar Achtergrond.");
-    });
-
-    auto *sizeSlider = new QSlider(Qt::Horizontal, ribbon);
-    sizeSlider->setRange(1, 32);
-    sizeSlider->setValue(4);
-    sizeSlider->setFixedWidth(72);
-    connect(sizeSlider, &QSlider::valueChanged, m_canvas, &PaintCanvas::setBrushSize);
-
-    rl->addWidget(btnOpen);
-    rl->addWidget(btnSave);
-    rl->addWidget(btnPrint);
-    rl->addWidget(btnUndo);
-    rl->addWidget(btnClear);
-    rl->addSpacing(6);
-    rl->addWidget(btnBrush);
-    rl->addWidget(btnEraser);
-    rl->addWidget(btnLine);
-    rl->addWidget(btnRect);
-    rl->addWidget(btnCircle);
-    rl->addWidget(btnText);
-    rl->addWidget(btnFill);
-    rl->addSpacing(6);
-    rl->addWidget(layerCombo);
-    rl->addWidget(fgVisChk);
-    rl->addWidget(btnMerge);
-    rl->addSpacing(6);
-    rl->addWidget(new QLabel("Dikte:", ribbon));
-    rl->addWidget(sizeSlider);
-    rl->addSpacing(6);
-
-    const char *swatches[] = {"#1a1a1a", "#dc2626", "#f97316", "#eab308", "#16a34a", "#0067c0", "#7c3aed", "#ffffff"};
-    for (const char *hex : swatches) {
-        auto *sw = new QPushButton(ribbon);
-        sw->setFixedSize(20, 20);
-        sw->setFocusPolicy(Qt::NoFocus);
-        sw->setStyleSheet(QString("QPushButton { background: %1; border: 1px solid #888; border-radius: 10px; }").arg(hex));
-        const QColor col(hex);
-        connect(sw, &QPushButton::clicked, this, [this, col] { m_canvas->setColor(col); });
-        rl->addWidget(sw);
+    // Hulpmiddelen
+    {
+        auto *lay = new QGridLayout;
+        lay->setSpacing(2);
+        lay->addWidget(toolBtn("pencil", "Potlood", PaintCanvas::Pencil), 0, 0);
+        lay->addWidget(toolBtn("fill", "Opvulling", PaintCanvas::Fill), 0, 1);
+        lay->addWidget(toolBtn("font", "Tekst", PaintCanvas::Text), 0, 2);
+        lay->addWidget(toolBtn("eraser", "Gum", PaintCanvas::Eraser), 1, 0);
+        lay->addWidget(toolBtn("picker", "Kleurenkiezer", PaintCanvas::Picker), 1, 1);
+        lay->addWidget(toolBtn("search", "Vergrootglas", PaintCanvas::Magnifier), 1, 2);
+        addGroup("Hulpmiddelen", lay);
     }
-    auto *btnColor = makeBtn("Kleur...");
-    connect(btnColor, &QPushButton::clicked, this, [this] {
-        const QColor c = QColorDialog::getColor(m_canvas->color(), this, "Kies een kleur");
-        if (c.isValid()) m_canvas->setColor(c);
-    });
-    rl->addWidget(btnColor);
+    // Penselen
+    {
+        auto *lay = new QHBoxLayout;
+        auto *brushBtn = toolBtn("brush", "Penselen", PaintCanvas::Brush);
+        brushBtn->setObjectName("paintBrushes");
+        brushBtn->setFixedSize(52, 52);
+        setGlyph(brushBtn, "brush", 26);
+        brushBtn->setPopupMode(QToolButton::MenuButtonPopup);
+        auto *brushMenu = new QMenu(brushBtn);
+        QAction *brushAct = brushMenu->addAction("Penseel");
+        connect(brushAct, &QAction::triggered, this, [brushBtn] { brushBtn->click(); });
+        brushBtn->setMenu(brushMenu);
+        brushBtn->setChecked(true);
+        lay->addWidget(brushBtn);
+        addGroup("Penselen", lay);
+    }
+    // Vormen
+    {
+        auto *lay = new QGridLayout;
+        lay->setSpacing(2);
+        lay->addWidget(toolBtn("line", "Lijn", PaintCanvas::Line), 0, 0);
+        lay->addWidget(toolBtn("rect", "Rechthoek", PaintCanvas::Rect), 0, 1);
+        lay->addWidget(toolBtn("ellipse", "Ovaal", PaintCanvas::Ellipse), 0, 2);
+        addGroup("Vormen", lay);
+    }
+    // Grootte
+    {
+        auto *lay = new QHBoxLayout;
+        auto *sizeBtn = iconButton(ribbon, "linewidth", "Grootte", 26);
+        sizeBtn->setObjectName("paintSize");
+        sizeBtn->setFixedSize(52, 52);
+        sizeBtn->setPopupMode(QToolButton::InstantPopup);
+        auto *sizeMenu = new QMenu(sizeBtn);
+        auto *sizeGroup = new QActionGroup(sizeMenu);
+        for (int px : {1, 2, 4, 8, 12, 20, 32}) {
+            QAction *a = sizeMenu->addAction(QString("%1 px").arg(px));
+            a->setCheckable(true);
+            a->setChecked(px == 4);
+            sizeGroup->addAction(a);
+            connect(a, &QAction::triggered, this, [this, px] {
+                m_canvas->setBrushSize(px);
+                m_status->setText(QString("Grootte: %1 px").arg(px));
+            });
+        }
+        sizeBtn->setMenu(sizeMenu);
+        lay->addWidget(sizeBtn);
+        addGroup("Grootte", lay);
+    }
+    // Kleuren
+    {
+        auto *lay = new QHBoxLayout;
+        lay->setSpacing(10);
+        m_color1Btn = new QPushButton(ribbon);
+        m_color1Btn->setObjectName("paintColor1");
+        m_color1Btn->setToolTip("Kleur 1 (linkermuisknop)");
+        m_color1Btn->setFixedSize(32, 32);
+        m_color1Btn->setFocusPolicy(Qt::NoFocus);
+        m_color2Btn = new QPushButton(ribbon);
+        m_color2Btn->setObjectName("paintColor2");
+        m_color2Btn->setToolTip("Kleur 2 (rechtermuisknop en gum)");
+        m_color2Btn->setFixedSize(26, 26);
+        m_color2Btn->setFocusPolicy(Qt::NoFocus);
+        connect(m_color1Btn, &QPushButton::clicked, this, [this] { m_activeColor = 0; refreshColorSwatches(); });
+        connect(m_color2Btn, &QPushButton::clicked, this, [this] { m_activeColor = 1; refreshColorSwatches(); });
+        lay->addWidget(m_color1Btn, 0, Qt::AlignVCenter);
+        lay->addWidget(m_color2Btn, 0, Qt::AlignVCenter);
+
+        auto applyColor = [this](const QColor &c) {
+            if (m_activeColor == 0)
+                m_canvas->setColor(c);
+            else
+                m_canvas->setSecondaryColor(c);
+            refreshColorSwatches();
+        };
+        static const char *const paletteHex[20] = {
+            "#000000", "#7f7f7f", "#880015", "#ed1c24", "#ff7f27", "#fff200", "#22b14c", "#00a2e8", "#3f48cc", "#a349a4",
+            "#ffffff", "#c3c3c3", "#b97a57", "#ffaec9", "#ffc90e", "#efe4b0", "#b5e61d", "#99d9ea", "#7092be", "#c8bfe7"};
+        auto *grid = new QGridLayout;
+        grid->setSpacing(4);
+        for (int i = 0; i < 20; ++i) {
+            const QColor col(paletteHex[i]);
+            auto *sw = new QPushButton(ribbon);
+            sw->setObjectName("paletteSwatch");
+            sw->setFixedSize(20, 20);
+            sw->setFocusPolicy(Qt::NoFocus);
+            sw->setToolTip(col.name());
+            sw->setStyleSheet(QString("QPushButton { background: %1; border: 1px solid rgba(128,128,128,150); border-radius: 10px; }"
+                                      "QPushButton:hover { border: 2px solid rgba(128,128,128,230); }").arg(col.name()));
+            connect(sw, &QPushButton::clicked, this, [applyColor, col] { applyColor(col); });
+            grid->addWidget(sw, i / 10, i % 10);
+        }
+        lay->addLayout(grid);
+        auto *editColors = iconButton(ribbon, "palette", "Kleuren bewerken", 24);
+        editColors->setObjectName("paintEditColors");
+        editColors->setText("Kleuren bewerken");
+        editColors->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        editColors->setFixedSize(40, 40);
+        connect(editColors, &QToolButton::clicked, this, [this, applyColor] {
+            const QColor cur = m_activeColor == 0 ? m_canvas->color() : m_canvas->secondaryColor();
+            const QColor c = QColorDialog::getColor(cur, this, "Kleuren bewerken");
+            if (c.isValid()) applyColor(c);
+        });
+        lay->addWidget(editColors, 0, Qt::AlignVCenter);
+        addGroup("Kleuren", lay);
+    }
+    // Lagen (Arento extension, kept from the previous Paint)
+    {
+        auto *lay = new QVBoxLayout;
+        lay->setSpacing(4);
+        auto *layerCombo = new QComboBox(ribbon);
+        layerCombo->addItems({"Laag 1 (Achtergrond)", "Laag 2 (Voorgrond)"});
+        auto *row = new QHBoxLayout;
+        auto *fgVisChk = new QCheckBox("Laag 2", ribbon);
+        fgVisChk->setChecked(true);
+        auto *btnMerge = new QPushButton("Samenvoegen", ribbon);
+        btnMerge->setObjectName("smallBtn");
+        btnMerge->setFocusPolicy(Qt::NoFocus);
+        row->addWidget(fgVisChk);
+        row->addWidget(btnMerge);
+        lay->addWidget(layerCombo);
+        lay->addLayout(row);
+        connect(layerCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+            m_canvas->setActiveLayer(idx);
+            m_status->setText(idx == 1 ? "Actieve laag: Voorgrond (transparant)" : "Actieve laag: Achtergrond");
+        });
+        connect(fgVisChk, &QCheckBox::toggled, this, [this](bool on) { m_canvas->setForegroundVisible(on); });
+        connect(btnMerge, &QPushButton::clicked, this, [this] {
+            m_canvas->mergeLayers();
+            m_status->setText("Lagen samengevoegd naar Achtergrond.");
+        });
+        addGroup("Lagen", lay);
+    }
     rl->addStretch();
 
+    // --- Workspace ------------------------------------------------------------
     auto *sc = new QScrollArea(this);
+    sc->setObjectName("paintWorkspace");
     sc->setWidget(m_canvas);
     sc->setAlignment(Qt::AlignCenter);
     sc->setFrameShape(QFrame::NoFrame);
+    sc->viewport()->setObjectName("paintViewport");
 
-    m_status->setObjectName("statusBar");
+    // --- Status bar: cursor, canvas size, zoom ----------------------------------
+    auto *status = new QWidget(this);
+    status->setObjectName("paintStatus");
+    status->setAttribute(Qt::WA_StyledBackground, true);
+    status->setFixedHeight(32);
+    auto *sl = new QHBoxLayout(status);
+    sl->setContentsMargins(12, 2, 12, 2);
+    sl->setSpacing(6);
+    auto statusIcon = [status](const QString &glyph) {
+        auto *l = new QLabel(status);
+        l->setFixedSize(16, 16);
+        setGlyph(l, glyph, 14);
+        return l;
+    };
+    m_cursorLabel = new QLabel(status);
+    m_cursorLabel->setObjectName("paintCursorLabel");
+    m_cursorLabel->setMinimumWidth(110);
+    m_sizeLabel = new QLabel(status);
+    m_sizeLabel->setObjectName("paintCanvasSizeLabel");
+    m_sizeLabel->setMinimumWidth(110);
+    m_status->setObjectName("paintMessage");
+    m_zoomLabel = new QLabel("100%", status);
+    m_zoomLabel->setObjectName("paintZoomLabel");
+    m_zoomLabel->setMinimumWidth(44);
+    m_zoomLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    auto *zoomOutBtn = iconButton(status, "zoom_out", "Uitzoomen", 14);
+    m_zoomSlider = new QSlider(Qt::Horizontal, status);
+    m_zoomSlider->setObjectName("paintZoomSlider");
+    m_zoomSlider->setRange(10, 800);
+    m_zoomSlider->setValue(100);
+    m_zoomSlider->setFixedWidth(140);
+    m_zoomSlider->setFocusPolicy(Qt::NoFocus);
+    m_zoomSlider->setToolTip("Zoomen");
+    auto *zoomInBtn = iconButton(status, "zoom_in", "Inzoomen", 14);
+    sl->addWidget(statusIcon("mouse"));
+    sl->addWidget(m_cursorLabel);
+    sl->addWidget(statusIcon("resize"));
+    sl->addWidget(m_sizeLabel);
+    sl->addWidget(m_status, 1);
+    sl->addWidget(m_zoomLabel);
+    sl->addWidget(zoomOutBtn);
+    sl->addWidget(m_zoomSlider);
+    sl->addWidget(zoomInBtn);
 
+    const std::function<void(int)> zoomStep = [this](int dir) {
+        static const int steps[] = {10, 25, 50, 75, 100, 125, 150, 200, 300, 400, 500, 600, 700, 800};
+        const int cur = m_zoomSlider->value();
+        int target = cur;
+        if (dir > 0) {
+            for (int st : steps) {
+                if (st > cur) { target = st; break; }
+            }
+        } else {
+            for (int st : steps) {
+                if (st < cur) target = st;
+            }
+        }
+        setZoomPercent(target);
+    };
+    connect(m_zoomSlider, &QSlider::valueChanged, this, [this](int v) {
+        m_canvas->setZoom(v / 100.0);
+        m_zoomLabel->setText(QString("%1%").arg(v));
+    });
+    connect(zoomOutBtn, &QToolButton::clicked, this, [zoomStep] { zoomStep(-1); });
+    connect(zoomInBtn, &QToolButton::clicked, this, [zoomStep] { zoomStep(1); });
+
+    bind(viewMenu, "Inzoomen", QKeySequence::ZoomIn, [zoomStep] { zoomStep(1); });
+    bind(viewMenu, "Uitzoomen", QKeySequence::ZoomOut, [zoomStep] { zoomStep(-1); });
+    bind(viewMenu, "Ware grootte (100%)", QKeySequence(Qt::CTRL | Qt::Key_0), [this] { setZoomPercent(100); });
+    viewMenu->addSeparator();
+    QAction *statusAct = viewMenu->addAction("Statusbalk");
+    statusAct->setCheckable(true);
+    statusAct->setChecked(true);
+    connect(statusAct, &QAction::toggled, status, &QWidget::setVisible);
+
+    m_canvas->onCursorMoved = [this](const QPoint &pt) {
+        m_cursorLabel->setText(pt.x() < 0 ? QString() : QString("%1, %2 px").arg(pt.x()).arg(pt.y()));
+    };
+    m_canvas->onGeometryChanged = [this] { refreshStatus(); };
+    m_canvas->onColorPicked = [this] {
+        refreshColorSwatches();
+        m_status->setText("Kleur overgenomen met de kleurenkiezer.");
+    };
+    m_canvas->onZoomRequested = [this](double z) { setZoomPercent(qRound(z * 100.0)); };
+
+    vl->addWidget(menuRow);
     vl->addWidget(ribbon);
     vl->addWidget(sc, 1);
-    vl->addWidget(m_status);
+    vl->addWidget(status);
     setFocusPolicy(Qt::StrongFocus);
+    refreshStatus();
     setDarkTheme(false);
+}
+
+void PaintApp::selectTool(int tool)
+{
+    QString name;
+    switch (tool) {
+    case PaintCanvas::Pencil: name = "Potlood"; break;
+    case PaintCanvas::Fill: name = "Opvulling"; break;
+    case PaintCanvas::Text: name = "Tekst (klik op canvas)"; break;
+    case PaintCanvas::Eraser: name = "Gum"; break;
+    case PaintCanvas::Picker: name = "Kleurenkiezer"; break;
+    case PaintCanvas::Magnifier: name = "Vergrootglas (rechtermuisknop: uitzoomen)"; break;
+    case PaintCanvas::Line: name = "Lijn"; break;
+    case PaintCanvas::Rect: name = "Rechthoek"; break;
+    case PaintCanvas::Ellipse: name = "Ovaal"; break;
+    default: name = "Penseel"; tool = PaintCanvas::Brush; break;
+    }
+    m_canvas->setTool(static_cast<PaintCanvas::Tool>(tool));
+    m_status->setText("Gereedschap: " + name);
+}
+
+void PaintApp::setZoomPercent(int pct)
+{
+    if (m_zoomSlider)
+        m_zoomSlider->setValue(qBound(m_zoomSlider->minimum(), pct, m_zoomSlider->maximum()));
+}
+
+void PaintApp::refreshStatus()
+{
+    if (!m_sizeLabel)
+        return;
+    const QSize sz = m_canvas->imageSize();
+    m_sizeLabel->setText(QString("%1 × %2 px").arg(sz.width()).arg(sz.height()));
+}
+
+void PaintApp::refreshColorSwatches()
+{
+    if (!m_color1Btn || !m_color2Btn)
+        return;
+    const QColor accent = ArentoTheme::tokens(m_dark).accent;
+    const QString idle = m_dark ? "#5a5a5a" : "#b0b0b0";
+    auto style = [&accent, &idle](QPushButton *b, const QColor &c, bool active, int radius) {
+        b->setStyleSheet(QString("QPushButton { background: %1; border: %2px solid %3; border-radius: %4px; }")
+                             .arg(c.name())
+                             .arg(active ? 2 : 1)
+                             .arg(active ? accent.name() : idle)
+                             .arg(radius));
+    };
+    style(m_color1Btn, m_canvas->color(), m_activeColor == 0, 16);
+    style(m_color2Btn, m_canvas->secondaryColor(), m_activeColor == 1, 13);
 }
 
 bool PaintApp::openImage(const QString &path)
@@ -675,6 +1627,7 @@ bool PaintApp::openImage(const QString &path)
     m_currentPath = path;
     setWindowTitle(QFileInfo(path).fileName() + " — Paint");
     m_status->setText("Geopend: " + path);
+    refreshStatus();
     return true;
 }
 
@@ -687,107 +1640,336 @@ void PaintApp::printCanvas(bool preview)
 
 void PaintApp::setDarkTheme(bool dark)
 {
-    if (dark) {
-        setStyleSheet(
-            "PaintApp, QScrollArea { background: #1e1e22; color: #f3f3f3; }"
-            "QWidget#ribbon { background: #26262b; border-bottom: 1px solid #383840; }"
-            "QPushButton#toolBtn { background: transparent; color: #f3f3f3; border: 1px solid #3c3c44; border-radius: 5px; padding: 4px 8px; font-size: 11px; }"
-            "QPushButton#toolBtn:hover { background: #383842; }"
-            "QLabel#statusBar { background: #26262b; color: #a1a1aa; padding: 4px 12px; font-size: 11px; border-top: 1px solid #383840; }");
-    } else {
-        setStyleSheet(
-            "PaintApp, QScrollArea { background: #e8eaef; color: #1a1a1a; }"
-            "QWidget#ribbon { background: #f8f9fb; border-bottom: 1px solid #dcdfe6; }"
-            "QPushButton#toolBtn { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 5px; padding: 4px 8px; font-size: 11px; }"
-            "QPushButton#toolBtn:hover { background: #eef4fa; }"
-            "QLabel#statusBar { background: #f8f9fb; color: #52525b; padding: 4px 12px; font-size: 11px; border-top: 1px solid #dcdfe6; }");
-    }
+    m_dark = dark;
+    const ArentoTheme::Tokens t = ArentoTheme::tokens(dark);
+    const QString fg = t.textPrimary.name();
+    const QString sub = t.textSecondary.name();
+    const QString chrome = dark ? "#202020" : "#f3f3f3";
+    const QString ribbonBg = dark ? "#2b2b2b" : "#fbfbfb";
+    const QString work = dark ? "#1b1b1b" : "#e3e6ea";
+    const QString line = dark ? "#3a3a3a" : "#e0e0e0";
+    const QString hover = dark ? "rgba(255,255,255,20)" : "rgba(0,0,0,13)";
+    const QString checked = dark ? "rgba(255,255,255,28)" : "rgba(0,0,0,18)";
+    setStyleSheet(
+        "PaintApp { background: " + chrome + "; color: " + fg + "; }"
+        "QWidget#paintMenuRow { background: " + chrome + "; }"
+        "QMenuBar#paintMenuBar { background: transparent; color: " + fg + "; font-size: 13px; }"
+        "QMenuBar#paintMenuBar::item { background: transparent; padding: 5px 10px; border-radius: 4px; }"
+        "QMenuBar#paintMenuBar::item:selected { background: " + hover + "; }"
+        "QWidget#ribbon { background: " + ribbonBg + "; border-top: 1px solid " + line + "; border-bottom: 1px solid " + line + "; }"
+        "QLabel#groupCaption { color: " + sub + "; font-size: 11px; background: transparent; }"
+        "QFrame#groupSep { background: " + line + "; border: none; }"
+        "QToolButton[iconBtn=\"true\"] { background: transparent; color: " + fg + "; border: 1px solid transparent; border-radius: 4px; padding: 3px; }"
+        "QToolButton[iconBtn=\"true\"]:hover { background: " + hover + "; }"
+        "QToolButton[iconBtn=\"true\"]:checked { background: " + checked + "; border: 1px solid " + line + "; }"
+        "QToolButton::menu-indicator { image: none; width: 0px; }"
+        "QToolButton::menu-button { border: none; width: 12px; }"
+        "QCheckBox { color: " + fg + "; font-size: 12px; }"
+        "QPushButton#smallBtn { background: transparent; color: " + fg + "; border: 1px solid " + line + "; border-radius: 4px; padding: 3px 8px; font-size: 12px; }"
+        "QPushButton#smallBtn:hover { background: " + hover + "; }"
+        "QScrollArea#paintWorkspace, QWidget#paintViewport { background: " + work + "; border: none; }"
+        "QWidget#paintStatus { background: " + chrome + "; border-top: 1px solid " + line + "; }"
+        "QWidget#paintStatus QLabel { color: " + fg + "; font-size: 12px; background: transparent; }");
+    retintGlyphs(this, dark);
+    refreshColorSwatches();
 }
 
 // ============================================================================
-// 3. ClockApp (Windows 11 Klok: Focus, Timer, Stopwatch, Wereldklok)
+// 3. ClockApp (Windows 11 Klok: Focus, Timer, Alarm, Stopwatch, Wereldklok)
 // ============================================================================
+namespace {
+
+// Page with a scrolling body and a floating accent "+" button bottom-right.
+class FabPage : public QWidget
+{
+public:
+    explicit FabPage(QWidget *parent) : QWidget(parent) {}
+    QPushButton *fab = nullptr;
+
+protected:
+    void resizeEvent(QResizeEvent *e) override
+    {
+        QWidget::resizeEvent(e);
+        if (fab) {
+            fab->move(width() - fab->width() - 24, height() - fab->height() - 24);
+            fab->raise();
+        }
+    }
+};
+
+FabPage *makeClockPage(QWidget *parent, const QString &title, QVBoxLayout **body, const QString &fabTip)
+{
+    auto *page = new FabPage(parent);
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 0, 0, 0);
+    vl->setSpacing(0);
+    auto *ttl = new QLabel(title, page);
+    ttl->setObjectName("clockTitle");
+    ttl->setContentsMargins(36, 28, 36, 12);
+    vl->addWidget(ttl);
+    auto *scroll = new QScrollArea(page);
+    scroll->setObjectName("clockScroll");
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->viewport()->setAutoFillBackground(false);
+    auto *inner = new QWidget(scroll);
+    inner->setObjectName("clockScrollBody");
+    auto *il = new QVBoxLayout(inner);
+    il->setContentsMargins(36, 4, 36, 96);
+    il->setSpacing(12);
+    scroll->setWidget(inner);
+    vl->addWidget(scroll, 1);
+    if (!fabTip.isEmpty()) {
+        auto *fabBtn = new QPushButton(page);
+        fabBtn->setObjectName("fabBtn");
+        fabBtn->setFixedSize(48, 48);
+        fabBtn->setToolTip(fabTip);
+        fabBtn->setAccessibleName(fabTip);
+        fabBtn->setCursor(Qt::PointingHandCursor);
+        setGlyph(fabBtn, "add", 18, true);
+        page->fab = fabBtn;
+    }
+    *body = il;
+    return page;
+}
+
+// Circular progress ring with the remaining time inside (Klok timer card).
+class TimerRing : public QWidget
+{
+public:
+    explicit TimerRing(QWidget *parent) : QWidget(parent) { setFixedSize(176, 176); }
+    void setState(double fraction, const QString &text)
+    {
+        m_fraction = qBound(0.0, fraction, 1.0);
+        m_text = text;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        const bool dark = appIsDark(this);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF r = QRectF(rect()).adjusted(8, 8, -8, -8);
+        p.setPen(QPen(dark ? QColor(255, 255, 255, 40) : QColor(0, 0, 0, 30), 6, Qt::SolidLine, Qt::RoundCap));
+        p.drawEllipse(r);
+        if (m_fraction > 0.0) {
+            p.setPen(QPen(ArentoTheme::tokens(dark).accent, 6, Qt::SolidLine, Qt::RoundCap));
+            p.drawArc(r, 90 * 16, -int(m_fraction * 360.0 * 16.0));
+        }
+        p.setPen(dark ? QColor("#ffffff") : QColor("#1a1a1a"));
+        QFont f = font();
+        f.setPixelSize(30);
+        f.setWeight(QFont::DemiBold);
+        p.setFont(f);
+        p.drawText(rect(), Qt::AlignCenter, m_text);
+    }
+
+private:
+    double m_fraction = 1.0;
+    QString m_text;
+};
+
+// Windows 11 toggle switch for alarm cards.
+class AlarmSwitch : public QAbstractButton
+{
+public:
+    explicit AlarmSwitch(QWidget *parent) : QAbstractButton(parent)
+    {
+        setCheckable(true);
+        setFixedSize(40, 20);
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        const bool dark = appIsDark(this);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF track = QRectF(rect()).adjusted(0.8, 0.8, -0.8, -0.8);
+        const qreal radius = track.height() / 2.0;
+        if (isChecked()) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(ArentoTheme::tokens(dark).accent);
+            p.drawRoundedRect(track, radius, radius);
+            p.setBrush(dark ? QColor("#000000") : QColor("#ffffff"));
+            p.drawEllipse(QPointF(width() - 10.0, height() / 2.0), 6.0, 6.0);
+        } else {
+            p.setPen(QPen(dark ? QColor("#9a9aa2") : QColor("#7a7a82"), 1.2));
+            p.setBrush(dark ? QColor("#2a2a30") : QColor("#ffffff"));
+            p.drawRoundedRect(track, radius, radius);
+            p.setPen(Qt::NoPen);
+            p.setBrush(dark ? QColor("#cccccc") : QColor("#5a5a62"));
+            p.drawEllipse(QPointF(10.0, height() / 2.0), 6.0, 6.0);
+        }
+    }
+};
+
+QPushButton *roundButton(QWidget *parent, const QString &glyph, const QString &tip, bool accent, int size = 40)
+{
+    auto *b = new QPushButton(parent);
+    b->setObjectName(accent ? "accentRoundBtn" : "roundBtn");
+    b->setFixedSize(size, size);
+    b->setToolTip(tip);
+    b->setAccessibleName(tip);
+    b->setCursor(Qt::PointingHandCursor);
+    b->setFocusPolicy(Qt::NoFocus);
+    setGlyph(b, glyph, 16, accent);
+    return b;
+}
+
+QString formatHms(int secs)
+{
+    return QString("%1:%2:%3").arg(secs / 3600, 2, 10, QChar('0'))
+        .arg((secs / 60) % 60, 2, 10, QChar('0')).arg(secs % 60, 2, 10, QChar('0'));
+}
+
+void updateWorldClockLabels(QLabel *timeLbl, const QByteArray &tz)
+{
+    const QDateTime nowLocal = QDateTime::currentDateTime();
+    const QDateTime there = nowLocal.toTimeZone(QTimeZone(tz));
+    timeLbl->setText(there.toString("HH:mm"));
+    auto *sub = qobject_cast<QLabel *>(timeLbl->property("subLabel").value<QObject *>());
+    if (!sub)
+        return;
+    const qint64 dayDiff = nowLocal.date().daysTo(there.date());
+    const QString day = dayDiff < 0 ? QStringLiteral("Gisteren") : (dayDiff > 0 ? QStringLiteral("Morgen") : QStringLiteral("Vandaag"));
+    const int diffMin = (there.offsetFromUtc() - nowLocal.offsetFromUtc()) / 60;
+    QString rel;
+    if (diffMin == 0) {
+        rel = QStringLiteral("zelfde tijd als lokaal");
+    } else {
+        const int hrs = qAbs(diffMin) / 60;
+        const int mins = qAbs(diffMin) % 60;
+        const QString amount = mins ? QString("%1:%2").arg(hrs).arg(mins, 2, 10, QChar('0')) : QString::number(hrs);
+        rel = QString("%1%2 uur").arg(diffMin > 0 ? QStringLiteral("+") : QStringLiteral("−"), amount);
+    }
+    sub->setText(day + ", " + rel);
+}
+
+} // namespace
+
 ClockApp::ClockApp(QWidget *parent)
     : QWidget(parent)
 {
     setWindowTitle("Klok");
-    resize(780, 500);
+    resize(860, 560);
 
     auto *hl = new QHBoxLayout(this);
     hl->setContentsMargins(0, 0, 0, 0);
     hl->setSpacing(0);
 
-    auto *nav = new QListWidget(this);
-    nav->setObjectName("clockNav");
-    nav->setFixedWidth(185);
-    nav->addItems({"Focussessies", "Timer", "Stopwatch", "Wereldklok"});
+    m_nav = new QListWidget(this);
+    m_nav->setObjectName("clockNav");
+    m_nav->setFixedWidth(200);
+    m_nav->setIconSize(QSize(18, 18));
+    m_nav->setFocusPolicy(Qt::NoFocus);
+    m_nav->addItems({"Focussessies", "Timer", "Alarm", "Stopwatch", "Wereldklok"});
 
     auto *pages = new QStackedWidget(this);
     pages->addWidget(buildFocusPage());
     pages->addWidget(buildTimerPage());
+    pages->addWidget(buildAlarmPage());
     pages->addWidget(buildStopwatchPage());
     pages->addWidget(buildWorldClockPage());
 
-    connect(nav, &QListWidget::currentRowChanged, pages, &QStackedWidget::setCurrentIndex);
-    nav->setCurrentRow(0);
+    connect(m_nav, &QListWidget::currentRowChanged, pages, &QStackedWidget::setCurrentIndex);
+    m_nav->setCurrentRow(0);
 
-    hl->addWidget(nav);
+    hl->addWidget(m_nav);
     hl->addWidget(pages, 1);
 
     auto *worldTimer = new QTimer(this);
     connect(worldTimer, &QTimer::timeout, this, [this] {
-        const QDateTime now = QDateTime::currentDateTimeUtc();
-        for (const auto &pair : m_worldClocks) {
-            const QDateTime local = now.toTimeZone(QTimeZone(pair.second));
-            pair.first->setText(QString("<b style='font-size:22px;'>%1</b><br><span style='color:#71717a;font-size:11px;'>%2</span>")
-                .arg(local.toString("HH:mm:ss"), QLocale().toString(local, "ddd d MMM")));
-        }
+        for (const auto &pair : std::as_const(m_worldClocks))
+            updateWorldClockLabels(pair.first, pair.second);
     });
     worldTimer->start(1000);
     setDarkTheme(false);
 }
 
+void ClockApp::refreshNavIcons()
+{
+    static const char *const keys[] = {"focus", "timer", "alarm", "stopwatch", "globe"};
+    const QColor ink = glyphInk(m_dark, false);
+    for (int i = 0; i < m_nav->count() && i < 5; ++i)
+        m_nav->item(i)->setIcon(appGlyph(keys[i], 18, ink));
+}
+
 void ClockApp::setDarkTheme(bool dark)
 {
-    if (dark) {
-        setStyleSheet(
-            "ClockApp { background: #191919; color: #f3f3f3; }"
-            "QListWidget#clockNav { background: #202020; border: none; border-right: 1px solid #303030; padding: 10px 6px; outline: none; }"
-            "QListWidget#clockNav::item { padding: 10px 12px; border-radius: 6px; color: #f3f3f3; font-size: 13px; }"
-            "QListWidget#clockNav::item:selected { background: #333338; border-left: 3px solid #60cdff; font-weight: bold; }"
-            "QWidget#clockCard { background: #252529; border: 1px solid #35353c; border-radius: 10px; }"
-            "QPushButton#primaryBtn { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 8px 18px; font-size: 13px; font-weight: bold; }"
-            "QPushButton#secBtn { background: #2e2e34; color: #f3f3f3; border: 1px solid #42424a; border-radius: 6px; padding: 8px 14px; font-size: 13px; }");
-    } else {
-        setStyleSheet(
-            "ClockApp { background: #f3f3f6; color: #1a1a1a; }"
-            "QListWidget#clockNav { background: #f3f3f6; border: none; border-right: 1px solid #e2e2e8; padding: 10px 6px; outline: none; }"
-            "QListWidget#clockNav::item { padding: 10px 12px; border-radius: 6px; color: #1a1a1a; font-size: 13px; }"
-            "QListWidget#clockNav::item:selected { background: #e5e7ef; border-left: 3px solid #0067c0; font-weight: bold; }"
-            "QWidget#clockCard { background: #ffffff; border: 1px solid #e2e2e8; border-radius: 10px; }"
-            "QPushButton#primaryBtn { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 8px 18px; font-size: 13px; font-weight: bold; }"
-            "QPushButton#secBtn { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 8px 14px; font-size: 13px; }");
-    }
+    m_dark = dark;
+    const ArentoTheme::Tokens t = ArentoTheme::tokens(dark);
+    const QString fg = t.textPrimary.name();
+    const QString sub = t.textSecondary.name();
+    const QString accent = t.accent.name();
+    const QString accentHover = t.accentHover.name();
+    const QString onAccent = dark ? "#000000" : "#ffffff";
+    const QString navBg = dark ? "#202020" : "#f3f3f3";
+    const QString pageBg = dark ? "#272727" : "#f9f9f9";
+    const QString card = dark ? "#2d2d2d" : "#ffffff";
+    const QString line = dark ? "#3a3a3a" : "#e5e5e5";
+    const QString hover = dark ? "rgba(255,255,255,15)" : "rgba(0,0,0,10)";
+    const QString subtle = dark ? "#373737" : "#fbfbfb";
+    setStyleSheet(
+        "ClockApp { background: " + pageBg + "; color: " + fg + "; }"
+        "QListWidget#clockNav { background: " + navBg + "; border: none; padding: 8px 6px; outline: none; }"
+        "QListWidget#clockNav::item { padding: 9px 10px; margin: 1px 0px; border-radius: 4px; color: " + fg + "; font-size: 14px; }"
+        "QListWidget#clockNav::item:hover { background: " + hover + "; }"
+        "QListWidget#clockNav::item:selected { background: " + hover + "; color: " + fg + "; border-left: 3px solid " + accent + "; }"
+        "QLabel { background: transparent; color: " + fg + "; }"
+        "QLabel#clockTitle { font-size: 20px; font-weight: 600; }"
+        "QLabel#cardTitle { font-size: 14px; font-weight: 600; }"
+        "QLabel#cardSub { font-size: 12px; color: " + sub + "; }"
+        "QLabel#alarmTime { font-size: 36px; font-weight: 600; }"
+        "QLabel#worldTime { font-size: 28px; font-weight: 600; }"
+        "QLabel#swDisplay { font-size: 64px; font-weight: 600; }"
+        "QLabel#focusDisplay { font-size: 56px; font-weight: 600; }"
+        "QLabel[dayActive=\"true\"] { color: " + accent + "; font-size: 12px; font-weight: 600; }"
+        "QLabel[dayActive=\"false\"] { color: " + sub + "; font-size: 12px; }"
+        "QWidget#clockCard { background: " + card + "; border: 1px solid " + line + "; border-radius: 8px; }"
+        "QPushButton#roundBtn { background: " + subtle + "; border: 1px solid " + line + "; border-radius: 20px; }"
+        "QPushButton#roundBtn:hover { background: " + hover + "; }"
+        "QPushButton#accentRoundBtn { background: " + accent + "; border: none; border-radius: 20px; }"
+        "QPushButton#accentRoundBtn:hover { background: " + accentHover + "; }"
+        "QPushButton#swStart { background: " + accent + "; border: none; border-radius: 28px; }"
+        "QPushButton#swStart:hover { background: " + accentHover + "; }"
+        "QPushButton#fabBtn { background: " + accent + "; border: none; border-radius: 24px; }"
+        "QPushButton#fabBtn:hover { background: " + accentHover + "; }"
+        "QPushButton#pillBtn { background: " + subtle + "; color: " + fg + "; border: 1px solid " + line + "; border-radius: 4px; padding: 6px 14px; font-size: 13px; }"
+        "QPushButton#pillBtn:hover { background: " + hover + "; }"
+        "QPushButton#accentPill { background: " + accent + "; color: " + onAccent + "; border: none; border-radius: 4px; padding: 7px 18px; font-size: 13px; font-weight: 600; }"
+        "QPushButton#accentPill:hover { background: " + accentHover + "; }"
+        "QListWidget#lapList { background: " + card + "; border: 1px solid " + line + "; border-radius: 8px; color: " + fg + "; font-size: 13px; padding: 6px; }"
+        "QScrollArea#clockScroll { background: transparent; border: none; }"
+        "QWidget#clockScrollBody { background: transparent; }");
+    retintGlyphs(this, dark);
+    refreshNavIcons();
 }
 
 QWidget *ClockApp::buildFocusPage()
 {
     auto *p = new QWidget(this);
     auto *vl = new QVBoxLayout(p);
-    vl->setContentsMargins(32, 28, 32, 28);
+    vl->setContentsMargins(36, 28, 36, 28);
     vl->setSpacing(16);
-    vl->addWidget(new QLabel("<b style='font-size:20px;'>Focussessies</b>", p));
+    auto *title = new QLabel("Focussessies", p);
+    title->setObjectName("clockTitle");
+    vl->addWidget(title);
 
     m_focusDisp = new QLabel("25:00", p);
+    m_focusDisp->setObjectName("focusDisplay");
     m_focusDisp->setAlignment(Qt::AlignCenter);
-    m_focusDisp->setStyleSheet("font-size: 56px; font-weight: bold;");
     vl->addWidget(m_focusDisp);
 
     auto *presets = new QHBoxLayout();
     presets->addStretch();
     for (int mins : {15, 25, 45}) {
         auto *b = new QPushButton(QString("%1 min").arg(mins), p);
-        b->setObjectName("secBtn");
+        b->setObjectName("pillBtn");
         connect(b, &QPushButton::clicked, this, [this, mins] {
             m_focusRunning = false;
             m_focusTimer->stop();
@@ -801,7 +1983,7 @@ QWidget *ClockApp::buildFocusPage()
     vl->addLayout(presets);
 
     m_focusBtn = new QPushButton("Focus starten", p);
-    m_focusBtn->setObjectName("primaryBtn");
+    m_focusBtn->setObjectName("accentPill");
     m_focusTimer = new QTimer(this);
     m_focusTimer->setInterval(1000);
     connect(m_focusTimer, &QTimer::timeout, this, [this] {
@@ -834,132 +2016,297 @@ QStringList ClockApp::buildSystemdAlarmArgs(const QString &hhmm, const QString &
 
 QWidget *ClockApp::buildTimerPage()
 {
-    auto *p = new QWidget(this);
-    auto *vl = new QVBoxLayout(p);
-    vl->setContentsMargins(32, 28, 32, 28);
-    vl->setSpacing(14);
-    vl->addWidget(new QLabel("<b style='font-size:20px;'>Timer</b>", p));
+    QVBoxLayout *body = nullptr;
+    FabPage *page = makeClockPage(this, "Timer", &body, "Nieuwe timer toevoegen");
+    auto *gridHost = new QWidget(body->parentWidget());
+    m_timerGrid = new QGridLayout(gridHost);
+    m_timerGrid->setContentsMargins(0, 0, 0, 0);
+    m_timerGrid->setSpacing(12);
+    body->addWidget(gridHost);
+    body->addStretch();
 
-    m_timerDisp = new QLabel("05:00", p);
-    m_timerDisp->setAlignment(Qt::AlignCenter);
-    m_timerDisp->setStyleSheet("font-size: 56px; font-weight: bold;");
-    vl->addWidget(m_timerDisp);
+    addTimerCard("1 min", 60);
+    addTimerCard("3 min", 180);
+    addTimerCard("5 min", 300);
+    addTimerCard("10 min", 600);
 
-    auto *setRow = new QHBoxLayout();
-    setRow->addStretch();
-    m_timerMin = new QSpinBox(p); m_timerMin->setRange(0, 180); m_timerMin->setValue(5); m_timerMin->setSuffix(" min");
-    m_timerSec = new QSpinBox(p); m_timerSec->setRange(0, 59); m_timerSec->setValue(0); m_timerSec->setSuffix(" sec");
-    setRow->addWidget(m_timerMin);
-    setRow->addWidget(m_timerSec);
-    setRow->addStretch();
-    vl->addLayout(setRow);
-
-    auto *btnRow = new QHBoxLayout();
-    btnRow->addStretch();
-    m_timerBtn = new QPushButton("Starten", p);
-    m_timerBtn->setObjectName("primaryBtn");
-    auto *resetBtn = new QPushButton("Reset", p);
-    resetBtn->setObjectName("secBtn");
-    btnRow->addWidget(m_timerBtn);
-    btnRow->addWidget(resetBtn);
-    btnRow->addStretch();
-    vl->addLayout(btnRow);
-
-    // Background systemd --user Alarm (fires even when ClockApp is closed)
-    auto *alRow = new QHBoxLayout();
-    auto *alTime = new QLineEdit("08:00", p); alTime->setFixedWidth(70);
-    auto *alLbl  = new QLineEdit("Ochtendwekker", p);
-    auto *alBtn  = new QPushButton("Achtergrondwekker plannen (systemd)", p);
-    alBtn->setObjectName("secBtn");
-    auto *alStatus = new QLabel("", p);
-    alStatus->setStyleSheet("font-size: 11px; color: #71717a;");
-    connect(alBtn, &QPushButton::clicked, this, [alTime, alLbl, alStatus] {
-        const QString t = alTime->text().trimmed();
-        const QString l = alLbl->text().trimmed();
-        if (QProcess::startDetached("systemd-run", buildSystemdAlarmArgs(t, l)))
-            alStatus->setText("Wekker gepland om " + t + " (blijft actief op de achtergrond).");
-        else
-            alStatus->setText("Kon systemd-run niet starten.");
+    connect(page->fab, &QPushButton::clicked, this, [this] {
+        QDialog dlg(this);
+        dlg.setWindowTitle("Nieuwe timer toevoegen");
+        auto *form = new QVBoxLayout(&dlg);
+        auto *row = new QHBoxLayout;
+        auto *hh = new QSpinBox(&dlg);
+        hh->setRange(0, 23);
+        hh->setSuffix(" u");
+        auto *mm = new QSpinBox(&dlg);
+        mm->setRange(0, 59);
+        mm->setValue(15);
+        mm->setSuffix(" min");
+        auto *ss = new QSpinBox(&dlg);
+        ss->setRange(0, 59);
+        ss->setSuffix(" s");
+        row->addWidget(hh);
+        row->addWidget(mm);
+        row->addWidget(ss);
+        auto *nameEdit = new QLineEdit(&dlg);
+        nameEdit->setPlaceholderText("Timernaam");
+        auto *btns = new QDialogButtonBox(&dlg);
+        btns->addButton("Opslaan", QDialogButtonBox::AcceptRole);
+        btns->addButton("Annuleren", QDialogButtonBox::RejectRole);
+        connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+        connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        form->addLayout(row);
+        form->addWidget(nameEdit);
+        form->addWidget(btns);
+        if (dlg.exec() != QDialog::Accepted)
+            return;
+        const int secs = hh->value() * 3600 + mm->value() * 60 + ss->value();
+        if (secs <= 0)
+            return;
+        const QString nm = nameEdit->text().trimmed();
+        addTimerCard(nm.isEmpty() ? QString("Timer (%1)").arg(m_timerCount + 1) : nm, secs);
     });
-    alRow->addWidget(new QLabel("Wekker (HH:mm):", p));
-    alRow->addWidget(alTime);
-    alRow->addWidget(alLbl, 1);
-    alRow->addWidget(alBtn);
-    vl->addSpacing(12);
-    vl->addLayout(alRow);
-    vl->addWidget(alStatus);
+    return page;
+}
 
-    m_countdownTimer = new QTimer(this);
-    m_countdownTimer->setInterval(1000);
-    connect(m_countdownTimer, &QTimer::timeout, this, [this] {
-        if (m_timerSecs > 0) {
-            --m_timerSecs;
-            m_timerDisp->setText(QString("%1:%2").arg(m_timerSecs / 60, 2, 10, QChar('0')).arg(m_timerSecs % 60, 2, 10, QChar('0')));
-        } else {
-            m_countdownTimer->stop();
-            m_timerRunning = false;
-            m_timerBtn->setText("Starten");
+void ClockApp::addTimerCard(const QString &name, int seconds)
+{
+    const int total = qMax(1, seconds);
+    auto *card = new QWidget(m_timerGrid->parentWidget());
+    card->setObjectName("clockCard");
+    card->setAttribute(Qt::WA_StyledBackground, true);
+    card->setMinimumWidth(260);
+    auto *vl = new QVBoxLayout(card);
+    vl->setContentsMargins(16, 14, 16, 16);
+    vl->setSpacing(8);
+    auto *title = new QLabel(name, card);
+    title->setObjectName("cardTitle");
+    vl->addWidget(title);
+    auto *ring = new TimerRing(card);
+    ring->setObjectName("timerRing");
+    vl->addWidget(ring, 0, Qt::AlignHCenter);
+    auto *row = new QHBoxLayout;
+    row->addStretch();
+    auto *play = roundButton(card, "play", "Starten", true);
+    auto *reset = roundButton(card, "refresh", "Opnieuw instellen", false);
+    row->addWidget(play);
+    row->addWidget(reset);
+    row->addStretch();
+    vl->addLayout(row);
+
+    struct State { int left; bool running; };
+    auto st = std::make_shared<State>(State{total, false});
+    auto *tick = new QTimer(card);
+    tick->setInterval(1000);
+    const auto refresh = [ring, st, total] { ring->setState(double(st->left) / total, formatHms(st->left)); };
+    refresh();
+    const auto setRunning = [st, tick, play](bool on) {
+        st->running = on;
+        if (on) tick->start(); else tick->stop();
+        setGlyph(play, on ? "pause" : "play", 16, true);
+        play->setToolTip(on ? "Onderbreken" : "Starten");
+    };
+    connect(tick, &QTimer::timeout, card, [this, st, total, refresh, setRunning] {
+        if (st->left > 0)
+            --st->left;
+        if (st->left <= 0) {
+            setRunning(false);
+            st->left = total;
             emit notificationRequested("Timer afgelopen", "Je ingestelde timer is klaar!");
         }
+        refresh();
     });
-    connect(m_timerBtn, &QPushButton::clicked, this, [this] {
-        if (!m_timerRunning) {
-            if (m_timerSecs <= 0) m_timerSecs = m_timerMin->value() * 60 + m_timerSec->value();
-            m_timerRunning = true;
-            m_countdownTimer->start();
-            m_timerBtn->setText("Pauzeren");
+    connect(play, &QPushButton::clicked, card, [st, setRunning] { setRunning(!st->running); });
+    connect(reset, &QPushButton::clicked, card, [st, total, refresh, setRunning] {
+        setRunning(false);
+        st->left = total;
+        refresh();
+    });
+
+    m_timerGrid->addWidget(card, m_timerCount / 2, m_timerCount % 2);
+    ++m_timerCount;
+}
+
+QWidget *ClockApp::buildAlarmPage()
+{
+    QVBoxLayout *body = nullptr;
+    FabPage *page = makeClockPage(this, "Alarm", &body, "Een alarm toevoegen");
+    auto *listHost = new QWidget(body->parentWidget());
+    m_alarmList = new QVBoxLayout(listHost);
+    m_alarmList->setContentsMargins(0, 0, 0, 0);
+    m_alarmList->setSpacing(12);
+    body->addWidget(listHost);
+    auto *hint = new QLabel("Meldingen worden alleen weergegeven als de pc actief is.", body->parentWidget());
+    hint->setObjectName("cardSub");
+    hint->setWordWrap(true);
+    body->addWidget(hint);
+    body->addStretch();
+
+    addAlarmCard(QTime(7, 0), "Goedemorgen", 0x1f, false);
+
+    connect(page->fab, &QPushButton::clicked, this, [this] {
+        QDialog dlg(this);
+        dlg.setWindowTitle("Een alarm toevoegen");
+        auto *form = new QVBoxLayout(&dlg);
+        auto *timeEdit = new QTimeEdit(QTime(7, 0), &dlg);
+        timeEdit->setDisplayFormat("HH:mm");
+        auto *nameEdit = new QLineEdit("Alarm", &dlg);
+        auto *days = new QHBoxLayout;
+        static const char *const dayNames[] = {"ma", "di", "wo", "do", "vr", "za", "zo"};
+        QList<QPushButton *> dayBtns;
+        for (const char *d : dayNames) {
+            auto *b = new QPushButton(d, &dlg);
+            b->setCheckable(true);
+            b->setChecked(true);
+            b->setFixedSize(36, 28);
+            days->addWidget(b);
+            dayBtns << b;
+        }
+        auto *btns = new QDialogButtonBox(&dlg);
+        btns->addButton("Opslaan", QDialogButtonBox::AcceptRole);
+        btns->addButton("Annuleren", QDialogButtonBox::RejectRole);
+        connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+        connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        form->addWidget(timeEdit);
+        form->addWidget(nameEdit);
+        form->addLayout(days);
+        form->addWidget(btns);
+        if (dlg.exec() != QDialog::Accepted)
+            return;
+        int mask = 0;
+        for (int i = 0; i < dayBtns.size(); ++i)
+            if (dayBtns.at(i)->isChecked())
+                mask |= 1 << i;
+        const QString nm = nameEdit->text().trimmed();
+        addAlarmCard(timeEdit->time(), nm.isEmpty() ? QStringLiteral("Alarm") : nm, mask ? mask : 0x7f, true);
+    });
+    return page;
+}
+
+void ClockApp::addAlarmCard(const QTime &time, const QString &name, int dayMask, bool enabled)
+{
+    auto *card = new QWidget(m_alarmList->parentWidget());
+    card->setObjectName("clockCard");
+    card->setAttribute(Qt::WA_StyledBackground, true);
+    auto *gl = new QGridLayout(card);
+    gl->setContentsMargins(20, 14, 20, 16);
+    gl->setHorizontalSpacing(12);
+    gl->setVerticalSpacing(4);
+
+    const QString hhmm = time.toString("HH:mm");
+    auto *timeLbl = new QLabel(hhmm, card);
+    timeLbl->setObjectName("alarmTime");
+    auto *sw = new AlarmSwitch(card);
+    sw->setObjectName("alarmToggle");
+    sw->setAccessibleName("Alarm " + name);
+
+    auto *nameRow = new QHBoxLayout;
+    nameRow->setSpacing(6);
+    auto *bell = new QLabel(card);
+    bell->setFixedSize(16, 16);
+    setGlyph(bell, "alarm", 14);
+    auto *nameLbl = new QLabel(name, card);
+    nameLbl->setObjectName("cardTitle");
+    nameRow->addWidget(bell);
+    nameRow->addWidget(nameLbl);
+    nameRow->addStretch();
+
+    auto *days = new QHBoxLayout;
+    days->setSpacing(10);
+    static const char *const dayNames[] = {"ma", "di", "wo", "do", "vr", "za", "zo"};
+    for (int i = 0; i < 7; ++i) {
+        auto *d = new QLabel(dayNames[i], card);
+        d->setProperty("dayActive", (dayMask & (1 << i)) != 0);
+        days->addWidget(d);
+    }
+    days->addStretch();
+
+    auto *status = new QLabel(card);
+    status->setObjectName("cardSub");
+
+    gl->addWidget(timeLbl, 0, 0);
+    gl->addWidget(sw, 0, 1, Qt::AlignRight | Qt::AlignTop);
+    gl->addLayout(nameRow, 1, 0, 1, 2);
+    gl->addLayout(days, 2, 0, 1, 2);
+    gl->addWidget(status, 3, 0, 1, 2);
+    gl->setColumnStretch(0, 1);
+    m_alarmList->addWidget(card);
+
+    // Each card gets its own transient systemd timer so it can be switched off again.
+    const QString unit = QString("arento-alarm-%1-%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(++m_alarmCount);
+    connect(sw, &QAbstractButton::toggled, card, [sw, status, unit, hhmm, name, dayMask](bool on) {
+        if (!on) {
+            (void)QProcess::startDetached("systemctl", {"--user", "stop", unit + ".timer"});
+            status->setText("Uit");
+            return;
+        }
+        QStringList args = buildSystemdAlarmArgs(hhmm, name);
+        args.insert(1, "--unit=" + unit);
+        if ((dayMask & 0x7f) != 0x7f && dayMask != 0) {
+            static const char *const sdDays[] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
+            QStringList ds;
+            for (int i = 0; i < 7; ++i)
+                if (dayMask & (1 << i))
+                    ds << QString::fromLatin1(sdDays[i]);
+            for (QString &a : args)
+                if (a.startsWith("--on-calendar="))
+                    a = "--on-calendar=" + ds.join(',') + " *-*-* " + hhmm + ":00";
+        }
+        if (QProcess::startDetached("systemd-run", args)) {
+            status->setText("Gepland om " + hhmm + " (blijft actief op de achtergrond).");
         } else {
-            m_timerRunning = false;
-            m_countdownTimer->stop();
-            m_timerBtn->setText("Hervatten");
+            status->setText("Kon systemd-run niet starten.");
+            const QSignalBlocker block(sw);
+            sw->setChecked(false);
         }
     });
-    connect(resetBtn, &QPushButton::clicked, this, [this] {
-        m_timerRunning = false;
-        m_countdownTimer->stop();
-        m_timerSecs = m_timerMin->value() * 60 + m_timerSec->value();
-        m_timerDisp->setText(QString("%1:%2").arg(m_timerSecs / 60, 2, 10, QChar('0')).arg(m_timerSecs % 60, 2, 10, QChar('0')));
-        m_timerBtn->setText("Starten");
-    });
-    vl->addStretch();
-    return p;
+    if (enabled)
+        sw->setChecked(true);
 }
 
 QWidget *ClockApp::buildStopwatchPage()
 {
     auto *p = new QWidget(this);
     auto *vl = new QVBoxLayout(p);
-    vl->setContentsMargins(32, 28, 32, 28);
-    vl->setSpacing(14);
-    vl->addWidget(new QLabel("<b style='font-size:20px;'>Stopwatch</b>", p));
+    vl->setContentsMargins(36, 28, 36, 28);
+    vl->setSpacing(18);
+    auto *title = new QLabel("Stopwatch", p);
+    title->setObjectName("clockTitle");
+    vl->addWidget(title);
 
-    m_swDisp = new QLabel("00:00.00", p);
+    m_swDisp = new QLabel("00:00:00,00", p);
+    m_swDisp->setObjectName("swDisplay");
     m_swDisp->setAlignment(Qt::AlignCenter);
-    m_swDisp->setStyleSheet("font-size: 52px; font-weight: bold;");
     vl->addWidget(m_swDisp);
 
     auto *row = new QHBoxLayout();
+    row->setSpacing(16);
     row->addStretch();
-    m_swBtn = new QPushButton("Starten", p); m_swBtn->setObjectName("primaryBtn");
-    auto *lapBtn = new QPushButton("Ronde", p); lapBtn->setObjectName("secBtn");
-    auto *rstBtn = new QPushButton("Reset", p); rstBtn->setObjectName("secBtn");
-    row->addWidget(m_swBtn);
-    row->addWidget(lapBtn);
-    row->addWidget(rstBtn);
+    m_swBtn = roundButton(p, "play", "Starten", true, 56);
+    m_swBtn->setObjectName("swStart");
+    setGlyph(m_swBtn, "play", 20, true);
+    auto *lapBtn = roundButton(p, "flag", "Ronde", false);
+    auto *rstBtn = roundButton(p, "refresh", "Opnieuw instellen", false);
+    row->addWidget(m_swBtn, 0, Qt::AlignVCenter);
+    row->addWidget(lapBtn, 0, Qt::AlignVCenter);
+    row->addWidget(rstBtn, 0, Qt::AlignVCenter);
     row->addStretch();
     vl->addLayout(row);
 
     m_laps = new QListWidget(p);
+    m_laps->setObjectName("lapList");
+    m_laps->setFocusPolicy(Qt::NoFocus);
     vl->addWidget(m_laps, 1);
 
     m_swTimer = new QTimer(this);
     m_swTimer->setInterval(30);
     auto fmtMs = [](qint64 ms) {
-        const qint64 mins = ms / 60000;
-        const qint64 secs = (ms / 1000) % 60;
-        const qint64 cs = (ms / 10) % 100;
-        return QString("%1:%2.%3").arg(mins, 2, 10, QChar('0')).arg(secs, 2, 10, QChar('0')).arg(cs, 2, 10, QChar('0'));
+        return QString("%1:%2:%3,%4").arg(ms / 3600000, 2, 10, QChar('0'))
+            .arg((ms / 60000) % 60, 2, 10, QChar('0'))
+            .arg((ms / 1000) % 60, 2, 10, QChar('0'))
+            .arg((ms / 10) % 100, 2, 10, QChar('0'));
     };
+    auto lastLap = std::make_shared<qint64>(0);
     connect(m_swTimer, &QTimer::timeout, this, [this, fmtMs] {
         m_swDisp->setText(fmtMs(m_swAccumMs + m_swElapsed.elapsed()));
     });
@@ -968,24 +2315,30 @@ QWidget *ClockApp::buildStopwatchPage()
             m_swElapsed.start();
             m_swTimer->start();
             m_swRunning = true;
-            m_swBtn->setText("Pauzeren");
+            setGlyph(m_swBtn, "pause", 20, true);
+            m_swBtn->setToolTip("Onderbreken");
         } else {
             m_swAccumMs += m_swElapsed.elapsed();
             m_swTimer->stop();
             m_swRunning = false;
-            m_swBtn->setText("Hervatten");
+            setGlyph(m_swBtn, "play", 20, true);
+            m_swBtn->setToolTip("Hervatten");
         }
     });
-    connect(lapBtn, &QPushButton::clicked, this, [this, fmtMs] {
+    connect(lapBtn, &QPushButton::clicked, this, [this, fmtMs, lastLap] {
         const qint64 cur = m_swRunning ? (m_swAccumMs + m_swElapsed.elapsed()) : m_swAccumMs;
-        m_laps->insertItem(0, QString("Ronde %1   —   %2").arg(m_laps->count() + 1).arg(fmtMs(cur)));
+        const qint64 lap = cur - *lastLap;
+        *lastLap = cur;
+        m_laps->insertItem(0, QString("Ronde %1      %2      Totaal %3").arg(m_laps->count() + 1).arg(fmtMs(lap), fmtMs(cur)));
     });
-    connect(rstBtn, &QPushButton::clicked, this, [this] {
+    connect(rstBtn, &QPushButton::clicked, this, [this, lastLap] {
         m_swTimer->stop();
         m_swRunning = false;
         m_swAccumMs = 0;
-        m_swDisp->setText("00:00.00");
-        m_swBtn->setText("Starten");
+        *lastLap = 0;
+        m_swDisp->setText("00:00:00,00");
+        setGlyph(m_swBtn, "play", 20, true);
+        m_swBtn->setToolTip("Starten");
         m_laps->clear();
     });
     return p;
@@ -993,37 +2346,66 @@ QWidget *ClockApp::buildStopwatchPage()
 
 QWidget *ClockApp::buildWorldClockPage()
 {
-    auto *p = new QWidget(this);
-    auto *vl = new QVBoxLayout(p);
-    vl->setContentsMargins(32, 28, 32, 28);
-    vl->setSpacing(12);
-    vl->addWidget(new QLabel("<b style='font-size:20px;'>Wereldklok</b>", p));
+    QVBoxLayout *body = nullptr;
+    FabPage *page = makeClockPage(this, "Wereldklok", &body, "Nieuwe locatie toevoegen");
+    auto *host = new QWidget(body->parentWidget());
+    m_worldList = new QVBoxLayout(host);
+    m_worldList->setContentsMargins(0, 0, 0, 0);
+    m_worldList->setSpacing(8);
+    body->addWidget(host);
+    body->addStretch();
 
-    struct City { const char *name; const char *tz; };
-    const City cities[] = {
-        {"Brussel / Amsterdam", "Europe/Brussels"},
-        {"Londen",              "Europe/London"},
-        {"New York",            "America/New_York"},
-        {"Tokio",               "Asia/Tokyo"},
-    };
-    const QDateTime now = QDateTime::currentDateTimeUtc();
-    for (const auto &c : cities) {
-        auto *card = new QWidget(p);
-        card->setObjectName("clockCard");
-        auto *hl = new QHBoxLayout(card);
-        hl->setContentsMargins(18, 14, 18, 14);
-        hl->addWidget(new QLabel(QString("<b style='font-size:15px;'>%1</b>").arg(c.name), card));
-        hl->addStretch();
-        const QDateTime local = now.toTimeZone(QTimeZone(c.tz));
-        auto *tl = new QLabel(QString("<b style='font-size:22px;'>%1</b><br><span style='color:#71717a;font-size:11px;'>%2</span>")
-            .arg(local.toString("HH:mm:ss"), QLocale().toString(local, "ddd d MMM")), card);
-        tl->setAlignment(Qt::AlignRight);
-        hl->addWidget(tl);
-        m_worldClocks << qMakePair(tl, QByteArray(c.tz));
-        vl->addWidget(card);
-    }
-    vl->addStretch();
-    return p;
+    addWorldClockCard("Lokale tijd", QTimeZone::systemTimeZoneId());
+    addWorldClockCard("Brussel / Amsterdam", "Europe/Brussels");
+    addWorldClockCard("Londen", "Europe/London");
+    addWorldClockCard("New York", "America/New_York");
+    addWorldClockCard("Tokio", "Asia/Tokyo");
+
+    connect(page->fab, &QPushButton::clicked, this, [this] {
+        QStringList ids;
+        const auto zones = QTimeZone::availableTimeZoneIds();
+        for (const QByteArray &z : zones)
+            ids << QString::fromLatin1(z);
+        bool ok = false;
+        const QString id = QInputDialog::getItem(this, "Nieuwe locatie toevoegen", "Locatie:", ids, 0, false, &ok);
+        if (!ok || id.isEmpty())
+            return;
+        QString city = id.section('/', -1);
+        city.replace('_', ' ');
+        addWorldClockCard(city, id.toLatin1());
+    });
+    return page;
+}
+
+void ClockApp::addWorldClockCard(const QString &city, const QByteArray &tz)
+{
+    auto *card = new QWidget(m_worldList->parentWidget());
+    card->setObjectName("clockCard");
+    card->setAttribute(Qt::WA_StyledBackground, true);
+    auto *hl = new QHBoxLayout(card);
+    hl->setContentsMargins(20, 14, 20, 14);
+    hl->setSpacing(12);
+    auto *icon = new QLabel(card);
+    icon->setFixedSize(20, 20);
+    setGlyph(icon, "globe", 18);
+    auto *txt = new QVBoxLayout;
+    txt->setSpacing(2);
+    auto *nameLbl = new QLabel(city, card);
+    nameLbl->setObjectName("cardTitle");
+    auto *sub = new QLabel(card);
+    sub->setObjectName("cardSub");
+    txt->addWidget(nameLbl);
+    txt->addWidget(sub);
+    auto *timeLbl = new QLabel(card);
+    timeLbl->setObjectName("worldTime");
+    timeLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    timeLbl->setProperty("subLabel", QVariant::fromValue(static_cast<QObject *>(sub)));
+    hl->addWidget(icon);
+    hl->addLayout(txt, 1);
+    hl->addWidget(timeLbl);
+    m_worldList->addWidget(card);
+    m_worldClocks << qMakePair(timeLbl, tz);
+    updateWorldClockLabels(timeLbl, tz);
 }
 
 // ============================================================================
