@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "winwindow.h"
 #include "useraccount.h"
 #include "systemdepth.h"
 #include "settingspro.h"
@@ -873,10 +874,10 @@ void SettingsApp::reclaimHeaderBar()
     if (QWidget *oldHost = m_headerBar->parentWidget()) {
         if (QLayout *hostLayout = oldHost->layout())
             hostLayout->removeWidget(m_headerBar);
-        // setTitleBarContent() hid the window title: show it again in the title bar left behind
+        // setTitleBarContent() hid the title and icon and enlarged the bar: restore the title bar left behind
         if (oldHost->objectName() == QLatin1String("titleBar")) {
-            if (auto *label = oldHost->findChild<QLabel *>(QStringLiteral("titleLabel"), Qt::FindDirectChildrenOnly))
-                label->show();
+            if (auto *frame = qobject_cast<WinWindow *>(oldHost->parentWidget()))
+                frame->clearTitleBarContent();
         }
     }
     m_headerBar->setParent(this);

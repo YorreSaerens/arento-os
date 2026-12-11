@@ -107,6 +107,7 @@ private:
     bool m_navCollapsed = false;
     bool m_servicesLoaded = false;
     bool m_servicesLoading = false;
+    bool m_servicesRequeryPending = false; // a refresh was asked while a query was running
 
     QTreeWidget *m_procTree = nullptr;
     QTableWidget *m_detailsTable = nullptr;
@@ -160,7 +161,6 @@ private:
     quint64 m_prevDiskIoMs = 0;
     QString m_diskDev;  // whole disk holding the root file system, empty when unknown
     QString m_diskType; // "SSD", "HDD" or empty
-    QHash<QString, int> m_ecoOriginalNice; // "pid:start" -> priority before Efficiëntiemodus
     quint64 m_prevNetRx = 0;
     quint64 m_prevNetTx = 0;
     QHash<int, quint64> m_prevProcTicks;

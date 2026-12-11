@@ -2826,6 +2826,24 @@ int main(int argc, char *argv[])
                           && TaskManager::serviceStatusLabel("inactive", "dead") == "Gestopt",
                       "Taakbeheer: Services toont een actieve 'exited'-service niet als gestopt");
         {
+            // Services query deadline: a hung program is killed and reports exactly one result
+            int tmHungCalls = 0;
+            int tmHungCode = 0;
+            AsyncProc::run("sleep", {"5"}, &tmWin, [&](int code, const QString &, const QString &) {
+                ++tmHungCalls;
+                tmHungCode = code;
+            }, 150);
+            QElapsedTimer tmHungClock;
+            tmHungClock.start();
+            while (tmHungCalls == 0 && tmHungClock.elapsed() < 3000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            const qint64 tmHungMs = tmHungClock.elapsed();
+            while (tmHungClock.elapsed() < tmHungMs + 200)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            ARENTO_ASSERT(tmHungCalls == 1 && tmHungCode == -1 && tmHungMs < 3000,
+                          "Taakbeheer: een vastgelopen Services-query stopt na de deadline met precies een resultaat");
+        }
+        {
             // Collapsed rail: items keep their accessible names; rail toggle and commands take keyboard focus
             auto *tmHamb = tmWin.findChild<QToolButton *>("tmHamburger");
             if (tmHamb)
@@ -2847,13 +2865,20 @@ int main(int argc, char *argv[])
             ARENTO_ASSERT(tmCmdFocus, "Taakbeheer: opdrachtknoppen zijn met het toetsenbord bereikbaar");
         }
         {
-            // A selected process hidden by "Alles samenvouwen" is no target for the process commands
+            // A selected process hidden by "Alles samenvouwen" is no target for the process commands.
+            // Fixed fixture row: the background group may be empty (minimal PID namespace)
             auto *tmTree = tmWin.findChild<QTreeWidget *>("tmProcessTree");
             QTreeWidgetItem *tmBg = nullptr;
             for (int i = 0; tmTree && i < tmTree->topLevelItemCount(); ++i) {
                 QTreeWidgetItem *top = tmTree->topLevelItem(i);
-                if (top->text(0).startsWith("Achtergrondprocessen (") && top->childCount() > 0)
+                if (top->text(0).startsWith("Achtergrondprocessen ("))
                     tmBg = top;
+            }
+            QTreeWidgetItem *tmFixture = nullptr;
+            if (tmBg) {
+                tmFixture = new QTreeWidgetItem(tmBg);
+                tmFixture->setText(0, "fixture");
+                tmFixture->setData(0, Qt::UserRole, 4242); // process id role
             }
             QToolButton *tmEco = nullptr;
             QAction *tmCollapse = nullptr;
@@ -2869,7 +2894,7 @@ int main(int argc, char *argv[])
             }
             if (tmBg) {
                 tmBg->setExpanded(true);
-                tmTree->setCurrentItem(tmBg->child(0));
+                tmTree->setCurrentItem(tmFixture);
             }
             const bool tmEcoBefore = tmEco && tmEco->isEnabled();
             if (tmCollapse)
@@ -2896,6 +2921,27 @@ int main(int argc, char *argv[])
             tmSearchBack->setText("arento"); // runs refresh(), which reads the search box
         ARENTO_ASSERT(tmEmbedded && tmSearchBack, "Taakbeheer: zoekvak blijft werken na samenvoegen als tabblad");
         delete tmHost;
+    }
+
+    // ---- Taakbeheer: a title bar left behind gets its own title, icon and height back ----
+    {
+        auto *tmKeep = new TaskManager;
+        auto *tmKeepWin = new WinWindow(323, "Taakbeheer", tmKeep);
+        tmKeepWin->setTitleIcon(QIcon(QPixmap(16, 16)));
+        tmKeepWin->resize(900, 600);
+        tmKeepWin->show();
+        QCoreApplication::processEvents();
+        auto *tmKeepBar = tmKeepWin->findChild<QWidget *>("titleBar", Qt::FindDirectChildrenOnly);
+        const bool tmKeepTall = tmKeepBar && tmKeepBar->maximumHeight() == 48;
+        tmKeep->setParent(nullptr); // like moving the content into another window as a tab
+        QCoreApplication::processEvents();
+        auto *tmKeepLabel = tmKeepBar ? tmKeepBar->findChild<QLabel *>("titleLabel", Qt::FindDirectChildrenOnly) : nullptr;
+        auto *tmKeepIcon = tmKeepBar ? tmKeepBar->findChild<QLabel *>("titleIcon", Qt::FindDirectChildrenOnly) : nullptr;
+        ARENTO_ASSERT(tmKeepTall && tmKeepBar->maximumHeight() == WinWindow::kTitleBarHeight
+                          && tmKeepLabel && !tmKeepLabel->isHidden() && tmKeepIcon && !tmKeepIcon->isHidden(),
+                      "Taakbeheer: achtergebleven titelbalk krijgt titel, pictogram en hoogte terug");
+        delete tmKeepWin;
+        delete tmKeep;
     }
 
     // ---- Windows 11 context menus (shared builder) ----

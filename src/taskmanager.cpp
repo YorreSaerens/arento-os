@@ -42,6 +42,7 @@
 #include <QThread>
 #include <QStorageInfo>
 #include <QDesktopServices>
+#include <QStandardPaths>
 #include <QUrl>
 #include <algorithm>
 #include <cerrno>
@@ -67,6 +68,15 @@ public:
     {
         m_values = values;
         m_stroke = stroke;
+        update();
+    }
+
+    // Sample time stamps (ms, same length as the values) and the current update interval: the
+    // large graph then places samples by time and leaves a pause as a gap without a line
+    void setTimes(const QVector<qint64> &times, int nominalMs)
+    {
+        m_times = times;
+        m_nominalMs = nominalMs;
         update();
     }
 
@@ -105,11 +115,30 @@ protected:
             const int n = int(m_values.size());
             const int startIdx = qMax(0, n - maxPts);
             const int count = n - startIdx;
+            // Time axis: the span the samples cover, plus room for samples not taken yet
+            const bool byTime = !m_mini && m_times.size() == m_values.size();
+            qint64 spanMs = 0;
+            if (byTime) {
+                spanMs = m_times[n - 1] - m_times[startIdx];
+                if (count < maxPts && m_nominalMs > 0)
+                    spanMs += qint64(maxPts - count) * m_nominalMs;
+            }
+            const qint64 gapMs = qMax<qint64>(10000, 3 * qint64(m_nominalMs));
+            qreal prevX = 0.0;
             for (int i = 0; i < count; ++i) {
-                const qreal x = r.right() - (count - 1 - i) * (r.width() / qMax(1, maxPts - 1));
-                const qreal val = qBound(0.0, m_values[startIdx + i], 100.0);
+                const int idx = startIdx + i;
+                const qreal x = byTime && spanMs > 0
+                    ? r.right() - qreal(m_times[n - 1] - m_times[idx]) / qreal(spanMs) * r.width()
+                    : r.right() - (count - 1 - i) * (r.width() / qMax(1, maxPts - 1));
+                const qreal val = qBound(0.0, m_values[idx], 100.0);
                 const qreal y = r.bottom() - (val / 100.0) * r.height();
-                if (i == 0) {
+                // A pause in sampling (a long gap between two samples) is not bridged by a line
+                const bool newSegment = i == 0 || (byTime && m_times[idx] - m_times[idx - 1] > gapMs);
+                if (newSegment) {
+                    if (i > 0) {
+                        fill.lineTo(prevX, r.bottom());
+                        fill.closeSubpath();
+                    }
                     line.moveTo(x, y);
                     fill.moveTo(x, r.bottom());
                     fill.lineTo(x, y);
@@ -117,8 +146,9 @@ protected:
                     line.lineTo(x, y);
                     fill.lineTo(x, y);
                 }
+                prevX = x;
             }
-            fill.lineTo(r.right(), r.bottom());
+            fill.lineTo(prevX, r.bottom());
             fill.closeSubpath();
 
             QColor fillCol = m_stroke;
@@ -141,6 +171,8 @@ private:
     bool m_mini = false;
     bool m_dark = false;
     QVector<double> m_values;
+    QVector<qint64> m_times;
+    int m_nominalMs = 0;
     QColor m_stroke = QColor("#0067c0");
 };
 
@@ -353,6 +385,14 @@ quint64 readProcStartTime(int pid)
     int threads = 0;
     readProcStat(pid, ticks, nice, threads, start);
     return start;
+}
+
+// "pid:start" -> priority before Efficiëntiemodus. Kept for the whole shell session, not per
+// Taakbeheer window: closing and reopening Taakbeheer must still restore the original value.
+QHash<QString, int> &ecoOriginalNice()
+{
+    static QHash<QString, int> saved;
+    return saved;
 }
 
 // Lowest nice value the process may get back without privileges (its RLIMIT_NICE): lowering the
@@ -619,6 +659,10 @@ QString rootDiskName()
             return QString();
         // Encrypted or LVM volume: follow it to the device underneath
         const QStringList slaves = QDir(sys + "/slaves").entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+        // A volume spanning several disks (LVM over two disks, RAID): one disk would miss the
+        // others' activity, so measure the volume itself (it has its own /proc/diskstats line)
+        if (slaves.size() > 1)
+            return name;
         if (!slaves.isEmpty()) {
             name = slaves.first();
             continue;
@@ -899,10 +943,10 @@ void TaskManager::reclaimTitleStrip()
     if (QWidget *oldHost = m_titleStrip->parentWidget()) {
         if (QLayout *hostLayout = oldHost->layout())
             hostLayout->removeWidget(m_titleStrip);
-        // setTitleBarContent() hid the window title: show it again in the title bar left behind
+        // setTitleBarContent() hid the title and icon and enlarged the bar: restore the title bar left behind
         if (oldHost->objectName() == QLatin1String("titleBar")) {
-            if (auto *label = oldHost->findChild<QLabel *>(QStringLiteral("titleLabel"), Qt::FindDirectChildrenOnly))
-                label->show();
+            if (auto *frame = qobject_cast<WinWindow *>(oldHost->parentWidget()))
+                frame->clearTitleBarContent();
         }
     }
     m_titleStrip->setParent(this);
@@ -1755,17 +1799,28 @@ QString TaskManager::serviceStatusLabel(const QString &activeState, const QStrin
 
 void TaskManager::refreshServices()
 {
-    if (!m_servicesTable || m_servicesLoading) return;
+    if (!m_servicesTable) return;
+    if (m_servicesLoading) {
+        // The running query may predate a Start/Stop: query again once it has finished
+        m_servicesRequeryPending = true;
+        return;
+    }
     m_servicesLoading = true;
-    // Asynchronous: systemctl may take a while and must not freeze the window
+    // Asynchronous: systemctl may take a while and must not freeze the window; a hung query
+    // is killed after 10 s and ends in the error row, so F5 can try again
     AsyncProc::run("systemctl", {"list-units", "--type=service", "--no-pager", "--no-legend", "--plain"}, this,
-                   [this](int code, const QString &out, const QString &) { showServices(code, out); });
+                   [this](int code, const QString &out, const QString &) { showServices(code, out); },
+                   10000);
 }
 
 void TaskManager::showServices(int exitCode, const QString &output)
 {
     m_servicesLoading = false;
     if (!m_servicesTable) return;
+    if (m_servicesRequeryPending) {
+        m_servicesRequeryPending = false;
+        QTimer::singleShot(0, this, &TaskManager::refreshServices);
+    }
     m_servicesTable->clearSpans();
     m_servicesTable->setRowCount(0);
     if (exitCode != 0) {
@@ -2000,6 +2055,7 @@ void TaskManager::refresh()
         if (missing > 0 && m_intervalMs > 0)
             spanMs += qint64(missing) * m_intervalMs;
         const qint64 spanSecs = qMax<qint64>(1, (spanMs + 500) / 1000);
+        m_graph->setTimes(m_sampleTimes, m_intervalMs);
         if (m_graphSpan)
             m_graphSpan->setText(spanSecs == 1 ? QStringLiteral("1 seconde") : QString("%1 seconden").arg(spanSecs));
         if (m_perfMode == 0) {
@@ -2262,7 +2318,11 @@ void TaskManager::runNewTask()
     const QFileInfo fi(QDir::home().absoluteFilePath(path));
     const QUrl url(in, QUrl::StrictMode);
     const QString scheme = url.scheme().toLower();
-    if (fi.exists() && (fi.isDir() || !fi.isExecutable()))
+    // A bare program name ("firefox") runs that program, even when the home folder holds a
+    // file or folder of the same name; "~/firefox" or an absolute path opens the folder
+    const bool isCommand = !in.contains('/') && !in.startsWith('~')
+                           && !QStandardPaths::findExecutable(in.section(' ', 0, 0)).isEmpty();
+    if (!isCommand && fi.exists() && (fi.isDir() || !fi.isExecutable()))
         QDesktopServices::openUrl(QUrl::fromLocalFile(fi.absoluteFilePath()));
     else if (url.isValid() && (scheme == "http" || scheme == "https" || scheme == "ftp" || scheme == "mailto" || scheme == "file"))
         QDesktopServices::openUrl(url);
@@ -2299,9 +2359,13 @@ void TaskManager::endSelectedProcess()
     if (QMessageBox::question(this, QString::fromUtf8("Taak beëindigen"),
             QString("Weet je zeker dat je '%1' (PID %2) wilt afsluiten?").arg(name).arg(pid))
         == QMessageBox::Yes) {
-        // The process may have ended while the dialog was open and its PID been reused
-        if (start == 0 || readProcStartTime(pid) == start)
+        // The process may have ended while the dialog was open and its PID been reused: without
+        // a confirmed start time the identity is unknown, so no signal is sent
+        if (start != 0 && readProcStartTime(pid) == start)
             ::kill(pid, SIGTERM);
+        else
+            QMessageBox::information(this, QString::fromUtf8("Taak beëindigen"),
+                QString::fromUtf8("Dit proces kan niet meer worden bevestigd. Mogelijk is het al afgesloten."));
         QTimer::singleShot(400, this, &TaskManager::refresh);
     }
 }
@@ -2326,13 +2390,27 @@ void TaskManager::toggleEfficiencyMode(int pid, quint64 startTime)
     }
     const QString key = QString("%1:%2").arg(pid).arg(startTime);
     if (cur >= 19) {
-        const int target = m_ecoOriginalNice.value(key, 0);
+        const auto saved = ecoOriginalNice().constFind(key);
+        const bool known = saved != ecoOriginalNice().constEnd();
+        // Unknown original priority (switched on outside this shell session): only on request
+        if (!known
+            && QMessageBox::question(this, title,
+                   QString::fromUtf8("De oorspronkelijke prioriteit van dit proces is niet bekend. "
+                                     "Normale prioriteit instellen?"))
+                   != QMessageBox::Yes)
+            return;
+        const int target = known ? saved.value() : 0;
+        if (readProcStartTime(pid) != startTime) {
+            QMessageBox::information(this, title, "Dit proces wordt niet meer uitgevoerd.");
+            refresh();
+            return;
+        }
         if (setpriority(PRIO_PROCESS, id_t(pid), target) != 0) {
             QMessageBox::warning(this, title,
                 QString::fromUtf8("Efficiëntiemodus kan voor dit proces niet worden uitgeschakeld: daarvoor zijn beheerdersrechten nodig."));
             return;
         }
-        m_ecoOriginalNice.remove(key);
+        ecoOriginalNice().remove(key);
     } else {
         if (cur < lowestNiceAllowed(pid)
             && QMessageBox::question(this, title,
@@ -2340,12 +2418,18 @@ void TaskManager::toggleEfficiencyMode(int pid, quint64 startTime)
                                      "beheerdersrechten weer worden uitgeschakeld. Toch inschakelen?"))
                    != QMessageBox::Yes)
             return;
+        // The PID may have been reused while the dialog was open
+        if (readProcStartTime(pid) != startTime) {
+            QMessageBox::information(this, title, "Dit proces wordt niet meer uitgevoerd.");
+            refresh();
+            return;
+        }
         if (setpriority(PRIO_PROCESS, id_t(pid), 19) != 0) {
             QMessageBox::warning(this, title,
                 "De prioriteit van dit proces kan niet worden gewijzigd: daarvoor zijn beheerdersrechten nodig.");
             return;
         }
-        m_ecoOriginalNice.insert(key, cur);
+        ecoOriginalNice().insert(key, cur);
     }
     QTimer::singleShot(300, this, &TaskManager::refresh);
 }
@@ -2364,9 +2448,13 @@ void TaskManager::endSelectedTask(QTableWidget *table)
     if (QMessageBox::question(this, QString::fromUtf8("Taak beëindigen"),
             QString("Weet je zeker dat je '%1' (PID %2) wilt afsluiten?").arg(name).arg(pid))
         == QMessageBox::Yes) {
-        // The process may have ended while the dialog was open and its PID been reused
-        if (start == 0 || readProcStartTime(pid) == start)
+        // The process may have ended while the dialog was open and its PID been reused: without
+        // a confirmed start time the identity is unknown, so no signal is sent
+        if (start != 0 && readProcStartTime(pid) == start)
             ::kill(pid, SIGTERM);
+        else
+            QMessageBox::information(this, QString::fromUtf8("Taak beëindigen"),
+                QString::fromUtf8("Dit proces kan niet meer worden bevestigd. Mogelijk is het al afgesloten."));
         QTimer::singleShot(400, this, &TaskManager::refresh);
     }
 }
