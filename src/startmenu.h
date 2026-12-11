@@ -1,5 +1,7 @@
 #pragma once
 #include <QWidget>
+#include <QDateTime>
+#include <QSize>
 #include <QPixmap>
 #include <QList>
 #include <QStringList>
@@ -7,9 +9,9 @@
 
 class QLineEdit;
 class QAction;
-class QDateTime;
 class QGridLayout;
 class QListWidget;
+class QListWidgetItem;
 class QLabel;
 class QPushButton;
 
@@ -66,6 +68,17 @@ public:
 
     // "Aanbevolen" subtitle: "Zojuist", "5 min. geleden", "2 uur geleden", "Gisteren om 14:05", "3 okt."
     static QString relativeTimeText(const QDateTime &then, const QDateTime &now);
+    // Recomputes the "Aanbevolen" subtitles against `now` (done every time Start opens)
+    void refreshRecommendedTimes(const QDateTime &now);
+
+    // Responsive layout: pinned columns that fit the panel width, and the pinned / recommended
+    // rows that fit the panel height (recommendations give way first, then pinned rows).
+    struct HomeRows { int pins; int recs; };
+    static int pinColumnsForWidth(int panelWidth);
+    static HomeRows homeRowsForHeight(int panelHeight, int pinRows, int recRows);
+
+    // Built-in app id an installed .desktop entry launches (`arento --app=<id>`), else empty
+    static QString builtinIdForDesktopEntry(const DesktopAppEntry &entry);
 
     // Real account info (passwd GECOS full name before the first comma, fallback login name)
     static QString currentUserDisplayName();
@@ -94,9 +107,11 @@ private:
 
     void rebuildPinnedGrid();
     void rebuildAllAppsList();
+    void launchAllAppsItem(QListWidgetItem *item);
     void applyRecommendationLayout();
     void updatePages();
     int pinsPerPage() const;
+    HomeRows homeRows() const;
     void openFolderDialog(const QString &folderId);
 
     QLineEdit *m_search;
@@ -105,6 +120,9 @@ private:
     QWidget *m_pinnedHost = nullptr;
     QWidget *m_recSection = nullptr;
     QList<QWidget *> m_recItems;
+    struct RecTime { QLabel *label; QDateTime modified; };
+    QList<RecTime> m_recTimes;
+    QSize m_panelSize;
     QWidget *m_pinDots = nullptr;
     int m_pinPage = 0;
     QWidget *m_homePage = nullptr;

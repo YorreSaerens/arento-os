@@ -59,10 +59,19 @@ static const StartAppMeta kDefaultStartApps[] = {
 };
 
 constexpr int kPhonePanelWidth = 236;
-constexpr int kPinColumns = 6;
+constexpr int kMaxPinColumns = 6;
 constexpr int kTileWidth = 92;
 constexpr int kTileHeight = 78;
 constexpr int kTileSpacing = 2;
+constexpr int kSectionHeaderHeight = 26; // "Vastgemaakt" / "Aanbevolen" row with its pill button
+constexpr int kHomeSpacing = 8;
+constexpr int kRecTopMargin = 8;
+constexpr int kRecRowHeight = 52;
+constexpr int kRecRowSpacing = 4;
+// Fixed height around the home page: footer 64, body margins 24 + 12, search 36, spacing 16
+constexpr int kHomeChrome = 64 + 24 + 12 + 36 + 16;
+// Fixed width beside the pinned tiles: body margins 32 + 32, pin row spacing 4, page dots 12
+constexpr int kPinGridChrome = 32 + 32 + 4 + 12;
 
 // Windows 11 24H2 Start is ~642x726; shrink on small screens (48 px taskbar + margins)
 QSize startPanelSize()
@@ -198,7 +207,8 @@ StartMenu::StartMenu(QWidget *parent)
     , m_search(new QLineEdit(this))
 {
     setAttribute(Qt::WA_TranslucentBackground);
-    const QSize panelSize = startPanelSize();
+    m_panelSize = startPanelSize();
+    const QSize panelSize = m_panelSize;
 
     auto *shellRow = new QHBoxLayout(this);
     shellRow->setContentsMargins(0, 0, 0, 0);
@@ -232,7 +242,7 @@ StartMenu::StartMenu(QWidget *parent)
     m_homePage->setObjectName("startHomePage");
     auto *home = new QVBoxLayout(m_homePage);
     home->setContentsMargins(0, 0, 0, 0);
-    home->setSpacing(8);
+    home->setSpacing(kHomeSpacing);
 
     // "Vastgemaakt" header + "Alle apps >" button
     auto *pinHeader = new QHBoxLayout;
@@ -296,8 +306,8 @@ StartMenu::StartMenu(QWidget *parent)
     m_recSection = new QWidget(m_homePage);
     m_recSection->setObjectName("startRecommended");
     auto *recOuter = new QVBoxLayout(m_recSection);
-    recOuter->setContentsMargins(0, 8, 0, 0);
-    recOuter->setSpacing(8);
+    recOuter->setContentsMargins(0, kRecTopMargin, 0, 0);
+    recOuter->setSpacing(kHomeSpacing);
     auto *recHeader = new QHBoxLayout;
     recHeader->setContentsMargins(0, 0, 0, 0);
     auto *recLbl = new QLabel("Aanbevolen", m_recSection);
@@ -318,7 +328,7 @@ StartMenu::StartMenu(QWidget *parent)
     auto *recGrid = new QGridLayout;
     recGrid->setContentsMargins(0, 0, 0, 0);
     recGrid->setHorizontalSpacing(8);
-    recGrid->setVerticalSpacing(4);
+    recGrid->setVerticalSpacing(kRecRowSpacing);
     QFileInfoList recentEntries;
     for (const QString &rp : AppIndex::recentFiles(kMaxRecommended))
         recentEntries << QFileInfo(rp);
@@ -336,7 +346,7 @@ StartMenu::StartMenu(QWidget *parent)
         if (rIdx >= kMaxRecommended) break;
         auto *rb = new QPushButton(m_recSection);
         rb->setObjectName("startRecItem");
-        rb->setFixedHeight(52);
+        rb->setFixedHeight(kRecRowHeight);
         rb->setFocusPolicy(Qt::NoFocus);
         rb->setToolTip(fi.absoluteFilePath());
         auto *rl = new QHBoxLayout(rb);
@@ -357,6 +367,7 @@ StartMenu::StartMenu(QWidget *parent)
         subLbl->setObjectName("startRecSub");
         subLbl->setTextFormat(Qt::PlainText);
         subLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_recTimes.append(RecTime{subLbl, fi.lastModified()});
         texts->addStretch();
         texts->addWidget(nameLbl);
         texts->addWidget(subLbl);
@@ -408,22 +419,13 @@ StartMenu::StartMenu(QWidget *parent)
     allLayout->addLayout(allHeader);
     m_allAppsList = new QListWidget(m_allAppsPage);
     m_allAppsList->setObjectName("startAllApps");
-    m_allAppsList->setFocusPolicy(Qt::NoFocus);
+    // Keyboard: arrows move, Enter launches, typing starts a search (see eventFilter)
+    m_allAppsList->setFocusPolicy(Qt::StrongFocus);
     m_allAppsList->setIconSize(QSize(24, 24));
     m_allAppsList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_allAppsList->setFrameShape(QFrame::NoFrame);
-    const auto launchListItem = [this](QListWidgetItem *it) {
-        if (!it) return;
-        const QString builtinId = it->data(Qt::UserRole).toString();
-        const int idx = it->data(Qt::UserRole + 1).toInt();
-        if (builtinId.isEmpty() && (idx < 0 || idx >= m_installedApps.size()))
-            return; // letter header
-        const DesktopAppEntry entry = builtinId.isEmpty() ? m_installedApps.at(idx) : DesktopAppEntry();
-        hide();
-        if (!builtinId.isEmpty()) emit openAppRequested(builtinId);
-        else AppIndex::launchApp(entry);
-    };
-    connect(m_allAppsList, &QListWidget::itemClicked, this, launchListItem);
+    m_allAppsList->installEventFilter(this);
+    connect(m_allAppsList, &QListWidget::itemClicked, this, &StartMenu::launchAllAppsItem);
     allLayout->addWidget(m_allAppsList, 1);
     m_allAppsPage->hide();
     root->addWidget(m_allAppsPage, 1);
@@ -766,6 +768,8 @@ void StartMenu::showEvent(QShowEvent *e)
     // A picture chosen in Settings (another process) shows the next time Start opens
     if (m_accountPicture)
         m_accountPicture->setPixmap(UserAccount::avatar(32, m_dark));
+    // "2 min. geleden" must not stay frozen at the time Start was built
+    refreshRecommendedTimes(QDateTime::currentDateTime());
     // Windows 11: Start always opens clean with the caret in the search box, so typing
     // right away searches. Re-apply after the event loop in case the WM activates late.
     focusSearch();
@@ -816,6 +820,21 @@ bool StartMenu::eventFilter(QObject *watched, QEvent *event)
         if (dy != 0)
             setPinnedPage(m_pinPage + (dy < 0 ? 1 : -1));
         return true;
+    }
+    if (watched == m_allAppsList && event->type() == QEvent::KeyPress) {
+        auto *ke = static_cast<QKeyEvent *>(event);
+        if (ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter) {
+            launchAllAppsItem(m_allAppsList->currentItem());
+            return true;
+        }
+        // Windows 11: typing on "Alle apps" searches instead of jumping within the list
+        const QString txt = ke->text();
+        if (!txt.isEmpty() && txt.at(0).isPrint() && !txt.at(0).isSpace()
+            && !(ke->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+            m_search->setFocus(Qt::OtherFocusReason);
+            m_search->insert(txt);
+            return true;
+        }
     }
     if (watched == m_search && event->type() == QEvent::KeyPress) {
         auto *ke = static_cast<QKeyEvent *>(event);
@@ -1028,12 +1047,55 @@ void StartMenu::applyRecommendationLayout()
 {
     if (!m_recSection)
         return;
-    m_recSection->setVisible(m_layoutMode != LayoutMode::NoRecommendations);
-    // Rows of two: Standaard 3, Meer vastgemaakte items 1, Meer aanbevelingen 4
-    const int visibleItems = m_layoutMode == LayoutMode::MorePins ? 2
-                           : m_layoutMode == LayoutMode::MoreRecommendations ? 8 : 6;
+    // Rows of two, as many as fit the panel height (see homeRows)
+    const int recRows = homeRows().recs;
+    m_recSection->setVisible(recRows > 0);
     for (int i = 0; i < m_recItems.size(); ++i)
-        m_recItems.at(i)->setVisible(i < visibleItems);
+        m_recItems.at(i)->setVisible(i < recRows * 2);
+}
+
+StartMenu::HomeRows StartMenu::homeRows() const
+{
+    // Wanted rows: Standaard 3 + 3, Meer vastgemaakte items 4 + 1, Meer aanbevelingen 2 + 4, verborgen 4 + 0
+    int pins = 3;
+    int recs = 3;
+    if (m_layoutMode == LayoutMode::MorePins) { pins = 4; recs = 1; }
+    else if (m_layoutMode == LayoutMode::MoreRecommendations) { pins = 2; recs = 4; }
+    else if (m_layoutMode == LayoutMode::NoRecommendations) { pins = 4; recs = 0; }
+    return homeRowsForHeight(m_panelSize.height(), pins, recs);
+}
+
+StartMenu::HomeRows StartMenu::homeRowsForHeight(int panelHeight, int pinRows, int recRows)
+{
+    const int available = panelHeight - kHomeChrome;
+    const auto needed = [](int pins, int recs) {
+        int h = kSectionHeaderHeight + kHomeSpacing + pins * kTileHeight + (pins - 1) * kTileSpacing;
+        if (recs > 0)
+            h += kHomeSpacing + kRecTopMargin + kSectionHeaderHeight + kHomeSpacing
+               + recs * kRecRowHeight + (recs - 1) * kRecRowSpacing;
+        return h;
+    };
+    pinRows = qMax(1, pinRows);
+    recRows = qMax(0, recRows);
+    // Recommendations give way first (still reachable via "Meer"), then pinned rows (paged)
+    while (needed(pinRows, recRows) > available) {
+        if (recRows > 0) --recRows;
+        else if (pinRows > 1) --pinRows;
+        else break;
+    }
+    return HomeRows{pinRows, recRows};
+}
+
+int StartMenu::pinColumnsForWidth(int panelWidth)
+{
+    const int cols = (panelWidth - kPinGridChrome + kTileSpacing) / (kTileWidth + kTileSpacing);
+    return qBound(1, cols, kMaxPinColumns);
+}
+
+void StartMenu::refreshRecommendedTimes(const QDateTime &now)
+{
+    for (const RecTime &rt : m_recTimes)
+        rt.label->setText(relativeTimeText(rt.modified, now));
 }
 
 void StartMenu::updatePages()
@@ -1052,8 +1114,54 @@ void StartMenu::showAllApps(bool visible)
     if (visible && isSearchActive())
         m_search->clear(); // textChanged -> updateSearch -> updatePages
     updatePages();
-    if (visible && m_allAppsList)
+    if (!m_allAppsList)
+        return;
+    if (visible) {
         m_allAppsList->scrollToTop();
+        // Keyboard focus on the first app (letter headers are not selectable)
+        for (int i = 0; i < m_allAppsList->count(); ++i) {
+            QListWidgetItem *it = m_allAppsList->item(i);
+            if (it->flags().testFlag(Qt::ItemIsSelectable)) {
+                m_allAppsList->setCurrentItem(it);
+                break;
+            }
+        }
+        m_allAppsList->setFocus(Qt::OtherFocusReason);
+    } else if (m_allAppsList->hasFocus()) {
+        m_search->setFocus(Qt::OtherFocusReason);
+    }
+}
+
+void StartMenu::launchAllAppsItem(QListWidgetItem *it)
+{
+    if (!it) return;
+    const QString builtinId = it->data(Qt::UserRole).toString();
+    const int idx = it->data(Qt::UserRole + 1).toInt();
+    if (builtinId.isEmpty() && (idx < 0 || idx >= m_installedApps.size()))
+        return; // letter header
+    const DesktopAppEntry entry = builtinId.isEmpty() ? m_installedApps.at(idx) : DesktopAppEntry();
+    hide();
+    if (!builtinId.isEmpty()) emit openAppRequested(builtinId);
+    else AppIndex::launchApp(entry);
+}
+
+QString StartMenu::builtinIdForDesktopEntry(const DesktopAppEntry &entry)
+{
+    // Only Arento's own launchers (`/usr/local/bin/arento --app=notepad %F`) are the built-in app;
+    // another program that happens to be called "Terminal" is a different app.
+    const QStringList args = QProcess::splitCommand(entry.execCmd);
+    if (args.isEmpty() || QFileInfo(args.first()).fileName() != QLatin1String("arento"))
+        return QString();
+    for (const QString &arg : args) {
+        if (!arg.startsWith(QLatin1String("--app=")))
+            continue;
+        const QString id = arg.mid(6);
+        for (const BuiltinAppEntry &b : AppIndex::builtinApps()) {
+            if (b.id == id)
+                return id;
+        }
+    }
+    return QString();
 }
 
 int StartMenu::allAppsCount() const
@@ -1075,22 +1183,25 @@ void StartMenu::rebuildAllAppsList()
     m_allAppsBuilt = true;
     m_installedApps = AppIndex::allApps();
 
+    // Deduplicate by app identity, not display name: a built-in id once, and an installed entry
+    // only when it launches that same built-in app. Separate apps with the same name both stay.
     struct Row { QString name; QString builtinId; int installedIdx; };
     QList<Row> rows;
-    QSet<QString> seen;
+    QSet<QString> builtinIds;
     for (const BuiltinAppEntry &b : AppIndex::builtinApps()) {
-        const QString key = b.name.toLower();
-        if (key.isEmpty() || seen.contains(key)) continue;
-        seen.insert(key);
+        if (b.name.isEmpty() || builtinIds.contains(b.id)) continue;
+        builtinIds.insert(b.id);
         rows.append(Row{b.name, b.id, -1});
     }
     for (int i = 0; i < m_installedApps.size(); ++i) {
-        const QString key = m_installedApps.at(i).name.toLower();
-        if (key.isEmpty() || seen.contains(key)) continue;
-        seen.insert(key);
-        rows.append(Row{m_installedApps.at(i).name, QString(), i});
+        const DesktopAppEntry &app = m_installedApps.at(i);
+        if (app.name.isEmpty()) continue;
+        const QString sameBuiltin = builtinIdForDesktopEntry(app);
+        if (!sameBuiltin.isEmpty() && builtinIds.contains(sameBuiltin)) continue;
+        rows.append(Row{app.name, QString(), i});
     }
-    std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
+    // Stable: with equal names the built-in app stays first
+    std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
         return QString::localeAwareCompare(a.name.toLower(), b.name.toLower()) < 0;
     });
 
@@ -1120,9 +1231,8 @@ void StartMenu::rebuildAllAppsList()
 
 int StartMenu::pinsPerPage() const
 {
-    if (m_layoutMode == LayoutMode::MoreRecommendations) return 12;
-    if (m_layoutMode == LayoutMode::MorePins || m_layoutMode == LayoutMode::NoRecommendations) return 24;
-    return 18;
+    // 6 x 3 = 18 (Standaard), 6 x 4 = 24 (Meer vastgemaakte items / verborgen), 6 x 2 = 12
+    return homeRows().pins * pinColumnsForWidth(m_panelSize.width());
 }
 
 int StartMenu::pinnedPageCount() const
@@ -1275,11 +1385,13 @@ void StartMenu::rebuildPinnedGrid()
     grid->setVerticalSpacing(kTileSpacing);
     grid->setAlignment(Qt::AlignLeft | Qt::AlignTop);
 
-    // One page of the pinned grid (6 columns; 18 items = 3 rows in the standard layout)
+    // One page of the pinned grid (6 columns x 3 rows in the standard layout; fewer when the
+    // panel is smaller, see pinColumnsForWidth / homeRowsForHeight)
+    const int columns = pinColumnsForWidth(m_panelSize.width());
     const int perPage = pinsPerPage();
     const int pages = pinnedPageCount();
     m_pinPage = qBound(0, m_pinPage, pages - 1);
-    const int rows = perPage / kPinColumns;
+    const int rows = qMax(1, perPage / columns);
     m_pinnedHost->setFixedHeight(rows * kTileHeight + (rows - 1) * kTileSpacing);
     const int first = m_pinPage * perPage;
     const int last = qMin(int(m_pinnedIds.size()), first + perPage);
@@ -1357,7 +1469,7 @@ void StartMenu::rebuildPinnedGrid()
             }
             m.exec(b->mapToGlobal(p));
         });
-        grid->addWidget(b, idx / kPinColumns, idx % kPinColumns);
+        grid->addWidget(b, idx / columns, idx % columns);
     }
 
     // Page dots on the right (Windows 11 pinned pager), only with more than one page
