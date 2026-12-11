@@ -59,6 +59,11 @@ QString micaFragmentShaderSource();
 // Returns the exact flattened solid fallback color used when a Mica/Mica Alt window loses focus.
 QColor flatFallbackColor(Material mat, bool dark);
 
+// Neutral Windows 11 acrylic flyout tint (opaque colour) and its default alpha used by paintMaterial
+// for Start, Quick settings, the notification centre and context menus.
+QColor flyoutTint(bool dark);
+int flyoutTintAlpha(bool dark);
+
 // Returns a subtle Windows 11 Mica / Mica Alt tint color sampled from the current desktop wallpaper.
 QColor micaTint(bool dark);
 QColor micaAltTint(bool dark);

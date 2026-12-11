@@ -1,20 +1,141 @@
 #include "snapoverlays.h"
 #include "acrylic.h"
+#include "taskview.h"
+#include "theme.h"
 #include <QPainter>
 #include <QPainterPath>
 #include <QMouseEvent>
-#include <QVBoxLayout>
-#include <QHBoxLayout>
-#include <QGridLayout>
-#include <QLabel>
 #include <QPushButton>
-#include <QMouseEvent>
 #include <QKeyEvent>
 #include <QPropertyAnimation>
+#include <QGraphicsOpacityEffect>
 #include <QTimer>
+#include <functional>
+
+namespace {
+// Is the shell in dark mode? (the application palette follows ArentoTheme::buildPalette)
+bool paletteIsDark(const QWidget *w)
+{
+    return w->palette().color(QPalette::Window).lightness() < 128;
+}
+
+QColor accentFor(bool dark)
+{
+    return ArentoTheme::tokens(dark).accent;
+}
+
+// Animates the widget's "reveal" property (0 = hidden, 1 = shown) with the Windows 11 overlay
+// motion; instant when animations are off. `done` runs when the motion completes.
+QPropertyAnimation *animateReveal(QWidget *w, qreal from, qreal to, const std::function<void()> &done = {})
+{
+    const int ms = overlayAnimationMs();
+    if (ms <= 0) {
+        w->setProperty("reveal", to);
+        if (done) done();
+        return nullptr;
+    }
+    w->setProperty("reveal", from);
+    auto *anim = new QPropertyAnimation(w, "reveal", w);
+    anim->setDuration(ms);
+    anim->setEasingCurve(QEasingCurve::OutCubic);
+    anim->setStartValue(from);
+    anim->setEndValue(to);
+    if (done)
+        QObject::connect(anim, &QPropertyAnimation::finished, w, done);
+    anim->start(QAbstractAnimation::DeleteWhenStopped);
+    return anim;
+}
+
+// Fade + scale (96 % -> 100 %) around the centre of rect, driven by reveal.
+void applyReveal(QPainter &p, const QRect &rect, qreal reveal)
+{
+    const qreal r = qBound<qreal>(0.0, reveal, 1.0);
+    p.setOpacity(r);
+    const qreal s = 0.96 + 0.04 * r;
+    const QPointF c = QRectF(rect).center();
+    p.translate(c);
+    p.scale(s, s);
+    p.translate(-c);
+}
+
+// Windows 11 snap layout tiles: neutral zones, the hovered zone of the hovered layout in accent.
+void paintSnapLayouts(QPainter &p, const QList<QRect> &groups, const QList<SnapLayoutTile> &tiles,
+                      int hoveredGroup, WinWindow::SnapZone hovered, bool dark)
+{
+    const QColor zoneFill = dark ? QColor(255, 255, 255, 30) : QColor(255, 255, 255, 200);
+    const QColor zoneStroke = dark ? QColor(255, 255, 255, 40) : QColor(0, 0, 0, 40);
+    const QColor accent = accentFor(dark);
+    if (hoveredGroup >= 0 && hoveredGroup < groups.size()) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(dark ? QColor(255, 255, 255, 12) : QColor(0, 0, 0, 8));
+        p.drawRoundedRect(QRectF(groups.at(hoveredGroup)).adjusted(-4, -4, 4, 4), 6, 6);
+    }
+    for (const auto &t : tiles) {
+        const bool active = t.group == hoveredGroup && t.zone == hovered && hovered != WinWindow::SnapNone;
+        p.setBrush(active ? accent : zoneFill);
+        p.setPen(QPen(active ? accent : zoneStroke, 1));
+        p.drawRoundedRect(QRectF(t.rect).adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
+    }
+}
+} // namespace
 
 // ============================================================================
-// 1. SnapPreviewOverlay (Translucent Fluent glass zone preview)
+// 0. Snap layout templates (shared by the snap bar and the maximise-button flyout)
+// ============================================================================
+const QList<QList<SnapLayoutZone>> &snapLayoutTemplates()
+{
+    static const QList<QList<SnapLayoutZone>> templates = [] {
+        constexpr qreal third = 1.0 / 3.0;
+        QList<QList<SnapLayoutZone>> t;
+        // 50 / 50
+        t << QList<SnapLayoutZone>{{QRectF(0, 0, 0.5, 1), WinWindow::SnapLeft},
+                                   {QRectF(0.5, 0, 0.5, 1), WinWindow::SnapRight}};
+        // 66 / 33
+        t << QList<SnapLayoutZone>{{QRectF(0, 0, 2 * third, 1), WinWindow::SnapLeftTwoThirds},
+                                   {QRectF(2 * third, 0, third, 1), WinWindow::SnapRightOneThird}};
+        // 33 / 33 / 33
+        t << QList<SnapLayoutZone>{{QRectF(0, 0, third, 1), WinWindow::SnapLeftThird},
+                                   {QRectF(third, 0, third, 1), WinWindow::SnapCenterThird},
+                                   {QRectF(2 * third, 0, third, 1), WinWindow::SnapRightThird}};
+        // 50 + 25 / 25
+        t << QList<SnapLayoutZone>{{QRectF(0, 0, 0.5, 1), WinWindow::SnapLeft},
+                                   {QRectF(0.5, 0, 0.5, 0.5), WinWindow::SnapTopRight},
+                                   {QRectF(0.5, 0.5, 0.5, 0.5), WinWindow::SnapBottomRight}};
+        // Four quadrants
+        t << QList<SnapLayoutZone>{{QRectF(0, 0, 0.5, 0.5), WinWindow::SnapTopLeft},
+                                   {QRectF(0.5, 0, 0.5, 0.5), WinWindow::SnapTopRight},
+                                   {QRectF(0, 0.5, 0.5, 0.5), WinWindow::SnapBottomLeft},
+                                   {QRectF(0.5, 0.5, 0.5, 0.5), WinWindow::SnapBottomRight}};
+        // 25 / 25 + 50
+        t << QList<SnapLayoutZone>{{QRectF(0, 0, 0.5, 0.5), WinWindow::SnapTopLeft},
+                                   {QRectF(0, 0.5, 0.5, 0.5), WinWindow::SnapBottomLeft},
+                                   {QRectF(0.5, 0, 0.5, 1), WinWindow::SnapRight}};
+        return t;
+    }();
+    return templates;
+}
+
+QList<SnapLayoutTile> layoutSnapZones(const QList<QRect> &groupRects, int gap)
+{
+    QList<SnapLayoutTile> out;
+    const auto &templates = snapLayoutTemplates();
+    const qreal half = gap / 2.0;
+    for (int g = 0; g < groupRects.size() && g < templates.size(); ++g) {
+        const QRectF box(groupRects.at(g));
+        for (const auto &z : templates.at(g)) {
+            const qreal l = box.left() + z.frac.left() * box.width() + (z.frac.left() > 0.001 ? half : 0.0);
+            const qreal r = box.left() + z.frac.right() * box.width() - (z.frac.right() < 0.999 ? half : 0.0);
+            const qreal t = box.top() + z.frac.top() * box.height() + (z.frac.top() > 0.001 ? half : 0.0);
+            const qreal b = box.top() + z.frac.bottom() * box.height() - (z.frac.bottom() < 0.999 ? half : 0.0);
+            const QRect rect(QPoint(qRound(l), qRound(t)), QPoint(qRound(r) - 1, qRound(b) - 1));
+            out.append(SnapLayoutTile{rect, z.zone, g});
+        }
+    }
+    return out;
+}
+
+// ============================================================================
+// 1. SnapPreviewOverlay (accent-tinted acrylic snap preview)
 // ============================================================================
 SnapPreviewOverlay::SnapPreviewOverlay(QWidget *parent)
     : QWidget(parent)
@@ -27,45 +148,77 @@ SnapPreviewOverlay::SnapPreviewOverlay(QWidget *parent)
 void SnapPreviewOverlay::showAt(const QRect &targetRect)
 {
     const QRect inset = targetRect.adjusted(6, 6, -6, -6);
+    if (m_revealAnim) {
+        m_revealAnim->stop(); // cancels a running fade-out (or fade-in) without hiding
+        m_reveal = 1.0;
+    }
     if (!isVisible()) {
         setGeometry(inset);
         show();
         raise();
+        m_revealAnim = animateReveal(this, 0.0, 1.0);
     } else if (geometry() != inset) {
         auto *anim = new QPropertyAnimation(this, "geometry", this);
-        anim->setDuration(110);
+        anim->setDuration(overlayAnimationMs() > 0 ? 150 : 0);
         anim->setEasingCurve(QEasingCurve::OutCubic);
         anim->setStartValue(geometry());
         anim->setEndValue(inset);
         anim->start(QAbstractAnimation::DeleteWhenStopped);
         raise();
     }
+    update();
 }
 
 void SnapPreviewOverlay::hidePreview()
 {
-    hide();
+    if (!isVisible())
+        return;
+    if (m_revealAnim)
+        m_revealAnim->stop();
+    m_revealAnim = animateReveal(this, m_reveal, 0.0, [this] { hide(); m_reveal = 1.0; });
 }
 
 void SnapPreviewOverlay::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
+    applyReveal(p, rect(), m_reveal);
+    const bool dark = paletteIsDark(this);
     const QRectF r = QRectF(rect()).adjusted(1, 1, -1, -1);
-    p.setBrush(QColor(0, 120, 212, 58));
-    p.setPen(QPen(QColor(96, 205, 255, 210), 2));
-    p.drawRoundedRect(r, 10, 10);
+    QPainterPath path;
+    path.addRoundedRect(r, 8, 8);
+    p.save();
+    p.setClipPath(path);
+    Acrylic::paintSurface(p, this, rect(), 8, dark, false);
+    QColor tint = accentFor(dark);
+    tint.setAlpha(dark ? 70 : 60);
+    p.fillRect(rect(), tint);
+    p.restore();
+    QColor border = accentFor(dark);
+    border.setAlpha(200);
+    p.setPen(QPen(border, 1));
+    p.setBrush(Qt::NoBrush);
+    p.drawPath(path);
 }
 
 // ============================================================================
-// 2. SnapBarOverlay (Windows 11 Top-of-Screen 5-Layout Snap Bar)
+// 2. SnapBarOverlay (Windows 11 top-of-screen snap bar, six layouts)
 // ============================================================================
+namespace {
+constexpr int kBarPad = 12;
+constexpr int kBarTplW = 80;
+constexpr int kBarTplH = 50;
+constexpr int kBarGap = 10;
+constexpr int kBarLayouts = 6;
+} // namespace
+
 SnapBarOverlay::SnapBarOverlay(QWidget *parent)
     : QWidget(parent)
 {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setMouseTracking(true);
-    setFixedSize(560, 88);
+    setAccessibleName(QStringLiteral("Indelingen vastmaken"));
+    setFixedSize(2 * kBarPad + kBarLayouts * kBarTplW + (kBarLayouts - 1) * kBarGap, 2 * kBarPad + kBarTplH);
     rebuildTiles();
     hide();
 }
@@ -78,51 +231,10 @@ void SnapBarOverlay::setDarkTheme(bool dark)
 
 void SnapBarOverlay::rebuildTiles()
 {
-    m_tiles.clear();
-    // 5 layout templates side-by-side inside 560x88
-    constexpr int padX = 16;
-    constexpr int padY = 14;
-    constexpr int tplW = 94;
-    constexpr int tplH = 60;
-    constexpr int tplGap = 14;
-    constexpr int g = 4;
-
-    auto x0 = [&](int idx) { return padX + idx * (tplW + tplGap); };
-
-    // Template 0: 50 / 50
-    {
-        const int x = x0(0), w = (tplW - g) / 2;
-        m_tiles.append({QRect(x, padY, w, tplH), WinWindow::SnapLeft});
-        m_tiles.append({QRect(x + w + g, padY, tplW - w - g, tplH), WinWindow::SnapRight});
-    }
-    // Template 1: 66 / 33
-    {
-        const int x = x0(1), w1 = (tplW - g) * 2 / 3;
-        m_tiles.append({QRect(x, padY, w1, tplH), WinWindow::SnapLeftTwoThirds});
-        m_tiles.append({QRect(x + w1 + g, padY, tplW - w1 - g, tplH), WinWindow::SnapRightOneThird});
-    }
-    // Template 2: 33 / 33 / 33
-    {
-        const int x = x0(2), w = (tplW - 2 * g) / 3;
-        m_tiles.append({QRect(x, padY, w, tplH), WinWindow::SnapLeftThird});
-        m_tiles.append({QRect(x + w + g, padY, w, tplH), WinWindow::SnapCenterThird});
-        m_tiles.append({QRect(x + 2 * (w + g), padY, tplW - 2 * (w + g), tplH), WinWindow::SnapRightThird});
-    }
-    // Template 3: 50 left + 2 stacked right
-    {
-        const int x = x0(3), w = (tplW - g) / 2, h = (tplH - g) / 2;
-        m_tiles.append({QRect(x, padY, w, tplH), WinWindow::SnapLeft});
-        m_tiles.append({QRect(x + w + g, padY, tplW - w - g, h), WinWindow::SnapTopRight});
-        m_tiles.append({QRect(x + w + g, padY + h + g, tplW - w - g, tplH - h - g), WinWindow::SnapBottomRight});
-    }
-    // Template 4: 4 Quadrants
-    {
-        const int x = x0(4), w = (tplW - g) / 2, h = (tplH - g) / 2;
-        m_tiles.append({QRect(x, padY, w, h), WinWindow::SnapTopLeft});
-        m_tiles.append({QRect(x + w + g, padY, tplW - w - g, h), WinWindow::SnapTopRight});
-        m_tiles.append({QRect(x, padY + h + g, w, tplH - h - g), WinWindow::SnapBottomLeft});
-        m_tiles.append({QRect(x + w + g, padY + h + g, tplW - w - g, tplH - h - g), WinWindow::SnapBottomRight});
-    }
+    m_groups.clear();
+    for (int i = 0; i < kBarLayouts; ++i)
+        m_groups << QRect(kBarPad + i * (kBarTplW + kBarGap), kBarPad, kBarTplW, kBarTplH);
+    m_tiles = layoutSnapZones(m_groups, 3);
 }
 
 void SnapBarOverlay::showAnimated(int desktopWidth)
@@ -130,19 +242,32 @@ void SnapBarOverlay::showAnimated(int desktopWidth)
     if (m_visibleState)
         return;
     m_visibleState = true;
+    if (m_revealAnim)
+        m_revealAnim->stop();
     const int targetX = (desktopWidth - width()) / 2;
-    const QPoint startPos(targetX, -height());
     const QPoint endPos(targetX, 10);
+    if (isVisible()) {
+        // A fade-out was running: fade back in from where it is, no second slide
+        move(endPos);
+        raise();
+        m_revealAnim = animateReveal(this, m_reveal, 1.0);
+        return;
+    }
+    const bool animate = overlayAnimationMs() > 0;
+    const QPoint startPos = animate ? QPoint(targetX, -height() / 2) : endPos;
     move(startPos);
     show();
     raise();
 
-    auto *anim = new QPropertyAnimation(this, "pos", this);
-    anim->setDuration(165);
-    anim->setEasingCurve(QEasingCurve::OutCubic);
-    anim->setStartValue(startPos);
-    anim->setEndValue(endPos);
-    anim->start(QAbstractAnimation::DeleteWhenStopped);
+    if (animate) {
+        auto *anim = new QPropertyAnimation(this, "pos", this);
+        anim->setDuration(overlayAnimationMs());
+        anim->setEasingCurve(QEasingCurve::OutCubic);
+        anim->setStartValue(startPos);
+        anim->setEndValue(endPos);
+        anim->start(QAbstractAnimation::DeleteWhenStopped);
+    }
+    m_revealAnim = animateReveal(this, 0.0, 1.0);
 }
 
 void SnapBarOverlay::hideAnimated()
@@ -151,23 +276,32 @@ void SnapBarOverlay::hideAnimated()
         return;
     m_visibleState = false;
     m_hoveredZone = WinWindow::SnapNone;
-    hide();
+    m_hoveredGroup = -1;
+    if (m_revealAnim)
+        m_revealAnim->stop();
+    m_revealAnim = animateReveal(this, m_reveal, 0.0, [this] {
+        if (!m_visibleState)
+            hide();
+    });
 }
 
 WinWindow::SnapZone SnapBarOverlay::hitTest(const QPoint &desktopPos)
 {
     WinWindow::SnapZone found = WinWindow::SnapNone;
-    if (isVisible()) {
+    int group = -1;
+    if (isVisible() && m_visibleState) {
         const QPoint local = mapFromParent(desktopPos);
         for (const auto &t : m_tiles) {
-            if (t.rect.contains(local)) {
+            if (t.rect.adjusted(-2, -2, 2, 2).contains(local)) {
                 found = t.zone;
+                group = t.group;
                 break;
             }
         }
     }
-    if (found != m_hoveredZone) {
+    if (found != m_hoveredZone || group != m_hoveredGroup) {
         m_hoveredZone = found;
+        m_hoveredGroup = group;
         update();
     }
     return m_hoveredZone;
@@ -199,27 +333,21 @@ void SnapBarOverlay::mousePressEvent(QMouseEvent *e)
 void SnapBarOverlay::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    Acrylic::paintSurface(p, this, rect(), 12, m_dark, false);
     p.setRenderHint(QPainter::Antialiasing);
-
-    const QColor tileFill = m_dark ? QColor(255, 255, 255, 28) : QColor(0, 0, 0, 22);
-    const QColor tileBorder = m_dark ? QColor(255, 255, 255, 55) : QColor(0, 0, 0, 48);
-
-    for (const auto &t : m_tiles) {
-        const bool active = (m_hoveredZone != WinWindow::SnapNone && t.zone == m_hoveredZone);
-        p.setBrush(active ? QColor("#0067c0") : tileFill);
-        p.setPen(QPen(active ? QColor("#60cdff") : tileBorder, 1));
-        p.drawRoundedRect(t.rect, 4, 4);
-    }
+    applyReveal(p, rect(), m_reveal);
+    Acrylic::paintSurface(p, this, rect(), 8, m_dark, false);
+    p.setRenderHint(QPainter::Antialiasing);
+    paintSnapLayouts(p, m_groups, m_tiles, m_hoveredGroup, m_hoveredZone, m_dark);
 }
 
 // ============================================================================
-// 3. SnapAssistOverlay (Windows 11 Snap Assist Thumbnail Picker)
+// 3. SnapAssistOverlay (Windows 11 Snap Assist: the other windows as thumbnails)
 // ============================================================================
 SnapAssistOverlay::SnapAssistOverlay(QWidget *parent)
     : QWidget(parent)
 {
     setFocusPolicy(Qt::StrongFocus);
+    setAccessibleName(QStringLiteral("Snap Assist"));
     hide();
 }
 
@@ -229,100 +357,123 @@ void SnapAssistOverlay::setDarkTheme(bool dark)
     update();
 }
 
+int SnapAssistOverlay::cardCount() const
+{
+    return int(m_cards.size());
+}
+
+void SnapAssistOverlay::choose(int index)
+{
+    if (index < 0 || index >= m_candidates.size())
+        return;
+    const SnapAssistCandidate c = m_candidates.at(index);
+    hide();
+    if (c.externalXid != 0)
+        emit externalCandidateChosen(c.externalXid, m_targetZone);
+    else
+        emit candidateChosen(c.winId, m_targetZone);
+}
+
+void SnapAssistOverlay::moveSelection(int delta)
+{
+    if (m_cards.isEmpty())
+        return;
+    const int n = m_cards.size();
+    m_sel = ((m_sel + delta) % n + n) % n;
+    for (int i = 0; i < n; ++i) {
+        if (auto *card = qobject_cast<WindowThumbCard *>(m_cards.at(i)))
+            card->setSelected(i == m_sel);
+    }
+}
+
 void SnapAssistOverlay::present(const QRect &zoneRect, WinWindow::SnapZone targetZone,
                                 const QList<SnapAssistCandidate> &candidates)
 {
     m_targetZone = targetZone;
-    setGeometry(zoneRect.adjusted(10, 10, -10, -10));
+    setGeometry(zoneRect.adjusted(8, 8, -8, -8));
 
-    // Clear previous children/layout
-    if (layout()) {
-        QLayoutItem *item;
-        while ((item = layout()->takeAt(0)) != nullptr) {
-            if (item->widget()) item->widget()->deleteLater();
-            delete item;
-        }
-        delete layout();
+    // Old cards may be the sender of the click that led here: delete them later
+    for (QWidget *child : findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+        child->hide();
+        child->deleteLater();
     }
+    m_cards.clear();
+    m_candidates = candidates.mid(0, 12);
+    m_sel = 0;
 
-    auto *vl = new QVBoxLayout(this);
-    vl->setContentsMargins(20, 18, 20, 20);
-    vl->setSpacing(14);
-
-    auto *hdrRow = new QHBoxLayout();
-    auto *hdr = new QLabel("<b>Kies een venster om hier vast te maken</b>", this);
-    hdr->setStyleSheet(QString("font-size: 13px; color: %1; background: transparent;")
-        .arg(m_dark ? "#f3f3f3" : "#1a1a1a"));
-    auto *closeBtn = new QPushButton("\u2715", this);
-    closeBtn->setFixedSize(28, 28);
+    auto *closeBtn = new QPushButton(QStringLiteral("\u2715"), this);
+    closeBtn->setObjectName(QStringLiteral("snapAssistClose"));
+    closeBtn->setAccessibleName(QStringLiteral("Sluiten"));
+    closeBtn->setFixedSize(32, 32);
     closeBtn->setFocusPolicy(Qt::NoFocus);
     closeBtn->setStyleSheet(QString(
-        "QPushButton { background: transparent; color: %1; border: none; border-radius: 6px; }"
-        "QPushButton:hover { background: rgba(128,128,128,40); }")
-        .arg(m_dark ? "#f3f3f3" : "#1a1a1a"));
+        "QPushButton { background: transparent; color: %1; border: none; border-radius: 4px; font-size: 11px; }"
+        "QPushButton:hover { background: %2; }")
+        .arg(m_dark ? "#ffffff" : "#1a1a1a", m_dark ? "rgba(255,255,255,15)" : "rgba(0,0,0,10)"));
+    closeBtn->move(width() - closeBtn->width() - 8, 8);
     connect(closeBtn, &QPushButton::clicked, this, [this] {
         hide();
         emit dismissed();
     });
-    hdrRow->addWidget(hdr);
-    hdrRow->addStretch();
-    hdrRow->addWidget(closeBtn);
-    vl->addLayout(hdrRow);
 
-    auto *grid = new QGridLayout();
-    grid->setSpacing(14);
-    const int cols = qMax(1, qMin(2, int(candidates.size())));
-    for (int i = 0; i < candidates.size() && i < 6; ++i) {
-        const auto &c = candidates[i];
-        auto *card = new QPushButton(this);
-        card->setFocusPolicy(Qt::NoFocus);
+    // Cards (icon + title above an 8 px rounded preview) centred in the free zone
+    QList<QSize> aspects;
+    for (const auto &c : m_candidates)
+        aspects << (c.thumbnail.isNull() ? QSize(16, 10) : c.thumbnail.size());
+    const QRect area = rect().adjusted(24, 48, -24, -24);
+    const int thumbH = fitThumbHeightIn(aspects, area, 12, 180, 80);
+    QList<QSize> sizes;
+    for (int i = 0; i < m_candidates.size(); ++i) {
+        const auto &c = m_candidates.at(i);
+        SwitchItem item{QString::number(i), c.title, QIcon(), c.thumbnail, aspects.at(i)};
+        auto *card = new WindowThumbCard(item, thumbH, m_dark, this);
+        card->setClosable(false);
+        card->setSelected(i == m_sel);
         card->setCursor(Qt::PointingHandCursor);
-        card->setMinimumSize(200, 148);
-        card->setStyleSheet(QString(
-            "QPushButton { background: %1; border: 1px solid %2; border-radius: 10px; }"
-            "QPushButton:hover { border: 2px solid #0067c0; }")
-            .arg(m_dark ? "rgba(44,44,48,220)" : "rgba(255,255,255,235)",
-                 m_dark ? "rgba(255,255,255,26)" : "rgba(0,0,0,24)"));
-
-        auto *cl = new QVBoxLayout(card);
-        cl->setContentsMargins(10, 8, 10, 10);
-        cl->setSpacing(6);
-        auto *tl = new QLabel(c.title, card);
-        tl->setStyleSheet(QString("font-size: 12px; font-weight: bold; color: %1; background: transparent;")
-            .arg(m_dark ? "#ffffff" : "#1a1a1a"));
-        tl->setAttribute(Qt::WA_TransparentForMouseEvents);
-        auto *thumb = new QLabel(card);
-        thumb->setAlignment(Qt::AlignCenter);
-        thumb->setStyleSheet("background: transparent;");
-        thumb->setAttribute(Qt::WA_TransparentForMouseEvents);
-        if (!c.thumbnail.isNull())
-            thumb->setPixmap(c.thumbnail.scaled(190, 106, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        cl->addWidget(tl);
-        cl->addWidget(thumb, 1);
-
-        const int winId = c.winId;
-        const unsigned long extXid = c.externalXid;
-        connect(card, &QPushButton::clicked, this, [this, winId, extXid] {
-            hide();
-            if (extXid != 0)
-                emit externalCandidateChosen(extXid, m_targetZone);
-            else
-                emit candidateChosen(winId, m_targetZone);
-        });
-        grid->addWidget(card, i / cols, i % cols);
+        connect(card, &WindowThumbCard::activated, this, [this](const QString &key) { choose(key.toInt()); });
+        sizes << card->size();
+        m_cards << card;
     }
-    vl->addLayout(grid);
-    vl->addStretch();
+    const QList<QRect> rects = layoutThumbCards(sizes, area, 12);
+    for (int i = 0; i < m_cards.size() && i < rects.size(); ++i)
+        m_cards.at(i)->setGeometry(rects.at(i));
+    closeBtn->raise();
 
     show();
     raise();
     setFocus();
+
+    // Fade in (child widgets included) with the shared overlay motion
+    const int ms = overlayAnimationMs();
+    if (ms > 0) {
+        auto *fx = new QGraphicsOpacityEffect(this);
+        fx->setOpacity(0.0);
+        setGraphicsEffect(fx);
+        auto *anim = new QPropertyAnimation(fx, "opacity", fx);
+        anim->setDuration(ms);
+        anim->setEasingCurve(QEasingCurve::OutCubic);
+        anim->setStartValue(0.0);
+        anim->setEndValue(1.0);
+        connect(anim, &QPropertyAnimation::finished, this, [this] { setGraphicsEffect(nullptr); });
+        anim->start(QAbstractAnimation::DeleteWhenStopped);
+    } else {
+        setGraphicsEffect(nullptr);
+    }
 }
 
 void SnapAssistOverlay::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    Acrylic::paintSurface(p, this, rect(), 12, m_dark, false);
+    p.setRenderHint(QPainter::Antialiasing);
+    QPainterPath path;
+    path.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+    p.save();
+    p.setClipPath(path);
+    Acrylic::paintSurface(p, this, rect(), 8, m_dark, false);
+    p.restore();
+    p.setPen(QPen(m_dark ? QColor(255, 255, 255, 24) : QColor(0, 0, 0, 22), 1));
+    p.setBrush(Qt::NoBrush);
+    p.drawPath(path);
 }
 
 void SnapAssistOverlay::mousePressEvent(QMouseEvent *e)
@@ -336,12 +487,29 @@ void SnapAssistOverlay::mousePressEvent(QMouseEvent *e)
 
 void SnapAssistOverlay::keyPressEvent(QKeyEvent *e)
 {
-    if (e->key() == Qt::Key_Escape) {
+    switch (e->key()) {
+    case Qt::Key_Escape:
         hide();
         emit dismissed();
         return;
+    case Qt::Key_Right:
+    case Qt::Key_Down:
+    case Qt::Key_Tab:
+        moveSelection(1);
+        return;
+    case Qt::Key_Left:
+    case Qt::Key_Up:
+    case Qt::Key_Backtab:
+        moveSelection(-1);
+        return;
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+    case Qt::Key_Space:
+        choose(m_sel);
+        return;
+    default:
+        QWidget::keyPressEvent(e);
     }
-    QWidget::keyPressEvent(e);
 }
 
 // ============================================================================
@@ -397,7 +565,7 @@ void DesktopSwitchHud::paintEvent(QPaintEvent *)
     int x = (width() - totalW) / 2;
     for (int i = 0; i < m_total; ++i) {
         p.setPen(Qt::NoPen);
-        p.setBrush(i == m_current ? QColor("#0067c0")
+        p.setBrush(i == m_current ? accentFor(m_dark)
                                   : (m_dark ? QColor(255, 255, 255, 70) : QColor(0, 0, 0, 55)));
         p.drawEllipse(x, 36, dotW, dotW);
         x += dotW + gap;
@@ -405,14 +573,25 @@ void DesktopSwitchHud::paintEvent(QPaintEvent *)
 }
 
 // ============================================================================
-// 5. ExternalSnapFlyout (Maximize-Button Hover Snap Layouts for Firefox/Steam/VS Code/Electron)
+// 5. ExternalSnapFlyout (maximise-button hover snap layouts for external X11 apps)
 // ============================================================================
+namespace {
+constexpr int kFlyPad = 12;
+constexpr int kFlyTplW = 96;
+constexpr int kFlyTplH = 60;
+constexpr int kFlyGap = 12;
+constexpr int kFlyCols = 3;
+constexpr int kFlyRows = 2;
+} // namespace
+
 ExternalSnapFlyout::ExternalSnapFlyout(QWidget *parent)
     : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
 {
     setAttribute(Qt::WA_TranslucentBackground, true);
     setMouseTracking(true);
-    setFixedSize(264, 152);
+    setAccessibleName(QStringLiteral("Indelingen vastmaken"));
+    setFixedSize(2 * kFlyPad + kFlyCols * kFlyTplW + (kFlyCols - 1) * kFlyGap,
+                 2 * kFlyPad + kFlyRows * kFlyTplH + (kFlyRows - 1) * kFlyGap);
     rebuildTiles();
     hide();
 }
@@ -433,79 +612,57 @@ QRect ExternalSnapFlyout::maximizeButtonHitRect(const QRect &windowGeom)
 
 void ExternalSnapFlyout::rebuildTiles()
 {
-    m_tiles.clear();
-    constexpr int padX = 14, padY = 14;
-    constexpr int tplW = 112, tplH = 56;
-    constexpr int gapX = 12, gapY = 12, g = 4;
-
-    // Row 0, Col 0: 50 / 50
-    {
-        const int x = padX, y = padY, w = (tplW - g) / 2;
-        m_tiles << Tile{QRect(x, y, w, tplH), WinWindow::SnapLeft}
-                << Tile{QRect(x + w + g, y, tplW - w - g, tplH), WinWindow::SnapRight};
+    m_groups.clear();
+    for (int i = 0; i < kFlyCols * kFlyRows; ++i) {
+        const int col = i % kFlyCols, row = i / kFlyCols;
+        m_groups << QRect(kFlyPad + col * (kFlyTplW + kFlyGap), kFlyPad + row * (kFlyTplH + kFlyGap),
+                          kFlyTplW, kFlyTplH);
     }
-    // Row 0, Col 1: 66 / 33
-    {
-        const int x = padX + tplW + gapX, y = padY, w1 = (tplW - g) * 2 / 3;
-        m_tiles << Tile{QRect(x, y, w1, tplH), WinWindow::SnapLeftTwoThirds}
-                << Tile{QRect(x + w1 + g, y, tplW - w1 - g, tplH), WinWindow::SnapRightOneThird};
-    }
-    // Row 1, Col 0: 33 / 33 / 33
-    {
-        const int x = padX, y = padY + tplH + gapY, w = (tplW - 2 * g) / 3;
-        m_tiles << Tile{QRect(x, y, w, tplH), WinWindow::SnapLeftThird}
-                << Tile{QRect(x + w + g, y, w, tplH), WinWindow::SnapCenterThird}
-                << Tile{QRect(x + 2 * (w + g), y, tplW - 2 * (w + g), tplH), WinWindow::SnapRightThird};
-    }
-    // Row 1, Col 1: 4 Quadrants
-    {
-        const int x = padX + tplW + gapX, y = padY + tplH + gapY;
-        const int w = (tplW - g) / 2, h = (tplH - g) / 2;
-        m_tiles << Tile{QRect(x, y, w, h), WinWindow::SnapTopLeft}
-                << Tile{QRect(x + w + g, y, tplW - w - g, h), WinWindow::SnapTopRight}
-                << Tile{QRect(x, y + h + g, w, tplH - h - g), WinWindow::SnapBottomLeft}
-                << Tile{QRect(x + w + g, y + h + g, tplW - w - g, tplH - h - g), WinWindow::SnapBottomRight};
-    }
+    m_tiles = layoutSnapZones(m_groups, 4);
 }
 
 void ExternalSnapFlyout::showForWindow(unsigned long targetXid, const QRect &windowGeom)
 {
     m_targetXid = targetXid;
     m_hovered = WinWindow::SnapNone;
+    m_hoveredGroup = -1;
     const QRect hit = maximizeButtonHitRect(windowGeom);
     const int fx = qMax(8, hit.right() - width() + 24);
     const int fy = hit.bottom() + 4;
     move(fx, fy);
-    Acrylic::enableCompositorBlur(this, 10);
+    Acrylic::enableCompositorBlur(this, 8);
+    const bool wasVisible = isVisible();
     show();
     raise();
+    if (!wasVisible)
+        animateReveal(this, 0.0, 1.0);
     update();
 }
 
 void ExternalSnapFlyout::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    Acrylic::paintSurface(p, this, rect(), 10, m_dark, false);
     p.setRenderHint(QPainter::Antialiasing);
-
-    const QColor fill = m_dark ? QColor(255, 255, 255, 26) : QColor(0, 0, 0, 20);
-    const QColor border = m_dark ? QColor(255, 255, 255, 52) : QColor(0, 0, 0, 46);
-    for (const auto &t : m_tiles) {
-        const bool active = (m_hovered != WinWindow::SnapNone && t.zone == m_hovered);
-        p.setBrush(active ? QColor("#0067c0") : fill);
-        p.setPen(QPen(active ? QColor("#60cdff") : border, 1));
-        p.drawRoundedRect(t.rect, 4, 4);
-    }
+    applyReveal(p, rect(), m_reveal);
+    Acrylic::paintSurface(p, this, rect(), 8, m_dark, false);
+    p.setRenderHint(QPainter::Antialiasing);
+    paintSnapLayouts(p, m_groups, m_tiles, m_hoveredGroup, m_hovered, m_dark);
 }
 
 void ExternalSnapFlyout::mouseMoveEvent(QMouseEvent *e)
 {
     WinWindow::SnapZone found = WinWindow::SnapNone;
+    int group = -1;
     for (const auto &t : m_tiles) {
-        if (t.rect.contains(e->pos())) { found = t.zone; break; }
+        if (t.rect.adjusted(-2, -2, 2, 2).contains(e->pos())) {
+            found = t.zone;
+            group = t.group;
+            break;
+        }
     }
-    if (found != m_hovered) {
+    if (found != m_hovered || group != m_hoveredGroup) {
         m_hovered = found;
+        m_hoveredGroup = group;
         update();
     }
 }
@@ -523,6 +680,7 @@ void ExternalSnapFlyout::mousePressEvent(QMouseEvent *e)
 void ExternalSnapFlyout::leaveEvent(QEvent *)
 {
     m_hovered = WinWindow::SnapNone;
+    m_hoveredGroup = -1;
     hide();
 }
 
@@ -583,7 +741,7 @@ void SnapDividerHandle::paintEvent(QPaintEvent *)
     if (m_hovered || m_dragging) {
         p.fillRect(rect(), m_dark ? QColor(20, 20, 24, 210) : QColor(235, 238, 244, 210));
         p.setPen(Qt::NoPen);
-        p.setBrush(m_dragging ? QColor("#0067c0") : (m_dark ? QColor("#a1a1aa") : QColor("#52525b")));
+        p.setBrush(m_dragging ? accentFor(m_dark) : (m_dark ? QColor("#a1a1aa") : QColor("#52525b")));
         p.drawRoundedRect(QRectF(2, height() / 2.0 - 24.0, 4, 48.0), 2, 2);
     } else {
         p.fillRect(QRect(3, 0, 2, height()), m_dark ? QColor(255, 255, 255, 36) : QColor(0, 0, 0, 32));

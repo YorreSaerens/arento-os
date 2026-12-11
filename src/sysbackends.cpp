@@ -17,6 +17,7 @@
 #include <QStandardPaths>
 #include <QRandomGenerator>
 #include <QTimer>
+#include <optional>
 
 namespace SysBackends {
 
@@ -295,8 +296,29 @@ QList<WifiEntry> parseNmcliWifi(const QString &output)
     return out;
 }
 
+static std::optional<QList<WifiEntry>> &wifiScanResultForTests()
+{
+    static std::optional<QList<WifiEntry>> result;
+    return result;
+}
+
+void setWifiScanResultForTests(const QList<WifiEntry> *nets)
+{
+    if (nets)
+        wifiScanResultForTests() = *nets;
+    else
+        wifiScanResultForTests().reset();
+}
+
 void scanWifiAsync(QObject *ctx, std::function<void(const QList<WifiEntry> &)> cb)
 {
+    if (const std::optional<QList<WifiEntry>> &fake = wifiScanResultForTests()) {
+        const QList<WifiEntry> nets = *fake;
+        QTimer::singleShot(0, ctx, [cb, nets] {
+            if (cb) cb(nets);
+        });
+        return;
+    }
     AsyncProc::run("nmcli", {"-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"}, ctx,
                    [cb](int, const QString &out, const QString &) {
         if (cb) cb(parseNmcliWifi(out));

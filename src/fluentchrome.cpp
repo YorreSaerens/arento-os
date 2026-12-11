@@ -55,13 +55,14 @@ public:
 
     void applyTheme(bool dark)
     {
-        const QString bg = dark ? "#232329" : "#eef0f5";
-        const QString fg = dark ? "#f3f3f3" : "#1a1a1a";
-        const QString border = dark ? "#383842" : "#dcdce2";
+        // Neutral Windows 11 Mica title bar (same colours as WinWindow), regular 12 px title
+        const QString bg = dark ? "#202020" : "#f3f3f3";
+        const QString fg = dark ? "#ffffff" : "#1a1a1a";
+        const QString border = dark ? "#2b2b2b" : "#e5e5e5";
         setStyleSheet(QString(
             "QWidget#arentoFluentTitleBar { background: %1; border-bottom: 1px solid %2;"
             "  border-top-left-radius: 8px; border-top-right-radius: 8px; }"
-            "QLabel#arentoFluentDlgTitle { color: %3; font-size: 12px; font-weight: 600; background: transparent; }"
+            "QLabel#arentoFluentDlgTitle { color: %3; font-size: 12px; font-weight: normal; background: transparent; }"
             "QPushButton#arentoFluentDlgClose { color: %3; background: transparent; border: none;"
             "  border-top-right-radius: 8px; font-size: 12px; }"
             "QPushButton#arentoFluentDlgClose:hover { background: #c42b1c; color: white; }")

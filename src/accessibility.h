@@ -1,6 +1,7 @@
 #pragma once
 #include <QWidget>
 #include <QDialog>
+#include <QPointer>
 #include <QString>
 
 class QLabel;
@@ -41,6 +42,10 @@ class OnScreenKeyboard : public QWidget
 public:
     explicit OnScreenKeyboard(QWidget *parent = nullptr);
     void toggleOpen(const QSize &desktopSize);
+    // Deliver keys straight to this widget as Qt key events instead of via xdotool
+    // (lock screen: xdotool/XTEST cannot type into a native Wayland window). Keys are
+    // dropped while the widget is hidden or disabled. nullptr restores xdotool.
+    void setDirectTarget(QWidget *target) { m_target = target; }
 
 protected:
     void mousePressEvent(QMouseEvent *e) override;
@@ -50,6 +55,7 @@ private:
     void sendKey(const QString &text, bool isSpecial = false);
     bool m_shift = false;
     QPoint m_dragOffset;
+    QPointer<QWidget> m_target;
 };
 
 // Floating Arento Live Captions bar (PipeWire monitor + local whisper.cpp / Vosk)

@@ -1,6 +1,6 @@
 [Plymouth Theme]
 Name=Arento OS
-Description=Arento OS silent dark boot splash with smooth orbital spinner
+Description=Arento OS boot splash: black screen, Arento logo and Windows 11-style progress ring
 ModuleName=script
 
 [script]

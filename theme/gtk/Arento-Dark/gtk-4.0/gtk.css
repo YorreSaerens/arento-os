@@ -1,0 +1,245 @@
+/* Arento-Dark: Windows 11-style GTK 4 theme for Arento OS.
+ * Written from scratch for Arento OS (GPLv3). No Microsoft assets.
+ * Colours follow the Fluent 2 / WinUI 3 dark palette; Selawik comes from
+ * gtk-font-name in settings.ini, so monospace widgets keep their own font. */
+
+@define-color theme_bg_color #202020;
+@define-color theme_fg_color #ffffff;
+@define-color theme_base_color #2b2b2b;
+@define-color theme_text_color #ffffff;
+@define-color theme_selected_bg_color #60cdff;
+@define-color theme_selected_fg_color #000000;
+@define-color insensitive_bg_color #2a2a2a;
+@define-color insensitive_fg_color #787878;
+@define-color insensitive_base_color #202020;
+@define-color theme_unfocused_bg_color #202020;
+@define-color theme_unfocused_fg_color #9d9d9d;
+@define-color theme_unfocused_base_color #2b2b2b;
+@define-color theme_unfocused_text_color #ffffff;
+@define-color theme_unfocused_selected_bg_color #60cdff;
+@define-color theme_unfocused_selected_fg_color #000000;
+@define-color borders #383838;
+@define-color unfocused_borders #383838;
+@define-color warning_color #fce100;
+@define-color error_color #ff99a4;
+@define-color success_color #6ccb5f;
+@define-color link_color #60cdff;
+@define-color accent_color #60cdff;
+@define-color accent_bg_color #60cdff;
+@define-color accent_fg_color #000000;
+@define-color window_bg_color #202020;
+@define-color window_fg_color #ffffff;
+@define-color view_bg_color #2b2b2b;
+@define-color view_fg_color #ffffff;
+@define-color headerbar_bg_color #202020;
+@define-color headerbar_fg_color #ffffff;
+@define-color popover_bg_color #2c2c2c;
+@define-color popover_fg_color #ffffff;
+@define-color card_bg_color #2b2b2b;
+@define-color card_fg_color #ffffff;
+@define-color dialog_bg_color #202020;
+@define-color dialog_fg_color #ffffff;
+@define-color wm_title #ffffff;
+@define-color wm_unfocused_title #9d9d9d;
+@define-color content_view_bg #2b2b2b;
+
+/* ---- Base ---- */
+* { outline-color: alpha(#ffffff, 0.9); outline-width: 2px; outline-offset: -2px; -gtk-secondary-caret-color: #60cdff; }
+/* GTK 4 draws outlines whenever the style is set and also flags focus-visible on the
+   ancestors of the focus widget, so only the focused widget gets the keyboard focus ring. */
+*:focus:focus-visible { outline-style: solid; }
+window, .background { background-color: #202020; color: #ffffff; }
+window:backdrop, .background:backdrop { color: #ffffff; }
+.view, textview text, iconview, treeview.view, list, listview, columnview, gridview, sheet { background-color: #2b2b2b; color: #ffffff; }
+*:disabled { color: #787878; }
+label.dim-label, .dim-label, label.subtitle { color: #c5c5c5; }
+label.title, .title { font-weight: 600; }
+link, button.link, *:link { color: #60cdff; }
+selection, *:selected selection, text selection, label selection { background-color: #60cdff; color: #000000; }
+separator { background-color: #383838; min-width: 1px; min-height: 1px; }
+frame > border, .frame { border: 1px solid #383838; border-radius: 4px; }
+scrolledwindow > undershoot, scrolledwindow > overshoot { background: none; }
+
+/* ---- Header bar: neutral, like the Win11 Mica title bar ---- */
+headerbar, .titlebar:not(headerbar) {
+  background: #202020; color: #ffffff; min-height: 32px; padding: 0 0 0 8px;
+  border: none; box-shadow: none; border-radius: 8px 8px 0 0;
+}
+headerbar:backdrop, .titlebar:backdrop { background: #202020; color: #9d9d9d; }
+.maximized headerbar, .tiled headerbar, .fullscreen headerbar, .solid-csd headerbar { border-radius: 0; }
+headerbar .title { font-weight: normal; font-size: 9pt; }
+headerbar .subtitle { font-size: 8pt; color: #c5c5c5; }
+headerbar button:not(.titlebutton):not(.suggested-action):not(.destructive-action) { background: transparent; border-color: transparent; box-shadow: none; }
+headerbar button:not(.titlebutton):hover { background: rgba(255,255,255,0.06); }
+headerbar entry { min-height: 28px; }
+
+/* ---- Buttons: 4px radius, 1px stroke, darker bottom stroke (elevation) ---- */
+button {
+  min-height: 24px; min-width: 16px; padding: 4px 11px; border-radius: 4px;
+  border: 1px solid #383838; border-bottom-color: #303030;
+  background: #2d2d2d; color: #ffffff; box-shadow: none; text-shadow: none; -gtk-icon-shadow: none;
+}
+button:hover { background: #323232; }
+button:active, button:checked { background: #272727; color: #c5c5c5; border-bottom-color: #383838; }
+button:disabled { background: #2a2a2a; color: #787878; border-color: #383838; }
+button.flat, button.image-button.flat, .toolbar button, button.sidebar-button { background: transparent; border-color: transparent; }
+button.flat:hover, .toolbar button:hover { background: rgba(255,255,255,0.06); }
+button.flat:active, button.flat:checked, .toolbar button:checked { background: rgba(255,255,255,0.04); }
+button.suggested-action, button.default:not(.flat) {
+  background: #60cdff; color: #000000; border-color: alpha(#ffffff, 0.08); border-bottom-color: alpha(#ffffff, 0.40);
+}
+button.suggested-action:hover { background: #5abce9; }
+button.suggested-action:active { background: #4fa8d1; color: alpha(#000000, 0.8); }
+button.destructive-action { background: #c42b1c; color: #ffffff; border-color: #c42b1c; }
+button.destructive-action:hover { background: #b62719; }
+button.circular { border-radius: 9999px; padding: 4px; }
+button.toggle:checked, togglebutton:checked, button.toggle:checked:hover { background: #60cdff; color: #000000; border-color: #60cdff; }
+spinbutton button { border: none; background: transparent; border-radius: 4px; }
+spinbutton button:hover { background: rgba(255,255,255,0.06); }
+
+/* ---- Text fields: 2px accent bottom border on focus ---- */
+entry, spinbutton:not(.vertical) {
+  min-height: 30px; padding: 0 10px; border-radius: 4px; background-color: #2d2d2d; color: #ffffff;
+  border: 1px solid #383838; border-bottom-color: #9a9a9a; box-shadow: none; caret-color: #ffffff;
+}
+entry:hover, spinbutton:hover { background-color: #323232; }
+entry:disabled, spinbutton:disabled { background-color: #2a2a2a; color: #787878; border-bottom-color: #383838; }
+entry image { color: #c5c5c5; }
+entry progress { border-bottom: 2px solid #60cdff; background: none; }
+
+/* ---- Check boxes and radio buttons (Win11: 18px, accent fill) ---- */
+check, radio {
+  min-width: 18px; min-height: 18px; margin: 0 8px 0 0; padding: 0;
+  border: 1px solid #9a9a9a; background-color: #2d2d2d; color: transparent; -gtk-icon-source: none;
+}
+check { border-radius: 4px; }
+radio { border-radius: 9999px; }
+check:hover, radio:hover { background-color: #323232; }
+check:checked, check:indeterminate { background-color: #60cdff; border-color: #60cdff; color: #000000; }
+check:checked { -gtk-icon-source: -gtk-icontheme("object-select-symbolic"); }
+check:indeterminate { -gtk-icon-source: -gtk-icontheme("list-remove-symbolic"); }
+check:checked:hover, check:indeterminate:hover { background-color: #5abce9; border-color: #5abce9; }
+radio:checked { background-color: #000000; border-color: #60cdff; box-shadow: inset 0 0 0 5px #60cdff; }
+radio:checked:hover { box-shadow: inset 0 0 0 4px #5abce9; }
+check:disabled, radio:disabled { border-color: #787878; background-color: #2a2a2a; }
+check:checked:disabled { background-color: #787878; border-color: #787878; }
+
+/* ---- Toggle switch (Win11: 40x20 pill) ---- */
+switch {
+  min-width: 38px; min-height: 18px; border-radius: 9999px; padding: 0;
+  border: 1px solid #9a9a9a; background-color: #2d2d2d; color: transparent;
+}
+switch:hover { background-color: #323232; }
+switch slider {
+  min-width: 12px; min-height: 12px; margin: 3px; border-radius: 9999px; border: none;
+  background-color: #cfcfcf; box-shadow: none;
+}
+switch:hover slider { min-width: 14px; min-height: 14px; margin: 2px; }
+switch:checked { background-color: #60cdff; border-color: #60cdff; }
+switch:checked:hover { background-color: #5abce9; border-color: #5abce9; }
+switch:checked slider { background-color: #000000; }
+switch:disabled { border-color: #787878; background-color: transparent; }
+switch:disabled slider { background-color: #787878; }
+
+/* ---- Scale / slider ---- */
+scale { min-height: 20px; min-width: 20px; padding: 8px; }
+scale trough { min-height: 4px; min-width: 4px; border-radius: 9999px; background-color: #9a9a9a; border: none; }
+scale highlight { border-radius: 9999px; background-color: #60cdff; }
+scale slider {
+  min-width: 20px; min-height: 20px; margin: -8px; border-radius: 9999px;
+  background-color: #2d2d2d; border: 1px solid #383838;
+  box-shadow: inset 0 0 0 4px #2d2d2d, inset 0 0 0 10px #60cdff;
+}
+scale slider:hover { box-shadow: inset 0 0 0 3px #2d2d2d, inset 0 0 0 10px #60cdff; }
+scale slider:active { box-shadow: inset 0 0 0 5px #2d2d2d, inset 0 0 0 10px #4fa8d1; }
+scale:disabled highlight { background-color: #787878; }
+
+/* ---- Progress bar / level bar ---- */
+progressbar trough { min-height: 3px; min-width: 3px; border-radius: 9999px; background-color: #9a9a9a; border: none; }
+progressbar progress { min-height: 3px; min-width: 3px; border-radius: 9999px; background-color: #60cdff; border: none; }
+progressbar.osd trough { background-color: transparent; }
+levelbar block { min-height: 3px; border-radius: 9999px; }
+levelbar block.filled, levelbar block.high { background-color: #60cdff; }
+levelbar block.low { background-color: #fce100; }
+levelbar block.empty { background-color: #9a9a9a; }
+
+/* ---- Thin overlay scrollbars ---- */
+scrollbar { background: transparent; border: none; }
+scrollbar slider { min-width: 6px; min-height: 6px; border-radius: 9999px; background-color: rgba(255,255,255,0.50); border: 2px solid transparent; background-clip: padding-box; }
+scrollbar slider:hover { background-color: alpha(#ffffff, 0.6); }
+scrollbar.overlay-indicator:not(.dragging):not(.hovering) { background: transparent; }
+scrollbar.overlay-indicator:not(.dragging):not(.hovering) slider { min-width: 2px; min-height: 2px; border-width: 1px; background-color: alpha(#ffffff, 0.35); }
+scrollbar.overlay-indicator.hovering, scrollbar.overlay-indicator.dragging { background-color: alpha(#202020, 0.85); }
+scrollbar button { min-width: 0; min-height: 0; padding: 0; border: none; background: none; -gtk-icon-source: none; }
+
+/* ---- Notebook tabs ---- */
+notebook > header { background-color: #202020; border: none; padding: 4px 4px 0; }
+notebook > header tab { min-height: 28px; padding: 2px 12px; border-radius: 8px 8px 0 0; color: #c5c5c5; border: 1px solid transparent; }
+notebook > header tab:hover { background-color: rgba(255,255,255,0.06); color: #ffffff; }
+notebook > header tab:checked { background-color: #2b2b2b; color: #ffffff; border-color: #383838; border-bottom-color: #2b2b2b; }
+notebook > header tab button.flat { min-width: 16px; min-height: 16px; padding: 2px; border-radius: 4px; }
+notebook > stack:not(:only-child) { background-color: #2b2b2b; border-top: 1px solid #383838; }
+
+/* ---- Lists, tree views, sidebars: subtle accent row selection ---- */
+treeview.view { border-color: #383838; }
+treeview.view:hover { background-color: rgba(255,255,255,0.06); }
+treeview.view:selected, treeview.view:selected:focus { background-color: rgba(96,205,255,0.20); color: #ffffff; }
+treeview.view header button { background: #2b2b2b; border: none; border-right: 1px solid #383838; border-radius: 0; color: #c5c5c5; padding: 2px 8px; }
+treeview.view header button:hover { background: rgba(255,255,255,0.06); }
+row { border-radius: 4px; }
+row:hover, row.activatable:hover { background-color: rgba(255,255,255,0.06); }
+row:selected, row:selected:hover { background-color: rgba(96,205,255,0.20); color: #ffffff; }
+.sidebar, placessidebar, stacksidebar, .navigation-sidebar { background-color: #202020; border: none; }
+.sidebar row:selected, placessidebar row:selected, .navigation-sidebar row:selected { background-color: rgba(255,255,255,0.06); box-shadow: inset 3px 0 0 0 #60cdff; }
+
+/* ---- Combo boxes / dropdowns ---- */
+combobox button.combo, dropdown > button { padding: 4px 8px 4px 11px; }
+
+/* ---- Tooltip ---- */
+tooltip, tooltip.background {
+  background-color: #2c2c2c; color: #ffffff; border: 1px solid rgba(0,0,0,0.40); border-radius: 4px;
+  padding: 6px 8px; box-shadow: none; text-shadow: none;
+}
+tooltip * { background: transparent; color: #ffffff; }
+
+/* ---- Info bars ---- */
+infobar { border: 1px solid #383838; border-radius: 4px; }
+
+
+/* ---- GTK 4 specific ---- */
+entry:focus-within, spinbutton:focus-within:not(.vertical) { background-color: #2b2b2b; border-bottom-color: #60cdff; box-shadow: inset 0 -1px 0 0 #60cdff; }
+button:focus-visible { outline: 2px solid #ffffff; }
+/* Window frame (client-side decorations): 8px corners + soft Win11 shadow */
+window.csd, dialog.csd { border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,0.36), 0 0 0 1px rgba(0,0,0,0.40); }
+window.csd:backdrop { box-shadow: 0 4px 14px alpha(rgba(0,0,0,0.36), 0.6), 0 0 0 1px rgba(0,0,0,0.40); }
+window.maximized, window.tiled, window.fullscreen, window.solid-csd { border-radius: 0; box-shadow: none; }
+entry > text { background: none; }
+spinbutton > text { padding: 0 8px; }
+/* Window controls (Win11 caption buttons) */
+windowcontrols { border-spacing: 0; margin: 0; }
+windowcontrols button {
+  min-width: 46px; min-height: 32px; margin: 0; padding: 0; border: none; border-radius: 0;
+  background: transparent; color: #ffffff; box-shadow: none;
+}
+windowcontrols button image { background: none; padding: 0; }
+windowcontrols button:hover { background: rgba(255,255,255,0.06); }
+windowcontrols button:active { background: rgba(255,255,255,0.04); }
+windowcontrols button.close:hover, windowcontrols button.close:active { background: #c42b1c; color: #ffffff; }
+headerbar:backdrop windowcontrols button { color: #9d9d9d; }
+/* Popovers and menus (8px radius, soft shadow) */
+popover > contents, popover.background > contents {
+  background-color: #2c2c2c; color: #ffffff; padding: 4px; border-radius: 8px; border: 1px solid rgba(0,0,0,0.40);
+  box-shadow: 0 8px 16px rgba(0,0,0,0.36);
+}
+popover > arrow { background-color: #2c2c2c; border: 1px solid rgba(0,0,0,0.40); }
+popover.menu modelbutton, popover.menu > contents modelbutton { min-height: 28px; padding: 0 12px; border-radius: 4px; }
+popover.menu modelbutton:hover, popover.menu modelbutton:selected { background-color: rgba(255,255,255,0.06); color: #ffffff; }
+popover.menu modelbutton accelerator { color: #c5c5c5; }
+popover.menu separator { margin: 4px 0; }
+popovermenubar { background-color: #202020; padding: 0; }
+popovermenubar > item { padding: 4px 10px; border-radius: 4px; }
+popovermenubar > item:hover, popovermenubar > item:selected { background-color: rgba(255,255,255,0.06); }
+/* List models */
+listview > row:selected, columnview > listview > row:selected, gridview > child:selected { background-color: rgba(96,205,255,0.20); color: #ffffff; }
+listview > row:hover, gridview > child:hover { background-color: rgba(255,255,255,0.06); }
+gridview > child { border-radius: 4px; }

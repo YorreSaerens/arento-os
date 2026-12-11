@@ -1,4 +1,5 @@
 #include "taskview.h"
+#include "theme.h"
 #include <QPainter>
 #include <QPainterPath>
 #include <QMouseEvent>
@@ -9,11 +10,17 @@
 #include <QDrag>
 #include <QMimeData>
 #include <QtMath>
+#include <QApplication>
 #include <QGuiApplication>
 #include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QContextMenuEvent>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QLineEdit>
+#include <QPropertyAnimation>
+#include <QSettings>
 
 namespace {
 constexpr int kPad = 8;        // inner padding of a card
@@ -24,7 +31,16 @@ constexpr int kMaxCardW = 440;
 constexpr int kBottomReserve = 150; // virtual-desktop strip in Task View
 
 QColor textColor(bool dark) { return dark ? QColor(0xf3, 0xf3, 0xf3) : QColor(0x1a, 0x1a, 0x1a); }
+QColor accentColor(bool dark) { return ArentoTheme::tokens(dark).accent; }
+// Subtle Fluent card fills (ControlFillSecondary / SubtleFillTertiary)
+QColor hoverFill(bool dark) { return dark ? QColor(255, 255, 255, 15) : QColor(0, 0, 0, 9); }
+QColor strokeColor(bool dark) { return dark ? QColor(255, 255, 255, 24) : QColor(0, 0, 0, 22); }
 } // namespace
+
+int overlayAnimationMs()
+{
+    return QSettings("Arento", "ArentoOS").value("ui/animations", true).toBool() ? 180 : 0;
+}
 
 // ---------------------------------------------------------------------------
 // WindowThumbCard
@@ -90,24 +106,32 @@ void WindowThumbCard::setThumb(const QPixmap &pm)
     update(thumbRect());
 }
 
+QColor WindowThumbCard::ringColor() const
+{
+    return accentColor(m_dark);
+}
+
 void WindowThumbCard::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    const QRectF r = QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5);
+    const QRectF r = QRectF(rect()).adjusted(1, 1, -1, -1);
 
-    if (m_selected) {
-        p.setPen(QPen(m_dark ? QColor(255, 255, 255) : QColor(0x1a, 0x1a, 0x1a), 3));
-        p.setBrush(m_dark ? QColor(255, 255, 255, 20) : QColor(0, 0, 0, 12));
-        p.drawRoundedRect(r, 8, 8);
-    } else if (m_hover) {
+    // Hover/selection: subtle card background; selection adds the 2 px accent ring
+    if (m_selected || m_hover) {
         p.setPen(Qt::NoPen);
-        p.setBrush(m_dark ? QColor(255, 255, 255, 16) : QColor(0, 0, 0, 10));
+        p.setBrush(hoverFill(m_dark));
         p.drawRoundedRect(r, 8, 8);
+    }
+    if (m_selected) {
+        const qreal half = kRingWidth / 2.0;
+        p.setPen(QPen(ringColor(), kRingWidth));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(QRectF(rect()).adjusted(half, half, -half, -half), 8, 8);
     }
 
     // Header: app icon + title (+ close button)
-    const bool showClose = m_selected || m_hover;
+    const bool showClose = closeButtonVisible();
     const QRect iconRect(kPad + 4, kPad + (kHeaderH - 16) / 2, 16, 16);
     if (!m_item.icon.isNull())
         m_item.icon.paint(&p, iconRect);
@@ -123,21 +147,20 @@ void WindowThumbCard::paintEvent(QPaintEvent *)
 
     if (showClose) {
         const QRect cr = closeRect();
-        if (m_hoverClose) {
-            p.setPen(Qt::NoPen);
-            p.setBrush(QColor(0xc4, 0x2b, 0x1c));
-            p.drawRoundedRect(cr, 4, 4);
-        }
-        p.setPen(QPen(m_hoverClose ? QColor(Qt::white) : textColor(m_dark), 1.2));
+        p.setPen(Qt::NoPen);
+        // Windows 11: neutral square button, red (#C42B1C) while the pointer is on it
+        p.setBrush(m_hoverClose ? QColor(0xc4, 0x2b, 0x1c) : (m_dark ? QColor(255, 255, 255, 12) : QColor(0, 0, 0, 8)));
+        p.drawRoundedRect(QRectF(cr).adjusted(1, 1, -1, -1), 4, 4);
+        p.setPen(QPen(m_hoverClose ? QColor(Qt::white) : textColor(m_dark), 1.1));
         const QPointF c = QRectF(cr).center();
-        p.drawLine(c + QPointF(-5, -5), c + QPointF(5, 5));
-        p.drawLine(c + QPointF(5, -5), c + QPointF(-5, 5));
+        p.drawLine(c + QPointF(-4.5, -4.5), c + QPointF(4.5, 4.5));
+        p.drawLine(c + QPointF(4.5, -4.5), c + QPointF(-4.5, 4.5));
     }
 
-    // Preview
+    // Preview with 8 px corners
     const QRect tr = thumbRect();
     QPainterPath clip;
-    clip.addRoundedRect(QRectF(tr), 4, 4);
+    clip.addRoundedRect(QRectF(tr), kThumbRadius, kThumbRadius);
     p.save();
     p.setClipPath(clip);
     if (!m_item.thumb.isNull()) {
@@ -155,9 +178,9 @@ void WindowThumbCard::paintEvent(QPaintEvent *)
         }
     }
     p.restore();
-    p.setPen(QPen(m_dark ? QColor(255, 255, 255, 28) : QColor(0, 0, 0, 24), 1));
+    p.setPen(QPen(strokeColor(m_dark), 1));
     p.setBrush(Qt::NoBrush);
-    p.drawRoundedRect(QRectF(tr).adjusted(0.5, 0.5, -0.5, -0.5), 4, 4);
+    p.drawRoundedRect(QRectF(tr).adjusted(0.5, 0.5, -0.5, -0.5), kThumbRadius, kThumbRadius);
 }
 
 void WindowThumbCard::contextMenuEvent(QContextMenuEvent *e)
@@ -183,7 +206,7 @@ void WindowThumbCard::leaveEvent(QEvent *e)
 
 void WindowThumbCard::mouseMoveEvent(QMouseEvent *e)
 {
-    const bool overClose = closeRect().contains(e->position().toPoint());
+    const bool overClose = m_closable && closeRect().contains(e->position().toPoint());
     if (overClose != m_hoverClose) {
         m_hoverClose = overClose;
         update();
@@ -209,7 +232,7 @@ void WindowThumbCard::mousePressEvent(QMouseEvent *e)
     if (e->button() == Qt::LeftButton) {
         m_pressed = true;
         m_pressPos = e->position().toPoint();
-    } else if (e->button() == Qt::MiddleButton) {
+    } else if (e->button() == Qt::MiddleButton && m_closable) {
         emit closeRequested(m_item.key); // middle click closes, like Windows
     }
     e->accept();
@@ -223,7 +246,7 @@ void WindowThumbCard::mouseReleaseEvent(QMouseEvent *e)
     const QPoint pos = e->position().toPoint();
     if (!rect().contains(pos))
         return;
-    if (closeRect().contains(pos) && (m_selected || m_hover))
+    if (closeButtonVisible() && closeRect().contains(pos))
         emit closeRequested(m_item.key);
     else
         emit activated(m_item.key);
@@ -257,6 +280,23 @@ QPixmap blurredScreenBackdrop(const QRect &globalRect)
 AcrylicPanel::AcrylicPanel(bool dark, QWidget *parent) : QWidget(parent), m_dark(dark)
 {
     setAttribute(Qt::WA_TranslucentBackground);
+}
+
+void AcrylicPanel::animateIn()
+{
+    QWidget *top = window();
+    const int ms = overlayAnimationMs();
+    if (!top || ms <= 0) {
+        if (top) top->setWindowOpacity(1.0);
+        return;
+    }
+    top->setWindowOpacity(0.0);
+    auto *anim = new QPropertyAnimation(top, "windowOpacity", top);
+    anim->setDuration(ms);
+    anim->setEasingCurve(QEasingCurve::OutCubic);
+    anim->setStartValue(0.0);
+    anim->setEndValue(1.0);
+    anim->start(QAbstractAnimation::DeleteWhenStopped);
 }
 
 void AcrylicPanel::paintEvent(QPaintEvent *)
@@ -505,15 +545,45 @@ bool TaskViewOverlay::isScrollable() const
 
 void TaskViewOverlay::open(const QRect &area)
 {
-    m_backdrop = isVisible() ? m_backdrop : blurredScreenBackdrop(area);
+    const bool wasVisible = isVisible();
+    m_backdrop = wasVisible ? m_backdrop : blurredScreenBackdrop(area);
     setGeometry(area);
     relayout();
+    if (!wasVisible)
+        animateOpen();
     show();
     raise();
     activateWindow();
     setFocus(Qt::OtherFocusReason);
     grabKeyboard(); // override-redirect windows only get keys through a grab
     m_refresh->start();
+}
+
+void TaskViewOverlay::animateOpen()
+{
+    // Windows 11: the dimmed backdrop fades in while the window grid moves into place
+    const int ms = overlayAnimationMs();
+    if (ms <= 0) {
+        setWindowOpacity(1.0);
+        return;
+    }
+    setWindowOpacity(0.0);
+    auto *fade = new QPropertyAnimation(this, "windowOpacity", this);
+    fade->setDuration(ms);
+    fade->setEasingCurve(QEasingCurve::OutCubic);
+    fade->setStartValue(0.0);
+    fade->setEndValue(1.0);
+    fade->start(QAbstractAnimation::DeleteWhenStopped);
+
+    // The grid rises 24 px into place (the cards are widgets, so no true scale)
+    const QPoint end = m_scroll->pos();
+    auto *grow = new QPropertyAnimation(m_scroll, "pos", this);
+    grow->setDuration(ms);
+    grow->setEasingCurve(QEasingCurve::OutCubic);
+    grow->setStartValue(end + QPoint(0, 24));
+    grow->setEndValue(end);
+    connect(grow, &QPropertyAnimation::finished, this, [this] { relayout(); });
+    grow->start(QAbstractAnimation::DeleteWhenStopped);
 }
 
 void TaskViewOverlay::dismiss()
@@ -539,17 +609,29 @@ void TaskViewOverlay::refreshThumbs()
 void TaskViewOverlay::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    // Acrylic: blurred copy of the screen + theme tint (no compositor blur needed)
+    // Dimmed acrylic: blurred copy of the screen + theme tint (no compositor blur needed)
     if (!m_backdrop.isNull()) {
         p.drawPixmap(rect(), m_backdrop);
-        p.fillRect(rect(), m_dark ? QColor(20, 20, 24, 170) : QColor(232, 232, 236, 185));
+        p.fillRect(rect(), m_dark ? QColor(28, 28, 28, 178) : QColor(238, 238, 238, 186));
+        p.fillRect(rect(), QColor(0, 0, 0, m_dark ? 40 : 14)); // Task View dims the desktop
     } else {
-        p.fillRect(rect(), m_dark ? QColor(24, 24, 28, 245) : QColor(236, 236, 240, 248));
+        p.fillRect(rect(), m_dark ? QColor(26, 26, 26, 245) : QColor(236, 236, 236, 248));
     }
 }
 
 void TaskViewOverlay::keyPressEvent(QKeyEvent *e)
 {
+    // Inline desktop rename: the keyboard grab sends every key here, hand them to the editor
+    if (auto *edit = qobject_cast<QLineEdit *>(QApplication::focusWidget()); edit && isAncestorOf(edit)) {
+        auto *deskCard = qobject_cast<DesktopStripCard *>(edit->parentWidget());
+        if (deskCard && deskCard->isRenaming()) {
+            if (e->key() == Qt::Key_Escape)
+                deskCard->cancelRename();
+            else
+                QApplication::sendEvent(edit, e);
+            return;
+        }
+    }
     const int n = m_cards.size();
     switch (e->key()) {
     case Qt::Key_Escape:
@@ -597,4 +679,305 @@ void TaskViewOverlay::resizeEvent(QResizeEvent *e)
         rebuildCards();
     else
         relayout();
+}
+
+// ---------------------------------------------------------------------------
+// DesktopStripCard / VirtualDesktopStrip
+// ---------------------------------------------------------------------------
+
+namespace {
+constexpr int kDeskPad = 8;
+constexpr int kDeskNameH = 20;
+constexpr int kDeskGap = 6;
+const char kWinIdMime[] = "application/x-arento-winid";
+} // namespace
+
+DesktopStripCard::DesktopStripCard(int index, const DesktopInfo &info, bool dark, QWidget *parent)
+    : QWidget(parent), m_index(index), m_info(info), m_dark(dark)
+{
+    if (m_index < 0)
+        m_info.name = QStringLiteral("Nieuw bureaublad");
+    setObjectName(m_index < 0 ? QStringLiteral("newDeskCard") : QStringLiteral("deskCard"));
+    setAttribute(Qt::WA_Hover, true);
+    setMouseTracking(true);
+    setFocusPolicy(Qt::NoFocus);
+    setAcceptDrops(m_index >= 0);
+    setFixedSize(cardSize());
+    setAccessibleName(m_info.name);
+    setCursor(Qt::PointingHandCursor);
+}
+
+QRect DesktopStripCard::nameRect() const
+{
+    return QRect(kDeskPad, kDeskPad, width() - 2 * kDeskPad, kDeskNameH);
+}
+
+QRect DesktopStripCard::previewRect() const
+{
+    const int w = width() - 2 * kDeskPad;
+    return QRect(kDeskPad, kDeskPad + kDeskNameH + kDeskGap, w, w * 9 / 16);
+}
+
+bool DesktopStripCard::isRenaming() const
+{
+    return m_renaming;
+}
+
+void DesktopStripCard::beginRename()
+{
+    if (isNewDesktopCard())
+        return;
+    if (!m_edit) {
+        m_edit = new QLineEdit(this);
+        m_edit->setFrame(false);
+        m_edit->setStyleSheet(QStringLiteral(
+            "QLineEdit { background: %1; color: %2; border: 1px solid %3; border-bottom: 2px solid %4;"
+            " border-radius: 4px; padding: 0 4px; font-size: 12px; }")
+            .arg(m_dark ? "#2d2d2d" : "#ffffff", m_dark ? "#ffffff" : "#1a1a1a",
+                 m_dark ? "rgba(255,255,255,24)" : "rgba(0,0,0,24)", accentColor(m_dark).name()));
+        // Enter and focus loss both end in editingFinished
+        connect(m_edit, &QLineEdit::editingFinished, this, [this] { finishRename(true); });
+    }
+    m_renaming = true;
+    m_edit->setText(m_info.name);
+    m_edit->setGeometry(nameRect().adjusted(-2, -2, 2, 2));
+    m_edit->show();
+    m_edit->selectAll();
+    m_edit->setFocus(Qt::MouseFocusReason);
+}
+
+void DesktopStripCard::cancelRename()
+{
+    finishRename(false);
+}
+
+void DesktopStripCard::finishRename(bool commit)
+{
+    if (!m_renaming || !m_edit)
+        return;
+    m_renaming = false; // before hide(): moving focus away emits editingFinished again
+    const QString name = m_edit->text().trimmed();
+    m_edit->hide();
+    if (commit && !name.isEmpty() && name != m_info.name) {
+        m_info.name = name;
+        setAccessibleName(name);
+        update();
+        emit renamed(m_index, name);
+    }
+}
+
+void DesktopStripCard::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    if (m_hover || m_dropTarget) {
+        p.setPen(Qt::NoPen);
+        QColor dropFill = accentColor(m_dark);
+        dropFill.setAlpha(40);
+        p.setBrush(m_dropTarget ? dropFill : hoverFill(m_dark));
+        p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 8, 8);
+    }
+
+    // Name (hover on the name = rename affordance)
+    const QRect nr = nameRect();
+    if (m_hoverName && !isNewDesktopCard()) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(m_dark ? QColor(255, 255, 255, 18) : QColor(0, 0, 0, 12));
+        p.drawRoundedRect(QRectF(nr).adjusted(-2, -1, 2, 1), 4, 4);
+    }
+    QFont f = font();
+    f.setPixelSize(12);
+    p.setFont(f);
+    p.setPen(textColor(m_dark));
+    if (!isRenaming())
+        p.drawText(nr.adjusted(2, 0, -2, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                   QFontMetrics(f).elidedText(m_info.name, Qt::ElideRight, nr.width() - 4));
+
+    // Preview (6 px corners), "+" for the new-desktop card
+    const QRectF pr = QRectF(previewRect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    QPainterPath clip;
+    clip.addRoundedRect(pr, 6, 6);
+    if (isNewDesktopCard()) {
+        p.setPen(QPen(strokeColor(m_dark), 1));
+        p.setBrush(m_hover ? (m_dark ? QColor(255, 255, 255, 21) : QColor(255, 255, 255, 200))
+                           : (m_dark ? QColor(255, 255, 255, 12) : QColor(255, 255, 255, 150)));
+        p.drawPath(clip);
+        p.setPen(QPen(textColor(m_dark), 1.4, Qt::SolidLine, Qt::RoundCap));
+        const QPointF c = pr.center();
+        p.drawLine(c + QPointF(-9, 0), c + QPointF(9, 0));
+        p.drawLine(c + QPointF(0, -9), c + QPointF(0, 9));
+        return;
+    }
+    p.save();
+    p.setClipPath(clip);
+    if (!m_info.preview.isNull()) {
+        const QPixmap scaled = m_info.preview.scaled(pr.size().toSize() * devicePixelRatioF(),
+                                                     Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+        const QSizeF logical = QSizeF(scaled.size()) / devicePixelRatioF();
+        p.drawPixmap(QRectF(pr.center() - QPointF(logical.width() / 2, logical.height() / 2), logical),
+                     scaled, QRectF(scaled.rect()));
+    } else {
+        p.fillRect(pr, m_dark ? QColor(255, 255, 255, 18) : QColor(0, 0, 0, 14));
+    }
+    p.restore();
+    if (m_info.current) {
+        // Current desktop: accent outline around its preview
+        p.setPen(QPen(accentColor(m_dark), 2));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(QRectF(previewRect()).adjusted(1, 1, -1, -1), 6, 6);
+    } else {
+        p.setPen(QPen(strokeColor(m_dark), 1));
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(clip);
+    }
+}
+
+void DesktopStripCard::enterEvent(QEnterEvent *e)
+{
+    m_hover = true;
+    update();
+    QWidget::enterEvent(e);
+}
+
+void DesktopStripCard::leaveEvent(QEvent *e)
+{
+    m_hover = false;
+    m_hoverName = false;
+    update();
+    QWidget::leaveEvent(e);
+}
+
+void DesktopStripCard::mouseMoveEvent(QMouseEvent *e)
+{
+    const bool overName = nameRect().contains(e->position().toPoint());
+    if (overName != m_hoverName) {
+        m_hoverName = overName;
+        setCursor(overName && !isNewDesktopCard() ? Qt::IBeamCursor : Qt::PointingHandCursor);
+        update();
+    }
+    QWidget::mouseMoveEvent(e);
+}
+
+void DesktopStripCard::mousePressEvent(QMouseEvent *e)
+{
+    m_pressed = e->button() == Qt::LeftButton;
+    e->accept();
+}
+
+void DesktopStripCard::mouseReleaseEvent(QMouseEvent *e)
+{
+    if (e->button() != Qt::LeftButton || !m_pressed)
+        return;
+    m_pressed = false;
+    const QPoint pos = e->position().toPoint();
+    if (!rect().contains(pos))
+        return;
+    if (!isNewDesktopCard() && nameRect().contains(pos))
+        beginRename(); // Windows 11: click the desktop name to rename it
+    else
+        emit activated(m_index);
+}
+
+void DesktopStripCard::contextMenuEvent(QContextMenuEvent *e)
+{
+    if (!isNewDesktopCard())
+        emit contextMenuRequested(m_index, e->globalPos());
+    e->accept();
+}
+
+void DesktopStripCard::dragEnterEvent(QDragEnterEvent *e)
+{
+    if (e->mimeData() && e->mimeData()->hasFormat(kWinIdMime)) {
+        m_dropTarget = true;
+        update();
+        e->acceptProposedAction();
+    }
+}
+
+void DesktopStripCard::dragLeaveEvent(QDragLeaveEvent *e)
+{
+    m_dropTarget = false;
+    update();
+    QWidget::dragLeaveEvent(e);
+}
+
+void DesktopStripCard::dropEvent(QDropEvent *e)
+{
+    m_dropTarget = false;
+    update();
+    if (e->mimeData() && e->mimeData()->hasFormat(kWinIdMime)) {
+        bool ok = false;
+        const int wid = e->mimeData()->data(kWinIdMime).toInt(&ok);
+        if (ok) {
+            emit windowDropped(wid, m_index);
+            e->acceptProposedAction();
+        }
+    }
+}
+
+VirtualDesktopStrip::VirtualDesktopStrip(QWidget *parent) : QWidget(parent)
+{
+    setObjectName(QStringLiteral("vdeskStrip"));
+    setAccessibleName(QStringLiteral("Bureaubladen"));
+    resize(sizeHint());
+}
+
+QSize VirtualDesktopStrip::sizeHint() const
+{
+    return QSize(800, DesktopStripCard::cardSize().height() + 32);
+}
+
+void VirtualDesktopStrip::setDesktops(const QList<DesktopInfo> &desktops, bool dark)
+{
+    m_dark = dark;
+    qDeleteAll(m_cards);
+    m_cards.clear();
+    delete m_newCard;
+    m_newCard = nullptr;
+    for (int i = 0; i < desktops.size(); ++i) {
+        auto *c = new DesktopStripCard(i, desktops.at(i), dark, this);
+        connect(c, &DesktopStripCard::activated, this, &VirtualDesktopStrip::desktopActivated);
+        connect(c, &DesktopStripCard::renamed, this, &VirtualDesktopStrip::desktopRenamed);
+        connect(c, &DesktopStripCard::windowDropped, this, &VirtualDesktopStrip::windowDropped);
+        connect(c, &DesktopStripCard::contextMenuRequested, this, &VirtualDesktopStrip::contextMenuRequested);
+        c->show();
+        m_cards << c;
+    }
+    m_newCard = new DesktopStripCard(-1, DesktopInfo{}, dark, this);
+    connect(m_newCard, &DesktopStripCard::activated, this, [this] { emit newDesktopRequested(); });
+    m_newCard->show();
+    relayout();
+    update();
+}
+
+void VirtualDesktopStrip::relayout()
+{
+    QList<DesktopStripCard *> all = m_cards;
+    if (m_newCard)
+        all << m_newCard;
+    if (all.isEmpty())
+        return;
+    const QSize cs = DesktopStripCard::cardSize();
+    constexpr int gap = 8;
+    const int total = int(all.size()) * cs.width() + (int(all.size()) - 1) * gap;
+    int x = qMax(8, (width() - total) / 2);
+    const int y = qMax(0, (height() - cs.height()) / 2);
+    for (auto *c : all) {
+        c->move(x, y);
+        x += cs.width() + gap;
+    }
+}
+
+void VirtualDesktopStrip::resizeEvent(QResizeEvent *e)
+{
+    QWidget::resizeEvent(e);
+    relayout();
+}
+
+void VirtualDesktopStrip::paintEvent(QPaintEvent *)
+{
+    // Windows 11 draws the desktops on a slightly lighter band over the dimmed backdrop
+    QPainter p(this);
+    p.fillRect(rect(), m_dark ? QColor(255, 255, 255, 8) : QColor(255, 255, 255, 60));
+    p.fillRect(QRect(0, 0, width(), 1), strokeColor(m_dark));
 }

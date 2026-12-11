@@ -1317,10 +1317,18 @@ void Taskbar::resizeEvent(QResizeEvent *e)
     layoutItems();
 }
 
+QColor Taskbar::surfaceColor(bool dark)
+{
+    // Windows 11 taskbar: neutral Mica-like grey, no blue wallpaper cast
+    return dark ? QColor(0x1c, 0x1c, 0x1c) : QColor(0xee, 0xee, 0xee);
+}
+
 void Taskbar::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    Acrylic::paintSurface(p, this, rect(), 0, m_dark, false);
+    p.fillRect(rect(), surfaceColor(m_dark));
+    // 1 px top hairline (rgba(0,0,0,0.08) light, a faint light line in dark mode)
+    p.fillRect(QRect(0, 0, width(), 1), m_dark ? QColor(255, 255, 255, 20) : QColor(0, 0, 0, 20));
 }
 
 void Taskbar::setNotificationCount(int count)

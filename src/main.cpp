@@ -133,7 +133,15 @@ int main(int argc, char *argv[])
     if (cliRc >= 0)
         return cliRc;
 
+    // arento-session exports QT_QPA_PLATFORMTHEME (qt5ct or gtk3) so external Qt apps follow
+    // the Arento light/dark theme. The shell styles itself (ArentoTheme), so it starts without that
+    // platform theme and restores the variable afterwards for the apps it launches.
+    const QByteArray extPlatformTheme = qgetenv("QT_QPA_PLATFORMTHEME");
+    if (!extPlatformTheme.isEmpty())
+        qunsetenv("QT_QPA_PLATFORMTHEME");
     QApplication app(argc, argv);
+    if (!extPlatformTheme.isEmpty())
+        qputenv("QT_QPA_PLATFORMTHEME", extPlatformTheme);
     app.setApplicationName("Arento OS");
     app.setOrganizationName("Arento");
     FluentFont::install();
@@ -324,8 +332,8 @@ int main(int argc, char *argv[])
             w = themed(new MailApp, darkInit, applyDark);
         } else if (standaloneApp == "snip") {
             auto *sn = themed(new SnippingToolApp(QPixmap(fileArgs.value(0))), darkInit, applyDark);
-            QObject::connect(sn, &SnippingToolApp::newSnipRequested, sn, [] {
-                ShellIpc::sendSetting("systemAction", {"snip"});
+            QObject::connect(sn, &SnippingToolApp::newSnipRequested, sn, [](bool fullScreen) {
+                ShellIpc::sendSetting("systemAction", {fullScreen ? QStringLiteral("snip_full") : QStringLiteral("snip")});
             });
             QObject::connect(sn, &SnippingToolApp::toastRequested, sn, [](const QString &title, const QString &msg) {
                 ShellIpc::notify("Knipprogramma", title, msg);
@@ -391,6 +399,16 @@ int main(int argc, char *argv[])
                 top = frame;
             }
             top->resize(size);
+            // Windows 11 opens a new app window centred in the work area; Openbox's smart placement
+            // would otherwise drop it in the top-left corner as soon as another window is open.
+            if (QScreen *scr = QGuiApplication::primaryScreen()) {
+                const QRect work = scr->availableGeometry();
+                const QSize fitted = size.boundedTo(work.size());
+                top->resize(fitted);
+                QRect placed(QPoint(0, 0), fitted);
+                placed.moveCenter(work.center());
+                top->move(placed.topLeft());
+            }
             top->setAttribute(Qt::WA_DeleteOnClose);
 
             // Follow light/dark changes from the shell (Settings, Quick Settings, schedules)
