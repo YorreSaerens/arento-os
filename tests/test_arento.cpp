@@ -1559,7 +1559,9 @@ int main(int argc, char *argv[])
                 snipNewBtn->click();
                 snipVideoBlocked = snipStatus->text().startsWith(QLatin1String("Wacht tot het knipsel klaar is"))
                     && snipNewBtn->text() != QLatin1String("Stoppen");
-                snipVideoBtn->setChecked(false);
+                // The modes are an exclusive group: switch back by choosing Foto
+                if (auto *snipPhotoBtn = snipReq->findChild<QToolButton *>("snipPhotoMode"))
+                    snipPhotoBtn->setChecked(true);
             }
             snipReq->snipRequestFinished(false, QStringLiteral("Het scherm kon niet worden vastgelegd."));
             ARENTO_ASSERT(snipHiddenWhilePending && snipVideoBlocked && !snipReq->snipRequestPending()
