@@ -840,9 +840,26 @@ bool StartMenu::eventFilter(QObject *watched, QEvent *event)
         auto *ke = static_cast<QKeyEvent *>(event);
         switch (ke->key()) {
         case Qt::Key_Escape:
-            if (!m_search->text().isEmpty()) m_search->clear();
-            else if (m_allAppsShown) showAllApps(false);
-            else hide();
+            if (!m_search->text().isEmpty()) {
+                m_search->clear(); // textChanged -> updateSearch -> updatePages
+                if (m_allAppsShown && m_allAppsList) {
+                    // Back on "Alle apps": arrows and Enter drive the list again, on the same item
+                    if (!m_allAppsList->currentItem()) {
+                        for (int i = 0; i < m_allAppsList->count(); ++i) {
+                            QListWidgetItem *it = m_allAppsList->item(i);
+                            if (it->flags().testFlag(Qt::ItemIsSelectable)) {
+                                m_allAppsList->setCurrentItem(it);
+                                break;
+                            }
+                        }
+                    }
+                    m_allAppsList->setFocus(Qt::OtherFocusReason);
+                }
+            } else if (m_allAppsShown) {
+                showAllApps(false);
+            } else {
+                hide();
+            }
             return true;
         case Qt::Key_PageDown:
         case Qt::Key_PageUp:
@@ -1113,6 +1130,8 @@ void StartMenu::showAllApps(bool visible)
     m_allAppsShown = visible;
     if (visible && isSearchActive())
         m_search->clear(); // textChanged -> updateSearch -> updatePages
+    // Hiding the focused list moves Qt's focus to the next widget in the chain, so remember it first
+    const bool allAppsHadFocus = m_allAppsList && m_allAppsList->hasFocus();
     updatePages();
     if (!m_allAppsList)
         return;
@@ -1127,7 +1146,7 @@ void StartMenu::showAllApps(bool visible)
             }
         }
         m_allAppsList->setFocus(Qt::OtherFocusReason);
-    } else if (m_allAppsList->hasFocus()) {
+    } else if (allAppsHadFocus) {
         m_search->setFocus(Qt::OtherFocusReason);
     }
 }
@@ -1149,17 +1168,28 @@ QString StartMenu::builtinIdForDesktopEntry(const DesktopAppEntry &entry)
 {
     // Only Arento's own launchers (`/usr/local/bin/arento --app=notepad %F`) are the built-in app;
     // another program that happens to be called "Terminal" is a different app.
+    // Any other argument (e.g. `--dir=/home/alice/project`) changes what the launcher opens, so
+    // such an entry is its own starter and is not folded into the built-in app.
+    static const QStringList kFieldCodes{QStringLiteral("%f"), QStringLiteral("%F"), QStringLiteral("%u"),
+                                         QStringLiteral("%U"), QStringLiteral("%i"), QStringLiteral("%c"),
+                                         QStringLiteral("%k")};
     const QStringList args = QProcess::splitCommand(entry.execCmd);
     if (args.isEmpty() || QFileInfo(args.first()).fileName() != QLatin1String("arento"))
         return QString();
-    for (const QString &arg : args) {
-        if (!arg.startsWith(QLatin1String("--app=")))
+    QString id;
+    for (int i = 1; i < args.size(); ++i) {
+        const QString &arg = args.at(i);
+        if (arg.startsWith(QLatin1String("--app=")) && id.isEmpty()) {
+            id = arg.mid(6);
             continue;
-        const QString id = arg.mid(6);
-        for (const BuiltinAppEntry &b : AppIndex::builtinApps()) {
-            if (b.id == id)
-                return id;
         }
+        if (arg == QLatin1String("--standalone") || kFieldCodes.contains(arg))
+            continue;
+        return QString();
+    }
+    for (const BuiltinAppEntry &b : AppIndex::builtinApps()) {
+        if (!id.isEmpty() && b.id == id)
+            return id;
     }
     return QString();
 }

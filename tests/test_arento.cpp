@@ -2402,13 +2402,17 @@ int main(int argc, char *argv[])
         w11Start.setSearchText(QString());
         DesktopAppEntry ownNotepad;
         ownNotepad.name = "Kladblok";
-        ownNotepad.execCmd = "/usr/local/bin/arento --app=notepad";
+        ownNotepad.execCmd = "/usr/local/bin/arento --app=notepad %F";
+        DesktopAppEntry projectExplorer;
+        projectExplorer.name = "Projectbestanden";
+        projectExplorer.execCmd = "/usr/local/bin/arento --app=explorer --dir=/home/alice/project";
         DesktopAppEntry otherTerminal;
         otherTerminal.name = "Terminal";
         otherTerminal.execCmd = "gnome-terminal";
         ARENTO_ASSERT(StartMenu::builtinIdForDesktopEntry(ownNotepad) == "notepad"
-                          && StartMenu::builtinIdForDesktopEntry(otherTerminal).isEmpty(),
-                      "Startmenu: 'Alle apps' ontdubbelt op app-identiteit, niet op weergavenaam");
+                          && StartMenu::builtinIdForDesktopEntry(otherTerminal).isEmpty()
+                          && StartMenu::builtinIdForDesktopEntry(projectExplorer).isEmpty(),
+                      "Startmenu: 'Alle apps' ontdubbelt op app-identiteit en startargumenten, niet op weergavenaam");
         if (backBtn) backBtn->click();
         ARENTO_ASSERT(!w11Start.isAllAppsShown() && allPage && allPage->isHidden() && homePage && !homePage->isHidden(),
                       "Startmenu: 'Terug' keert terug naar Vastgemaakt / Aanbevolen");
