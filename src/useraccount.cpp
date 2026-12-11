@@ -199,6 +199,31 @@ QPixmap avatar(int size, bool dark)
     return defaultAvatar(size, dark);
 }
 
+bool setDisplayName(const QString &name, QString *error)
+{
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty()) {
+        if (error) *error = QStringLiteral("Voer een naam in.");
+        return false;
+    }
+    if (trimmed == displayName())
+        return true;
+    QScopedPointer<QDBusInterface> u(accountsUser());
+    if (!u) {
+        if (error)
+            *error = QStringLiteral("De naam kon niet worden gewijzigd: de accountservice is niet beschikbaar. "
+                                    "Gebruik de huidige naam of probeer het later opnieuw.");
+        return false;
+    }
+    const QDBusMessage reply = u->call("SetRealName", trimmed);
+    if (reply.type() == QDBusMessage::ErrorMessage) {
+        if (error)
+            *error = QStringLiteral("De naam kon niet worden gewijzigd (%1).").arg(reply.errorMessage());
+        return false;
+    }
+    return true;
+}
+
 bool setPicture(const QString &imagePath, QString *error)
 {
     const QImage img(imagePath);

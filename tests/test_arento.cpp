@@ -1910,6 +1910,46 @@ int main(int argc, char *argv[])
                           setup.accentColor() == ArentoTheme::tokens(setup.isDarkTheme()).accent,
                           "SetupWizard shows Windows 11 OOBE titles with accent Ja/Volgende button and Overslaan");
 
+            // "Ja" on the keyboard page applies the selected layout even without a row change
+            QSettings("Arento", "ArentoOS").remove("input/keyboard");
+            {
+                UxOobe::SetupWizard kbSetup;
+                kbSetup.setCurrentPage(UxOobe::SetupWizard::KeyboardPage);
+                const bool kbUnsetBefore = !QSettings("Arento", "ArentoOS").contains("input/keyboard");
+                kbSetup.goNext();
+                ARENTO_ASSERT(kbUnsetBefore && QSettings("Arento", "ArentoOS").value("input/keyboard").toString() == "be"
+                                  && kbSetup.currentPage() == UxOobe::SetupWizard::NetworkPage,
+                              "SetupWizard: Ja bevestigt de gekozen toetsenbordindeling, ook zonder andere rij te kiezen");
+            }
+
+            // The chosen name goes to the shared account; when that fails the wizard stays on the
+            // name page with the reason instead of reporting the setup as complete
+            qputenv("ARENTO_NO_ACCOUNTS_SERVICE", "1"); // never rename the real account
+            {
+                UxOobe::SetupWizard nameSetup;
+                bool nameFinished = false;
+                QObject::connect(&nameSetup, &UxOobe::SetupWizard::finishedWizard, [&] { nameFinished = true; });
+                auto *nameEdit = nameSetup.findChild<QLineEdit *>("oobeNameEdit");
+                QString nameErr;
+                const bool sameNameOk = UserAccount::setDisplayName(UserAccount::displayName(), &nameErr);
+                const QString otherName = UserAccount::displayName() + QStringLiteral(" Test");
+                const bool otherNameFails = !UserAccount::setDisplayName(otherName, &nameErr) && !nameErr.isEmpty();
+                QLabel *nameHint = nullptr;
+                for (auto *lbl : nameSetup.findChildren<QLabel *>("oobeHint")) {
+                    if (nameEdit && lbl->parentWidget() == nameEdit->parentWidget())
+                        nameHint = lbl;
+                }
+                if (nameEdit)
+                    nameEdit->setText(otherName);
+                nameSetup.setCurrentPage(UxOobe::SetupWizard::DonePage);
+                nameSetup.goNext();
+                ARENTO_ASSERT(sameNameOk && otherNameFails && nameEdit && nameHint && !nameFinished
+                                  && nameSetup.currentPage() == UxOobe::SetupWizard::UserPage
+                                  && !nameHint->isHidden() && !nameHint->text().isEmpty(),
+                              "SetupWizard: een naam die niet in het account kan worden gezet laat de wizard niet voltooien");
+            }
+            qunsetenv("ARENTO_NO_ACCOUNTS_SERVICE");
+
             bool allSounds = SoundEffects::allEvents().size() == 7;
             for (const SoundEffects::Event ev : SoundEffects::allEvents()) {
                 const QByteArray wav = SoundEffects::synthesizeWav(ev);

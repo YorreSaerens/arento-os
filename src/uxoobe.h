@@ -158,12 +158,16 @@ private:
     QListWidget *makeList(QWidget *parent);
     void applyStyle();
     void scanNetworks();
+    // Saves the layout and applies it to the session (also when the row did not change)
+    void applyKeyboardLayout(const QString &code);
     void updateSummary();
     void finish();
 
     int m_page = 0;
     bool m_dark = false;
     bool m_networkScanned = false;
+    int m_scanGeneration = 0; // results of an older (asynchronous) network scan are dropped
+    QString m_keyboardCode = QStringLiteral("be");
     QColor m_accent;
     QString m_language = QStringLiteral("Nederlands (België)");
     QString m_keyboard = QStringLiteral("Belgisch (punt)");
@@ -182,6 +186,7 @@ private:
     QLineEdit *m_wifiPass = nullptr;
     QLabel *m_netStatus = nullptr;
     QLineEdit *m_nameEdit = nullptr;
+    QLabel *m_nameError = nullptr;
     QListWidget *m_appList = nullptr;
     QListWidget *m_privacyList = nullptr;
     QLabel *m_summary = nullptr;
