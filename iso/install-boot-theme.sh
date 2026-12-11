@@ -3,13 +3,15 @@ set -euo pipefail
 
 # Installs the Arento OS Plymouth boot splash & GRUB2 dark theme.
 # Safe to run both inside the live ISO chroot and on an installed Arento OS system.
+#
+# Boot experience modelled on Windows 11: black screen, the Arento logo centred,
+# a ring of chasing white dots below it, no GRUB menu (hold Shift to show it).
 if [ "$(id -u)" -ne 0 ]; then
     echo "Run as root: sudo ./iso/install-boot-theme.sh"
     exit 1
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PLY_DST="/usr/share/plymouth/themes/arento"
 GRUB_DST="/boot/grub/themes/arento"
 
@@ -19,71 +21,130 @@ chmod 755 "${PLY_DST}"
 install -m 644 "${SCRIPT_DIR}/plymouth/arento.plymouth" "${PLY_DST}/arento.plymouth"
 install -m 644 "${SCRIPT_DIR}/plymouth/arento.script" "${PLY_DST}/arento.script"
 
-# Generate crisp PNG assets for Plymouth (logo.png & dot.png)
+# Generate the PNG assets for Plymouth with pure Python (zlib + struct only):
+#   logo.png  - 256x256 raster of assets/arento-logo.svg (same geometry, own artwork)
+#   dot.png   - 32x32 anti-aliased white dot for the progress ring (scaled by the script)
+#   field.png - 320x40 rounded password field (Windows 11 sign-in style)
 python3 - "${PLY_DST}" <<'PYEOF'
-import struct, zlib, sys, os
+import math, os, struct, sys, zlib
 
 out_dir = sys.argv[1]
 
-def write_png(path, w, h, rgba_bytes):
+def write_png(path, w, h, rgba):
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
     raw = bytearray()
     for y in range(h):
         raw.append(0)
-        raw.extend(rgba_bytes[y*w*4:(y+1)*w*4])
+        raw.extend(rgba[y * w * 4:(y + 1) * w * 4])
     ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
-    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
     with open(path, "wb") as f:
-        f.write(png)
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) +
+                chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
 
-# 1. Generate 128x128 original Arento OS rounded squircle + geometric "A" logo
-W, H = 128, 128
-buf = bytearray(W * H * 4)
-x0, y0, x1, y1 = 8, 8, 120, 120
-rad = 26.0
-for y in range(y0, y1):
-    for x in range(x0, x1):
-        dx = max(0.0, max((x0 + rad) - x, x - (x1 - 1 - rad)))
-        dy = max(0.0, max((y0 + rad) - y, y - (y1 - 1 - rad)))
-        dist = (dx * dx + dy * dy) ** 0.5
-        if dist <= rad + 0.5:
-            alpha = 255 if dist <= rad - 0.5 else int(255 * max(0.0, rad + 0.5 - dist))
-            t = ((x - x0) / 112.0 + (y - y0) / 112.0) * 0.5
-            r = int(56 + (30 - 56) * t)
-            g = int(189 + (58 - 189) * t)
-            b = int(248 + (138 - 248) * t)
-            # Draw geometric white "A" chevron & sky-blue crossbar
-            in_a = False
-            in_bar = False
-            if 28 <= y <= 98:
-                cy = (y - 28) / 70.0
-                outer_half = 31.0 * cy
-                inner_half = max(0.0, 20.0 * (cy - 0.24))
-                ax = abs(x - 64.0)
-                if ax <= outer_half + 5.5 and (cy < 0.30 or ax >= inner_half):
-                    in_a = True
-                if 74 <= y <= 83 and ax <= 17.0:
-                    in_bar = True
-            if in_bar:
-                r, g, b = 125, 211, 252
-            elif in_a:
-                r, g, b = 255, 255, 255
-            idx = (y * W + x) * 4
-            buf[idx:idx+4] = bytes([r, g, b, alpha])
-write_png(os.path.join(out_dir, "logo.png"), W, H, buf)
+def rrect_sdf(px, py, x0, y0, x1, y1, r):
+    # Signed distance to a rounded rectangle (negative inside).
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    bx, by = (x1 - x0) / 2.0 - r, (y1 - y0) / 2.0 - r
+    qx, qy = abs(px - cx) - bx, abs(py - cy) - by
+    outside = math.hypot(max(qx, 0.0), max(qy, 0.0))
+    return outside + min(max(qx, qy), 0.0) - r
 
-# 2. Generate 8x8 anti-aliased white/sky spinner dot
-DW, DH = 8, 8
-dbuf = bytearray(DW * DH * 4)
-for y in range(DH):
-    for x in range(DW):
-        dist = ((x - 3.5) ** 2 + (y - 3.5) ** 2) ** 0.5
-        if dist <= 3.5:
-            alpha = 255 if dist <= 2.5 else int(255 * (3.5 - dist))
-            idx = (y * DW + x) * 4
-            dbuf[idx:idx+4] = bytes([240, 248, 255, alpha])
-write_png(os.path.join(out_dir, "dot.png"), DW, DH, dbuf)
+def lerp(a, b, t):
+    return a + (b - a) * t
+
+def grad(stops, t):
+    t = min(1.0, max(0.0, t))
+    for i in range(len(stops) - 1):
+        p0, c0 = stops[i]
+        p1, c1 = stops[i + 1]
+        if t <= p1:
+            u = 0.0 if p1 == p0 else (t - p0) / (p1 - p0)
+            return tuple(lerp(c0[k], c1[k], u) for k in range(3))
+    return stops[-1][1]
+
+def over(dst, src, a):
+    # Source-over compositing of premultiplied-free colours, a in 0..1.
+    r, g, b, da = dst
+    oa = a + da * (1.0 - a)
+    if oa <= 0.0:
+        return (0.0, 0.0, 0.0, 0.0)
+    mix = lambda s, d: (s * a + d * da * (1.0 - a)) / oa
+    return (mix(src[0], r), mix(src[1], g), mix(src[2], b), oa)
+
+def hexc(h):
+    return (int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16))
+
+A_POLY = [(128, 54), (66, 196), (94, 196), (128, 112), (162, 196), (190, 196)]
+
+def in_poly(x, y, poly):
+    inside = False
+    j = len(poly) - 1
+    for i in range(len(poly)):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+BG = [(0.0, hexc("#38bdf8")), (0.5, hexc("#0067c0")), (1.0, hexc("#1e3a8a"))]
+BAR = [(0.0, hexc("#7dd3fc")), (1.0, hexc("#e0f2fe"))]
+
+def logo_sample(x, y):
+    # Mirrors assets/arento-logo.svg (viewBox 256x256).
+    c = (0.0, 0.0, 0.0, 0.0)
+    if rrect_sdf(x, y, 16, 16, 240, 240, 54) <= 0.0:
+        c = over(c, grad(BG, ((x - 16) + (y - 16)) / 448.0), 1.0)
+        sd = rrect_sdf(x, y, 18, 18, 238, 238, 52)
+        if sd <= 0.0:
+            sheen = 0.28 * max(0.0, 1.0 - ((y - 18) / 220.0) / 0.55)
+            if sheen > 0.0:
+                c = over(c, (255, 255, 255), sheen)
+        if abs(sd) <= 1.0:
+            c = over(c, (255, 255, 255), 0.22)
+        if in_poly(x, y, A_POLY):
+            c = over(c, (255, 255, 255), 1.0)
+        if rrect_sdf(x, y, 96, 150, 160, 168, 9) <= 0.0:
+            c = over(c, grad(BAR, (x - 96) / 64.0), 1.0)
+    return c
+
+def render(w, h, sampler, ss):
+    buf = bytearray(w * h * 4)
+    inv = 1.0 / (ss * ss)
+    for y in range(h):
+        for x in range(w):
+            r = g = b = a = 0.0
+            for sy in range(ss):
+                for sx in range(ss):
+                    cr, cg, cb, ca = sampler(x + (sx + 0.5) / ss, y + (sy + 0.5) / ss)
+                    r += cr * ca; g += cg * ca; b += cb * ca; a += ca
+            idx = (y * w + x) * 4
+            if a > 0.0:
+                buf[idx:idx + 4] = bytes([int(min(255, r / a + 0.5)), int(min(255, g / a + 0.5)),
+                                          int(min(255, b / a + 0.5)), int(min(255, a * inv * 255 + 0.5))])
+    return buf
+
+# 1. Arento logo, 256x256 (the script scales it to ~1/6 of the screen height)
+write_png(os.path.join(out_dir, "logo.png"), 256, 256, render(256, 256, logo_sample, 3))
+
+# 2. Progress-ring dot: plain white disc, soft 1px edge
+def dot_sample(x, y):
+    d = math.hypot(x - 16.0, y - 16.0)
+    return (255, 255, 255, 1.0) if d <= 15.0 else (0, 0, 0, 0.0)
+write_png(os.path.join(out_dir, "dot.png"), 32, 32, render(32, 32, dot_sample, 4))
+
+# 3. Password field: translucent dark fill, subtle border, accent underline
+def field_sample(x, y):
+    sd = rrect_sdf(x, y, 0.5, 0.5, 319.5, 39.5, 4)
+    if sd > 0.0:
+        return (0, 0, 0, 0.0)
+    if y >= 37.5:
+        return (96, 205, 255, 1.0)            # #60cdff, Windows 11 dark accent
+    if sd >= -1.0:
+        return (255, 255, 255, 0.40)
+    return (255, 255, 255, 0.07)
+write_png(os.path.join(out_dir, "field.png"), 320, 40, render(320, 40, field_sample, 2))
 PYEOF
 
 if command -v plymouth-set-default-theme >/dev/null 2>&1; then
@@ -95,9 +156,35 @@ mkdir -p "${GRUB_DST}"
 chmod 755 "${GRUB_DST}"
 install -m 644 "${SCRIPT_DIR}/grub/theme.txt" "${GRUB_DST}/theme.txt"
 
+# Windows-style quiet boot: no menu, no countdown. Holding Shift while GRUB
+# starts reveals the menu (dual boot, recovery, snapshots) without a timeout.
+if [ -d /etc/grub.d ]; then
+    cat > /etc/grub.d/01_arento_shift <<'EOF'
+#!/bin/sh
+cat <<'GRUBEOF'
+# Arento OS: hold Shift during start-up to show the boot menu
+if keystatus; then
+  if keystatus --shift; then
+    set timeout_style=menu
+    set timeout=-1
+  fi
+fi
+GRUBEOF
+EOF
+    chmod 755 /etc/grub.d/01_arento_shift
+fi
+
+set_grub_var() {
+    sed -i "/^$1=/d" /etc/default/grub
+    echo "$1=$2" >> /etc/default/grub
+}
+
 if [ -f /etc/default/grub ]; then
-    sed -i '/^GRUB_THEME=/d' /etc/default/grub
-    echo 'GRUB_THEME="/boot/grub/themes/arento/theme.txt"' >> /etc/default/grub
+    set_grub_var GRUB_THEME '"/boot/grub/themes/arento/theme.txt"'
+    set_grub_var GRUB_TIMEOUT 0
+    set_grub_var GRUB_TIMEOUT_STYLE hidden
+    set_grub_var GRUB_GFXPAYLOAD_LINUX keep
+    set_grub_var GRUB_BACKGROUND '""'
     # Preserve existing kernel parameters (e.g. cryptdevice, nvidia-drm.modeset) while ensuring quiet splash
     CUR_CMDLINE=$(grep '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub | sed 's/^GRUB_CMDLINE_LINUX_DEFAULT="//; s/"$//' || true)
     for flag in quiet splash loglevel=3 rd.udev.log_priority=3 vt.global_cursor_default=0; do
@@ -106,10 +193,8 @@ if [ -f /etc/default/grub ]; then
             *) CUR_CMDLINE="${CUR_CMDLINE:+${CUR_CMDLINE} }${flag}" ;;
         esac
     done
-    sed -i '/^GRUB_CMDLINE_LINUX_DEFAULT=/d' /etc/default/grub
-    echo "GRUB_CMDLINE_LINUX_DEFAULT=\"${CUR_CMDLINE}\"" >> /etc/default/grub
-    sed -i '/^GRUB_DISABLE_OS_PROBER=/d' /etc/default/grub
-    echo 'GRUB_DISABLE_OS_PROBER=false' >> /etc/default/grub
+    set_grub_var GRUB_CMDLINE_LINUX_DEFAULT "\"${CUR_CMDLINE}\""
+    set_grub_var GRUB_DISABLE_OS_PROBER false
     if command -v update-grub >/dev/null 2>&1; then
         update-grub || true
     fi

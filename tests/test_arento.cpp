@@ -1514,6 +1514,40 @@ int main(int argc, char *argv[])
                       UxOobe::supportedArm64Targets().size() == 3,
                       "Sections 18 & 19 Shimmer skeletons, Theme Packs, 10 dynamic 4K wallpapers, Calamares QML, BitLocker checklist, OEM OOBE, flicker-free boot, Debian 13 & ARM64 work");
 
+        // 39b. Windows 11-style OOBE (UxOobe::SetupWizard) + procedural system sounds
+        {
+            UxOobe::SetupWizard setup;
+            const QStringList oobeTitles = UxOobe::SetupWizard::pageTitles();
+            QPushButton *oobePrimary = setup.primaryButton();
+            const QString oobeAccent = setup.accentColor().name();
+            const bool startsOnRegion = setup.currentPage() == UxOobe::SetupWizard::RegionPage &&
+                                        setup.currentTitle() == "Is dit het juiste land of de juiste regio?" &&
+                                        oobePrimary->text() == "Ja" && setup.skipButton()->isHidden();
+            setup.goNext();
+            const bool keyboardNext = setup.currentTitle() == "Is dit de juiste toetsenbordindeling?" &&
+                                      oobePrimary->text() == "Ja";
+            setup.setCurrentPage(UxOobe::SetupWizard::SetupTypePage);
+            const bool volgende = oobePrimary->text() == "Volgende" &&
+                                  setup.currentTitle() == "Hoe wilt u dit apparaat instellen?";
+            setup.setCurrentPage(UxOobe::SetupWizard::ExperiencePage);
+            const bool overslaan = setup.skipButton()->text() == "Overslaan" && !setup.skipButton()->isHidden();
+            ARENTO_ASSERT(oobeTitles.size() == setup.pageCount() &&
+                          oobeTitles.contains("Wie gaat dit apparaat gebruiken?") &&
+                          oobeTitles.contains("Kies privacyinstellingen voor uw apparaat") &&
+                          startsOnRegion && keyboardNext && volgende && overslaan &&
+                          oobePrimary->objectName() == "oobePrimaryButton" &&
+                          oobePrimary->styleSheet().contains(oobeAccent) &&
+                          setup.accentColor() == ArentoTheme::tokens(setup.isDarkTheme()).accent,
+                          "SetupWizard shows Windows 11 OOBE titles with accent Ja/Volgende button and Overslaan");
+
+            bool allSounds = SoundEffects::allEvents().size() == 7;
+            for (const SoundEffects::Event ev : SoundEffects::allEvents()) {
+                const QByteArray wav = SoundEffects::synthesizeWav(ev);
+                allSounds = allSounds && wav.size() > 4000 && wav.startsWith("RIFF") && wav.mid(8, 4) == "WAVE";
+            }
+            ARENTO_ASSERT(allSounds, "SoundEffects synthesizes a non-empty WAV buffer for every system event");
+        }
+
         // 40. Sections 20, 21 & 22: UI Interaction (key/mouse events), Visual Regression Diff, Perf/RAM Budget, Crash Recovery, Parser Fuzzing & SPDX SBOM
         const bool splitBefore = ex.isSplitView();
         QKeyEvent f3Press(QEvent::KeyPress, Qt::Key_F3, Qt::NoModifier);
