@@ -1652,15 +1652,66 @@ QWidget *QuickSettingsPopup::buildTileEditorSubpage()
 }
 
 // ============================================================================
-// 2. NotificationCalendarPopup (Expanded CalDAV Agenda + World Clocks + Focus)
+// 2. NotificationCalendarPopup (Windows 11 notification centre + calendar + Focus)
 // ============================================================================
+namespace {
+
+// "Niet storen" icon: the Fluent bell with a diagonal slash (bell-off), drawn in the theme ink.
+QIcon notifBellOffIcon(const QColor &ink)
+{
+    const int size = 16;
+    const QIcon bell = FluentFont::icon(QStringLiteral("bell"), size, ink);
+    if (bell.isNull())
+        return QIcon();
+    const qreal dpr = qMax<qreal>(1.0, qApp ? qApp->devicePixelRatio() : 1.0);
+    QPixmap pm(QSize(size, size) * dpr);
+    pm.setDevicePixelRatio(dpr);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    bell.paint(&p, QRect(0, 0, size, size));
+    const QPointF from(2.5, 2.0);
+    const QPointF to(14.0, 13.5);
+    // Cut a gap around the slash, then draw the slash itself
+    p.setCompositionMode(QPainter::CompositionMode_Clear);
+    p.setPen(QPen(Qt::black, 3.4, Qt::SolidLine, Qt::RoundCap));
+    p.drawLine(from, to);
+    p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    p.setPen(QPen(ink, 1.3, Qt::SolidLine, Qt::RoundCap));
+    p.drawLine(from, to);
+    p.end();
+    return QIcon(pm);
+}
+
+QString notifCardStyle(bool dark)
+{
+    if (dark)
+        return QStringLiteral(
+            "QWidget#notifCard { background-color: rgba(36, 36, 40, 252); border: 1px solid rgba(255,255,255,24); border-radius: 12px; }"
+            "QLabel { color: #f3f3f3; background: transparent; }"
+            "QLabel#notifTitle { font-size: 14px; font-weight: 600; }"
+            "QLabel#notifEmpty { color: #c5c5c5; font-size: 12px; }"
+            "QPushButton#dndBtn, QPushButton#clearAllBtn { background: transparent; color: #f3f3f3; border: none; border-radius: 4px; padding: 4px 8px; font-size: 12px; }"
+            "QPushButton#dndBtn:hover, QPushButton#clearAllBtn:hover { background: rgba(255,255,255,15); }"
+            "QPushButton#dndBtn:checked { background: rgba(255,255,255,24); }");
+    return QStringLiteral(
+        "QWidget#notifCard { background-color: rgba(243, 243, 246, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
+        "QLabel { color: #1a1a1a; background: transparent; }"
+        "QLabel#notifTitle { font-size: 14px; font-weight: 600; }"
+        "QLabel#notifEmpty { color: #5f5f5f; font-size: 12px; }"
+        "QPushButton#dndBtn, QPushButton#clearAllBtn { background: transparent; color: #1a1a1a; border: none; border-radius: 4px; padding: 4px 8px; font-size: 12px; }"
+        "QPushButton#dndBtn:hover, QPushButton#clearAllBtn:hover { background: rgba(0,0,0,10); }"
+        "QPushButton#dndBtn:checked { background: rgba(0,0,0,18); }");
+}
+
+} // namespace
+
 NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     : QWidget(parent)
     , m_focusLabel(new QLabel(this))
-    , m_focusBtn(new QPushButton("\u25B6  Focus", this))
+    , m_focusBtn(new QPushButton(this))
     , m_focusTimer(new QTimer(this))
 {
-    // Windows 11 month grid (6 rows of 40px) needs more height than the old QCalendarWidget
     setFixedSize(356, kNaturalHeight);
     setAttribute(Qt::WA_TranslucentBackground);
 
@@ -1668,24 +1719,22 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(10);
 
-    // Top card: Meldingen (with live history + Niet storen + Alles wissen)
+    // Top card: Meldingen (live history + Niet storen + Alles wissen). It takes the
+    // height the compact calendar card leaves, like the Windows 11 flyout.
     auto *notifCard = new QWidget(this);
     notifCard->setObjectName("notifCard");
     m_notifCard = notifCard;
     notifCard->setMinimumHeight(90);
-    notifCard->setMaximumHeight(150); // grows when the calendar is folded away
-    notifCard->setStyleSheet(
-        "QWidget#notifCard { background-color: rgba(238, 238, 241, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
-        "QLabel { color: #1a1a1a; background: transparent; }"
-        "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 5px; padding: 4px 10px; font-size: 11px; }"
-        "QPushButton:hover { background: #f2f2f5; }");
+    notifCard->setStyleSheet(notifCardStyle(false));
     auto *nl = new QVBoxLayout(notifCard);
-    nl->setContentsMargins(14, 12, 14, 12);
+    nl->setContentsMargins(14, 10, 10, 12);
     nl->setSpacing(6);
     auto *nh = new QHBoxLayout;
-    auto *nt = new QLabel("<b>Meldingen</b>", notifCard);
-    nt->setStyleSheet("font-size: 14px;");
+    nh->setSpacing(4);
+    auto *nt = new QLabel("Meldingen", notifCard);
+    nt->setObjectName("notifTitle");
     m_clearAllBtn = new QPushButton("Alles wissen", notifCard);
+    m_clearAllBtn->setObjectName("clearAllBtn");
     m_clearAllBtn->setFocusPolicy(Qt::NoFocus);
     m_clearAllBtn->hide();
     connect(m_clearAllBtn, &QPushButton::clicked, this, [this] {
@@ -1698,8 +1747,12 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
         m_notifCount = 0;
         rebuildNotifEmptyState();
     });
-    m_dndBtn = new QPushButton("\U0001F515 Niet storen", notifCard);
+    m_dndBtn = new QPushButton("Niet storen", notifCard);
+    m_dndBtn->setObjectName("dndBtn");
     m_dndBtn->setCheckable(true);
+    m_dndBtn->setIconSize(QSize(16, 16));
+    m_dndBtn->setIcon(notifBellOffIcon(QColor("#1a1a1a")));
+    m_dndBtn->setToolTip("Niet storen");
     m_dndBtn->setChecked(QSettings("Arento", "ArentoOS").value("notifications/dnd", false).toBool());
     m_dndBtn->setFocusPolicy(Qt::NoFocus);
     connect(m_dndBtn, &QPushButton::toggled, this, [](bool on) {
@@ -1720,18 +1773,19 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     auto *nll = new QVBoxLayout(m_notifListBox);
     nll->setContentsMargins(0, 0, 0, 0);
     nll->setSpacing(6);
+    nll->setAlignment(Qt::AlignTop);
     nScroll->setWidget(m_notifListBox);
 
     m_notifEmptyLbl = new QLabel("Geen nieuwe meldingen", notifCard);
+    m_notifEmptyLbl->setObjectName("notifEmpty");
     m_notifEmptyLbl->setAlignment(Qt::AlignCenter);
-    m_notifEmptyLbl->setStyleSheet("color: #52525b; font-size: 12px;");
     nl->addWidget(m_notifEmptyLbl, 1);
     nl->addWidget(nScroll, 1);
     nScroll->hide();
     m_notifListBox->setProperty("scrollOwner", QVariant::fromValue<QWidget *>(nScroll));
-    root->addWidget(notifCard);
+    root->addWidget(notifCard, 1);
 
-    // Bottom card: Calendar + Focus timer footer
+    // Bottom card: compact calendar + Focus footer (no world clocks / quick-add row, like Windows)
     auto *calCard = new QWidget(this);
     calCard->setObjectName("calCard");
     m_calCard = calCard;
@@ -1743,10 +1797,10 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
 
     auto *calInner = new QWidget(calCard);
     auto *cl = new QVBoxLayout(calInner);
-    cl->setContentsMargins(14, 12, 14, 10);
-    cl->setSpacing(8);
+    cl->setContentsMargins(14, 10, 14, 8);
+    cl->setSpacing(4);
     QLocale nlLoc(QLocale::Dutch, QLocale::Netherlands);
-    // Windows 11: "dinsdag 9 december" with a chevron that collapses the month view
+    // Windows 11: "donderdag 10 december" with a chevron that collapses the month view
     auto *headRow = new QHBoxLayout;
     headRow->setContentsMargins(0, 0, 0, 0);
     auto *dateHead = new QLabel(nlLoc.toString(QDate::currentDate(), "dddd d MMMM"), calInner);
@@ -1762,7 +1816,7 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     headRow->addWidget(collapseBtn);
     cl->addLayout(headRow);
     m_calendar = new FluentCalendar(calInner);
-    cl->addWidget(m_calendar, 1);
+    cl->addWidget(m_calendar);
     m_calCollapseBtn = collapseBtn;
     collapseBtn->setAccessibleName(QStringLiteral("Kalender samenvouwen"));
     connect(collapseBtn, &QPushButton::clicked, this, [this] {
@@ -1770,70 +1824,47 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
         setCalendarCollapsed(!calendarCollapsed());
     });
 
-    // World Clocks strip (Brussel, Londen, New York, Tokio)
-    m_worldClocksLbl = new QLabel(formatWorldClocks(), calInner);
-    m_worldClocksLbl->setObjectName("worldClocks");
-    m_worldClocksLbl->setWordWrap(true);
-    cl->addWidget(m_worldClocksLbl);
-
-    // Today's CalDAV / ICS agenda + quick-add event row
+    // Today's CalDAV / ICS agenda (hidden when there are no events)
     m_agendaListLbl = new QLabel(calInner);
     m_agendaListLbl->setObjectName("agendaList");
     m_agendaListLbl->setWordWrap(true);
     cl->addWidget(m_agendaListLbl);
 
-    auto *addRow = new QHBoxLayout;
-    addRow->setSpacing(4);
-    m_quickEventTime = new QLineEdit(calInner);
-    m_quickEventTime->setPlaceholderText("14:00");
-    m_quickEventTime->setFixedWidth(54);
-    m_quickEventTitle = new QLineEdit(calInner);
-    m_quickEventTitle->setPlaceholderText("Snel afspraak toevoegen...");
-    auto *addEvBtn = new QPushButton("+", calInner);
-    addEvBtn->setObjectName("pmBtn");
-    addEvBtn->setFixedSize(26, 26);
-    addEvBtn->setFocusPolicy(Qt::NoFocus);
-    auto doAddEv = [this] {
-        const QString title = m_quickEventTitle->text().trimmed();
-        if (title.isEmpty()) return;
-        const QString tm = m_quickEventTime->text().trimmed().isEmpty() ? QStringLiteral("Vandaag") : m_quickEventTime->text().trimmed();
-        addCalendarEvent(tm, title);
-        m_quickEventTitle->clear();
-        m_quickEventTime->clear();
-    };
-    connect(addEvBtn, &QPushButton::clicked, this, doAddEv);
-    connect(m_quickEventTitle, &QLineEdit::returnPressed, this, doAddEv);
-    addRow->addWidget(m_quickEventTime);
-    addRow->addWidget(m_quickEventTitle, 1);
-    addRow->addWidget(addEvBtn);
-    cl->addLayout(addRow);
-
-    auto *wcTimer = new QTimer(this);
-    connect(wcTimer, &QTimer::timeout, this, &NotificationCalendarPopup::refreshAgendaAndClocks);
-    wcTimer->start(30000);
+    auto *agendaTimer = new QTimer(this);
+    connect(agendaTimer, &QTimer::timeout, this, &NotificationCalendarPopup::refreshAgendaAndClocks);
+    agendaTimer->start(30000);
     refreshAgendaAndClocks();
 
+    // Focus row like Windows: "−  30 minuten  +" and an accent "▷ Focus" button
     auto *focusBar = new QWidget(calCard);
     focusBar->setObjectName("focusBar");
-    focusBar->setFixedHeight(48);
+    focusBar->setFixedHeight(52);
     auto *fl = new QHBoxLayout(focusBar);
     fl->setContentsMargins(14, 0, 14, 0);
     fl->setSpacing(8);
 
     auto *minusBtn = new QPushButton("\u2212", focusBar);
     minusBtn->setObjectName("pmBtn");
-    minusBtn->setFixedSize(26, 26);
+    minusBtn->setFixedSize(28, 28);
     minusBtn->setFocusPolicy(Qt::NoFocus);
+    minusBtn->setToolTip("Focustijd verkorten");
+    minusBtn->setAccessibleName("Focustijd verkorten");
     auto *plusBtn = new QPushButton("+", focusBar);
     plusBtn->setObjectName("pmBtn");
-    plusBtn->setFixedSize(26, 26);
+    plusBtn->setFixedSize(28, 28);
     plusBtn->setFocusPolicy(Qt::NoFocus);
+    plusBtn->setToolTip("Focustijd verlengen");
+    plusBtn->setAccessibleName("Focustijd verlengen");
 
     m_focusLabel->setParent(focusBar);
     m_focusLabel->setObjectName("focusLabel");
+    m_focusLabel->setAlignment(Qt::AlignCenter);
+    m_focusLabel->setMinimumWidth(78);
     m_focusBtn->setParent(focusBar);
     m_focusBtn->setObjectName("focusBtn");
     m_focusBtn->setFocusPolicy(Qt::NoFocus);
+    m_focusBtn->setIconSize(QSize(14, 14));
+    m_focusBtn->setMinimumHeight(32);
 
     connect(minusBtn, &QPushButton::clicked, this, [this] {
         if (!m_focusRunning && m_focusMinutes > 15) { m_focusMinutes -= 15; updateFocusLabel(); }
@@ -1845,14 +1876,13 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
         m_focusRunning = !m_focusRunning;
         if (m_focusRunning) {
             m_focusSecondsLeft = m_focusMinutes * 60;
-            m_focusBtn->setText("\u25A0  Stoppen");
             m_focusTimer->start(1000);
             if (m_dndBtn) m_dndBtn->setChecked(true);
         } else {
             m_focusTimer->stop();
-            m_focusBtn->setText("\u25B6  Focus");
             if (m_dndBtn) m_dndBtn->setChecked(false);
         }
+        updateFocusButton();
         updateFocusLabel();
     });
     connect(m_focusTimer, &QTimer::timeout, this, [this] {
@@ -1860,12 +1890,13 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
         else {
             m_focusRunning = false;
             m_focusTimer->stop();
-            m_focusBtn->setText("\u25B6  Focus");
+            updateFocusButton();
             if (m_dndBtn) m_dndBtn->setChecked(false);
             addNotification("Focus", "Focussessie voltooid!", "Goed gewerkt — Niet storen is weer uitgeschakeld.");
         }
         updateFocusLabel();
     });
+    updateFocusButton();
     updateFocusLabel();
 
     fl->addWidget(minusBtn);
@@ -1874,9 +1905,9 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     fl->addStretch();
     fl->addWidget(m_focusBtn);
 
-    calOuter->addWidget(calInner, 1);
+    calOuter->addWidget(calInner);
     calOuter->addWidget(focusBar);
-    root->addWidget(calCard, 1);
+    root->addWidget(calCard, 0);
 }
 
 void NotificationCalendarPopup::updateFocusLabel()
@@ -1886,12 +1917,25 @@ void NotificationCalendarPopup::updateFocusLabel()
         const int s = m_focusSecondsLeft % 60;
         m_focusLabel->setText(QString("%1:%2").arg(m, 2, 10, QChar('0')).arg(s, 2, 10, QChar('0')));
     } else {
-        m_focusLabel->setText(QString("<b>%1</b> minuten").arg(m_focusMinutes));
+        m_focusLabel->setText(QString("%1 minuten").arg(m_focusMinutes));
     }
+}
+
+void NotificationCalendarPopup::updateFocusButton()
+{
+    // Accent button: white glyph on the light theme accent, black on the dark one
+    const QColor ink = m_darkTheme ? QColor("#000000") : QColor("#ffffff");
+    const QIcon play = m_focusRunning ? QIcon() : FluentFont::icon(QStringLiteral("play"), 14, ink);
+    m_focusBtn->setIcon(play);
+    if (m_focusRunning)
+        m_focusBtn->setText(QStringLiteral("\u25A0  Stoppen"));
+    else
+        m_focusBtn->setText(play.isNull() ? QStringLiteral("\u25B7  Focus") : QStringLiteral("Focus"));
 }
 
 QString NotificationCalendarPopup::formatWorldClocks()
 {
+    // No longer shown in the flyout (Windows has no world clocks there); kept for callers.
     const QDateTime utc = QDateTime::currentDateTimeUtc();
     return QString("Brussel %1  •  Londen %2  •  New York %3  •  Tokio %4")
         .arg(utc.addSecs(3600).toString("HH:mm"),
@@ -1928,8 +1972,6 @@ QStringList NotificationCalendarPopup::todayEvents() const
 
 void NotificationCalendarPopup::refreshAgendaAndClocks()
 {
-    if (m_worldClocksLbl)
-        m_worldClocksLbl->setText(formatWorldClocks());
     if (m_agendaListLbl) {
         const QStringList evs = todayEvents();
         // Windows shows nothing when there are no events
@@ -2887,12 +2929,17 @@ void NotificationCalendarPopup::setDarkTheme(bool dark)
             "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 4px 10px; font-size: 12px; }"
             "QPushButton:hover { background: #f0f0f4; }");
     }
-    // The card has its own sheet (it wins over this popup's), so restyle it too
+    // The cards have their own sheets (they win over this popup's), so restyle them too
+    if (m_notifCard)
+        m_notifCard->setStyleSheet(notifCardStyle(dark));
     if (m_calCard)
         m_calCard->setStyleSheet(calCardStyle(dark));
     if (m_calendar)
         m_calendar->setDarkTheme(dark);
     FluentFont::retint(this, dark);
+    if (m_dndBtn)
+        m_dndBtn->setIcon(notifBellOffIcon(dark ? QColor("#f3f3f3") : QColor("#1a1a1a")));
+    updateFocusButton();
 }
 
 bool NotificationCalendarPopup::calendarCollapsed() const
@@ -2905,12 +2952,9 @@ void NotificationCalendarPopup::setCalendarCollapsed(bool collapsed)
     if (!m_calendar || !m_notifCard)
         return;
     m_calendar->setVisible(!collapsed);
-    // Folded calendar: the notifications card takes the freed space, like Windows
-    m_notifCard->setMaximumHeight(collapsed ? QWIDGETSIZE_MAX : 150);
-    if (auto *rootLayout = qobject_cast<QVBoxLayout *>(layout())) {
-        rootLayout->setStretchFactor(m_notifCard, collapsed ? 1 : 0);
-        rootLayout->setStretchFactor(m_calCard, collapsed ? 0 : 1);
-    }
+    // The notifications card always takes the height the calendar card leaves, so a
+    // folded calendar hands its space to the notifications, like Windows
+    m_notifCard->setMaximumHeight(QWIDGETSIZE_MAX);
     if (m_calCollapseBtn) {
         const QString tip = collapsed ? QStringLiteral("Kalender uitvouwen") : QStringLiteral("Kalender samenvouwen");
         m_calCollapseBtn->setToolTip(tip);
@@ -2942,7 +2986,6 @@ QString NotificationCalendarPopup::calCardStyle(bool dark)
         return QStringLiteral(
             "QWidget#calCard { background-color: rgba(36, 36, 40, 252); border: 1px solid rgba(255,255,255,24); border-radius: 12px; }"
             "QLabel#dateHead { color: #ffffff; font-size: 14px; font-weight: 600; padding: 2px 4px; background: transparent; }"
-            "QLabel#worldClocks { font-size: 10px; color: #a1a1aa; background: transparent; }"
             "QLabel#agendaList { font-size: 11px; color: #f3f3f3; background: transparent; }"
             "QLabel#focusLabel { font-size: 12px; color: #f3f3f3; background: transparent; }"
             "QPushButton#calCollapseBtn { background: transparent; border: none; border-radius: 4px; }"
@@ -2950,12 +2993,12 @@ QString NotificationCalendarPopup::calCardStyle(bool dark)
             "QWidget#focusBar { background: #1c1c20; border-top: 1px solid #303036; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
             "QPushButton#pmBtn { background: #2d2d32; color: #f3f3f3; border: 1px solid #404048; border-radius: 4px; font-size: 14px; }"
             "QPushButton#pmBtn:hover { background: #383842; }"
-            "QPushButton#focusBtn { background: #2d2d32; color: #f3f3f3; border: 1px solid #404048; border-radius: 6px; padding: 5px 14px; font-size: 12px; font-weight: bold; }"
-            "QPushButton#focusBtn:hover { background: #60cdff; color: #000000; border: 1px solid #60cdff; }");
+            "QPushButton#focusBtn { background: #60cdff; color: #000000; border: 1px solid #60cdff; border-radius: 4px; padding: 5px 16px; font-size: 12px; }"
+            "QPushButton#focusBtn:hover { background: #5ab9e6; border-color: #5ab9e6; }"
+            "QPushButton#focusBtn:pressed { background: #52a6cf; border-color: #52a6cf; }");
     return QStringLiteral(
         "QWidget#calCard { background-color: rgba(243, 243, 246, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
         "QLabel#dateHead { color: #1a1a1a; font-size: 14px; font-weight: 600; padding: 2px 4px; background: transparent; }"
-        "QLabel#worldClocks { font-size: 10px; color: #52525b; background: transparent; }"
         "QLabel#agendaList { font-size: 11px; color: #1a1a1a; background: transparent; }"
         "QLabel#focusLabel { font-size: 12px; color: #1a1a1a; background: transparent; }"
         "QPushButton#calCollapseBtn { background: transparent; border: none; border-radius: 4px; }"
@@ -2963,8 +3006,9 @@ QString NotificationCalendarPopup::calCardStyle(bool dark)
         "QWidget#focusBar { background: #e8e8ec; border-top: 1px solid #d8d8de; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
         "QPushButton#pmBtn { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 4px; font-size: 14px; }"
         "QPushButton#pmBtn:hover { background: #f2f2f5; }"
-        "QPushButton#focusBtn { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 5px 14px; font-size: 12px; font-weight: bold; }"
-        "QPushButton#focusBtn:hover { background: #0067c0; color: white; border: 1px solid #0067c0; }");
+        "QPushButton#focusBtn { background: #0067c0; color: #ffffff; border: 1px solid #0067c0; border-radius: 4px; padding: 5px 16px; font-size: 12px; }"
+        "QPushButton#focusBtn:hover { background: #1975c5; border-color: #1975c5; }"
+        "QPushButton#focusBtn:pressed { background: #3183ca; border-color: #3183ca; }");
 }
 
 void SearchPopup::setDarkTheme(bool dark)

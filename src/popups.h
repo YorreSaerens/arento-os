@@ -134,8 +134,8 @@ public:
     static QString formatWorldClocks();
 
     // Windows 11 flyout height; shrinks to fit the work area above the taskbar.
-    static constexpr int kNaturalHeight = 700;
-    static constexpr int kFullCalendarMinHeight = 640; // below this the month view folds away
+    static constexpr int kNaturalHeight = 560;
+    static constexpr int kFullCalendarMinHeight = 540; // below this the month view folds away
     void fitToHeight(int maxHeight);
     void setCalendarCollapsed(bool collapsed);
     bool calendarCollapsed() const;
@@ -146,6 +146,7 @@ signals:
 
 private:
     void updateFocusLabel();
+    void updateFocusButton();
     void rebuildNotifEmptyState();
     void refreshAgendaAndClocks();
     static QString calCardStyle(bool dark);
@@ -162,10 +163,7 @@ private:
     bool m_calAutoCollapsed = false;
     bool m_darkTheme = false;
     class FluentCalendar *m_calendar = nullptr;
-    QLabel *m_worldClocksLbl = nullptr;
     QLabel *m_agendaListLbl = nullptr;
-    QLineEdit *m_quickEventTime = nullptr;
-    QLineEdit *m_quickEventTitle = nullptr;
 
     QLabel *m_focusLabel;
     QPushButton *m_focusBtn;

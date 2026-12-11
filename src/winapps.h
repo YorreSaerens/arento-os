@@ -5,6 +5,9 @@
 #include <QRect>
 #include <QColor>
 #include <QVector>
+#include <QFont>
+#include <QPointer>
+#include <QTabBar>
 
 class QTabWidget;
 class QLineEdit;
@@ -15,6 +18,11 @@ class QComboBox;
 class QTimer;
 class QProcess;
 class QListWidget;
+class QTabBar;
+class QMenuBar;
+class QPlainTextEdit;
+class QShowEvent;
+class QEvent;
 
 // 1. Fullscreen Snipping Region Overlay (Win+Shift+S)
 class SnipOverlay : public QWidget
@@ -65,6 +73,9 @@ private:
 };
 
 // 3. Kladblok v2 (Windows 11 Tabbed Notepad + Auto-Save + Find/Replace + Markdown Preview)
+// Layout like Windows 11 Notepad: tabs in the title bar (when hosted in a WinWindow),
+// a classic menu bar (Bestand / Bewerken / Weergeven + Instellingen), a borderless
+// editor and a status bar "Rg 1, Kol 1 | n tekens | 100% | Unix (LF) | UTF-8".
 class NotepadAppV2 : public QWidget
 {
     Q_OBJECT
@@ -74,26 +85,71 @@ public:
     void setDarkTheme(bool dark);
     void openFile(const QString &path);
 
+    int tabCount() const;
+    int zoomPercent() const { return m_zoom; }
+
+    // Test hook: anything but Ask answers the "save changes?" prompt without a dialog and
+    // suppresses all modal dialogs (error boxes, the save-as file dialog counts as cancelled).
+    enum class UnsavedAnswer { Ask, Save, Discard, Cancel };
+    static void setUnsavedAnswerForTests(UnsavedAnswer answer);
+
 protected:
-    void keyPressEvent(QKeyEvent *e) override;
+    void showEvent(QShowEvent *e) override;
+    bool event(QEvent *e) override;
 
 private:
-    void addNewTab(const QString &title = "Naamloos", const QString &content = QString(), const QString &filePath = QString());
+    void buildMenuBar();
+    void addNewTab(const QString &title = "Naamloos", const QString &content = QString(),
+                   const QString &filePath = QString(), bool crlf = false);
+    void closeTab(int index);
+    bool maybeSaveTab(int index);
+    void syncPageOrder();
+    void restoreTabStrip();
+    bool closeTabs(bool onlyModified);
+    void closeWindow(bool quit);
+    bool saveTab(int index, bool saveAs);
     void saveCurrentTab(bool saveAs = false);
+    void saveAllTabs();
     void printCurrentTab(bool preview);
     void saveSession();
     void loadSession();
     void updateStatusBar();
+    void updateTabIndicator(int index);
     void toggleMarkdownPreview();
+    void showFindBar(bool withReplace);
+    void findInCurrent(bool backward);
+    void goToLine();
+    void insertTimeDate();
+    void chooseFont();
+    void setZoom(int percent);
+    void applyEditorFont();
+    void setWordWrap(bool on);
+    void embedTabStripInTitleBar();
+    QWidget *pageAt(int index) const;
+    QPlainTextEdit *editorAt(int index) const;
+    QPlainTextEdit *currentEditor() const;
+    int indexOfEditor(const QPlainTextEdit *ed) const;
 
-    QTabWidget *m_tabs = nullptr;
+    QPointer<QWidget> m_tabStrip; // moved into the WinWindow title bar when hosted there
+    QPointer<QTabBar> m_tabBar; // may live in the WinWindow title bar, which is destroyed first
+    QStackedWidget *m_pages = nullptr;
+    QMenuBar *m_menuBar = nullptr;
     QWidget *m_findBar = nullptr;
     QLineEdit *m_findEdit = nullptr;
     QLineEdit *m_replaceEdit = nullptr;
-    QLabel *m_status = nullptr;
+    QWidget *m_statusBar = nullptr;
+    QLabel *m_posLabel = nullptr;
+    QLabel *m_countLabel = nullptr;
+    QLabel *m_zoomLabel = nullptr;
+    QLabel *m_eolLabel = nullptr;
+    QLabel *m_encLabel = nullptr;
+    QFont m_baseFont;
+    int m_zoom = 100;
+    bool m_wordWrap = true;
     bool m_dark = false;
     bool m_mdPreview = false;
-    bool m_useCrlf = false;
+    bool m_tabStripEmbedded = false;
+    static UnsavedAnswer s_unsavedAnswer;
 };
 
 // 4. Rekenmachine v2 (Standaard, Wetenschappelijk, Programmeur HEX/DEC/OCT/BIN, Eenheden & Datum)
