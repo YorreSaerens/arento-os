@@ -449,13 +449,14 @@ struct SnipModeInfo
     const char *icon;
     const char *label;
 };
-// Windows 11 Snipping Tool snip modes (nl-NL)
+// Windows 11 Snipping Tool snip modes (nl-NL). Only the modes the capture paths
+// support are offered: a rectangle selection and an instant full-screen capture.
 const SnipModeInfo kSnipModes[] = {
     {"snip_rect", "Rechthoek"},
-    {"snip_window", "Venster"},
     {"snip_full", "Volledig scherm"},
-    {"snip_free", "Vrije vorm"},
 };
+constexpr int kSnipModeCount = int(std::size(kSnipModes));
+constexpr int kSnipModeFull = 1;
 } // namespace
 
 SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
@@ -490,7 +491,7 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
     m_modeBtn->setFixedHeight(32);
     auto *modeMenu = new QMenu(m_modeBtn);
     modeMenu->setObjectName("snipModeMenu");
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < kSnipModeCount; ++i) {
         QAction *a = modeMenu->addAction(QString::fromUtf8(kSnipModes[i].label));
         a->setData(i);
         connect(a, &QAction::triggered, this, [this, i] { setSnipMode(i); });
@@ -504,6 +505,12 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
     m_delayCombo->addItem("Vertraging van 3 seconden", 3);
     m_delayCombo->addItem("Vertraging van 5 seconden", 5);
     m_delayCombo->addItem("Vertraging van 10 seconden", 10);
+
+    // Cancellable delay timer: restarted for each new delayed snip, stopped when a
+    // screen recording starts.
+    m_delayTimer = new QTimer(this);
+    m_delayTimer->setSingleShot(true);
+    connect(m_delayTimer, &QTimer::timeout, this, [this] { emit newSnipRequested(m_pendingFullScreen); });
 
     // Photo / video segmented toggle
     auto *seg = new QWidget(bar);
@@ -631,6 +638,17 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
         if (!path.isEmpty() && m_canvas->image().save(path))
             m_status->setText("Opgeslagen: " + path);
     });
+    // Ctrl+C / Ctrl+S as promised by the tooltips; scoped to this app so they do not
+    // take over copy/save in other shell windows.
+    setFocusPolicy(Qt::StrongFocus);
+    m_canvas->setFocusPolicy(Qt::ClickFocus);
+    auto *copySc = new QShortcut(QKeySequence::Copy, this);
+    copySc->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(copySc, &QShortcut::activated, copyBtn, &QToolButton::click);
+    auto *saveSc = new QShortcut(QKeySequence::Save, this);
+    saveSc->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(saveSc, &QShortcut::activated, saveBtn, &QToolButton::click);
+
     connect(ocrBtn, &QToolButton::clicked, this, [this] {
         if (m_canvas->image().isNull()) return;
         if (QStandardPaths::findExecutable("tesseract").isEmpty()) {
@@ -665,17 +683,22 @@ SnippingToolApp::~SnippingToolApp()
 
 void SnippingToolApp::startNew()
 {
-    if (m_videoBtn && m_videoBtn->isChecked()) {
+    // While a recording runs the button reads "Stoppen": always stop it, whatever
+    // photo/video mode is selected now.
+    if (m_recProc || (m_videoBtn && m_videoBtn->isChecked())) {
         toggleScreenRecording();
         return;
     }
+    const bool fullScreen = m_snipMode == kSnipModeFull;
     const int delay = m_delayCombo ? m_delayCombo->currentData().toInt() : 0;
     if (delay > 0) {
         m_status->setText(QString("Knipsel wordt over %1 seconden gemaakt...").arg(delay));
-        QTimer::singleShot(delay * 1000, this, &SnippingToolApp::newSnipRequested);
+        m_pendingFullScreen = fullScreen;
+        m_delayTimer->start(delay * 1000);
         return;
     }
-    emit newSnipRequested();
+    m_delayTimer->stop();
+    emit newSnipRequested(fullScreen);
 }
 
 void SnippingToolApp::toggleScreenRecording()
@@ -694,6 +717,8 @@ void SnippingToolApp::toggleScreenRecording()
         m_status->setText("Installeer ffmpeg voor schermopnames.");
         return;
     }
+    // A pending delayed photo snip must not open the selection overlay during the video
+    m_delayTimer->stop();
     const QString vdir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     QDir().mkpath(vdir);
     m_recPath = QDir(vdir).filePath("Opname_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".mp4");
@@ -705,7 +730,7 @@ void SnippingToolApp::toggleScreenRecording()
 
 void SnippingToolApp::setSnipMode(int mode)
 {
-    m_snipMode = qBound(0, mode, 3);
+    m_snipMode = qBound(0, mode, kSnipModeCount - 1);
     if (!m_modeBtn)
         return;
     const QString label = QString::fromUtf8(kSnipModes[m_snipMode].label);
@@ -1824,12 +1849,15 @@ QString calcFormat(double v, int precision = 12)
     return s;
 }
 
-double calcParse(const QString &text)
+// Parses the display text; *ok is false for non-numeric text such as an error message
+double calcParse(const QString &text, bool *ok = nullptr)
 {
     QString s = text;
     s.replace(QLatin1Char(','), QLatin1Char('.'));
     s.replace(QChar(0x2212), QLatin1Char('-'));
-    return s.toDouble();
+    if (s.endsWith(QLatin1Char('.')))
+        s.chop(1); // "7," while typing
+    return s.toDouble(ok);
 }
 
 QString calcOpSymbol(const QString &op)
@@ -2018,6 +2046,9 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
     auto op = std::make_shared<QString>();
     auto fresh = std::make_shared<bool>(true);
     auto mem = std::make_shared<double>(0.0);
+    // The display shows an error message: only digits, C, CE and backspace work until
+    // the input restarts, so the message is never used as a number.
+    auto err = std::make_shared<bool>(false);
 
     // Memory row: MC MR M+ M- MS (flat text buttons)
     auto *memRow = new QWidget(w);
@@ -2041,8 +2072,7 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
     mrBtn->setEnabled(false);
     for (QPushButton *b : memRow->findChildren<QPushButton *>()) {
         const QString m = b->text();
-        connect(b, &QPushButton::clicked, w, [disp, fresh, mem, mcBtn, mrBtn, m] {
-            const double cur = calcParse(disp->text());
+        connect(b, &QPushButton::clicked, w, [disp, fresh, mem, err, mcBtn, mrBtn, m] {
             if (m == QLatin1String("MC")) {
                 *mem = 0.0;
                 mcBtn->setEnabled(false);
@@ -2052,8 +2082,13 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
             if (m == QLatin1String("MR")) {
                 disp->setText(calcFormat(*mem));
                 *fresh = true;
+                *err = false;
                 return;
             }
+            bool ok = false;
+            const double cur = calcParse(disp->text(), &ok);
+            if (*err || !ok)
+                return;
             if (m == QLatin1String("M+")) *mem += cur;
             else if (m == QLatin1String("M-")) *mem -= cur;
             else *mem = cur; // MS
@@ -2071,16 +2106,46 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
     QLabel *histEmpty = m_historyEmpty;
     const QString minus = QStringLiteral("−");
 
-    auto addBtn = [&](const QString &t, int r, int c, const QString &objName) {
+    auto addBtn = [&](const QString &t, int r, int c, const QString &objName, int colSpan = 1) {
         auto *b = new QPushButton(t, w);
         b->setObjectName(objName);
         b->setFocusPolicy(Qt::NoFocus);
         b->setMinimumHeight(44);
         b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        connect(b, &QPushButton::clicked, w, [disp, expr, acc, op, fresh, t, hist, histEmpty, minus] {
-            const double cur = calcParse(disp->text());
-            if (t == "C") { *acc = 0; op->clear(); *fresh = true; disp->setText("0"); expr->clear(); return; }
-            if (t == "CE") { *fresh = true; disp->setText("0"); return; }
+        connect(b, &QPushButton::clicked, w, [disp, expr, acc, op, fresh, err, t, hist, histEmpty, minus] {
+            const bool digitKey = (t.size() == 1 && t.at(0).isDigit()) || t == ",";
+            if (t == "C") { *acc = 0; op->clear(); *fresh = true; *err = false; disp->setText("0"); expr->clear(); return; }
+            if (t == "CE" || (*err && t == "⌫")) {
+                if (*err) expr->clear();
+                *fresh = true;
+                *err = false;
+                disp->setText("0");
+                return;
+            }
+            if (*err) {
+                if (!digitKey) return;
+                // A new digit restarts the input after an error
+                *err = false;
+                *fresh = true;
+                expr->clear();
+            }
+            bool ok = false;
+            const double cur = calcParse(disp->text(), &ok);
+            if (!ok && !digitKey) return;
+            // Shows an error message instead of a result; the pending calculation is dropped
+            auto fail = [&](const QString &msg) {
+                disp->setText(msg);
+                *acc = 0;
+                op->clear();
+                *fresh = true;
+                *err = true;
+            };
+            // Shows a result, or an error when it is not a finite number
+            auto show = [&](double v, int precision) {
+                if (std::isnan(v)) fail(QStringLiteral("Ongeldige invoer"));
+                else if (std::isinf(v)) fail(QStringLiteral("Overloop"));
+                else { disp->setText(calcFormat(v, precision)); *fresh = true; }
+            };
             if (t == "⌫") {
                 if (*fresh) return;
                 QString s = disp->text();
@@ -2089,13 +2154,16 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
                 return;
             }
             if (t == "%") {
-                disp->setText(calcFormat(op->isEmpty() ? cur / 100.0 : *acc * cur / 100.0, 10));
-                *fresh = true;
+                // Like Windows: a percentage of the left operand for + and −,
+                // a plain fraction (cur / 100) for ×, ÷ and xʸ
+                const bool additive = *op == "+" || *op == minus;
+                show(additive ? *acc * cur / 100.0 : cur / 100.0, 10);
                 return;
             }
             if (t == "1/x") {
-                disp->setText(qFuzzyIsNull(cur) ? QStringLiteral("Kan niet delen door nul") : calcFormat(1.0 / cur, 10));
-                *fresh = true;
+                // Only an exact zero has no inverse; tiny values such as 1e-13 are valid
+                if (cur == 0.0) fail(QStringLiteral("Kan niet delen door nul"));
+                else show(1.0 / cur, 10);
                 return;
             }
             if (t == "+/-") {
@@ -2104,15 +2172,15 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
                 disp->setText(s.startsWith('-') ? s.mid(1) : "-" + s);
                 return;
             }
-            if (t == "sin") { disp->setText(calcFormat(std::sin(cur * M_PI / 180.0), 10)); *fresh = true; return; }
-            if (t == "cos") { disp->setText(calcFormat(std::cos(cur * M_PI / 180.0), 10)); *fresh = true; return; }
-            if (t == "tan") { disp->setText(calcFormat(std::tan(cur * M_PI / 180.0), 10)); *fresh = true; return; }
-            if (t == "²√x") { disp->setText(calcFormat(std::sqrt(qMax(0.0, cur)), 10)); *fresh = true; return; }
-            if (t == "x²") { disp->setText(calcFormat(cur * cur, 10)); *fresh = true; return; }
-            if (t == "log") { disp->setText(cur > 0 ? calcFormat(std::log10(cur), 10) : "Fout"); *fresh = true; return; }
-            if (t == "ln") { disp->setText(cur > 0 ? calcFormat(std::log(cur), 10) : "Fout"); *fresh = true; return; }
-            if (t == "10ˣ") { disp->setText(calcFormat(std::pow(10.0, cur), 10)); *fresh = true; return; }
-            if (t == "π") { disp->setText(calcFormat(M_PI, 10)); *fresh = true; return; }
+            if (t == "sin") { show(std::sin(cur * M_PI / 180.0), 10); return; }
+            if (t == "cos") { show(std::cos(cur * M_PI / 180.0), 10); return; }
+            if (t == "tan") { show(std::tan(cur * M_PI / 180.0), 10); return; }
+            if (t == "²√x") { if (cur < 0) fail(QStringLiteral("Ongeldige invoer")); else show(std::sqrt(cur), 10); return; }
+            if (t == "x²") { show(cur * cur, 10); return; }
+            if (t == "log") { if (cur > 0) show(std::log10(cur), 10); else fail(QStringLiteral("Ongeldige invoer")); return; }
+            if (t == "ln") { if (cur > 0) show(std::log(cur), 10); else fail(QStringLiteral("Ongeldige invoer")); return; }
+            if (t == "10ˣ") { show(std::pow(10.0, cur), 10); return; }
+            if (t == "π") { show(M_PI, 10); return; }
             if (t == "+" || t == minus || t == "×" || t == "÷" || t == "xʸ") {
                 *acc = cur; *op = t; *fresh = true;
                 expr->setText(calcFormat(cur) + " " + calcOpSymbol(t));
@@ -2120,15 +2188,19 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
             }
             if (t == "=") {
                 double res = cur;
+                bool divByZero = false;
                 if (*op == "+") res = *acc + cur;
                 else if (*op == minus) res = *acc - cur;
                 else if (*op == "×") res = *acc * cur;
-                else if (*op == "÷") res = qFuzzyIsNull(cur) ? 0.0 : (*acc / cur);
+                else if (*op == "÷") { divByZero = cur == 0.0; res = divByZero ? 0.0 : *acc / cur; }
                 else if (*op == "xʸ") res = std::pow(*acc, cur);
                 const QString line = op->isEmpty() ? calcFormat(cur) + " ="
                                                    : calcFormat(*acc) + " " + calcOpSymbol(*op) + " " + calcFormat(cur) + " =";
-                disp->setText(calcFormat(res));
                 expr->setText(line);
+                // A failed calculation shows an error and is not added to the history
+                if (divByZero) { fail(QStringLiteral("Kan niet delen door nul")); return; }
+                show(res, 12);
+                if (*err) return;
                 if (hist) {
                     hist->insertItem(0, line + "\n" + disp->text());
                     hist->show();
@@ -2142,10 +2214,15 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
             if (disp->text() == "0" && t != ",") disp->setText(t);
             else disp->setText(disp->text() + t);
         });
-        grid->addWidget(b, r, c);
+        grid->addWidget(b, r, c, 1, colSpan);
     };
 
     int rowOff = 0;
+    if (!scientific) {
+        // Standaard keeps a power key (xʸ) above the Windows 11 grid
+        addBtn(QStringLiteral("xʸ"), 0, 0, QStringLiteral("calcOp"), 4);
+        rowOff = 1;
+    }
     if (scientific) {
         const QStringList sci0 = {"sin", "cos", "tan", "π"};
         const QStringList sci1 = {"log", "ln", "xʸ", "10ˣ"};
@@ -2483,9 +2560,11 @@ void StickyNotesApp::addNoteCard(const QString &text, const QString &colorHex, b
     top->addWidget(del);
     connect(plus, &QToolButton::clicked, this, [this] { addNoteCard("", kStickyColors[0].body, true); });
     auto removeCard = [this, card] {
+        // Save right away: closing the app before a deferred save would bring the note back
+        card->setProperty("noteRemoved", true);
         card->hide();
+        saveAllNotes();
         card->deleteLater();
-        QTimer::singleShot(20, this, &StickyNotesApp::saveAllNotes);
     };
     connect(del, &QToolButton::clicked, this, removeCard);
     connect(delAct, &QAction::triggered, this, removeCard);
@@ -2641,7 +2720,7 @@ void StickyNotesApp::saveAllNotes()
     QJsonArray arr;
     for (int i = 0; i < vl->count(); ++i) {
         QWidget *card = vl->itemAt(i)->widget();
-        if (!card || card->isHidden())
+        if (!card || card->isHidden() || card->property("noteRemoved").toBool())
             continue;
         if (auto *ed = card->findChild<QTextEdit *>()) {
             QJsonObject o;
@@ -2749,8 +2828,11 @@ SoundRecorderApp::SoundRecorderApp(QWidget *parent)
     m_micCombo = new QComboBox(left);
     m_micCombo->setObjectName("recMicCombo");
     m_micCombo->setFocusPolicy(Qt::NoFocus);
-    m_micCombo->addItem("Microfoon (standaardapparaat)");
+    // Item data: the PulseAudio/PipeWire source name; empty = the default device
+    m_micCombo->addItem("Microfoon (standaardapparaat)", QString());
     m_micCombo->setToolTip("Microfoon");
+    m_micCombo->setAccessibleName("Microfoon");
+    loadMicrophones();
     micRow->addWidget(micIcon);
     micRow->addWidget(m_micCombo, 1);
     lvl->addWidget(m_list, 1);
@@ -2818,10 +2900,21 @@ void SoundRecorderApp::toggleRecording()
     QDir().mkpath(dir);
     m_currentFile = QDir(dir).filePath("Opname_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".wav");
     m_proc = new QProcess(this);
-    if (!QStandardPaths::findExecutable("pw-record").isEmpty())
-        m_proc->start("pw-record", {m_currentFile});
-    else
+    const QString source = m_micCombo ? m_micCombo->currentData().toString() : QString();
+    if (!QStandardPaths::findExecutable("pw-record").isEmpty()) {
+        QStringList args;
+        if (!source.isEmpty())
+            args << "--target" << source;
+        m_proc->start("pw-record", args << m_currentFile);
+    } else if (!source.isEmpty()) {
+        // ALSA's pulse plugin records from the source named in PULSE_SOURCE
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("PULSE_SOURCE", source);
+        m_proc->setProcessEnvironment(env);
+        m_proc->start("arecord", {"-D", "pulse", "-f", "cd", m_currentFile});
+    } else {
         m_proc->start("arecord", {"-f", "cd", m_currentFile});
+    }
     m_seconds = 0;
     m_timerLbl->setText("00:00");
     m_wave->setRecording(true);
@@ -2830,6 +2923,37 @@ void SoundRecorderApp::toggleRecording()
     m_recBtn->setToolTip("Opname stoppen (Ctrl+R)");
     m_recBtn->update();
     m_tick->start(1000);
+}
+
+void SoundRecorderApp::loadMicrophones()
+{
+    // Lists the capture sources (no monitors of outputs) via pactl, which works on
+    // PulseAudio and PipeWire; without pactl only the default device is offered.
+    if (QStandardPaths::findExecutable("pactl").isEmpty())
+        return;
+    auto *p = new QProcess(this);
+    connect(p, &QProcess::finished, this, [this, p](int code, QProcess::ExitStatus status) {
+        p->deleteLater();
+        if (status != QProcess::NormalExit || code != 0 || !m_micCombo)
+            return;
+        QString name;
+        const QStringList lines = QString::fromUtf8(p->readAllStandardOutput()).split('\n');
+        for (const QString &raw : lines) {
+            const QString line = raw.trimmed();
+            if (line.startsWith(QLatin1String("Name:"))) {
+                name = line.mid(5).trimmed();
+            } else if (line.startsWith(QLatin1String("Description:")) && !name.isEmpty()) {
+                if (!name.endsWith(QLatin1String(".monitor")) && m_micCombo->findData(name) < 0)
+                    m_micCombo->addItem(line.mid(12).trimmed(), name);
+                name.clear();
+            }
+        }
+    });
+    connect(p, &QProcess::errorOccurred, p, &QObject::deleteLater);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("LC_ALL", "C"); // English field names
+    p->setProcessEnvironment(env);
+    p->start("pactl", {"list", "sources"});
 }
 
 void SoundRecorderApp::refreshRecordings()
@@ -3126,6 +3250,13 @@ ArentoTerminalApp::ArentoTerminalApp(const QString &startDir, QWidget *parent)
     });
     auto *newSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), this);
     connect(newSc, &QShortcut::activated, newTabBtn, &QToolButton::click);
+    // Ctrl+Shift+W closes the active tab (closeTerminalTab keeps the last one open)
+    auto *closeSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_W), this);
+    closeSc->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(closeSc, &QShortcut::activated, this, [this] {
+        if (m_tabBar)
+            closeTerminalTab(m_tabBar->currentIndex());
+    });
     connect(m_tabBar.data(), &QTabBar::currentChanged, this, [this](int idx) {
         if (!m_tabBar || idx < 0)
             return;
@@ -3195,19 +3326,67 @@ void ArentoTerminalApp::addTerminalTab(const QString &profile, const QString &di
             }
             return;
         }
+        auto readOutput = [](QProcess *p) {
+            QString txt = QString::fromUtf8(p->readAllStandardOutput());
+            txt.remove(QRegularExpression("\x1B\\[[0-9;]*[mK]"));
+            return txt.trimmed();
+        };
         auto *proc = new QProcess(out);
         proc->setWorkingDirectory(*cwd);
         proc->setProcessChannelMode(QProcess::MergedChannels);
-        QObject::connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), out, [out, proc] {
-            QString txt = QString::fromUtf8(proc->readAllStandardOutput());
-            txt.remove(QRegularExpression("\x1B\\[[0-9;]*[mK]"));
-            if (!txt.isEmpty()) out->appendPlainText(txt.trimmed());
-            proc->deleteLater();
-        });
-        if (root)
-            proc->start("sudo", {"-n", "/bin/bash", "-c", cmd}); // non-interactive: fails cleanly without cached credentials
-        else
+        if (!root) {
+            QObject::connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), out, [out, proc, readOutput] {
+                const QString txt = readOutput(proc);
+                if (!txt.isEmpty()) out->appendPlainText(txt);
+                proc->deleteLater();
+            });
             proc->start("/bin/bash", {"-c", cmd});
+            return;
+        }
+        // Root: first non-interactively, so an existing sudo policy (NOPASSWD or cached
+        // credentials) works without a prompt. When sudo needs a password, authenticate
+        // via polkit (pkexec shows its own password dialog) or, without pkexec, run the
+        // command in a terminal window with the normal sudo prompt. The shell never asks
+        // for, stores or types the password itself.
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("LC_ALL", "C"); // English sudo messages for the check below
+        proc->setProcessEnvironment(env);
+        const QString dir = *cwd;
+        QObject::connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), out,
+                         [out, proc, readOutput, dir, cmd](int code, QProcess::ExitStatus status) {
+            const QString txt = readOutput(proc);
+            proc->deleteLater();
+            const bool needsAuth = status == QProcess::NormalExit && code == 1
+                                   && (txt.contains(QLatin1String("password is required"))
+                                       || txt.contains(QLatin1String("terminal is required")));
+            if (!needsAuth) {
+                if (!txt.isEmpty()) out->appendPlainText(txt);
+                return;
+            }
+            // $1 = working directory, $2 = command (passed as arguments, not spliced into the script)
+            const QString script = QStringLiteral("cd -- \"$1\" || exit 1; eval \"$2\"");
+            if (!QStandardPaths::findExecutable("pkexec").isEmpty()) {
+                out->appendPlainText("sudo vraagt een wachtwoord: bevestig in het verificatievenster.");
+                auto *auth = new QProcess(out);
+                auth->setProcessChannelMode(QProcess::MergedChannels);
+                QObject::connect(auth, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), out,
+                                 [out, auth, readOutput](int authCode, QProcess::ExitStatus) {
+                    const QString res = readOutput(auth);
+                    if (!res.isEmpty()) out->appendPlainText(res);
+                    if (authCode == 126 || authCode == 127)
+                        out->appendPlainText("Verificatie geannuleerd of geweigerd.");
+                    auth->deleteLater();
+                });
+                auth->start("pkexec", {"/bin/bash", "-c", script, "arento-root", dir, cmd});
+                return;
+            }
+            const QString termScript = script + QStringLiteral("; read -r -p 'Druk op Enter om te sluiten...' _");
+            if (QProcess::startDetached("x-terminal-emulator", {"-e", "sudo", "/bin/bash", "-c", termScript, "arento-root", dir, cmd}))
+                out->appendPlainText("sudo vraagt een wachtwoord: het commando draait in een terminalvenster met de sudo-prompt.");
+            else
+                out->appendPlainText(txt + "\nInstalleer pkexec (polkit) of een terminalemulator om als root te verifiëren.");
+        });
+        proc->start("sudo", {"-n", "/bin/bash", "-c", cmd});
     });
 
     vl->addWidget(out, 1);
@@ -3389,8 +3568,19 @@ CameraApp::CameraApp(QWidget *parent)
     root->addWidget(view, 1);
     root->addWidget(strip);
 
+    // Camera access turned off in Instellingen (also from another process) stops a
+    // running recording; the check before a new recording stays in toggleVideo().
+    m_privacyWatch = new QTimer(this);
+    m_privacyWatch->setInterval(1000);
+    connect(m_privacyWatch, &QTimer::timeout, this, [this] {
+        if (m_videoProc && !m_videoStopping && !QSettings("Arento", "ArentoOS").value("privacy/camera", true).toBool()) {
+            stopVideo();
+            m_status->setText("Cameratoegang is uitgeschakeld: de video-opname wordt gestopt.");
+        }
+    });
+
     connect(m_shutter, &QAbstractButton::clicked, this, [this] {
-        if (m_videoMode)
+        if (m_videoMode || m_videoProc)
             toggleVideo();
         else
             capturePhoto();
@@ -3412,8 +3602,12 @@ CameraApp::CameraApp(QWidget *parent)
 CameraApp::~CameraApp()
 {
     if (m_videoProc) {
-        m_videoProc->terminate();
-        m_videoProc->waitForFinished(1000);
+        m_videoProc->disconnect(this);
+        m_videoProc->write("q"); // let ffmpeg finalize the MP4
+        if (!m_videoProc->waitForFinished(2000)) {
+            m_videoProc->terminate();
+            m_videoProc->waitForFinished(1000);
+        }
     }
 }
 
@@ -3467,17 +3661,65 @@ void CameraApp::capturePhoto()
     }
 }
 
+void CameraApp::setRecordingUi(bool recording)
+{
+    // The mode buttons stay locked while recording, so the selected mode always matches
+    // what the shutter does
+    m_photoModeBtn->setEnabled(!recording);
+    m_videoModeBtn->setEnabled(!recording);
+    m_shutter->setProperty("active", recording);
+    const QString name = recording ? QStringLiteral("Video stoppen") : QStringLiteral("Video maken");
+    m_shutter->setToolTip(name);
+    m_shutter->setAccessibleName(name);
+    m_shutter->update();
+}
+
+void CameraApp::stopVideo()
+{
+    if (!m_videoProc || m_videoStopping)
+        return;
+    m_videoStopping = true;
+    m_shutter->setEnabled(false);
+    m_status->setText("Video wordt opgeslagen...");
+    // "q" makes ffmpeg finish and write the MP4 index; signals are the fallback
+    m_videoProc->write("q");
+    QPointer<QProcess> proc = m_videoProc;
+    QTimer::singleShot(4000, this, [proc] {
+        if (proc && proc->state() != QProcess::NotRunning) proc->terminate();
+    });
+    QTimer::singleShot(8000, this, [proc] {
+        if (proc && proc->state() != QProcess::NotRunning) proc->kill();
+    });
+}
+
+void CameraApp::videoEnded(int exitCode, bool normalExit)
+{
+    const bool requested = m_videoStopping;
+    const QString path = m_videoPath;
+    if (m_videoProc) {
+        m_videoProc->deleteLater();
+        m_videoProc = nullptr;
+    }
+    m_videoStopping = false;
+    m_privacyWatch->stop();
+    m_shutter->setEnabled(true);
+    setRecordingUi(false);
+    // Saved only after a requested stop with a finished, non-empty file.
+    // ffmpeg exits with 0 after "q" and with 255 after SIGTERM (still finalized).
+    const QFileInfo fi(path);
+    const bool saved = requested && normalExit && (exitCode == 0 || exitCode == 255) && fi.exists() && fi.size() > 0;
+    if (saved)
+        m_status->setText("Video opgeslagen: " + path);
+    else if (requested)
+        m_status->setText(QString("Video opslaan is mislukt (ffmpeg-code %1).").arg(exitCode));
+    else
+        m_status->setText("Video-opname is onverwacht gestopt (webcam niet beschikbaar?).");
+}
+
 void CameraApp::toggleVideo()
 {
     if (m_videoProc) {
-        m_videoProc->terminate();
-        m_videoProc->waitForFinished(2000);
-        m_videoProc->deleteLater();
-        m_videoProc = nullptr;
-        m_shutter->setProperty("active", false);
-        m_shutter->setToolTip("Video maken");
-        m_shutter->update();
-        m_status->setText("Video opgeslagen in Video's.");
+        stopVideo();
         return;
     }
     if (!QSettings("Arento", "ArentoOS").value("privacy/camera", true).toBool()) {
@@ -3485,8 +3727,11 @@ void CameraApp::toggleVideo()
         return;
     }
     const QString dev = m_devCombo->currentText();
-    if (!dev.startsWith("/dev/video")) {
+    // Re-check the device: it may have been unplugged since detection
+    const QFileInfo devInfo(dev);
+    if (!dev.startsWith("/dev/video") || !devInfo.exists() || !devInfo.isReadable()) {
         m_status->setText("Geen actieve webcam gevonden.");
+        detectCameras();
         return;
     }
     if (QStandardPaths::findExecutable("ffmpeg").isEmpty()) {
@@ -3496,12 +3741,25 @@ void CameraApp::toggleVideo()
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     QDir().mkpath(dir);
     const QString out = QDir(dir).filePath("Camera_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".mp4");
-    m_videoProc = new QProcess(this);
-    m_videoProc->start("ffmpeg", {"-y", "-f", "v4l2", "-i", dev, "-pix_fmt", "yuv420p", out});
-    m_shutter->setProperty("active", true);
-    m_shutter->setToolTip("Video stoppen");
-    m_shutter->update();
+    m_videoPath = out;
+    m_videoStopping = false;
+    auto *proc = new QProcess(this);
+    m_videoProc = proc;
+    connect(proc, &QProcess::finished, this, [this, proc](int code, QProcess::ExitStatus status) {
+        if (proc == m_videoProc)
+            videoEnded(code, status == QProcess::NormalExit);
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError error) {
+        // finished() is not emitted when ffmpeg cannot start
+        if (error == QProcess::FailedToStart && proc == m_videoProc) {
+            videoEnded(-1, false);
+            m_status->setText("ffmpeg kon niet worden gestart.");
+        }
+    });
+    setRecordingUi(true);
     m_status->setText("Video-opname bezig: " + out);
+    m_privacyWatch->start();
+    proc->start("ffmpeg", {"-y", "-f", "v4l2", "-i", dev, "-pix_fmt", "yuv420p", out});
 }
 
 void CameraApp::setDarkTheme(bool dark)

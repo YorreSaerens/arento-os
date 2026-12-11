@@ -1330,6 +1330,56 @@ int main(int argc, char *argv[])
                               && w11ModeTitle && w11ModeTitle->text() == QLatin1String("Standaard"),
                           "Rekenmachine: Windows 11-indeling met display, decimale komma, geheugenrij en accent-=-toets");
 
+            // Rekenmachine arithmetic: percent per operator, exact-zero 1/x, division by
+            // zero as an error (not in the history), error text never used as a number, xʸ in Standaard
+            CalculatorAppV2 calcArith;
+            QLabel *caDisp = calcArith.findChild<QLabel *>("calcDisp");
+            QListWidget *caHist = calcArith.findChild<QListWidget *>("calcHistoryList");
+            bool caKeysFound = caDisp && caHist;
+            auto caPress = [&](const QString &keys) {
+                for (const QString &k : keys.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
+                    QPushButton *hit = nullptr;
+                    for (QPushButton *b : caDisp->parentWidget()->findChildren<QPushButton *>()) {
+                        if (b->text() == k) {
+                            hit = b;
+                            break;
+                        }
+                    }
+                    if (hit)
+                        hit->click();
+                    else
+                        caKeysFound = false;
+                }
+                return caDisp->text();
+            };
+            QString caMul, caAdd, caInv, caInvEq, caAfterErr, caDiv0, caDiv, caTiny, caPow;
+            int caHistAfterInvEq = -1, caHistAfterDiv0 = -1, caHistAfterDiv = -1;
+            if (caKeysFound) {
+                caMul = caPress("2 0 0 × 1 0 % =");
+                caAdd = caPress("C 5 0 + 1 0 % =");
+                caInv = caPress("C 0 1/x");
+                const int before = caHist->count();
+                caInvEq = caPress("=");
+                caHistAfterInvEq = caHist->count() - before;
+                caAfterErr = caPress("4");
+                caDiv0 = caPress("C 7 ÷ 0 =");
+                caHistAfterDiv0 = caHist->count() - before;
+                caDiv = caPress("C 7 ÷ 2 =");
+                caHistAfterDiv = caHist->count() - before;
+                caTiny = caPress("C 0 , 0 0 0 0 0 0 0 0 0 0 0 0 1 1/x");
+                caPow = caPress("C 2 xʸ 3 =");
+            }
+            const QString caDivZeroMsg = QStringLiteral("Kan niet delen door nul");
+            ARENTO_ASSERT(caKeysFound && caMul == QLatin1String("20") && caAdd == QLatin1String("55"),
+                          "Rekenmachine: 200 × 10 % = 20 en 50 + 10 % = 55");
+            ARENTO_ASSERT(caInv == caDivZeroMsg && caInvEq == caDivZeroMsg && caHistAfterInvEq == 0
+                              && caAfterErr == QLatin1String("4"),
+                          "Rekenmachine: fouttekst na 1/x van 0 telt niet als 0 en een nieuw cijfer herstart de invoer");
+            ARENTO_ASSERT(caDiv0 == caDivZeroMsg && caHistAfterDiv0 == 0 && caDiv == QLatin1String("3,5") && caHistAfterDiv == 1,
+                          "Rekenmachine: delen door nul is een fout zonder geschiedenisregel; 7 ÷ 2 wel");
+            ARENTO_ASSERT(caTiny == QLatin1String("1e+13") && caPow == QLatin1String("8"),
+                          "Rekenmachine: 1/x van een kleine waarde werkt en xʸ staat in Standaard");
+
             SnippingToolApp w11Snip;
             const QList<QPushButton *> w11SnipButtons = w11Snip.findChildren<QPushButton *>();
             const bool w11SnipNew = w11SnipButtons.size() == 1 && w11SnipButtons.first()->text().contains("Nieuw");
@@ -1337,6 +1387,10 @@ int main(int argc, char *argv[])
             ARENTO_ASSERT(w11SnipNew && w11Delay && w11Delay->currentText() == QLatin1String("Geen vertraging")
                               && w11Snip.findChild<QToolButton *>("snipModeBtn") && w11Snip.findChild<QToolButton *>("snipVideoMode"),
                           "Knipprogramma: Nieuw-knop, modus- en vertragingskeuze, geen rij gewone knoppen");
+            QMenu *w11SnipModes = w11Snip.findChild<QMenu *>("snipModeMenu");
+            ARENTO_ASSERT(w11SnipModes && w11SnipModes->actions().size() == 2
+                              && w11SnipModes->actions().value(1)->text() == QLatin1String("Volledig scherm"),
+                          "Knipprogramma: alleen werkende knipmodi (Rechthoek en Volledig scherm)");
 
             StickyNotesApp w11Sticky;
             QWidget *w11FmtBar = w11Sticky.findChild<QWidget *>("stickyFormatBar");

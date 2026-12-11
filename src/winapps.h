@@ -64,7 +64,8 @@ public:
     void setSnip(const QPixmap &pm);
 
 signals:
-    void newSnipRequested();
+    // fullScreen: capture the whole screen at once instead of a rectangle selection
+    void newSnipRequested(bool fullScreen);
     void toastRequested(const QString &title, const QString &message);
 
 private:
@@ -80,6 +81,8 @@ private:
     QToolButton *m_modeBtn = nullptr;
     QToolButton *m_videoBtn = nullptr;
     QComboBox *m_delayCombo = nullptr;
+    QTimer *m_delayTimer = nullptr;
+    bool m_pendingFullScreen = false;
     QWidget *m_editBar = nullptr;
     QProcess *m_recProc = nullptr;
     QString m_recPath;
@@ -222,6 +225,7 @@ public:
 private:
     void toggleRecording();
     void refreshRecordings();
+    void loadMicrophones();
 
     class WaveWidget;
     WaveWidget *m_wave = nullptr;
@@ -294,6 +298,9 @@ private:
     void detectCameras();
     void capturePhoto();
     void toggleVideo();
+    void stopVideo();
+    void videoEnded(int exitCode, bool normalExit);
+    void setRecordingUi(bool recording);
     void setVideoMode(bool video);
     QComboBox *m_devCombo = nullptr;
     QLabel *m_preview = nullptr;
@@ -302,6 +309,9 @@ private:
     QToolButton *m_photoModeBtn = nullptr;
     QToolButton *m_videoModeBtn = nullptr;
     QProcess *m_videoProc = nullptr;
+    QString m_videoPath;
+    bool m_videoStopping = false;
+    QTimer *m_privacyWatch = nullptr; // stops a recording when camera access is turned off
     bool m_videoMode = false;
     bool m_dark = false;
 };

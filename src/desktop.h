@@ -170,6 +170,9 @@ private:
     void openColorPicker();
     void toggleAlwaysOnTop();
     void takeScreenshot();
+    void takeFullScreenshot();
+    // Copies, saves and opens a captured knipsel in the Knipprogramma
+    void deliverSnip(const QPixmap &snip);
     void showToast(const QString &title, const QString &message);
     void launchPinnedApp(const QString &appId);
     void openWindow(const QString &appId, const QString &title, QWidget *content, const QSize &initialSize);
