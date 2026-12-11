@@ -100,6 +100,12 @@ install -m 644 "${REPO_DIR}/session/arento-shell.service" "${PKG_ROOT}/usr/lib/s
 # owned by the lightdm-gtk-greeter package (dpkg file conflict).
 install -m 644 "${REPO_DIR}/session/lightdm-gtk-greeter.conf" \
     "${PKG_ROOT}/usr/share/lightdm/lightdm-gtk-greeter.conf.d/50-arento.conf"
+# Arento-Dark for the greeter, only when the Arento GTK theme is shipped as well
+# (otherwise 50-arento.conf keeps the built-in Adwaita-dark).
+if [ -s "${REPO_DIR}/theme/gtk/Arento-Dark/gtk-3.0/gtk.css" ]; then
+    printf '[greeter]\ntheme-name=Arento-Dark\n' > "${PKG_ROOT}/usr/share/lightdm/lightdm-gtk-greeter.conf.d/51-arento-theme.conf"
+    chmod 644 "${PKG_ROOT}/usr/share/lightdm/lightdm-gtk-greeter.conf.d/51-arento-theme.conf"
+fi
 
 # Shared-library dependencies of the binary, as computed by dpkg-shlibdeps
 # (merged with the static list from packaging/deps.sh).

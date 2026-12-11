@@ -13,6 +13,8 @@
 #include <QLineEdit>
 #include <QTimer>
 #include <QMouseEvent>
+#include <QKeyEvent>
+#include <QCoreApplication>
 #include <QCursor>
 #include <QGuiApplication>
 #include <QScreen>
@@ -246,6 +248,45 @@ void OnScreenKeyboard::toggleOpen(const QSize &desktopSize)
 
 void OnScreenKeyboard::sendKey(const QString &text, bool isSpecial)
 {
+    if (m_target) {
+        if (!m_target->isVisible() || !m_target->isEnabled())
+            return;
+        int key = Qt::Key_unknown;
+        QString chars = text;
+        if (isSpecial) {
+            if (text == QLatin1String("BackSpace")) {
+                key = Qt::Key_Backspace;
+                chars.clear();
+            } else if (text == QLatin1String("Return")) {
+                key = Qt::Key_Return;
+                chars = QStringLiteral("\r");
+            } else if (text == QLatin1String("Tab")) {
+                key = Qt::Key_Tab;
+                chars = QStringLiteral("\t");
+            } else if (text == QLatin1String("space")) {
+                key = Qt::Key_Space;
+                chars = QStringLiteral(" ");
+            } else if (text == QLatin1String("Left")) {
+                key = Qt::Key_Left;
+                chars.clear();
+            } else if (text == QLatin1String("Right")) {
+                key = Qt::Key_Right;
+                chars.clear();
+            } else {
+                return;
+            }
+        } else if (text.size() == 1) {
+            // Qt key codes of printable ASCII are the upper-case characters
+            key = text.at(0).toUpper().unicode();
+        }
+        QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier, chars);
+        QCoreApplication::sendEvent(m_target, &press);
+        if (m_target) {
+            QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier, chars);
+            QCoreApplication::sendEvent(m_target, &release);
+        }
+        return;
+    }
     if (isSpecial)
         QProcess::startDetached("xdotool", {"key", "--clearmodifiers", text});
     else

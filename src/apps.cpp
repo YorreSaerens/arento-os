@@ -1465,8 +1465,12 @@ LockScreen::LockScreen(QWidget *parent)
     });
     QAction *oskAct = a11yMenu->addAction("Schermtoetsenbord");
     connect(oskAct, &QAction::triggered, this, [this] {
-        if (!m_osk)
+        if (!m_osk) {
             m_osk = new OnScreenKeyboard(this);
+            // Type straight into the sign-in box: xdotool cannot reach it in the Wayland
+            // session. tryUnlock() and the key path both respect isEnabled() while checking.
+            m_osk->setDirectTarget(m_passEdit);
+        }
         m_osk->toggleOpen(size());
         keepOnTop();
         if (m_passEdit->isVisible() && m_passEdit->isEnabled())
@@ -1706,6 +1710,9 @@ void LockScreen::resetToClock()
     m_passEdit->setEchoMode(QLineEdit::Password);
     m_busyLbl->clear();
     m_optionsRow->hide();
+    // Keep the covered sign-in stage out of the focus chain (Tab would otherwise
+    // focus the password box under the clock); showSignIn() shows it again.
+    m_loginLayer->hide();
     m_clockLayer->setGeometry(0, 0, width(), height());
     m_clockLayer->show();
     m_clockLayer->raise();

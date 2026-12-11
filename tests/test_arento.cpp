@@ -163,6 +163,33 @@ int main(int argc, char *argv[])
 
         OnScreenKeyboard osk;
         ARENTO_ASSERT(osk.width() >= 700, "OnScreenKeyboard instantiates cleanly");
+        {
+            // Lock screen mode: keys go straight to the widget (no xdotool), not while disabled
+            QLineEdit oskTarget;
+            oskTarget.show();
+            osk.setDirectTarget(&oskTarget);
+            QPushButton *keyA = nullptr;
+            QPushButton *keyBack = nullptr;
+            for (QPushButton *b : osk.findChildren<QPushButton *>()) {
+                if (b->text() == "A")
+                    keyA = b;
+                if (b->text() == QStringLiteral("\u232B"))
+                    keyBack = b;
+            }
+            if (keyA) {
+                keyA->click();
+                keyA->click();
+            }
+            if (keyBack)
+                keyBack->click();
+            const bool typed = keyA && keyBack && oskTarget.text() == "a";
+            oskTarget.setEnabled(false);
+            if (keyA)
+                keyA->click();
+            ARENTO_ASSERT(typed && oskTarget.text() == "a",
+                          "OnScreenKeyboard types directly into its target widget and skips it while disabled");
+            osk.setDirectTarget(nullptr);
+        }
 
         LiveCaptionsBar cap;
         ARENTO_ASSERT(cap.width() >= 600, "LiveCaptionsBar instantiates cleanly");
@@ -941,6 +968,8 @@ int main(int argc, char *argv[])
             QKeyEvent escKey(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
             QApplication::sendEvent(&ls, &escKey);
             ARENTO_ASSERT(revealed && !ls.isSignInStage(), "LockScreen key press reveals sign-in and Escape returns to the lock stage");
+            ARENTO_ASSERT(signInStage && signInStage->isHidden(),
+                          "LockScreen hides the sign-in stage in the lock stage so Tab cannot focus the password box");
 
             QToolButton *optPassword = ls.findChild<QToolButton *>("lockOptionPassword");
             if (optPassword)
