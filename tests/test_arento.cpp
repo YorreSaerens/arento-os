@@ -2584,7 +2584,17 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(baKbPageSwitched, "Snelle instellingen: PageDown op een paginapuntje toont tegelpagina 2");
 
         // Wi-Fi subpage: after the (async) scan fills the list on the visible page, the popup
-        // must be tall enough for all rows (they used to be measured while still hidden)
+        // must be tall enough for all rows (they used to be measured while still hidden).
+        // A fixed scan result of six networks keeps this independent of nmcli and its speed.
+        QList<SysBackends::WifiEntry> baFakeNets;
+        for (int i = 0; i < 6; ++i) {
+            SysBackends::WifiEntry e;
+            e.ssid = QStringLiteral("TestNet%1").arg(i + 1);
+            e.signal = 90 - i * 10;
+            e.security = QStringLiteral("WPA2");
+            baFakeNets.append(e);
+        }
+        SysBackends::setWifiScanResultForTests(&baFakeNets);
         QPushButton *baWifiArrow = nullptr;
         for (QPushButton *t : baQs.findChildren<QPushButton *>("qsTile")) {
             if (t->property("tileId").toString() == QLatin1String("wifi") && t->parentWidget())
@@ -2592,6 +2602,7 @@ int main(int argc, char *argv[])
         }
         const auto baStacks = baQs.findChildren<QStackedWidget *>(QString(), Qt::FindDirectChildrenOnly);
         QStackedWidget *baMainStack = baStacks.isEmpty() ? nullptr : baStacks.first();
+        bool baWifiScanDone = false;
         bool baWifiFits = false;
         if (baWifiArrow && baMainStack) {
             baWifiArrow->click();
@@ -2608,13 +2619,28 @@ int main(int argc, char *argv[])
             baWifiTimer.start();
             while (baScanPending() && baWifiTimer.elapsed() < 5000)
                 QApplication::processEvents(QEventLoop::AllEvents, 50);
-            QApplication::processEvents(); // queued child shows, deferred deletes
+            QApplication::processEvents(); // queued child shows, deferred deletes, resize
+            QApplication::processEvents(); // layout requests posted by the resize
+            baWifiScanDone = !baScanPending();
             QWidget *baWifiPage = baMainStack->currentWidget();
-            baWifiFits = baMainStack->currentIndex() == 1 && baWifiPage
-                         && baQs.height() >= baWifiPage->minimumSizeHint().height();
+            if (baWifiScanDone && baMainStack->currentIndex() == 1 && baWifiPage) {
+                // Every scanned row must be shown and lie completely inside the popup
+                int baRowsInside = 0;
+                for (QPushButton *b : baWifiPage->findChildren<QPushButton *>()) {
+                    if (!b->text().contains(QLatin1String("TestNet")))
+                        continue;
+                    const int bottom = b->mapTo(&baQs, QPoint(0, b->height())).y();
+                    if (b->isVisible() && b->height() > 0 && bottom <= baQs.height())
+                        ++baRowsInside;
+                }
+                baWifiFits = baRowsInside == 6
+                             && baQs.height() >= baWifiPage->minimumSizeHint().height();
+            }
             baQs.resetToMain();
         }
-        ARENTO_ASSERT(baWifiFits, "Snelle instellingen: Wi-Fi-pagina groeit mee met de gescande lijst");
+        SysBackends::setWifiScanResultForTests(nullptr);
+        ARENTO_ASSERT(baWifiScanDone, "Snelle instellingen: Wi-Fi-scan is voltooid voor de hoogtecontrole");
+        ARENTO_ASSERT(baWifiFits, "Snelle instellingen: Wi-Fi-pagina groeit mee met de zes gescande netwerken");
         baQs.hide();
     }
 
