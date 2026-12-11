@@ -2240,6 +2240,10 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(inked > 10 && inked < 300, "FluentFont: glyph 'search' tekent een zichtbaar icoon");
         ARENTO_ASSERT(!WinIcons::fluentGlyph("display", 18).isNull(),
                       "WinIcons::fluentGlyph gebruikt de Fluent-glyph wanneer beschikbaar");
+        const QImage snipIconImg = WinIcons::forAppId("snip", 24).pixmap(24, 24).toImage();
+        const QImage searchIconImg = WinIcons::search(24, QColor("#0067c0")).pixmap(24, 24).toImage();
+        ARENTO_ASSERT(!snipIconImg.isNull() && snipIconImg != searchIconImg,
+                      "Knipprogramma gebruikt een schaar-icoon in plaats van het zoek-vergrootglas");
 
         QPushButton tagged("\u2702");
         ARENTO_ASSERT(FluentFont::tag(&tagged, "cut", 16) && tagged.icon().isNull(),
