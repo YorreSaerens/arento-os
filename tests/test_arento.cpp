@@ -3641,6 +3641,13 @@ int main(int argc, char *argv[])
     // ---- Verkenner als Windows 11: tabbladen in de titelbalk, Start, stationsletters, opdrachtbalk ----
     {
         const QStringList driveMounts = {"/media/usb", "/", "/home/data", "/mnt/backup"};
+        const QString typedRoot = Explorer::pathForDriveInput("C:", driveMounts);
+        const QString typedFolder = Explorer::pathForDriveInput("c:\\usr\\share", driveMounts);
+        const QString typedData = Explorer::pathForDriveInput("D:\\map", driveMounts);
+        const QString typedOther = Explorer::pathForDriveInput("smb://nas/data", driveMounts);
+        ARENTO_ASSERT(typedRoot == "/" && typedFolder == "/usr/share" && typedData == "/home/data/map"
+                          && typedOther == "smb://nas/data",
+                      "Verkenner: een getypte stationsletter (C:, D:) opent die schijf");
         const QString rootDrive = Explorer::driveDisplayName("/", "", driveMounts);
         const QString dataDrive = Explorer::driveDisplayName("/home/data", "", driveMounts);
         const QString usbDrive = Explorer::driveDisplayName("/media/usb", "USB-stick", driveMounts);

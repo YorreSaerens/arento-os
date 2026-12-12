@@ -387,12 +387,14 @@ quint64 readProcStartTime(int pid)
     return start;
 }
 
-// "pid:start" -> priority before Efficiëntiemodus. Kept for the whole shell session, not per
-// Taakbeheer window: closing and reopening Taakbeheer must still restore the original value.
-QHash<QString, int> &ecoOriginalNice()
+// "pid:start" -> priority before Efficiëntiemodus. Taakbeheer runs in its own process, so this is
+// kept in the session's runtime folder: a reopened Taakbeheer still restores the original value,
+// and the file is gone after logging out (PIDs and start times mean nothing after a reboot).
+QSettings ecoOriginalNice()
 {
-    static QHash<QString, int> saved;
-    return saved;
+    return QSettings(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)
+                         + QStringLiteral("/arento-efficiency.ini"),
+                     QSettings::IniFormat);
 }
 
 // Lowest nice value the process may get back without privileges (its RLIMIT_NICE): lowering the
@@ -2388,18 +2390,18 @@ void TaskManager::toggleEfficiencyMode(int pid, quint64 startTime)
         QMessageBox::warning(this, title, "De prioriteit van dit proces kan niet worden gelezen.");
         return;
     }
-    const QString key = QString("%1:%2").arg(pid).arg(startTime);
+    const QString key = QString("nice/%1-%2").arg(pid).arg(startTime);
     if (cur >= 19) {
-        const auto saved = ecoOriginalNice().constFind(key);
-        const bool known = saved != ecoOriginalNice().constEnd();
-        // Unknown original priority (switched on outside this shell session): only on request
+        bool known = false;
+        const int savedNice = ecoOriginalNice().value(key).toInt(&known);
+        // Unknown original priority (switched on outside this session): only on request
         if (!known
             && QMessageBox::question(this, title,
                    QString::fromUtf8("De oorspronkelijke prioriteit van dit proces is niet bekend. "
                                      "Normale prioriteit instellen?"))
                    != QMessageBox::Yes)
             return;
-        const int target = known ? saved.value() : 0;
+        const int target = known ? savedNice : 0;
         if (readProcStartTime(pid) != startTime) {
             QMessageBox::information(this, title, "Dit proces wordt niet meer uitgevoerd.");
             refresh();
@@ -2429,7 +2431,7 @@ void TaskManager::toggleEfficiencyMode(int pid, quint64 startTime)
                 "De prioriteit van dit proces kan niet worden gewijzigd: daarvoor zijn beheerdersrechten nodig.");
             return;
         }
-        ecoOriginalNice().insert(key, cur);
+        ecoOriginalNice().setValue(key, cur);
     }
     QTimer::singleShot(300, this, &TaskManager::refresh);
 }

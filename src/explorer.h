@@ -98,6 +98,8 @@ public:
     // "Lokale schijf (C:)" for the root, else "<label> (D:)" or "Gegevens (D:)" without a label
     static QString driveDisplayName(const QString &mountPoint, const QString &label,
                                     const QStringList &mountPoints);
+    // Typed "C:", "c:\" or "D:\map" -> the folder on that drive; other text is returned unchanged
+    static QString pathForDriveInput(const QString &typed, const QStringList &mountPoints);
     // Windows 11 context menu (icon row, Fluent items, "Meer opties weergeven") for a file or
     // folder in the current view, or for the folder background when path is empty. Not shown;
     // the menu deletes itself when closed (or delete it yourself if never shown).

@@ -1207,7 +1207,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
             closeTab(m_tabs->currentIndex());
     });
     connect(m_pathEdit, &QLineEdit::returnPressed, this, [this] {
-        const QString target = m_pathEdit->text().trimmed();
+        const QString target = pathForDriveInput(m_pathEdit->text().trimmed(), mountPointsOf(driveVolumes()));
         m_pathStack->setCurrentIndex(0);
         navigate(target);
     });
@@ -1421,6 +1421,22 @@ QString Explorer::driveDisplayName(const QString &mountPoint, const QString &lab
     if (letter.isNull())
         return name;
     return QStringLiteral("%1 (%2:)").arg(name, QString(letter));
+}
+
+QString Explorer::pathForDriveInput(const QString &typed, const QStringList &mountPoints)
+{
+    if (typed.size() < 2 || typed.at(1) != QLatin1Char(':') || !typed.at(0).isLetter()
+        || (typed.size() > 2 && typed.at(2) != QLatin1Char('\\') && typed.at(2) != QLatin1Char('/')))
+        return typed;
+    const QChar letter = typed.at(0).toUpper();
+    const QString rest = typed.mid(2).replace(QLatin1Char('\\'), QLatin1Char('/'));
+    if (letter == QLatin1Char('C'))
+        return QDir::cleanPath(QStringLiteral("/") + rest);
+    for (const QString &mount : mountPoints) {
+        if (driveLetterFor(mount, mountPoints) == letter)
+            return QDir::cleanPath(mount + rest);
+    }
+    return typed;
 }
 
 void Explorer::applyTabStripStyle()
