@@ -1429,9 +1429,10 @@ QString Explorer::pathForDriveInput(const QString &typed, const QStringList &mou
         || (typed.size() > 2 && typed.at(2) != QLatin1Char('\\') && typed.at(2) != QLatin1Char('/')))
         return typed;
     const QChar letter = typed.at(0).toUpper();
-    const QString rest = typed.mid(2).replace(QLatin1Char('\\'), QLatin1Char('/'));
+    // Cleaned from the drive's own root first, so "D:\\.." stays on D: as in Windows
+    const QString rest = QDir::cleanPath(QStringLiteral("/") + typed.mid(2).replace(QLatin1Char('\\'), QLatin1Char('/')));
     if (letter == QLatin1Char('C'))
-        return QDir::cleanPath(QStringLiteral("/") + rest);
+        return rest;
     for (const QString &mount : mountPoints) {
         if (driveLetterFor(mount, mountPoints) == letter)
             return QDir::cleanPath(mount + rest);

@@ -1117,6 +1117,9 @@ void Desktop::lockScreen()
 {
     if (!m_lockScreen) return;
     hidePopups();
+    // An open selection holds the keyboard above the lock screen, and a capture still running
+    // would open one after locking
+    cancelSnipFlow();
     m_lockScreen->setWallpaper(m_wallpaper, m_bgColor);
     QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen();
     m_lockScreen->engage(scr ? scr->virtualGeometry() : geometry());
@@ -1290,6 +1293,8 @@ void Desktop::captureScreen(const std::function<void(const QPixmap &, const QStr
 
 bool Desktop::takeScreenshot()
 {
+    if (m_lockScreen && m_lockScreen->isEngaged())
+        return false; // e.g. a delayed knipsel: nothing is captured on a locked screen
     // A second request while a region capture runs joins it: its Knipprogramma is hidden already
     // and comes back through the same finishSnipFlow(). During a full-screen capture it is refused.
     if (m_snipFlowActive)
@@ -1357,6 +1362,8 @@ bool Desktop::takeScreenshot()
 
 bool Desktop::takeFullScreenshot()
 {
+    if (m_lockScreen && m_lockScreen->isEngaged())
+        return false; // e.g. a delayed knipsel: nothing is captured on a locked screen
     // Knipprogramma "Volledig scherm": capture the whole primary screen without a selection
     if (m_snipFlowActive)
         return m_snipFlowFull; // joins a running full-screen capture, like takeScreenshot()
@@ -1437,7 +1444,7 @@ void Desktop::openSnippingTool(const QPixmap &initialSnip, const QString &snipFi
         if (fullScreen ? takeFullScreenshot() : takeScreenshot())
             m_snipRequesters.append(QPointer<SnippingToolApp>(sn));
         else
-            sn->snipRequestFinished(false, QStringLiteral("Er loopt al een andere schermopname. Probeer het daarna opnieuw."));
+            sn->snipRequestFinished(false, QStringLiteral("De schermopname kan nu niet worden gemaakt. Probeer het opnieuw."));
     });
     connect(sn, &SnippingToolApp::snipRequestCancelled, this, &Desktop::cancelSnipFlow);
     connect(sn, &SnippingToolApp::toastRequested, this, &Desktop::showToast);
