@@ -71,8 +71,10 @@
 #include <QJsonObject>
 #include "idlelock.h"
 #include <QKeyEvent>
+#include <QShortcut>
 #include <QEventLoop>
 #include <QElapsedTimer>
+#include <QTimer>
 #include <QStackedWidget>
 #include <QPainter>
 #include <QMessageBox>
@@ -1492,7 +1494,7 @@ int main(int argc, char *argv[])
                 }
                 return caDisp->text();
             };
-            QString caMul, caAdd, caInv, caInvEq, caAfterErr, caDiv0, caDiv, caTiny, caPow;
+            QString caMul, caAdd, caInv, caInvEq, caAfterErr, caDiv0, caDiv, caTiny, caPow, caHuge;
             int caHistAfterInvEq = -1, caHistAfterDiv0 = -1, caHistAfterDiv = -1;
             if (caKeysFound) {
                 caMul = caPress("2 0 0 × 1 0 % =");
@@ -1508,6 +1510,10 @@ int main(int argc, char *argv[])
                 caHistAfterDiv = caHist->count() - before;
                 caTiny = caPress("C 0 , 0 0 0 0 0 0 0 0 0 0 0 0 1 1/x");
                 caPow = caPress("C 2 xʸ 3 =");
+                caPress("C 2");
+                for (int z = 0; z < 308; ++z)
+                    caPress("0");
+                caHuge = caPress("⌫");
             }
             const QString caDivZeroMsg = QStringLiteral("Kan niet delen door nul");
             ARENTO_ASSERT(caKeysFound && caMul == QLatin1String("20") && caAdd == QLatin1String("55"),
@@ -1519,6 +1525,8 @@ int main(int argc, char *argv[])
                           "Rekenmachine: delen door nul is een fout zonder geschiedenisregel; 7 ÷ 2 wel");
             ARENTO_ASSERT(caTiny == QLatin1String("1e+13") && caPow == QLatin1String("8"),
                           "Rekenmachine: 1/x van een kleine waarde werkt en xʸ staat in Standaard");
+            ARENTO_ASSERT(caHuge == QLatin1String("2") + QString(307, QLatin1Char('0')),
+                          "Rekenmachine: Backspace corrigeert ook een invoer die te groot is voor een getal");
 
             SnippingToolApp w11Snip;
             const QList<QPushButton *> w11SnipButtons = w11Snip.findChildren<QPushButton *>();
@@ -1532,12 +1540,92 @@ int main(int argc, char *argv[])
                               && w11SnipModes->actions().value(1)->text() == QLatin1String("Volledig scherm"),
                           "Knipprogramma: alleen werkende knipmodi (Rechthoek en Volledig scherm)");
 
+            // Nieuw: the hosting window hides for the grab and comes back when the capture ends;
+            // a video cannot start while a photo capture handed to the shell is still pending
+            int snipRequests = 0;
+            auto *snipReq = new SnippingToolApp;
+            WinWindow snipHost(79, "Knipprogramma", snipReq);
+            snipHost.show();
+            QObject::connect(snipReq, &SnippingToolApp::newSnipRequested, snipReq, [&snipRequests](bool) { ++snipRequests; });
+            QPushButton *snipNewBtn = snipReq->findChild<QPushButton *>("primaryBtn");
+            QToolButton *snipVideoBtn = snipReq->findChild<QToolButton *>("snipVideoMode");
+            QLabel *snipStatus = snipReq->findChild<QLabel *>("snipStatus");
+            if (snipNewBtn)
+                snipNewBtn->click();
+            const bool snipHiddenWhilePending = snipRequests == 1 && snipReq->snipRequestPending() && snipHost.isHidden();
+            bool snipVideoBlocked = false;
+            if (snipNewBtn && snipVideoBtn && snipStatus) {
+                snipVideoBtn->setChecked(true);
+                snipNewBtn->click();
+                snipVideoBlocked = snipStatus->text().startsWith(QLatin1String("Wacht tot het knipsel klaar is"))
+                    && snipNewBtn->text() != QLatin1String("Stoppen");
+                // The modes are an exclusive group: switch back by choosing Foto
+                if (auto *snipPhotoBtn = snipReq->findChild<QToolButton *>("snipPhotoMode"))
+                    snipPhotoBtn->setChecked(true);
+            }
+            snipReq->snipRequestFinished(false, QStringLiteral("Het scherm kon niet worden vastgelegd."));
+            ARENTO_ASSERT(snipHiddenWhilePending && snipVideoBlocked && !snipReq->snipRequestPending()
+                              && snipHost.isVisible() && snipStatus
+                              && snipStatus->text() == QLatin1String("Het scherm kon niet worden vastgelegd."),
+                          "Knipprogramma: venster verborgen tijdens de opname, geen video zolang die loopt, daarna terug met de foutmelding");
+
+            // Watchdog: the window comes back and the shell is asked to cancel its selection
+            int snipCancels = 0;
+            QObject::connect(snipReq, &SnippingToolApp::snipRequestCancelled, snipReq, [&snipCancels] { ++snipCancels; });
+            if (snipNewBtn)
+                snipNewBtn->click();
+            const bool snipPendingAgain = snipReq->snipRequestPending() && snipHost.isHidden();
+            if (auto *snipDog = snipReq->findChild<QTimer *>("snipWatchdog"))
+                snipDog->start(0);
+            QElapsedTimer snipDogTimer;
+            snipDogTimer.start();
+            while (snipReq->snipRequestPending() && snipDogTimer.elapsed() < 500)
+                QApplication::processEvents(QEventLoop::AllEvents, 20);
+            ARENTO_ASSERT(snipPendingAgain && snipCancels == 1 && !snipReq->snipRequestPending() && snipHost.isVisible(),
+                          "Knipprogramma: na de time-out komt het venster terug en annuleert de shell de selectie");
+            snipHost.hide();
+
+            // A capture at scale 2 has twice the pixels of the overlay: the selection is scaled
+            const QRect snipSel(10, 20, 100, 50);
+            ARENTO_ASSERT(SnipOverlay::selectionToCapture(snipSel, QSize(1920, 1080), QSize(3840, 2160)) == QRect(20, 40, 200, 100)
+                              && SnipOverlay::selectionToCapture(snipSel, QSize(1920, 1080), QSize(1920, 1080)) == snipSel
+                              && SnipOverlay::selectionToCapture(QRect(1900, 1070, 50, 50), QSize(1920, 1080), QSize(1920, 1080))
+                                     == QRect(1900, 1070, 20, 10),
+                          "Knipprogramma: selectie omgerekend naar de pixels van de opname, binnen de opname");
+
+            // Every knipsel gets its own file, written completely before its path is handed on
+            QTemporaryDir snipDir;
+            const QDateTime snipWhen(QDate(2026, 12, 11), QTime(10, 20, 30));
+            QPixmap snipPm(8, 8);
+            snipPm.fill(Qt::red);
+            const QString snipFirst = SnippingToolApp::uniqueSnipPath(snipDir.path(), snipWhen);
+            const bool snipFirstSaved = SnippingToolApp::saveSnipPng(snipPm, snipFirst);
+            const QString snipSecond = SnippingToolApp::uniqueSnipPath(snipDir.path(), snipWhen);
+            ARENTO_ASSERT(snipDir.isValid() && snipFirstSaved && QFileInfo(snipFirst).fileName() == QLatin1String("Knipsel-20261211-102030.png")
+                              && QFileInfo(snipSecond).fileName() == QLatin1String("Knipsel-20261211-102030-2.png")
+                              && !QPixmap(snipFirst).isNull()
+                              && !SnippingToolApp::saveSnipPng(QPixmap(), snipSecond) && !QFileInfo::exists(snipSecond),
+                          "Knipprogramma: uniek pad per knipsel binnen dezelfde seconde en opslaan via QSaveFile");
+
             StickyNotesApp w11Sticky;
             QWidget *w11FmtBar = w11Sticky.findChild<QWidget *>("stickyFormatBar");
             ARENTO_ASSERT(w11FmtBar && w11FmtBar->findChild<QToolButton *>("stickyBold") && w11FmtBar->findChild<QToolButton *>("stickyStrike")
                               && w11FmtBar->findChild<QToolButton *>("stickyBullets") && w11FmtBar->findChild<QToolButton *>("stickyImage")
                               && w11Sticky.findChild<QToolButton *>("stickyNoteMore"),
                           "Plaknotities: notitie met bovenbalk en opmaakbalk (vet, doorhalen, opsomming, afbeelding)");
+            {
+                // + in the open window: the new card is saved before Qt has shown it
+                StickyNotesApp stickyOpen;
+                stickyOpen.show();
+                if (auto *stickyAdd = stickyOpen.findChild<QToolButton *>("stickyAddNote"))
+                    stickyAdd->click();
+                const QByteArray stickySaved = QSettings("Arento", "ArentoOS").value("stickyNotes/json").toByteArray();
+                const int stickyCards = stickyOpen.findChildren<QFrame *>("stickyNote").size();
+                ARENTO_ASSERT(stickyCards > 0 && QJsonDocument::fromJson(stickySaved).array().size() == stickyCards,
+                              "Plaknotities: een nieuwe notitie wordt meteen bewaard, ook voordat ze zichtbaar is");
+                stickyOpen.hide();
+                QSettings("Arento", "ArentoOS").remove("stickyNotes/json");
+            }
 
             SoundRecorderApp w11Rec;
             ARENTO_ASSERT(w11Rec.findChild<QAbstractButton *>("recRecordBtn") && w11Rec.findChild<QComboBox *>("recMicCombo")
@@ -1560,6 +1648,34 @@ int main(int argc, char *argv[])
             ARENTO_ASSERT(w11Cam.findChild<QAbstractButton *>("camShutter") && w11Cam.findChild<QWidget *>("camControlStrip")
                               && w11Cam.findChildren<QPushButton *>().isEmpty(),
                           "Camera: verticale bedieningsstrook met ronde sluiterknop");
+
+            // Exit code 255 after SIGTERM: only an MP4 with a moov index and a video track counts
+            QTemporaryDir camDir;
+            auto mp4Box = [](const QByteArray &type, const QByteArray &payload) -> QByteArray {
+                QByteArray box;
+                const quint32 size = quint32(8 + payload.size());
+                box.append(char((size >> 24) & 0xff));
+                box.append(char((size >> 16) & 0xff));
+                box.append(char((size >> 8) & 0xff));
+                box.append(char(size & 0xff));
+                return box + type + payload;
+            };
+            auto writeCamFile = [&camDir](const QString &name, const QByteArray &bytes) -> QString {
+                const QString path = camDir.filePath(name);
+                QFile f(path);
+                if (f.open(QIODevice::WriteOnly))
+                    f.write(bytes);
+                return path;
+            };
+            const QByteArray camFtyp = mp4Box("ftyp", QByteArray("isom") + QByteArray(4, '\0'));
+            const QByteArray camHdlr = mp4Box("hdlr", QByteArray(8, '\0') + QByteArray("vide") + QByteArray(12, '\0'));
+            const QByteArray camMoov = mp4Box("moov", mp4Box("trak", mp4Box("mdia", camHdlr)));
+            const QString camGood = writeCamFile("good.mp4", camFtyp + mp4Box("mdat", QByteArray(32, 'x')) + camMoov);
+            const QString camNoIndex = writeCamFile("noindex.mp4", camFtyp + mp4Box("mdat", QByteArray(32, 'x')));
+            const QString camTruncated = writeCamFile("truncated.mp4", camFtyp + camMoov.left(camMoov.size() - 6));
+            ARENTO_ASSERT(camDir.isValid() && CameraApp::mp4HasVideoTrack(camGood) && !CameraApp::mp4HasVideoTrack(camNoIndex)
+                              && !CameraApp::mp4HasVideoTrack(camTruncated) && !CameraApp::mp4HasVideoTrack(camDir.filePath("missing.mp4")),
+                          "Camera: na een SIGTERM telt alleen een MP4 met index en videospoor als opgeslagen");
         }
 
         ProApps2::ProAlarm alm{"a1", 7, 30, 0x1F, "/usr/share/sounds/alarm.ogg", true, 9};
@@ -1820,6 +1936,46 @@ int main(int argc, char *argv[])
                           setup.accentColor() == ArentoTheme::tokens(setup.isDarkTheme()).accent,
                           "SetupWizard shows Windows 11 OOBE titles with accent Ja/Volgende button and Overslaan");
 
+            // "Ja" on the keyboard page applies the selected layout even without a row change
+            QSettings("Arento", "ArentoOS").remove("input/keyboard");
+            {
+                UxOobe::SetupWizard kbSetup;
+                kbSetup.setCurrentPage(UxOobe::SetupWizard::KeyboardPage);
+                const bool kbUnsetBefore = !QSettings("Arento", "ArentoOS").contains("input/keyboard");
+                kbSetup.goNext();
+                ARENTO_ASSERT(kbUnsetBefore && QSettings("Arento", "ArentoOS").value("input/keyboard").toString() == "be"
+                                  && kbSetup.currentPage() == UxOobe::SetupWizard::NetworkPage,
+                              "SetupWizard: Ja bevestigt de gekozen toetsenbordindeling, ook zonder andere rij te kiezen");
+            }
+
+            // The chosen name goes to the shared account; when that fails the wizard stays on the
+            // name page with the reason instead of reporting the setup as complete
+            qputenv("ARENTO_NO_ACCOUNTS_SERVICE", "1"); // never rename the real account
+            {
+                UxOobe::SetupWizard nameSetup;
+                bool nameFinished = false;
+                QObject::connect(&nameSetup, &UxOobe::SetupWizard::finishedWizard, [&] { nameFinished = true; });
+                auto *nameEdit = nameSetup.findChild<QLineEdit *>("oobeNameEdit");
+                QString nameErr;
+                const bool sameNameOk = UserAccount::setDisplayName(UserAccount::displayName(), &nameErr);
+                const QString otherName = UserAccount::displayName() + QStringLiteral(" Test");
+                const bool otherNameFails = !UserAccount::setDisplayName(otherName, &nameErr) && !nameErr.isEmpty();
+                QLabel *nameHint = nullptr;
+                for (auto *lbl : nameSetup.findChildren<QLabel *>("oobeHint")) {
+                    if (nameEdit && lbl->parentWidget() == nameEdit->parentWidget())
+                        nameHint = lbl;
+                }
+                if (nameEdit)
+                    nameEdit->setText(otherName);
+                nameSetup.setCurrentPage(UxOobe::SetupWizard::DonePage);
+                nameSetup.goNext();
+                ARENTO_ASSERT(sameNameOk && otherNameFails && nameEdit && nameHint && !nameFinished
+                                  && nameSetup.currentPage() == UxOobe::SetupWizard::UserPage
+                                  && !nameHint->isHidden() && !nameHint->text().isEmpty(),
+                              "SetupWizard: een naam die niet in het account kan worden gezet laat de wizard niet voltooien");
+            }
+            qunsetenv("ARENTO_NO_ACCOUNTS_SERVICE");
+
             bool allSounds = SoundEffects::allEvents().size() == 7;
             for (const SoundEffects::Event ev : SoundEffects::allEvents()) {
                 const QByteArray wav = SoundEffects::synthesizeWav(ev);
@@ -1912,6 +2068,16 @@ int main(int argc, char *argv[])
                       && ShellIpc::isKnownSetting("systemAction")
                       && !ShellIpc::isKnownSetting(QString()),
                       "ShellIpc::ApplySetting geeft enkel gekende instellingen door aan de shell");
+        // The shell can refuse a request (a capture in another mode is running)
+        const auto refuseConn = QObject::connect(&ipc, &ShellIpc::settingRequested, [&ipc](const QString &k, const QStringList &v) {
+            if (k == QLatin1String("systemAction") && v.value(0) == QLatin1String("snip_full"))
+                ipc.refuseSetting();
+        });
+        const bool snipRefused = !ipc.ApplySetting("systemAction", {"snip_full"});
+        const bool nextAccepted = ipc.ApplySetting("systemAction", {"snip"});
+        QObject::disconnect(refuseConn);
+        ARENTO_ASSERT(snipRefused && nextAccepted,
+                      "ShellIpc::ApplySetting meldt een geweigerde aanvraag aan de aanvrager");
 
         QTemporaryDir printDir;
         const QString txtPath = printDir.path() + "/notitie.txt";
@@ -2581,6 +2747,11 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(fitThumbHeightIn({QSize(1280, 800)}, QRect(0, 0, 1600, 900), 4, 160, 90) == 160
                           && fitThumbHeightIn(QList<QSize>(60, QSize(1280, 800)), QRect(0, 0, 1200, 600), 4, 160, 90) == 90,
                       "Alt+Tab: voorbeelden krimpen tot 90 px voordat het paneel scrollt");
+        const QList<QSize> wideAspect{QSize(2, 1)};
+        const QRect narrowArea(0, 0, 363, 648);
+        ARENTO_ASSERT(!thumbLayoutFits(wideAspect, narrowArea, 12, 180)
+                          && thumbLayoutFits(wideAspect, narrowArea, 12, fitThumbHeightIn(wideAspect, narrowArea, 12, 180, 80)),
+                      "Miniaturen: een kaart breder dan het gebied past niet, kleinere kaarten wel");
 
         // Right-click on a card asks for its menu (sticky / move for built-in windows)
         QString menuKey;
@@ -2640,6 +2811,118 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(renameOpen && deskRenamedIdx == 1 && deskRenamedTo == "Werk" && secondDesk->text() == "Werk"
                           && !secondDesk->isRenaming(),
                       "Taakweergave: bureaublad ter plekke hernoemen");
+        {
+            // 800 px with five desktops: "Nieuw bureaublad" lies past the edge, so the strip
+            // scrolls; Tab focus brings the card into view and Enter activates it
+            VirtualDesktopStrip wideStrip;
+            wideStrip.resize(800, 164);
+            QList<DesktopInfo> fiveDesks;
+            for (int i = 0; i < 5; ++i)
+                fiveDesks.append(DesktopInfo{QStringLiteral("Bureaublad %1").arg(i + 1), QPixmap(), i == 0});
+            wideStrip.setDesktops(fiveDesks, false);
+            wideStrip.show();
+            bool wideNewAsked = false;
+            QObject::connect(&wideStrip, &VirtualDesktopStrip::newDesktopRequested, [&] { wideNewAsked = true; });
+            auto *wideScroll = wideStrip.findChild<QScrollArea *>("vdeskScroll");
+            DesktopStripCard *wideNew = wideStrip.newDesktopCard();
+            bool wideNewInView = false;
+            if (wideScroll && wideNew) {
+                QFocusEvent wideFocus(QEvent::FocusIn, Qt::TabFocusReason);
+                QApplication::sendEvent(wideNew, &wideFocus);
+                const QRect inViewport(wideNew->mapTo(wideScroll->viewport(), QPoint(0, 0)), wideNew->size());
+                wideNewInView = wideScroll->viewport()->rect().contains(inViewport);
+                QKeyEvent wideEnter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                QApplication::sendEvent(wideNew, &wideEnter);
+            }
+            ARENTO_ASSERT(wideScroll && wideNew && wideNew->focusPolicy() == Qt::TabFocus
+                              && wideScroll->widget()->width() > wideScroll->viewport()->width()
+                              && wideNewInView && wideNewAsked,
+                          "Taakweergave: bij vijf bureaubladen scrolt de strook en is Nieuw bureaublad met het toetsenbord bereikbaar");
+            // Focused card in view at 1200 px, then the strip shrinks: it scrolls along
+            wideStrip.resize(1200, 164);
+            wideStrip.activateWindow();
+            QApplication::processEvents();
+            bool wideNewStaysInView = false;
+            if (wideScroll && wideNew) {
+                wideNew->setFocus(Qt::TabFocusReason);
+                wideStrip.resize(800, 164);
+                QApplication::processEvents();
+                const QRect shrunk(wideNew->mapTo(wideScroll->viewport(), QPoint(0, 0)), wideNew->size());
+                wideNewStaysInView = wideNew->hasFocus() && wideScroll->viewport()->rect().contains(shrunk);
+            }
+            ARENTO_ASSERT(wideNewStaysInView, "Taakweergave: de gefocuste kaart blijft in beeld als de strook smaller wordt");
+            wideStrip.hide();
+        }
+        {
+            // F2 while renaming inside Task View: the editor ignores it and the event bubbles
+            // back to the overlay, which must not send it to the editor again (stack overflow)
+            TaskViewOverlay renameTv;
+            renameTv.resize(1200, 700);
+            auto *renameStrip = new VirtualDesktopStrip;
+            renameStrip->setDesktops(desks, true);
+            renameTv.setBottomWidget(renameStrip);
+            renameTv.show();
+            renameTv.activateWindow();
+            DesktopStripCard *renameCard = renameStrip->cards().at(1);
+            renameCard->beginRename();
+            QApplication::processEvents();
+            QKeyEvent f2Key(QEvent::KeyPress, Qt::Key_F2, Qt::NoModifier);
+            QApplication::sendEvent(&renameTv, &f2Key);
+            QKeyEvent letterKey(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+            QApplication::sendEvent(&renameTv, &letterKey);
+            ARENTO_ASSERT(renameCard->isRenaming(),
+                          "Taakweergave: F2 tijdens het hernoemen loopt niet eindeloos rond en het hernoemen blijft open");
+            renameCard->cancelRename();
+            renameTv.hide();
+        }
+        {
+            // Keyboard route to the mounted strip: Tab moves from the window cards into the
+            // desktop cards; arrows move between them and Space / F2 reach the focused card
+            TaskViewOverlay keyTv;
+            keyTv.resize(1200, 700);
+            auto *keyStrip = new VirtualDesktopStrip;
+            keyStrip->setDesktops(desks, true);
+            keyTv.setBottomWidget(keyStrip);
+            keyTv.show();
+            keyTv.activateWindow();
+            int keyActivated = -1;
+            QObject::connect(keyStrip, &VirtualDesktopStrip::desktopActivated, [&](int i) { keyActivated = i; });
+            QKeyEvent tabKey(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+            QApplication::sendEvent(&keyTv, &tabKey);
+            const int afterTab = keyTv.focusedDesktopCard();
+            QKeyEvent rightKey(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+            QApplication::sendEvent(&keyTv, &rightKey);
+            const int afterRight = keyTv.focusedDesktopCard();
+            QKeyEvent spaceKey(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+            QApplication::sendEvent(&keyTv, &spaceKey);
+            QKeyEvent deskF2(QEvent::KeyPress, Qt::Key_F2, Qt::NoModifier);
+            QApplication::sendEvent(&keyTv, &deskF2);
+            const bool f2Renames = keyStrip->cards().at(1)->isRenaming();
+            keyStrip->cards().at(1)->cancelRename();
+            QKeyEvent backKey(QEvent::KeyPress, Qt::Key_Backtab, Qt::ShiftModifier);
+            QApplication::sendEvent(&keyTv, &backKey);
+            QApplication::sendEvent(&keyTv, &backKey);
+            ARENTO_ASSERT(afterTab == 0 && afterRight == 1 && keyActivated == 1 && f2Renames
+                              && keyTv.focusedDesktopCard() == -1,
+                          "Taakweergave: Tab bereikt de bureaubladkaarten en Spatie en F2 werken op de gefocuste kaart");
+
+            // Tab selects card 0, then the name of card 1 is clicked: after Enter the keyboard
+            // stays on card 1, so Space must not activate card 0
+            keyActivated = -1;
+            QApplication::processEvents();
+            QApplication::sendEvent(&keyTv, &tabKey);
+            const int beforeMouseRename = keyTv.focusedDesktopCard();
+            DesktopStripCard *mouseCard = keyStrip->cards().at(1);
+            mouseCard->beginRename();
+            QKeyEvent renameEnter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            if (mouseCard->renameEdit())
+                QApplication::sendEvent(mouseCard->renameEdit(), &renameEnter);
+            QApplication::sendEvent(&keyTv, &spaceKey);
+            ARENTO_ASSERT(beforeMouseRename == 0 && !mouseCard->isRenaming() && keyActivated == 1
+                              && keyTv.focusedDesktopCard() == 1,
+                          "Taakweergave: na hernoemen met de muis blijft het toetsenbord op de hernoemde kaart");
+            keyTv.hide();
+        }
 
         // Alt+Tab / Task View cards: 2 px accent selection ring and a close button
         QPixmap ringShot(320, 200);
@@ -2701,6 +2984,74 @@ int main(int argc, char *argv[])
         QApplication::sendEvent(&assistCards, &assistEnter);
         ARENTO_ASSERT(assistCards.cardCount() == 3 && noAssistClose && assistChosen == 4 && !assistCards.isVisible(),
                       "Snap Assist: vensterkaarten in het vrije deel, pijltjes + Enter kiezen een venster");
+
+        // Presented again while still visible (snapped once more with the hotkey): the new
+        // cards and the close button are shown, not only created
+        SnapAssistOverlay assistAgain;
+        assistAgain.present(QRect(0, 0, 640, 720), WinWindow::SnapLeft, assistList);
+        assistAgain.present(QRect(640, 0, 640, 720), WinWindow::SnapRight, assistList);
+        QWidget *againScroll = nullptr; // the previous scroll area is hidden and deleted later
+        for (auto *sa : assistAgain.findChildren<QWidget *>("snapAssistScroll", Qt::FindDirectChildrenOnly)) {
+            if (!sa->isHidden())
+                againScroll = sa;
+        }
+        bool againShown = assistAgain.isVisible() && againScroll && !againScroll->isHidden()
+            && againScroll->findChildren<WindowThumbCard *>().size() == 3;
+        if (againScroll) {
+            for (auto *c : againScroll->findChildren<WindowThumbCard *>())
+                againShown = againShown && !c->isHidden();
+        }
+        int againClose = 0;
+        for (auto *b : assistAgain.findChildren<QPushButton *>("snapAssistClose")) {
+            if (!b->isHidden())
+                ++againClose;
+        }
+        ARENTO_ASSERT(againShown && againClose == 1,
+                      "Snap Assist: opnieuw tonen terwijl het open is laat de nieuwe kaarten en de sluitknop zien");
+        assistAgain.hide();
+
+        // Twelve windows in a narrow zone: the cards scroll and the selected card is brought into view
+        SnapAssistOverlay assistMany;
+        QList<SnapAssistCandidate> manyList;
+        for (int i = 0; i < 12; ++i)
+            manyList.append({100 + i, QStringLiteral("Venster %1").arg(i), QPixmap(), 0});
+        assistMany.present(QRect(0, 0, 443, 688), WinWindow::SnapLeft, manyList);
+        auto *manyScroll = assistMany.findChild<QScrollArea *>("snapAssistScroll");
+        const bool manyOverflow = manyScroll && manyScroll->widget()
+            && manyScroll->widget()->height() > manyScroll->viewport()->height();
+        QKeyEvent manyUp(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier);
+        QApplication::sendEvent(&assistMany, &manyUp); // wraps to the last card
+        bool lastInView = false;
+        if (manyScroll) {
+            WindowThumbCard *lastCard = nullptr;
+            for (auto *c : manyScroll->widget()->findChildren<WindowThumbCard *>()) {
+                if (c->key() == QLatin1String("11"))
+                    lastCard = c;
+            }
+            if (lastCard) {
+                const QRect inViewport(lastCard->mapTo(manyScroll->viewport(), QPoint(0, 0)), lastCard->size());
+                lastInView = manyScroll->viewport()->rect().contains(inViewport);
+            }
+        }
+        ARENTO_ASSERT(manyOverflow && lastInView,
+                      "Snap Assist: te veel kaarten voor de zone scrollen en de gekozen kaart komt in beeld");
+
+        // One wide window in a narrow zone: the card shrinks until it fits the width
+        SnapAssistOverlay assistWide;
+        QPixmap wideShot(200, 100);
+        wideShot.fill(Qt::gray);
+        QList<SnapAssistCandidate> wideList;
+        wideList.append({200, QStringLiteral("Breed"), wideShot, 0});
+        assistWide.present(QRect(0, 0, 443, 736), WinWindow::SnapLeft, wideList);
+        auto *wideScroll = assistWide.findChild<QScrollArea *>("snapAssistScroll");
+        bool wideFits = false;
+        if (wideScroll && wideScroll->widget()) {
+            const auto wideCards = wideScroll->widget()->findChildren<WindowThumbCard *>();
+            wideFits = wideCards.size() == 1 && wideCards.first()->geometry().right() < wideScroll->viewport()->width();
+        }
+        ARENTO_ASSERT(wideFits, "Snap Assist: een brede kaart wordt smaller in plaats van rechts afgesneden");
+        assistWide.hide();
+        assistMany.hide();
     }
 
     // ---- Win+X, shutdown dialog (Alt+F4 on desktop), Ctrl+Alt+Del, Win+Ctrl+F4 ----
@@ -3290,6 +3641,14 @@ int main(int argc, char *argv[])
     // ---- Verkenner als Windows 11: tabbladen in de titelbalk, Start, stationsletters, opdrachtbalk ----
     {
         const QStringList driveMounts = {"/media/usb", "/", "/home/data", "/mnt/backup"};
+        const QString typedRoot = Explorer::pathForDriveInput("C:", driveMounts);
+        const QString typedFolder = Explorer::pathForDriveInput("c:\\usr\\share", driveMounts);
+        const QString typedData = Explorer::pathForDriveInput("D:\\map", driveMounts);
+        const QString typedOther = Explorer::pathForDriveInput("smb://nas/data", driveMounts);
+        ARENTO_ASSERT(typedRoot == "/" && typedFolder == "/usr/share" && typedData == "/home/data/map"
+                          && typedOther == "smb://nas/data"
+                          && Explorer::pathForDriveInput("D:\\..", driveMounts) == "/home/data",
+                      "Verkenner: een getypte stationsletter (C:, D:) opent die schijf");
         const QString rootDrive = Explorer::driveDisplayName("/", "", driveMounts);
         const QString dataDrive = Explorer::driveDisplayName("/home/data", "", driveMounts);
         const QString usbDrive = Explorer::driveDisplayName("/media/usb", "USB-stick", driveMounts);
@@ -3387,6 +3746,11 @@ int main(int argc, char *argv[])
                           && hostWin.findChild<QWidget *>("tabStrip") != nullptr
                           && hostedEx->findChild<QWidget *>("tabStrip") == nullptr && hostedEx->tabCount() == 1,
                       "Verkenner: de tabbladen staan in de titelbalk van het venster (WinWindow)");
+        auto *closeTabSc = hostWin.findChild<QShortcut *>("closeTabShortcut");
+        ARENTO_ASSERT(closeTabSc && closeTabSc->parent() == hostWin.findChild<QWidget *>("tabStrip")
+                          && closeTabSc->context() == Qt::WidgetWithChildrenShortcut
+                          && closeTabSc->key() == QKeySequence(Qt::CTRL | Qt::Key_W),
+                      "Verkenner: Ctrl+W sluit het tabblad ook wanneer de tabbalk in de titelbalk focus heeft");
 
         // The window gets tabbed content: the strip returns to Explorer and stays there
         hostWin.addTabbedContent("Ander venster", new QWidget);

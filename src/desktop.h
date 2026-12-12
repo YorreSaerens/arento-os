@@ -8,6 +8,7 @@
 #include <QPoint>
 #include <QRect>
 #include <QSet>
+#include <QPointer>
 #include "powertoys.h"
 
 class Taskbar;
@@ -38,6 +39,8 @@ class OsdPopup;
 class MagnifierOverlay;
 class OnScreenKeyboard;
 class LiveCaptionsBar;
+class SnippingToolApp;
+class SnipOverlay;
 class GlobalHotkeyManager;
 class SniHost;
 class SettingsDaemon;
@@ -159,7 +162,8 @@ private:
     void openMapsApp();
     void openCrashReporter();
     void openMailApp();
-    void runSystemAction(const QString &act);
+    // false: the shell refuses the action (a capture in another mode is still running)
+    bool runSystemAction(const QString &act);
     void openTerminal(const QString &dir = QString());
     void openSnippingTool(const QPixmap &initialSnip = QPixmap(), const QString &snipFile = QString());
     void openOobeWizard();
@@ -169,10 +173,16 @@ private:
     void showEmojiPicker();
     void openColorPicker();
     void toggleAlwaysOnTop();
-    void takeScreenshot();
-    void takeFullScreenshot();
+    // false: a capture in the other mode is running, so this request gets no knipsel
+    bool takeScreenshot();
+    bool takeFullScreenshot();
     // Copies, saves and opens a captured knipsel in the Knipprogramma
     void deliverSnip(const QPixmap &snip);
+    // Ends a capture started by takeScreenshot()/takeFullScreenshot(): the requesting
+    // Knipprogramma (in the shell or in its own process) shows itself again; an error is reported
+    void finishSnipFlow(bool captured, const QString &error = QString());
+    // A requester gave up waiting: closes the selection and ignores the running capture
+    void cancelSnipFlow();
     void showToast(const QString &title, const QString &message);
     void launchPinnedApp(const QString &appId);
     void openWindow(const QString &appId, const QString &title, QWidget *content, const QSize &initialSize);
@@ -299,4 +309,15 @@ private:
     QLabel *m_toastTitle = nullptr;
     QLabel *m_toastBody = nullptr;
     QTimer *m_toastTimer = nullptr;
+    // Knipprogramma windows in the shell that are hidden while their capture runs
+    QList<QPointer<SnippingToolApp>> m_snipRequesters;
+    // One capture at a time: a request in the same mode joins it and one in the other mode
+    // (region / full screen) is refused; m_snipFlowId tells a
+    // cancelled capture's late callbacks apart from the next one
+    bool m_snipFlowActive = false;
+    bool m_snipFlowFull = false;
+    quint64 m_snipFlowId = 0;
+    QPointer<SnipOverlay> m_snipOverlay;
+    // Primary screen as a pixmap (empty with an error text when that is not possible)
+    void captureScreen(const std::function<void(const QPixmap &, const QString &)> &done);
 };

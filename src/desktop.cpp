@@ -29,6 +29,7 @@
 #include "snihost.h"
 #include "settingsdaemon.h"
 #include "shellipc.h"
+#include "asyncproc.h"
 #include "idlelock.h"
 #include "displaybackend.h"
 #include "fluentchrome.h"
@@ -44,6 +45,8 @@
 #include <QDBusInterface>
 #include <QPropertyAnimation>
 #include <QSaveFile>
+#include <QTemporaryDir>
+#include <memory>
 #include <QRegularExpression>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -582,7 +585,14 @@ Desktop::Desktop(QWidget *parent)
     auto *shellIpc = new ShellIpc(this);
     shellIpc->registerService();
     connect(shellIpc, &ShellIpc::openAppRequested, this, &Desktop::openAppWithFiles);
-    connect(shellIpc, &ShellIpc::settingRequested, this, &Desktop::applySettingFromApp);
+    connect(shellIpc, &ShellIpc::settingRequested, this, [this, shellIpc](const QString &key, const QStringList &values) {
+        if (key == QLatin1String("systemAction")) {
+            if (!runSystemAction(values.value(0)))
+                shellIpc->refuseSetting();
+            return;
+        }
+        applySettingFromApp(key, values);
+    });
 
     m_globalHotkeys = new GlobalHotkeyManager(this);
     m_globalHotkeys->registerDefaults();
@@ -1107,6 +1117,9 @@ void Desktop::lockScreen()
 {
     if (!m_lockScreen) return;
     hidePopups();
+    // An open selection holds the keyboard above the lock screen, and a capture still running
+    // would open one after locking
+    cancelSnipFlow();
     m_lockScreen->setWallpaper(m_wallpaper, m_bgColor);
     QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen();
     m_lockScreen->engage(scr ? scr->virtualGeometry() : geometry());
@@ -1238,45 +1251,167 @@ void Desktop::showEmojiPicker()
     PopupHost::present(dlg);
 }
 
-void Desktop::takeScreenshot()
+void Desktop::captureScreen(const std::function<void(const QPixmap &, const QString &)> &done)
 {
-    hidePopups();
-    QTimer::singleShot(140, this, [this] {
-        auto *scr = QGuiApplication::primaryScreen();
-        if (!scr) return;
+    QScreen *scr = QGuiApplication::primaryScreen();
+    if (!scr) {
+        done(QPixmap(), QStringLiteral("Er is geen scherm gevonden om vast te leggen."));
+        return;
+    }
+    if (!DisplayBackend::isWayland()) {
         const QPixmap pm = scr->grabWindow(0);
-        if (pm.isNull()) return;
-        auto *ov = new SnipOverlay(pm, this);
-        if (DisplayBackend::isX11()) {
-            // Fullscreen top-level so it covers external (focused) apps too.
-            PopupHost::makeFloating(ov, this, PopupHost::Options{false, false});
-            ov->setGeometry(scr->geometry());
-            PopupHost::present(ov);
-        } else {
-            ov->setGeometry(rect());
-            ov->show();
-            ov->raise();
-        }
-        ov->setFocus();
-        connect(ov, &SnipOverlay::cancelled, ov, &QWidget::deleteLater);
-        connect(ov, &SnipOverlay::regionCaptured, this, [this, ov](const QPixmap &cropped) {
-            ov->deleteLater();
-            deliverSnip(cropped);
-        });
-    });
+        done(pm, pm.isNull() ? QStringLiteral("Het scherm kon niet worden vastgelegd.") : QString());
+        return;
+    }
+    // Wayland: a root-window grab returns an empty pixmap. grim captures through the
+    // compositor's screencopy protocol (wlroots, like the ScreenCast portal we configure).
+    const QString grim = QStandardPaths::findExecutable(QStringLiteral("grim"));
+    if (grim.isEmpty()) {
+        done(QPixmap(), QStringLiteral("Schermopname is in deze Wayland-sessie niet mogelijk: installeer grim."));
+        return;
+    }
+    const QRect g = scr->geometry();
+    // grim writes the PNG with the umask's mode (often 0644): the capture goes into a private
+    // directory (0700) that lives until the callback and is removed with the file afterwards
+    auto tmpDir = std::make_shared<QTemporaryDir>(
+        QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)).filePath(QStringLiteral("arento-snip-XXXXXX")));
+    if (!tmpDir->isValid()) {
+        done(QPixmap(), QStringLiteral("Het scherm kon niet worden vastgelegd."));
+        return;
+    }
+    const QString file = tmpDir->filePath(QStringLiteral("snip.png"));
+    const QString region = QStringLiteral("%1,%2 %3x%4").arg(g.x()).arg(g.y()).arg(g.width()).arg(g.height());
+    AsyncProc::run(grim, {QStringLiteral("-g"), region, QStringLiteral("-t"), QStringLiteral("png"), file}, this,
+                   [done, file, tmpDir](int exitCode, const QString &, const QString &) {
+                       QPixmap pm;
+                       if (exitCode == 0)
+                           pm.load(file);
+                       tmpDir->remove();
+                       done(pm, pm.isNull() ? QStringLiteral("Het scherm kon niet worden vastgelegd.") : QString());
+                   });
 }
 
-void Desktop::takeFullScreenshot()
+bool Desktop::takeScreenshot()
 {
-    // Knipprogramma "Volledig scherm": capture the whole primary screen without a selection
+    if (m_lockScreen && m_lockScreen->isEngaged())
+        return false; // e.g. a delayed knipsel: nothing is captured on a locked screen
+    // A second request while a region capture runs joins it: its Knipprogramma is hidden already
+    // and comes back through the same finishSnipFlow(). During a full-screen capture it is refused.
+    if (m_snipFlowActive)
+        return !m_snipFlowFull;
+    m_snipFlowActive = true;
+    m_snipFlowFull = false;
+    const quint64 flow = ++m_snipFlowId;
     hidePopups();
-    QTimer::singleShot(140, this, [this] {
-        auto *scr = QGuiApplication::primaryScreen();
-        if (!scr) return;
-        const QPixmap pm = scr->grabWindow(0);
-        if (!pm.isNull())
-            deliverSnip(pm);
+    QTimer::singleShot(140, this, [this, flow] {
+        if (flow != m_snipFlowId)
+            return; // cancelled meanwhile
+        captureScreen([this, flow](const QPixmap &pm, const QString &error) {
+            if (flow != m_snipFlowId)
+                return;
+            if (pm.isNull()) {
+                finishSnipFlow(false, error);
+                return;
+            }
+            auto *ov = new SnipOverlay(pm, this);
+            m_snipOverlay = ov;
+            QScreen *scr = QGuiApplication::primaryScreen();
+            bool overlayLayer = false;
+            if (DisplayBackend::isWayland() && scr) {
+                // The desktop is the background layer below every window: the selection gets
+                // an overlay layer surface of its own that takes the keyboard (Esc / Enter)
+                DisplayBackend::LayerSurfaceConfig cfg;
+                cfg.role = DisplayBackend::LayerRole::Overlay;
+                cfg.anchors = DisplayBackend::AnchorTop | DisplayBackend::AnchorBottom
+                            | DisplayBackend::AnchorLeft | DisplayBackend::AnchorRight;
+                cfg.exclusiveZone = -1;
+                cfg.keyboard = DisplayBackend::KeyboardInteractivity::Exclusive;
+                cfg.scope = QStringLiteral("arento-snip");
+                cfg.screen = scr;
+                ov->resize(scr->geometry().size());
+                overlayLayer = DisplayBackend::configureLayerSurface(ov, cfg);
+                if (!overlayLayer)
+                    ov->setWindowFlags(Qt::Widget); // no layer shell: back to a child of the desktop
+            }
+            if (DisplayBackend::isX11() && scr) {
+                // Fullscreen top-level so it covers external (focused) apps too.
+                PopupHost::makeFloating(ov, this, PopupHost::Options{false, false});
+                ov->setGeometry(scr->geometry());
+                PopupHost::present(ov);
+            } else if (overlayLayer) {
+                ov->show();
+                ov->activateWindow();
+            } else {
+                ov->setGeometry(rect());
+                ov->show();
+                ov->raise();
+            }
+            ov->setFocus();
+            connect(ov, &SnipOverlay::cancelled, this, [this, ov] {
+                ov->deleteLater();
+                finishSnipFlow(false);
+            });
+            connect(ov, &SnipOverlay::regionCaptured, this, [this, ov](const QPixmap &cropped) {
+                ov->deleteLater();
+                deliverSnip(cropped);
+            });
+        });
     });
+    return true;
+}
+
+bool Desktop::takeFullScreenshot()
+{
+    if (m_lockScreen && m_lockScreen->isEngaged())
+        return false; // e.g. a delayed knipsel: nothing is captured on a locked screen
+    // Knipprogramma "Volledig scherm": capture the whole primary screen without a selection
+    if (m_snipFlowActive)
+        return m_snipFlowFull; // joins a running full-screen capture, like takeScreenshot()
+    m_snipFlowActive = true;
+    m_snipFlowFull = true;
+    const quint64 flow = ++m_snipFlowId;
+    hidePopups();
+    QTimer::singleShot(140, this, [this, flow] {
+        if (flow != m_snipFlowId)
+            return;
+        captureScreen([this, flow](const QPixmap &pm, const QString &error) {
+            if (flow != m_snipFlowId)
+                return;
+            if (pm.isNull())
+                finishSnipFlow(false, error);
+            else
+                deliverSnip(pm);
+        });
+    });
+    return true;
+}
+
+void Desktop::finishSnipFlow(bool captured, const QString &error)
+{
+    m_snipFlowActive = false;
+    m_snipOverlay.clear();
+    const QList<QPointer<SnippingToolApp>> requesters = m_snipRequesters;
+    m_snipRequesters.clear();
+    for (const QPointer<SnippingToolApp> &sn : requesters) {
+        if (sn)
+            sn->snipRequestFinished(captured, error);
+    }
+    // A Knipprogramma in its own process hid itself as well and waits for this signal
+    ShellIpc::broadcastSnipFinished(captured, error);
+    if (!error.isEmpty())
+        showToast(QStringLiteral("Knipprogramma"), error);
+}
+
+void Desktop::cancelSnipFlow()
+{
+    if (!m_snipFlowActive)
+        return;
+    ++m_snipFlowId; // a capture or selection still running is ignored from now on
+    if (SnipOverlay *ov = m_snipOverlay.data()) {
+        ov->hide();
+        ov->deleteLater();
+    }
+    finishSnipFlow(false);
 }
 
 void Desktop::deliverSnip(const QPixmap &snip)
@@ -1284,8 +1419,11 @@ void Desktop::deliverSnip(const QPixmap &snip)
     QApplication::clipboard()->setPixmap(snip);
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/Schermafbeeldingen";
     QDir().mkpath(dir);
-    const QString file = dir + "/Knipsel-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".png";
-    const bool saved = snip.save(file, "PNG");
+    // A path of its own per knipsel (two captures within one second do not overwrite each
+    // other), written through QSaveFile: the path is only handed on once the PNG is complete
+    const QString file = SnippingToolApp::uniqueSnipPath(dir, QDateTime::currentDateTime());
+    const bool saved = SnippingToolApp::saveSnipPng(snip, file);
+    finishSnipFlow(true);
     // Only hand the file to the Knipprogramma process when it exists; otherwise the
     // in-shell window opens with the knipsel itself.
     openSnippingTool(snip, saved ? file : QString());
@@ -1301,12 +1439,14 @@ void Desktop::openSnippingTool(const QPixmap &initialSnip, const QString &snipFi
         return;
     auto *sn = new SnippingToolApp(initialSnip);
     sn->setDarkTheme(m_dark);
-    connect(sn, &SnippingToolApp::newSnipRequested, this, [this](bool fullScreen) {
-        if (fullScreen)
-            takeFullScreenshot();
+    connect(sn, &SnippingToolApp::newSnipRequested, this, [this, sn](bool fullScreen) {
+        // The window hid itself for the grab; finishSnipFlow() shows it again
+        if (fullScreen ? takeFullScreenshot() : takeScreenshot())
+            m_snipRequesters.append(QPointer<SnippingToolApp>(sn));
         else
-            takeScreenshot();
+            sn->snipRequestFinished(false, QStringLiteral("De schermopname kan nu niet worden gemaakt. Probeer het opnieuw."));
     });
+    connect(sn, &SnippingToolApp::snipRequestCancelled, this, &Desktop::cancelSnipFlow);
     connect(sn, &SnippingToolApp::toastRequested, this, &Desktop::showToast);
     openWindow("snip", "Knipprogramma", sn, QSize(860, 580));
 }
@@ -1554,16 +1694,19 @@ void Desktop::openMailApp()
     openWindow("mail", "Mail & Agenda", ml, QSize(680, 480));
 }
 
-void Desktop::runSystemAction(const QString &act)
+bool Desktop::runSystemAction(const QString &act)
 {
+    if (act == "snip")
+        return takeScreenshot();
+    if (act == "snip_full")
+        return takeFullScreenshot();
     if (act == "dark_on")            applyGlobalTheme(true);
     else if (act == "dark_off")      applyGlobalTheme(false);
     else if (act == "lock")          lockScreen();
     else if (act == "colorpicker")   openColorPicker();
     else if (act == "magnifier")     { if (m_magnifier) m_magnifier->toggleOpen(); }
     else if (act == "osk")           { if (m_osk) m_osk->toggleOpen(size()); }
-    else if (act == "snip")          takeScreenshot();
-    else if (act == "snip_full")     takeFullScreenshot();
+    else if (act == "snip_cancel")   cancelSnipFlow();
     else if (act == "security")      openSecurityCenter();
     else if (act == "drivers")       openDriverManager();
     else if (act == "taskmgr")       openTaskManager();
@@ -1582,6 +1725,7 @@ void Desktop::runSystemAction(const QString &act)
     else if (act == "crashes")       openCrashReporter();
     else if (act == "mail")          openMailApp();
     else if (act == "oobe")          openOobeWizard();
+    return true;
 }
 
 void Desktop::openTerminal(const QString &dir)
@@ -2926,10 +3070,53 @@ void Desktop::rebuildVirtualDesktopBar()
         m_vdeskBar = nullptr;
     }
     const bool inTaskView = m_taskView && m_taskView->isVisible();
-    m_vdeskBar = new QWidget(inTaskView ? static_cast<QWidget *>(m_taskView) : this);
+    if (inTaskView) {
+        // Task View: the Windows 11 desktop strip (inline rename, drop targets for the window
+        // cards, Tab focus, scrolls horizontally when the desktops do not fit)
+        QSettings names("Arento", "ArentoOS");
+        QList<DesktopInfo> desks;
+        for (int i = 0; i < m_desktopCount; ++i) {
+            DesktopInfo d;
+            d.name = names.value(QString("desktops/name_%1").arg(i), QString("Bureaublad %1").arg(i + 1)).toString();
+            d.current = i == m_currentDesktop;
+            desks.append(d);
+        }
+        auto *strip = new VirtualDesktopStrip(m_taskView);
+        strip->setDesktops(desks, m_dark);
+        connect(strip, &VirtualDesktopStrip::desktopActivated, this, [this](int i) { switchVirtualDesktop(i); });
+        connect(strip, &VirtualDesktopStrip::newDesktopRequested, this, [this] {
+            ++m_desktopCount;
+            switchVirtualDesktop(m_desktopCount - 1);
+        });
+        connect(strip, &VirtualDesktopStrip::desktopRenamed, this, [](int i, const QString &name) {
+            QSettings("Arento", "ArentoOS").setValue(QString("desktops/name_%1").arg(i), name);
+        });
+        connect(strip, &VirtualDesktopStrip::windowDropped, this,
+                [this](int winId, int desk) { moveWindowToDesktop(winId, desk); });
+        const QPointer<VirtualDesktopStrip> stripGuard(strip);
+        connect(strip, &VirtualDesktopStrip::contextMenuRequested, this,
+                [this, stripGuard](int i, const QPoint &globalPos) {
+            QMenu m(stripGuard.data());
+            m.addAction("Hernoemen", this, [stripGuard, i] {
+                if (stripGuard && i >= 0 && i < stripGuard->cards().size())
+                    stripGuard->cards().at(i)->beginRename();
+            });
+            m.addAction("Achtergrond kiezen...", this, [this, i] {
+                closeTaskView();
+                const QString wp = QFileDialog::getOpenFileName(this, "Achtergrond voor bureaublad kiezen",
+                    QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+                    "Afbeeldingen (*.png *.jpg *.jpeg *.webp)");
+                if (!wp.isEmpty()) setWallpaperForDesktop(i, wp);
+            });
+            m.exec(globalPos);
+        });
+        m_vdeskBar = strip;
+        m_taskView->setBottomWidget(strip);
+        return;
+    }
+    m_vdeskBar = new QWidget(this);
     m_vdeskBar->setObjectName("vdeskBar");
-    // In Task View the window cards are dragged onto a desktop instead of chips
-    const bool hasWins = !m_windows.isEmpty() && !inTaskView;
+    const bool hasWins = !m_windows.isEmpty();
     const int barH = hasWins ? 132 : 88;
     m_vdeskBar->setFixedHeight(barH);
     m_vdeskBar->setStyleSheet(m_dark
@@ -2988,8 +3175,7 @@ void Desktop::rebuildVirtualDesktopBar()
         }
         const QString deskName = QSettings("Arento", "ArentoOS")
             .value(QString("desktops/name_%1").arg(i), QString("Bureaublad %1").arg(i + 1)).toString();
-        auto *b = new DropDesktopCard(inTaskView ? deskName
-                                                 : QString("%1\n%2 venster(s)").arg(deskName).arg(winCount), m_vdeskBar);
+        auto *b = new DropDesktopCard(QString("%1\n%2 venster(s)").arg(deskName).arg(winCount), m_vdeskBar);
         b->setObjectName("deskCard");
         b->setProperty("active", i == m_currentDesktop);
         b->setFixedSize(160, 60);
@@ -3035,13 +3221,7 @@ void Desktop::rebuildVirtualDesktopBar()
     hl->addStretch();
     outer->addLayout(hl);
 
-    if (inTaskView) {
-        m_vdeskBar->setStyleSheet(m_vdeskBar->styleSheet().replace(
-            QRegularExpression("QWidget#vdeskBar \\{[^}]*\\}"), "QWidget#vdeskBar { background: transparent; }"));
-        m_taskView->setBottomWidget(m_vdeskBar);
-    } else {
-        m_vdeskBar->setGeometry(0, height() - m_taskbar->height() - barH, width(), barH);
-    }
+    m_vdeskBar->setGeometry(0, height() - m_taskbar->height() - barH, width(), barH);
 }
 
 void Desktop::switchVirtualDesktop(int desktopIndex)

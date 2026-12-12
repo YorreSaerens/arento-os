@@ -332,8 +332,21 @@ int main(int argc, char *argv[])
             w = themed(new MailApp, darkInit, applyDark);
         } else if (standaloneApp == "snip") {
             auto *sn = themed(new SnippingToolApp(QPixmap(fileArgs.value(0))), darkInit, applyDark);
-            QObject::connect(sn, &SnippingToolApp::newSnipRequested, sn, [](bool fullScreen) {
-                ShellIpc::sendSetting("systemAction", {fullScreen ? QStringLiteral("snip_full") : QStringLiteral("snip")});
+            // The window hides itself for the grab and comes back when the shell reports
+            // org.arento.Shell.SnipFinished (captured, cancelled or failed)
+            auto *snipFollower = new SnipFollower(sn);
+            QObject::connect(snipFollower, &SnipFollower::snipFinished, sn,
+                             [sn](bool captured, const QString &error) { sn->snipRequestFinished(captured, error); });
+            QObject::connect(sn, &SnippingToolApp::newSnipRequested, sn, [sn](bool fullScreen) {
+                // true only means the shell received the request, not that a knipsel was made
+                const bool accepted = ShellIpc::sendSetting(
+                    "systemAction", {fullScreen ? QStringLiteral("snip_full") : QStringLiteral("snip")});
+                if (!accepted)
+                    sn->snipRequestFinished(false, QStringLiteral("De shell heeft de schermopname niet aangenomen. "
+                                                                  "Mogelijk loopt er al een andere. Probeer het opnieuw."));
+            });
+            QObject::connect(sn, &SnippingToolApp::snipRequestCancelled, sn, [] {
+                ShellIpc::sendSetting("systemAction", {QStringLiteral("snip_cancel")});
             });
             QObject::connect(sn, &SnippingToolApp::toastRequested, sn, [](const QString &title, const QString &msg) {
                 ShellIpc::notify("Knipprogramma", title, msg);
