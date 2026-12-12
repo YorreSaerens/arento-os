@@ -1,6 +1,7 @@
 #include "shellipc.h"
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
+#include <QDBusError>
 #include <QDBusMessage>
 #include <QDir>
 #include <QFileInfo>
@@ -60,6 +61,12 @@ bool ShellIpc::forwardToRunningShell(const QString &appId, const QStringList &fi
                                                       QString::fromLatin1(kInterface), QStringLiteral("OpenApp"));
     msg << appId << files;
     const QDBusMessage reply = bus.call(msg, QDBus::Block, 5000);
+    // A timeout does not withdraw the request: a busy shell still carries it out later, so opening
+    // the app here as well would give two windows. Only when the shell is gone is it really lost.
+    if (reply.type() == QDBusMessage::ErrorMessage
+        && QDBusError(reply).type() == QDBusError::NoReply
+        && iface->isServiceRegistered(QString::fromLatin1(kService)).value())
+        return true;
     return reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()
         && reply.arguments().constFirst().toBool();
 }

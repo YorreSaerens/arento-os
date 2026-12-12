@@ -1953,6 +1953,14 @@ int main(int argc, char *argv[])
         const bool paintStatusOk = paintCursor && paintSize && paintSize->text().contains("960");
         ARENTO_ASSERT(paintMenus == wantMenus && paintZoomOk && paintStatusOk,
                       "Paint heeft de menu's Bestand/Bewerken/Weergave, een zoomschuifregelaar en statusbalklabels");
+        auto *paintColor2 = w11Paint.findChild<QPushButton *>("paintColor2");
+        const auto paintSwatches = w11Paint.findChildren<QPushButton *>("paletteSwatch");
+        bool swatchesReachable = paintSwatches.size() == 20 && paintColor2
+                                 && paintColor2->focusPolicy() == Qt::TabFocus && !paintColor2->accessibleName().isEmpty();
+        for (QPushButton *sw : paintSwatches)
+            swatchesReachable = swatchesReachable && sw->focusPolicy() == Qt::TabFocus && !sw->accessibleName().isEmpty()
+                                && sw->styleSheet().contains(":focus");
+        ARENTO_ASSERT(swatchesReachable, "Paint: Kleur 2 en het palet zijn met Tab bereikbaar en hebben een naam en focusring");
 
         ClockApp w11Clock;
         QStringList clockNav;
@@ -1996,8 +2004,13 @@ int main(int argc, char *argv[])
             QApplication::processEvents();
             const int lineH = photoHint->fontMetrics().height();
             const int need = photoHint->heightForWidth(photoHint->width());
+            // The drawn text itself, in viewport coordinates (the label is centred in the canvas)
+            const QRect hintText = photoHint->fontMetrics()
+                                       .boundingRect(photoHint->contentsRect(),
+                                                     int(photoHint->alignment()) | Qt::TextWordWrap, photoHint->text())
+                                       .translated(photoHint->mapTo(photoCanvas->viewport(), QPoint(0, 0)));
             hintHeightOk = need > lineH && photoHint->height() >= need
-                           && need <= photoCanvas->viewport()->height();
+                           && photoCanvas->viewport()->rect().contains(hintText);
             photoCanvas->setMinimumWidth(0);
             photoCanvas->setMaximumWidth(QWIDGETSIZE_MAX);
         }
@@ -2024,6 +2037,17 @@ int main(int argc, char *argv[])
         }
         ARENTO_ASSERT(missingRejected && bigOpened && zoomLabelsMatch,
                       "Foto's: openImage meldt mislukken en zoomknop en statusbalk tonen hetzelfde percentage");
+
+        // Screen readers hear the action the favourite button performs now
+        bool favNamesOk = false;
+        if (auto *favBtn = w11Photos.findChild<QToolButton *>("photoFavorite"); favBtn && bigOpened) {
+            const bool before = favBtn->accessibleName() == "Toevoegen aan favorieten";
+            favBtn->click();
+            const bool added = favBtn->accessibleName() == "Verwijderen uit favorieten";
+            favBtn->click();
+            favNamesOk = before && added && favBtn->accessibleName() == "Toevoegen aan favorieten";
+        }
+        ARENTO_ASSERT(favNamesOk, "Foto's: de toegankelijke naam van de favorietenknop volgt de status");
 
         // "Instellen als achtergrond": a copy a virtual desktop still uses is kept, and a source
         // that no longer holds an image leaves the current wallpaper setting alone.
@@ -2052,6 +2076,8 @@ int main(int argc, char *argv[])
                 wpKeptForDesktop = !secondWp.isEmpty() && secondWp != firstWp && QFile::exists(firstWp);
                 QFile emptied(smallPhoto);
                 if (emptied.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    // Recognised as PNG (valid signature) but there is nothing to decode
+                    emptied.write(QByteArray::fromHex("89504e470d0a1a0a"));
                     emptied.close();
                     const int before = QDir(QFileInfo(secondWp).absolutePath()).entryList(QDir::Files).size();
                     photoWpAct->trigger();

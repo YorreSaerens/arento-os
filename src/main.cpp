@@ -4,6 +4,7 @@
 #include <QIcon>
 #include <QCommandLineParser>
 #include <QSettings>
+#include <QMessageBox>
 #include <QTranslator>
 #include <QLocale>
 #include <QProcess>
@@ -237,8 +238,12 @@ int main(int argc, char *argv[])
             w = pv;
         } else if (standaloneApp == "paint") {
             auto *pa = themed(new PaintApp, darkInit, applyDark);
-            if (!fileArgs.isEmpty())
-                pa->openImage(fileArgs.first());
+            if (!fileArgs.isEmpty() && !pa->openImage(fileArgs.first())) {
+                delete pa; // no empty document for a file that did not open
+                QMessageBox::warning(nullptr, QStringLiteral("Paint"),
+                                     QStringLiteral("Paint kan de afbeelding niet openen."));
+                return 1;
+            }
             w = pa;
         } else if (standaloneApp == "explorer") {
             auto *ex = themed(new Explorer(startDir), darkInit, applyDark);

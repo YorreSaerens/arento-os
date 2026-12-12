@@ -5,6 +5,7 @@
 #include "printhelper.h"
 #include "startmenu.h"
 #include "useraccount.h"
+#include "asyncproc.h"
 #include <QShortcut>
 #include <QKeySequence>
 #include <QVBoxLayout>
@@ -257,7 +258,12 @@ QToolButton *iconButton(QWidget *parent, const QString &glyph, const QString &ti
 // while the .trashinfo restore metadata is cut short (disk full). It can also pick the trash
 // folder of another volume, which Verkenner cannot show or restore. Verify all three and undo
 // the move when one is wrong, so a photo is only gone from its folder when it can be restored.
-bool moveToTrashVerified(const QString &path)
+enum class TrashResult {
+    Trashed,
+    Unchanged, // nothing moved, or the photo was put back
+    Stranded,  // moved, but putting it back failed: *leftAt says where the photo is now
+};
+TrashResult moveToTrashVerified(const QString &path, QString *leftAt)
 {
     const QFileInfo src(path);
     const QString absPath = QDir::cleanPath(src.absoluteFilePath());
@@ -267,7 +273,7 @@ bool moveToTrashVerified(const QString &path)
     const QDateTime srcModified = src.lastModified();
     QString trashed;
     if (!QFile::moveToTrash(path, &trashed) || trashed.isEmpty())
-        return false;
+        return TrashResult::Unchanged;
     const QFileInfo tfi(trashed);
     const QString trashDir = QFileInfo(tfi.absolutePath()).absolutePath(); // <trash>/files -> <trash>
     const QString infoPath = trashDir + QStringLiteral("/info/") + tfi.fileName() + QStringLiteral(".trashinfo");
@@ -287,18 +293,20 @@ bool moveToTrashVerified(const QString &path)
     const QFileInfo now(absPath);
     const bool sourceKept = now.exists() && now.size() == srcSize && now.lastModified() == srcModified;
     if (metaOk && homeOk && !sourceKept)
-        return true;
+        return TrashResult::Trashed;
     if (!sourceKept) {
         // Metadata incomplete or a trash Arento cannot restore from: put the photo back first.
         // rename() refuses an occupied name, so the trash entry is kept in that case.
-        if (!QFile::rename(trashed, absPath))
-            return false;
+        if (!QFile::rename(trashed, absPath)) {
+            *leftAt = trashed;
+            return TrashResult::Stranded;
+        }
     } else {
         // The source could not be removed: drop the extra copy/hard link in the Prullenbak.
         QFile::remove(trashed);
     }
     QFile::remove(infoPath);
-    return false;
+    return TrashResult::Unchanged;
 }
 
 void addShortcut(QWidget *owner, const QKeySequence &seq, const std::function<void()> &fn)
@@ -576,7 +584,8 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
             fresh = true;
         }
         // The photo on disk may have changed since it was shown: only switch to a readable image.
-        if (!QImageReader(wp).canRead()) {
+        // Decode it: canRead() already accepts a file with only a valid signature.
+        if (QImageReader(wp).read().isNull()) {
             if (fresh)
                 QFile::remove(wp);
             m_infoLabel->setText("Kan de achtergrond niet instellen.");
@@ -739,9 +748,7 @@ bool PhotoViewer::openImage(const QString &path)
 
     const QStringList favs = QSettings("Arento", "ArentoOS").value("photos/favorites").toStringList();
     const bool fav = favs.contains(m_currentPath);
-    m_favBtn->setChecked(fav);
-    setGlyph(m_favBtn, fav ? "heart_filled" : "heart", 16);
-    m_favBtn->setToolTip(fav ? "Verwijderen uit favorieten" : "Toevoegen aan favorieten");
+    setFavoriteState(fav);
 
     m_titleLabel->setText(fi.fileName());
     setWindowTitle(fi.fileName() + " — Foto's");
@@ -766,8 +773,17 @@ void PhotoViewer::deleteCurrent()
         return;
     const QString victim = m_currentPath;
     const int idx = int(m_siblings.indexOf(victim));
-    if (!moveToTrashVerified(victim)) {
+    QString leftAt;
+    const TrashResult trashed = moveToTrashVerified(victim, &leftAt);
+    if (trashed == TrashResult::Unchanged) {
         m_infoLabel->setText("Kan het bestand niet naar de Prullenbak verplaatsen.");
+        return;
+    }
+    if (trashed == TrashResult::Stranded) {
+        // The photo is no longer at its old path; another file may have taken that name
+        if (!openImage(victim))
+            showEmptyState();
+        m_infoLabel->setText("Terugzetten is mislukt. De foto staat nu in: " + QDir::toNativeSeparators(leftAt));
         return;
     }
     QStringList rest = m_siblings;
@@ -796,14 +812,22 @@ void PhotoViewer::showEmptyState()
     m_imgLabel->setWordWrap(true);
     m_imgLabel->setContentsMargins(24, 0, 24, 0);
     m_scroll->setWidgetResizable(true);
-    m_favBtn->setChecked(false);
-    setGlyph(m_favBtn, "heart", 16);
-    m_favBtn->setToolTip("Toevoegen aan favorieten");
+    setFavoriteState(false);
     m_zoomLabel->setText("100%");
     m_titleLabel->setText("Foto's");
     setWindowTitle("Foto's");
     updateInfoPanel();
     layoutOverlays();
+}
+
+void PhotoViewer::setFavoriteState(bool on)
+{
+    const QSignalBlocker block(m_favBtn);
+    const QString tip = on ? QStringLiteral("Verwijderen uit favorieten") : QStringLiteral("Toevoegen aan favorieten");
+    m_favBtn->setChecked(on);
+    setGlyph(m_favBtn, on ? "heart_filled" : "heart", 16);
+    m_favBtn->setToolTip(tip);
+    m_favBtn->setAccessibleName(tip);
 }
 
 void PhotoViewer::toggleFavorite()
@@ -834,8 +858,7 @@ void PhotoViewer::toggleFavorite()
         m_infoLabel->setText("Kan de favorieten niet opslaan. Probeer het opnieuw.");
         return;
     }
-    setGlyph(m_favBtn, on ? "heart_filled" : "heart", 16);
-    m_favBtn->setToolTip(on ? "Verwijderen uit favorieten" : "Toevoegen aan favorieten");
+    setFavoriteState(on);
     m_infoLabel->setText(on ? "Toegevoegd aan favorieten." : "Verwijderd uit favorieten.");
 }
 
@@ -1643,12 +1666,14 @@ PaintApp::PaintApp(QWidget *parent)
         m_color1Btn->setObjectName("paintColor1");
         m_color1Btn->setToolTip("Kleur 1 (linkermuisknop)");
         m_color1Btn->setFixedSize(32, 32);
-        m_color1Btn->setFocusPolicy(Qt::NoFocus);
+        m_color1Btn->setAccessibleName("Kleur 1");
+        m_color1Btn->setFocusPolicy(Qt::TabFocus);
         m_color2Btn = new QPushButton(ribbon);
         m_color2Btn->setObjectName("paintColor2");
         m_color2Btn->setToolTip("Kleur 2 (rechtermuisknop en gum)");
         m_color2Btn->setFixedSize(26, 26);
-        m_color2Btn->setFocusPolicy(Qt::NoFocus);
+        m_color2Btn->setAccessibleName("Kleur 2");
+        m_color2Btn->setFocusPolicy(Qt::TabFocus);
         connect(m_color1Btn, &QPushButton::clicked, this, [this] { m_activeColor = 0; refreshColorSwatches(); });
         connect(m_color2Btn, &QPushButton::clicked, this, [this] { m_activeColor = 1; refreshColorSwatches(); });
         lay->addWidget(m_color1Btn, 0, Qt::AlignVCenter);
@@ -1664,6 +1689,9 @@ PaintApp::PaintApp(QWidget *parent)
         static const char *const paletteHex[20] = {
             "#000000", "#7f7f7f", "#880015", "#ed1c24", "#ff7f27", "#fff200", "#22b14c", "#00a2e8", "#3f48cc", "#a349a4",
             "#ffffff", "#c3c3c3", "#b97a57", "#ffaec9", "#ffc90e", "#efe4b0", "#b5e61d", "#99d9ea", "#7092be", "#c8bfe7"};
+        static const char *const paletteNames[20] = {
+            "Zwart", "Grijs", "Donkerrood", "Rood", "Oranje", "Geel", "Groen", "Turquoise", "Indigo", "Paars",
+            "Wit", "Lichtgrijs", "Bruin", "Roze", "Goud", "Lichtgeel", "Limoen", "Lichtturquoise", "Blauwgrijs", "Lavendel"};
         auto *grid = new QGridLayout;
         grid->setSpacing(4);
         for (int i = 0; i < 20; ++i) {
@@ -1671,10 +1699,10 @@ PaintApp::PaintApp(QWidget *parent)
             auto *sw = new QPushButton(ribbon);
             sw->setObjectName("paletteSwatch");
             sw->setFixedSize(20, 20);
-            sw->setFocusPolicy(Qt::NoFocus);
-            sw->setToolTip(col.name());
-            sw->setStyleSheet(QString("QPushButton { background: %1; border: 1px solid rgba(128,128,128,150); border-radius: 10px; }"
-                                      "QPushButton:hover { border: 2px solid rgba(128,128,128,230); }").arg(col.name()));
+            sw->setFocusPolicy(Qt::TabFocus);
+            sw->setToolTip(QString::fromUtf8(paletteNames[i]));
+            sw->setAccessibleName(QString::fromUtf8(paletteNames[i]));
+            sw->setProperty("swatchColor", col); // styled in refreshColorSwatches()
             connect(sw, &QPushButton::clicked, this, [applyColor, col] { applyColor(col); });
             grid->addWidget(sw, i / 10, i % 10);
         }
@@ -1868,15 +1896,24 @@ void PaintApp::refreshColorSwatches()
         return;
     const QColor accent = ArentoTheme::tokens(m_dark).accent;
     const QString idle = m_dark ? "#5a5a5a" : "#b0b0b0";
-    auto style = [&accent, &idle](QPushButton *b, const QColor &c, bool active, int radius) {
-        b->setStyleSheet(QString("QPushButton { background: %1; border: %2px solid %3; border-radius: %4px; }")
+    const QString ring = m_dark ? "#ffffff" : "#000000"; // keyboard focus
+    auto style = [&accent, &idle, &ring](QPushButton *b, const QColor &c, bool active, int radius) {
+        b->setStyleSheet(QString("QPushButton { background: %1; border: %2px solid %3; border-radius: %4px; }"
+                                 "QPushButton:focus { border: 3px solid %5; }")
                              .arg(c.name())
                              .arg(active ? 2 : 1)
                              .arg(active ? accent.name() : idle)
-                             .arg(radius));
+                             .arg(radius)
+                             .arg(ring));
     };
     style(m_color1Btn, m_canvas->color(), m_activeColor == 0, 16);
     style(m_color2Btn, m_canvas->secondaryColor(), m_activeColor == 1, 13);
+    const auto swatches = findChildren<QPushButton *>(QStringLiteral("paletteSwatch"));
+    for (QPushButton *sw : swatches)
+        sw->setStyleSheet(QString("QPushButton { background: %1; border: 1px solid rgba(128,128,128,150); border-radius: 10px; }"
+                                  "QPushButton:hover { border: 2px solid rgba(128,128,128,230); }"
+                                  "QPushButton:focus { border: 2px solid %2; }")
+                              .arg(sw->property("swatchColor").value<QColor>().name(), ring));
 }
 
 bool PaintApp::openImage(const QString &path)
@@ -2439,10 +2476,13 @@ QWidget *ClockApp::buildAlarmPage()
     body->addStretch();
 
     // Alarms keep running in systemd after Klok closes: restore their cards with the saved unit names.
-    const QVariantList saved = QSettings("Arento", "ArentoOS").value("clock/alarms").toList();
-    for (const QVariant &v : saved) {
-        const QVariantMap m = v.toMap();
-        const QString unit = m.value("unit").toString();
+    // One settings key per unit: QSettings merges per key, so two Klok processes that each add an
+    // alarm never overwrite each other's card. The names start with a timestamp (creation order).
+    QSettings alarmCfg("Arento", "ArentoOS");
+    alarmCfg.beginGroup("clockAlarms");
+    const QStringList saved = alarmCfg.childKeys();
+    for (const QString &unit : saved) {
+        const QVariantMap m = alarmCfg.value(unit).toMap();
         const QTime t = QTime::fromString(m.value("time").toString(), "HH:mm");
         if (!unit.startsWith(QLatin1String("arento-alarm-")) || !t.isValid())
             continue;
@@ -2451,6 +2491,14 @@ QWidget *ClockApp::buildAlarmPage()
     }
     if (saved.isEmpty())
         addAlarmCard(QTime(7, 0), "Goedemorgen", 0x1f, false);
+    // Another Klok window may have switched an alarm meanwhile: read the states again when the
+    // keyboard focus comes back into this window.
+    connect(qApp, &QApplication::focusChanged, this, [this](QWidget *old, QWidget *now) {
+        if (!now || !isAncestorOf(now) || (old && isAncestorOf(old)))
+            return;
+        for (const auto &refresh : std::as_const(m_alarmRefresh))
+            refresh();
+    });
 
     connect(page->fab, &QPushButton::clicked, this, [this] {
         QDialog dlg(this);
@@ -2557,33 +2605,22 @@ void ClockApp::addAlarmCard(const QTime &time, const QString &name, int dayMask,
     // and card data are saved, so the card can be restored (and the timer stopped) after reopening.
     const bool restored = !existingUnit.isEmpty();
     const QString unit = restored ? existingUnit
-        : QString("arento-alarm-%1-%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(++m_alarmCount);
-    // Saves the card; false when it could not be written (the in-memory value is restored then).
+        : QString("arento-alarm-%1-%2-%3").arg(QDateTime::currentMSecsSinceEpoch())
+              .arg(QCoreApplication::applicationPid()).arg(++m_alarmCount);
+    // Saves the card; false when it could not be written (the in-memory value is removed then).
     // No timer is ever started for an unsaved card: it could not be switched off after a reopen.
     const auto persist = [unit, hhmm, name, dayMask]() -> bool {
         QSettings cfg("Arento", "ArentoOS");
-        const bool had = cfg.contains("clock/alarms");
-        const QVariant prev = cfg.value("clock/alarms");
-        QVariantList list = prev.toList();
-        bool present = false;
-        for (const QVariant &v : list)
-            present = present || v.toMap().value("unit").toString() == unit;
-        if (!present) {
-            QVariantMap m;
-            m.insert("unit", unit);
-            m.insert("time", hhmm);
-            m.insert("name", name);
-            m.insert("days", dayMask & 0x7f);
-            list << m;
-            cfg.setValue("clock/alarms", list);
-        }
+        const QString key = "clockAlarms/" + unit;
+        QVariantMap m;
+        m.insert("time", hhmm);
+        m.insert("name", name);
+        m.insert("days", dayMask & 0x7f);
+        cfg.setValue(key, m);
         cfg.sync();
         if (cfg.status() == QSettings::NoError)
             return true;
-        if (had)
-            cfg.setValue("clock/alarms", prev);
-        else
-            cfg.remove("clock/alarms");
+        cfg.remove(key);
         return false;
     };
     auto saved = std::make_shared<bool>(restored || persist());
@@ -2591,27 +2628,16 @@ void ClockApp::addAlarmCard(const QTime &time, const QString &name, int dayMask,
     // systemd-run / systemctl run asynchronously. The switch stays disabled until the command has
     // finished, so a stop never overtakes a start that is still running, and the card only shows a
     // state that systemd confirmed. done() gets the exit code, or -1 when the command failed to run.
-    const auto runCommand = [card, sw](const QString &program, const QStringList &args,
-                                       const std::function<void(int)> &done) {
+    // AsyncProc drops the callback when the card is gone (Klok closed while a command runs).
+    auto commands = std::make_shared<int>(0); // a status read that a command overtook is stale
+    const auto runCommand = [card, sw, commands](const QString &program, const QStringList &args,
+                                                 const std::function<void(int)> &done) {
+        ++*commands;
         sw->setEnabled(false);
-        auto *proc = new QProcess(card);
-        auto handled = std::make_shared<bool>(false);
-        const auto finish = [sw, proc, done, handled](int code) {
-            if (*handled)
-                return;
-            *handled = true;
+        AsyncProc::run(program, args, card, [sw, done](int code, const QString &, const QString &) {
             sw->setEnabled(true);
-            proc->deleteLater();
             done(code);
-        };
-        QObject::connect(proc, &QProcess::finished, card, [finish](int code, QProcess::ExitStatus st) {
-            finish(st == QProcess::NormalExit ? code : -1);
         });
-        QObject::connect(proc, &QProcess::errorOccurred, card, [finish](QProcess::ProcessError err) {
-            if (err == QProcess::FailedToStart)
-                finish(-1);
-        });
-        proc->start(program, args);
     };
     const auto setConfirmed = [sw, status](bool on, const QString &msg) {
         const QSignalBlocker block(sw);
@@ -2645,6 +2671,22 @@ void ClockApp::addAlarmCard(const QTime &time, const QString &name, int dayMask,
                 setConfirmed(true, scheduledText);
             else
                 setConfirmed(false, "Kan het alarm niet plannen. Probeer het opnieuw.");
+        });
+    });
+
+    m_alarmRefresh.append([card, sw, unit, commands, setConfirmed, scheduledText] {
+        if (!sw->isEnabled())
+            return; // a start/stop is running and reports its own result
+        // The switch stays usable (the click that brought the focus may be on it)
+        const int at = *commands;
+        AsyncProc::run("systemctl", {"--user", "is-active", "--quiet", unit + ".timer"}, card,
+                       [sw, at, commands, setConfirmed, scheduledText](int code, const QString &, const QString &) {
+            if (at != *commands)
+                return;
+            if (code == 0 && !sw->isChecked())
+                setConfirmed(true, scheduledText);
+            else if ((code == 3 || code == 4) && sw->isChecked())
+                setConfirmed(false, QStringLiteral("Uit"));
         });
     });
 

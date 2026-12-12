@@ -5,6 +5,8 @@
 #include <QStringList>
 #include <QElapsedTimer>
 #include <QTime>
+#include <QList>
+#include <functional>
 
 class QLabel;
 class QScrollArea;
@@ -53,6 +55,8 @@ private:
     void deleteCurrent();
     void showEmptyState();
     void toggleFavorite();
+    // Icon, tooltip and accessible name of the favourite button, always together.
+    void setFavoriteState(bool on);
     void updateInfoPanel();
     void layoutOverlays();
     QPixmap buildProcessedPixmap() const;
@@ -150,6 +154,7 @@ private:
     // Alarm cards
     QVBoxLayout *m_alarmList = nullptr;
     int m_alarmCount = 0;
+    QList<std::function<void()>> m_alarmRefresh; // re-reads one card's state from systemd
 
     // Stopwatch
     QLabel *m_swDisp = nullptr;
