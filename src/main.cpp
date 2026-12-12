@@ -4,6 +4,7 @@
 #include <QIcon>
 #include <QCommandLineParser>
 #include <QSettings>
+#include <QMessageBox>
 #include <QTranslator>
 #include <QLocale>
 #include <QProcess>
@@ -218,11 +219,31 @@ int main(int argc, char *argv[])
                 if (ShellIpc::sendSetting("wallpaper", {wp}))
                     ShellIpc::notify("Foto's", "Foto's", "Bureaubladachtergrond bijgewerkt.");
             });
+            // "Openen met > Paint" when separate app processes are off: the running shell opens
+            // it, else Paint opens in this process (no extra process needed).
+            QObject::connect(pv, &PhotoViewer::openWithRequested, pv, [pv](const QString &appId, const QStringList &files) {
+                if (ShellIpc::forwardToRunningShell(appId, files) || appId != QLatin1String("paint"))
+                    return;
+                auto *pa = new PaintApp;
+                pa->setAttribute(Qt::WA_DeleteOnClose);
+                pa->setDarkTheme(QSettings("Arento", "ArentoOS").value("theme/dark", false).toBool());
+                if (!files.isEmpty() && !pa->openImage(files.first())) {
+                    delete pa; // never shown: no empty Paint document for a photo that did not open
+                    pv->showInfo(QStringLiteral("Paint kan de foto niet openen."));
+                    return;
+                }
+                pa->resize(980, 640);
+                pa->show();
+            });
             w = pv;
         } else if (standaloneApp == "paint") {
             auto *pa = themed(new PaintApp, darkInit, applyDark);
-            if (!fileArgs.isEmpty())
-                pa->openImage(fileArgs.first());
+            if (!fileArgs.isEmpty() && !pa->openImage(fileArgs.first())) {
+                delete pa; // no empty document for a file that did not open
+                QMessageBox::warning(nullptr, QStringLiteral("Paint"),
+                                     QStringLiteral("Paint kan de afbeelding niet openen."));
+                return 1;
+            }
             w = pa;
         } else if (standaloneApp == "explorer") {
             auto *ex = themed(new Explorer(startDir), darkInit, applyDark);

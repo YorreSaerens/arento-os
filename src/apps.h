@@ -4,6 +4,9 @@
 #include <QPixmap>
 #include <QStringList>
 #include <QElapsedTimer>
+#include <QTime>
+#include <QList>
+#include <functional>
 
 class QLabel;
 class QScrollArea;
@@ -16,6 +19,9 @@ class QCheckBox;
 class QTimer;
 class QToolButton;
 class QPropertyAnimation;
+class QSlider;
+class QGridLayout;
+class QVBoxLayout;
 class PaintCanvas;
 class MagnifierOverlay;
 class OnScreenKeyboard;
@@ -25,24 +31,47 @@ class PhotoViewer : public QWidget
     Q_OBJECT
 public:
     explicit PhotoViewer(const QString &initialPath = QString(), QWidget *parent = nullptr);
-    void openImage(const QString &path);
+    // Returns false (and keeps the current photo) when the file cannot be decoded.
+    bool openImage(const QString &path);
     void setDarkTheme(bool dark);
     void printImage(bool preview);
+    // Short status text in the info line (e.g. a failed "Openen met").
+    void showInfo(const QString &text);
 
     static QImage applyFilter(const QImage &src, int filterIdx);
     static QImage cropAspect(const QImage &src, double aspectRatio);
 
 signals:
     void wallpaperSelected(const QString &path);
+    // "Openen met" when the app cannot start in its own process (ARENTO_INPROCESS_APPS=1).
+    void openWithRequested(const QString &appId, const QStringList &files);
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void renderImage();
     void stepImage(int delta);
+    void deleteCurrent();
+    void showEmptyState();
+    void toggleFavorite();
+    // Icon, tooltip and accessible name of the favourite button, always together.
+    void setFavoriteState(bool on);
+    void updateInfoPanel();
+    void layoutOverlays();
     QPixmap buildProcessedPixmap() const;
 
     QScrollArea *m_scroll = nullptr;
     QLabel *m_imgLabel = nullptr;
     QLabel *m_infoLabel = nullptr;
+    QLabel *m_titleLabel = nullptr;
+    QToolButton *m_zoomLabel = nullptr;
+    QToolButton *m_favBtn = nullptr;
+    QToolButton *m_infoBtn = nullptr;
+    QToolButton *m_prevBtn = nullptr;
+    QToolButton *m_nextBtn = nullptr;
+    QWidget *m_infoPanel = nullptr;
+    QLabel *m_infoText = nullptr;
     QString m_currentPath;
     QStringList m_siblings;
     QPixmap m_origPixmap;
@@ -50,6 +79,7 @@ private:
     int m_rotation = 0;
     int m_filterIdx = 0;
     bool m_flipH = false;
+    bool m_dark = false;
 };
 
 class PaintApp : public QWidget
@@ -62,9 +92,22 @@ public:
     void printCanvas(bool preview);
 
 private:
+    void selectTool(int tool);
+    void setZoomPercent(int pct);
+    void refreshStatus();
+    void refreshColorSwatches();
+
     PaintCanvas *m_canvas = nullptr;
     QLabel *m_status = nullptr;
     QString m_currentPath;
+    QLabel *m_cursorLabel = nullptr;
+    QLabel *m_sizeLabel = nullptr;
+    QLabel *m_zoomLabel = nullptr;
+    QSlider *m_zoomSlider = nullptr;
+    QPushButton *m_color1Btn = nullptr;
+    QPushButton *m_color2Btn = nullptr;
+    int m_activeColor = 0;
+    bool m_dark = false;
 };
 
 class ClockApp : public QWidget
@@ -73,7 +116,10 @@ class ClockApp : public QWidget
 public:
     explicit ClockApp(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
-    static QStringList buildSystemdAlarmArgs(const QString &hhmm, const QString &label);
+    // dayMask: bit 0 = maandag ... bit 6 = zondag; all or none set means every day.
+    static QStringList buildSystemdAlarmArgs(const QString &hhmm, const QString &label, int dayMask = 0x7f);
+    // "Vandaag" / "Morgen" / "Gisteren", or the real number of days for larger differences.
+    static QString dayDiffLabel(qint64 dayDiff);
 
 signals:
     void notificationRequested(const QString &title, const QString &body);
@@ -81,8 +127,18 @@ signals:
 private:
     QWidget *buildFocusPage();
     QWidget *buildTimerPage();
+    QWidget *buildAlarmPage();
     QWidget *buildStopwatchPage();
     QWidget *buildWorldClockPage();
+    void addTimerCard(const QString &name, int seconds);
+    // A non-empty unit restores a saved card: its state is read from systemd, no new timer is made.
+    void addAlarmCard(const QTime &time, const QString &name, int dayMask, bool enabled,
+                      const QString &existingUnit = QString());
+    void addWorldClockCard(const QString &city, const QByteArray &tz);
+    void refreshNavIcons();
+
+    QListWidget *m_nav = nullptr;
+    bool m_dark = false;
 
     // Focus
     QLabel *m_focusDisp = nullptr;
@@ -91,14 +147,14 @@ private:
     int m_focusSecs = 25 * 60;
     bool m_focusRunning = false;
 
-    // Timer
-    QSpinBox *m_timerMin = nullptr;
-    QSpinBox *m_timerSec = nullptr;
-    QLabel *m_timerDisp = nullptr;
-    QPushButton *m_timerBtn = nullptr;
-    QTimer *m_countdownTimer = nullptr;
-    int m_timerSecs = 300;
-    bool m_timerRunning = false;
+    // Timer cards
+    QGridLayout *m_timerGrid = nullptr;
+    int m_timerCount = 0;
+
+    // Alarm cards
+    QVBoxLayout *m_alarmList = nullptr;
+    int m_alarmCount = 0;
+    QList<std::function<void()>> m_alarmRefresh; // re-reads one card's state from systemd
 
     // Stopwatch
     QLabel *m_swDisp = nullptr;
@@ -110,6 +166,7 @@ private:
     bool m_swRunning = false;
 
     // World clock
+    QVBoxLayout *m_worldList = nullptr;
     QList<QPair<QLabel *, QByteArray>> m_worldClocks;
 };
 

@@ -1068,6 +1068,9 @@ void Desktop::openPhotoViewer(const QString &path)
         setWallpaper(wp);
         showToast("Foto's", "Bureaubladachtergrond bijgewerkt.");
     });
+    connect(pv, &PhotoViewer::openWithRequested, this, [this](const QString &appId, const QStringList &files) {
+        openAppWithFiles(appId, files);
+    });
     openWindow("photos", "Foto's", pv, QSize(1120, 660));
 }
 
@@ -1451,8 +1454,11 @@ void Desktop::openAppWithFiles(const QString &appId, const QStringList &files)
     } else if (appId == "paint") {
         auto *pa = new PaintApp;
         pa->setDarkTheme(m_dark);
-        if (!files.isEmpty())
-            pa->openImage(files.first());
+        if (!files.isEmpty() && !pa->openImage(files.first())) {
+            delete pa; // never shown: no empty document for a file that did not open
+            showToast("Paint", "Paint kan de afbeelding niet openen.");
+            return;
+        }
         openWindow("paint", "Paint", pa, QSize(980, 640));
     } else if (appId == "mediaplayer") {
         auto *mp = new MediaPlayerApp(files.value(0));

@@ -101,6 +101,8 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QToolButton>
+#include <QSlider>
+#include <QMenuBar>
 #include <QLineEdit>
 #include <QAction>
 #include <QScrollArea>
@@ -1931,6 +1933,177 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(pa.openImage(imgPath) && !pa.openImage(printDir.path() + "/bestaat-niet.png")
                       && pa.windowTitle().contains("foto.png") && pv.windowTitle().contains("foto.png"),
                       "Kladblok, Paint en Foto's openen bestanden uit de commandoregel");
+    }
+
+    {
+        // Windows 11 Paint / Klok / Foto's chrome
+        PaintApp w11Paint;
+        QStringList paintMenus;
+        if (auto *mb = w11Paint.findChild<QMenuBar *>("paintMenuBar")) {
+            const auto acts = mb->actions();
+            for (QAction *a : acts)
+                paintMenus << a->text();
+        }
+        const QStringList wantMenus{"Bestand", "Bewerken", "Weergave"};
+        auto *paintZoom = w11Paint.findChild<QSlider *>("paintZoomSlider");
+        auto *paintSize = w11Paint.findChild<QLabel *>("paintCanvasSizeLabel");
+        auto *paintCursor = w11Paint.findChild<QLabel *>("paintCursorLabel");
+        auto *paintZoomLbl = w11Paint.findChild<QLabel *>("paintZoomLabel");
+        const bool paintZoomOk = paintZoom && paintZoom->value() == 100 && paintZoomLbl && paintZoomLbl->text() == "100%";
+        const bool paintStatusOk = paintCursor && paintSize && paintSize->text().contains("960");
+        ARENTO_ASSERT(paintMenus == wantMenus && paintZoomOk && paintStatusOk,
+                      "Paint heeft de menu's Bestand/Bewerken/Weergave, een zoomschuifregelaar en statusbalklabels");
+        auto *paintColor2 = w11Paint.findChild<QPushButton *>("paintColor2");
+        const auto paintSwatches = w11Paint.findChildren<QPushButton *>("paletteSwatch");
+        bool swatchesReachable = paintSwatches.size() == 20 && paintColor2
+                                 && paintColor2->focusPolicy() == Qt::TabFocus && !paintColor2->accessibleName().isEmpty();
+        for (QPushButton *sw : paintSwatches)
+            swatchesReachable = swatchesReachable && sw->focusPolicy() == Qt::TabFocus && !sw->accessibleName().isEmpty()
+                                && sw->styleSheet().contains(":focus");
+        ARENTO_ASSERT(swatchesReachable, "Paint: Kleur 2 en het palet zijn met Tab bereikbaar en hebben een naam en focusring");
+
+        ClockApp w11Clock;
+        QStringList clockNav;
+        if (auto *nav = w11Clock.findChild<QListWidget *>("clockNav")) {
+            for (int i = 0; i < nav->count(); ++i)
+                clockNav << nav->item(i)->text();
+        }
+        ARENTO_ASSERT(clockNav.contains("Timer") && clockNav.contains("Alarm") && clockNav.contains("Stopwatch")
+                      && clockNav.contains("Wereldklok"),
+                      "Klok heeft navigatie-items Timer, Alarm, Stopwatch en Wereldklok");
+
+        PhotoViewer w11Photos;
+        bool photoWallpaper = false;
+        auto *photoMore = w11Photos.findChild<QToolButton *>("photoMore");
+        if (photoMore && photoMore->menu()) {
+            const auto acts = photoMore->menu()->actions();
+            for (QAction *a : acts)
+                photoWallpaper = photoWallpaper || a->text().startsWith("Instellen als achtergrond");
+        }
+        const bool photoButtons = w11Photos.findChild<QToolButton *>("photoRotate")
+                                  && w11Photos.findChild<QToolButton *>("photoDelete")
+                                  && w11Photos.findChild<QToolButton *>("photoInfo");
+        ARENTO_ASSERT(photoButtons && photoWallpaper,
+                      "Foto's heeft knoppen Draaien/Verwijderen/Info en een menu met 'Instellen als achtergrond'");
+
+        // Empty state hint wraps inside the canvas and is never clipped
+        w11Photos.resize(520, 420);
+        w11Photos.show();
+        QApplication::processEvents();
+        auto *photoCanvas = w11Photos.findChild<QScrollArea *>("photoCanvas");
+        auto *photoHint = w11Photos.findChild<QLabel *>("photoImage");
+        const bool hintFits = photoCanvas && photoHint && photoCanvas->widgetResizable() && photoHint->wordWrap()
+                              && photoHint->width() <= photoCanvas->viewport()->width()
+                              && photoHint->text().endsWith("om een afbeelding te bekijken.");
+        ARENTO_ASSERT(hintFits, "Foto's lege staat: tekst loopt door binnen het canvas en wordt niet afgekapt");
+
+        // At a width that really wraps the hint, every wrapped line must fit in the visible viewport.
+        bool hintHeightOk = false;
+        if (photoCanvas && photoHint) {
+            photoCanvas->setFixedWidth(200);
+            QApplication::processEvents();
+            const int lineH = photoHint->fontMetrics().height();
+            const int need = photoHint->heightForWidth(photoHint->width());
+            // The drawn text itself, in viewport coordinates (the label is centred in the canvas)
+            const QRect hintText = photoHint->fontMetrics()
+                                       .boundingRect(photoHint->contentsRect(),
+                                                     int(photoHint->alignment()) | Qt::TextWordWrap, photoHint->text())
+                                       .translated(photoHint->mapTo(photoCanvas->viewport(), QPoint(0, 0)));
+            hintHeightOk = need > lineH && photoHint->height() >= need
+                           && photoCanvas->viewport()->rect().contains(hintText);
+            photoCanvas->setMinimumWidth(0);
+            photoCanvas->setMaximumWidth(QWIDGETSIZE_MAX);
+        }
+        ARENTO_ASSERT(hintHeightOk, "Foto's lege staat: de omgeloopte tekst past in de zichtbare hoogte van het canvas");
+        w11Photos.hide();
+
+        // Zoom button and status bar show the same rounded percentage
+        QTemporaryDir photoTmp;
+        const QString bigPhoto = photoTmp.path() + "/groot.png";
+        QImage bigImg(2000, 1000, QImage::Format_RGB32);
+        bigImg.fill(Qt::darkGreen);
+        const bool bigSaved = bigImg.save(bigPhoto);
+        const bool missingRejected = !w11Photos.openImage(photoTmp.path() + "/bestaat-niet.png");
+        const bool bigOpened = bigSaved && w11Photos.openImage(bigPhoto);
+        auto *photoZoomBtn = w11Photos.findChild<QToolButton *>("photoZoomLabel");
+        auto *photoZoomOut = w11Photos.findChild<QToolButton *>("photoZoomOut");
+        auto *photoStatus = w11Photos.findChild<QLabel *>("statusBar");
+        bool zoomLabelsMatch = false;
+        if (bigOpened && photoZoomBtn && photoZoomOut && photoStatus) {
+            photoZoomBtn->click(); // 100%
+            for (int i = 0; i < 4; ++i)
+                photoZoomOut->click(); // 40.96%
+            zoomLabelsMatch = photoZoomBtn->text() == "41%" && photoStatus->text().endsWith("Zoom: 41%");
+        }
+        ARENTO_ASSERT(missingRejected && bigOpened && zoomLabelsMatch,
+                      "Foto's: openImage meldt mislukken en zoomknop en statusbalk tonen hetzelfde percentage");
+
+        // Screen readers hear the action the favourite button performs now
+        bool favNamesOk = false;
+        if (auto *favBtn = w11Photos.findChild<QToolButton *>("photoFavorite"); favBtn && bigOpened) {
+            const bool before = favBtn->accessibleName() == "Toevoegen aan favorieten";
+            favBtn->click();
+            const bool added = favBtn->accessibleName() == "Verwijderen uit favorieten";
+            favBtn->click();
+            favNamesOk = before && added && favBtn->accessibleName() == "Toevoegen aan favorieten";
+        }
+        ARENTO_ASSERT(favNamesOk, "Foto's: de toegankelijke naam van de favorietenknop volgt de status");
+
+        // "Instellen als achtergrond": a copy a virtual desktop still uses is kept, and a source
+        // that no longer holds an image leaves the current wallpaper setting alone.
+        QAction *photoWpAct = nullptr;
+        if (photoMore && photoMore->menu()) {
+            const auto acts = photoMore->menu()->actions();
+            for (QAction *a : acts)
+                if (a->text().startsWith("Instellen als achtergrond"))
+                    photoWpAct = a;
+        }
+        bool wpKeptForDesktop = false;
+        bool wpInvalidIgnored = false;
+        const QString smallPhoto = photoTmp.path() + "/klein.png";
+        QImage smallImg(64, 48, QImage::Format_RGB32);
+        smallImg.fill(Qt::darkBlue);
+        if (photoWpAct && bigOpened && smallImg.save(smallPhoto)) {
+            photoWpAct->trigger();
+            QSettings wpCfg("Arento", "ArentoOS");
+            const QString firstWp = wpCfg.value("desktop/wallpaper").toString();
+            wpCfg.setValue("desktops/wallpaper_1", firstWp);
+            wpCfg.sync();
+            if (!firstWp.isEmpty() && w11Photos.openImage(smallPhoto)) {
+                photoWpAct->trigger();
+                wpCfg.sync();
+                const QString secondWp = wpCfg.value("desktop/wallpaper").toString();
+                wpKeptForDesktop = !secondWp.isEmpty() && secondWp != firstWp && QFile::exists(firstWp);
+                QFile emptied(smallPhoto);
+                if (emptied.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    // Recognised as PNG (valid signature) but there is nothing to decode
+                    emptied.write(QByteArray::fromHex("89504e470d0a1a0a"));
+                    emptied.close();
+                    const int before = QDir(QFileInfo(secondWp).absolutePath()).entryList(QDir::Files).size();
+                    photoWpAct->trigger();
+                    wpCfg.sync();
+                    const int after = QDir(QFileInfo(secondWp).absolutePath()).entryList(QDir::Files).size();
+                    wpInvalidIgnored = wpCfg.value("desktop/wallpaper").toString() == secondWp
+                                       && QFile::exists(secondWp) && before == after;
+                }
+            }
+            wpCfg.remove("desktops/wallpaper_1");
+            wpCfg.remove("desktop/wallpaper");
+        }
+        ARENTO_ASSERT(wpKeptForDesktop,
+                      "Foto's: een achtergrondkopie die een virtueel bureaublad gebruikt blijft bestaan");
+        ARENTO_ASSERT(wpInvalidIgnored,
+                      "Foto's: een onleesbare foto wijzigt de achtergrondinstelling niet en laat geen kopie achter");
+
+        // Alarm: weekdays only change the calendar argument, never the alarm name
+        const QStringList weekdayArgs = ClockApp::buildSystemdAlarmArgs("06:45", "--on-calendar=naam", 0x1f);
+        ARENTO_ASSERT(weekdayArgs.contains("--on-calendar=Mon,Tue,Wed,Thu,Fri *-*-* 06:45:00")
+                      && weekdayArgs.last() == "--on-calendar=naam",
+                      "Klok: weekdagen staan in het kalenderargument en de alarmnaam blijft ongewijzigd");
+        ARENTO_ASSERT(ClockApp::dayDiffLabel(0) == "Vandaag" && ClockApp::dayDiffLabel(1) == "Morgen"
+                      && ClockApp::dayDiffLabel(-1) == "Gisteren" && ClockApp::dayDiffLabel(2) == "Over 2 dagen"
+                      && ClockApp::dayDiffLabel(-2) == "2 dagen geleden",
+                      "Wereldklok: 'Morgen'/'Gisteren' alleen bij een dag verschil en anders het aantal dagen");
     }
 
     {
