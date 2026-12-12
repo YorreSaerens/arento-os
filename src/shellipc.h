@@ -36,6 +36,8 @@ public:
     // org.arento.Shell.SnipFinished on the session bus: a screen capture asked for by a
     // Knipprogramma process ended (captured, or cancelled/failed with an error text).
     static bool broadcastSnipFinished(bool captured, const QString &error);
+    // Called while handling settingRequested: ApplySetting then answers false to the caller.
+    void refuseSetting() { m_refused = true; }
 
 public slots:
     bool OpenApp(const QString &app, const QStringList &files);
@@ -44,6 +46,9 @@ public slots:
 signals:
     void openAppRequested(const QString &app, const QStringList &files);
     void settingRequested(const QString &key, const QStringList &values);
+
+private:
+    bool m_refused = false;
 };
 
 // Volgt org.arento.Settings.ThemeChanged op de sessiebus, zodat apps in een

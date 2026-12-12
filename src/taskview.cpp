@@ -665,6 +665,16 @@ void TaskViewOverlay::keyPressEvent(QKeyEvent *e)
     const int d = desks.size();
     if (m_deskFocus >= d)
         m_deskFocus = d - 1; // strip rebuilt with fewer cards
+    // A rename started with the mouse gives its card the focus without a Tab: follow the real
+    // focus, so the next key goes to that card and not to the one Tab reached before
+    for (int i = 0; i < d; ++i) {
+        if (!desks.at(i)->hasFocus() || m_deskFocus == i)
+            continue;
+        m_deskFocus = i;
+        for (auto *c : m_cards)
+            c->setSelected(false);
+        break;
+    }
     const auto focusDesk = [&](int idx) {
         m_deskFocus = idx;
         if (idx >= 0) {
@@ -845,6 +855,8 @@ void DesktopStripCard::finishRename(bool commit)
         return;
     m_renaming = false; // before hide(): moving focus away emits editingFinished again
     const QString name = m_edit->text().trimmed();
+    if (m_edit->hasFocus())
+        setFocus(Qt::OtherFocusReason); // Enter / Esc: the keyboard stays on this card
     m_edit->hide();
     if (commit && !name.isEmpty() && name != m_info.name) {
         m_info.name = name;
@@ -1125,6 +1137,11 @@ void VirtualDesktopStrip::relayout()
     for (auto *c : all) {
         c->move(x, 4);
         x += cs.width() + gap;
+    }
+    // A resize brings no new FocusIn: keep the card that has the keyboard in view
+    for (auto *c : all) {
+        if (c->hasFocus() || c->isRenaming())
+            m_scroll->ensureWidgetVisible(c, 8, 0);
     }
 }
 

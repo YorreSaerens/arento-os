@@ -162,7 +162,8 @@ private:
     void openMapsApp();
     void openCrashReporter();
     void openMailApp();
-    void runSystemAction(const QString &act);
+    // false: the shell refuses the action (a capture in another mode is still running)
+    bool runSystemAction(const QString &act);
     void openTerminal(const QString &dir = QString());
     void openSnippingTool(const QPixmap &initialSnip = QPixmap(), const QString &snipFile = QString());
     void openOobeWizard();
@@ -172,8 +173,9 @@ private:
     void showEmojiPicker();
     void openColorPicker();
     void toggleAlwaysOnTop();
-    void takeScreenshot();
-    void takeFullScreenshot();
+    // false: a capture in the other mode is running, so this request gets no knipsel
+    bool takeScreenshot();
+    bool takeFullScreenshot();
     // Copies, saves and opens a captured knipsel in the Knipprogramma
     void deliverSnip(const QPixmap &snip);
     // Ends a capture started by takeScreenshot()/takeFullScreenshot(): the requesting
@@ -309,9 +311,11 @@ private:
     QTimer *m_toastTimer = nullptr;
     // Knipprogramma windows in the shell that are hidden while their capture runs
     QList<QPointer<SnippingToolApp>> m_snipRequesters;
-    // One capture at a time: a request while one runs joins it; m_snipFlowId tells a
+    // One capture at a time: a request in the same mode joins it and one in the other mode
+    // (region / full screen) is refused; m_snipFlowId tells a
     // cancelled capture's late callbacks apart from the next one
     bool m_snipFlowActive = false;
+    bool m_snipFlowFull = false;
     quint64 m_snipFlowId = 0;
     QPointer<SnipOverlay> m_snipOverlay;
     // Primary screen as a pixmap (empty with an error text when that is not possible)

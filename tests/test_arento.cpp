@@ -2068,6 +2068,16 @@ int main(int argc, char *argv[])
                       && ShellIpc::isKnownSetting("systemAction")
                       && !ShellIpc::isKnownSetting(QString()),
                       "ShellIpc::ApplySetting geeft enkel gekende instellingen door aan de shell");
+        // The shell can refuse a request (a capture in another mode is running)
+        const auto refuseConn = QObject::connect(&ipc, &ShellIpc::settingRequested, [&ipc](const QString &k, const QStringList &v) {
+            if (k == QLatin1String("systemAction") && v.value(0) == QLatin1String("snip_full"))
+                ipc.refuseSetting();
+        });
+        const bool snipRefused = !ipc.ApplySetting("systemAction", {"snip_full"});
+        const bool nextAccepted = ipc.ApplySetting("systemAction", {"snip"});
+        QObject::disconnect(refuseConn);
+        ARENTO_ASSERT(snipRefused && nextAccepted,
+                      "ShellIpc::ApplySetting meldt een geweigerde aanvraag aan de aanvrager");
 
         QTemporaryDir printDir;
         const QString txtPath = printDir.path() + "/notitie.txt";
@@ -2828,6 +2838,19 @@ int main(int argc, char *argv[])
                               && wideScroll->widget()->width() > wideScroll->viewport()->width()
                               && wideNewInView && wideNewAsked,
                           "Taakweergave: bij vijf bureaubladen scrolt de strook en is Nieuw bureaublad met het toetsenbord bereikbaar");
+            // Focused card in view at 1200 px, then the strip shrinks: it scrolls along
+            wideStrip.resize(1200, 164);
+            wideStrip.activateWindow();
+            QApplication::processEvents();
+            bool wideNewStaysInView = false;
+            if (wideScroll && wideNew) {
+                wideNew->setFocus(Qt::TabFocusReason);
+                wideStrip.resize(800, 164);
+                QApplication::processEvents();
+                const QRect shrunk(wideNew->mapTo(wideScroll->viewport(), QPoint(0, 0)), wideNew->size());
+                wideNewStaysInView = wideNew->hasFocus() && wideScroll->viewport()->rect().contains(shrunk);
+            }
+            ARENTO_ASSERT(wideNewStaysInView, "Taakweergave: de gefocuste kaart blijft in beeld als de strook smaller wordt");
             wideStrip.hide();
         }
         {
@@ -2882,6 +2905,22 @@ int main(int argc, char *argv[])
             ARENTO_ASSERT(afterTab == 0 && afterRight == 1 && keyActivated == 1 && f2Renames
                               && keyTv.focusedDesktopCard() == -1,
                           "Taakweergave: Tab bereikt de bureaubladkaarten en Spatie en F2 werken op de gefocuste kaart");
+
+            // Tab selects card 0, then the name of card 1 is clicked: after Enter the keyboard
+            // stays on card 1, so Space must not activate card 0
+            keyActivated = -1;
+            QApplication::processEvents();
+            QApplication::sendEvent(&keyTv, &tabKey);
+            const int beforeMouseRename = keyTv.focusedDesktopCard();
+            DesktopStripCard *mouseCard = keyStrip->cards().at(1);
+            mouseCard->beginRename();
+            QKeyEvent renameEnter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            if (mouseCard->renameEdit())
+                QApplication::sendEvent(mouseCard->renameEdit(), &renameEnter);
+            QApplication::sendEvent(&keyTv, &spaceKey);
+            ARENTO_ASSERT(beforeMouseRename == 0 && !mouseCard->isRenaming() && keyActivated == 1
+                              && keyTv.focusedDesktopCard() == 1,
+                          "Taakweergave: na hernoemen met de muis blijft het toetsenbord op de hernoemde kaart");
             keyTv.hide();
         }
 

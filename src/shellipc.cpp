@@ -115,8 +115,9 @@ bool ShellIpc::ApplySetting(const QString &key, const QStringList &values)
 {
     if (!isKnownSetting(key))
         return false;
+    m_refused = false;
     emit settingRequested(key, values);
-    return true;
+    return !m_refused;
 }
 
 ThemeFollower::ThemeFollower(QObject *parent)

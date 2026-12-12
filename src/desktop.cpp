@@ -585,7 +585,14 @@ Desktop::Desktop(QWidget *parent)
     auto *shellIpc = new ShellIpc(this);
     shellIpc->registerService();
     connect(shellIpc, &ShellIpc::openAppRequested, this, &Desktop::openAppWithFiles);
-    connect(shellIpc, &ShellIpc::settingRequested, this, &Desktop::applySettingFromApp);
+    connect(shellIpc, &ShellIpc::settingRequested, this, [this, shellIpc](const QString &key, const QStringList &values) {
+        if (key == QLatin1String("systemAction")) {
+            if (!runSystemAction(values.value(0)))
+                shellIpc->refuseSetting();
+            return;
+        }
+        applySettingFromApp(key, values);
+    });
 
     m_globalHotkeys = new GlobalHotkeyManager(this);
     m_globalHotkeys->registerDefaults();
@@ -1281,13 +1288,14 @@ void Desktop::captureScreen(const std::function<void(const QPixmap &, const QStr
                    });
 }
 
-void Desktop::takeScreenshot()
+bool Desktop::takeScreenshot()
 {
-    // A second request while a capture runs joins it: its Knipprogramma is hidden already
-    // and comes back through the same finishSnipFlow()
+    // A second request while a region capture runs joins it: its Knipprogramma is hidden already
+    // and comes back through the same finishSnipFlow(). During a full-screen capture it is refused.
     if (m_snipFlowActive)
-        return;
+        return !m_snipFlowFull;
     m_snipFlowActive = true;
+    m_snipFlowFull = false;
     const quint64 flow = ++m_snipFlowId;
     hidePopups();
     QTimer::singleShot(140, this, [this, flow] {
@@ -1344,14 +1352,16 @@ void Desktop::takeScreenshot()
             });
         });
     });
+    return true;
 }
 
-void Desktop::takeFullScreenshot()
+bool Desktop::takeFullScreenshot()
 {
     // Knipprogramma "Volledig scherm": capture the whole primary screen without a selection
     if (m_snipFlowActive)
-        return; // joins the running capture, like takeScreenshot()
+        return m_snipFlowFull; // joins a running full-screen capture, like takeScreenshot()
     m_snipFlowActive = true;
+    m_snipFlowFull = true;
     const quint64 flow = ++m_snipFlowId;
     hidePopups();
     QTimer::singleShot(140, this, [this, flow] {
@@ -1366,6 +1376,7 @@ void Desktop::takeFullScreenshot()
                 deliverSnip(pm);
         });
     });
+    return true;
 }
 
 void Desktop::finishSnipFlow(bool captured, const QString &error)
@@ -1423,11 +1434,10 @@ void Desktop::openSnippingTool(const QPixmap &initialSnip, const QString &snipFi
     sn->setDarkTheme(m_dark);
     connect(sn, &SnippingToolApp::newSnipRequested, this, [this, sn](bool fullScreen) {
         // The window hid itself for the grab; finishSnipFlow() shows it again
-        m_snipRequesters.append(QPointer<SnippingToolApp>(sn));
-        if (fullScreen)
-            takeFullScreenshot();
+        if (fullScreen ? takeFullScreenshot() : takeScreenshot())
+            m_snipRequesters.append(QPointer<SnippingToolApp>(sn));
         else
-            takeScreenshot();
+            sn->snipRequestFinished(false, QStringLiteral("Er loopt al een andere schermopname. Probeer het daarna opnieuw."));
     });
     connect(sn, &SnippingToolApp::snipRequestCancelled, this, &Desktop::cancelSnipFlow);
     connect(sn, &SnippingToolApp::toastRequested, this, &Desktop::showToast);
@@ -1677,16 +1687,18 @@ void Desktop::openMailApp()
     openWindow("mail", "Mail & Agenda", ml, QSize(680, 480));
 }
 
-void Desktop::runSystemAction(const QString &act)
+bool Desktop::runSystemAction(const QString &act)
 {
+    if (act == "snip")
+        return takeScreenshot();
+    if (act == "snip_full")
+        return takeFullScreenshot();
     if (act == "dark_on")            applyGlobalTheme(true);
     else if (act == "dark_off")      applyGlobalTheme(false);
     else if (act == "lock")          lockScreen();
     else if (act == "colorpicker")   openColorPicker();
     else if (act == "magnifier")     { if (m_magnifier) m_magnifier->toggleOpen(); }
     else if (act == "osk")           { if (m_osk) m_osk->toggleOpen(size()); }
-    else if (act == "snip")          takeScreenshot();
-    else if (act == "snip_full")     takeFullScreenshot();
     else if (act == "snip_cancel")   cancelSnipFlow();
     else if (act == "security")      openSecurityCenter();
     else if (act == "drivers")       openDriverManager();
@@ -1706,6 +1718,7 @@ void Desktop::runSystemAction(const QString &act)
     else if (act == "crashes")       openCrashReporter();
     else if (act == "mail")          openMailApp();
     else if (act == "oobe")          openOobeWizard();
+    return true;
 }
 
 void Desktop::openTerminal(const QString &dir)

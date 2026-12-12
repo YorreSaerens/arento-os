@@ -343,7 +343,7 @@ int main(int argc, char *argv[])
                     "systemAction", {fullScreen ? QStringLiteral("snip_full") : QStringLiteral("snip")});
                 if (!accepted)
                     sn->snipRequestFinished(false, QStringLiteral("De shell heeft de schermopname niet aangenomen. "
-                                                                  "Probeer het opnieuw."));
+                                                                  "Mogelijk loopt er al een andere. Probeer het opnieuw."));
             });
             QObject::connect(sn, &SnippingToolApp::snipRequestCancelled, sn, [] {
                 ShellIpc::sendSetting("systemAction", {QStringLiteral("snip_cancel")});
