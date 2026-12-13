@@ -1590,11 +1590,16 @@ void TaskManager::refreshStartup()
         QString nm = files[i];
         nm.chop(8);
         bool disabled = false;
-        QFile uf(usrDir.filePath(files[i]));
+        const QString effPath = QFile::exists(usrDir.filePath(files[i])) ? usrDir.filePath(files[i]) : sysDir.filePath(files[i]);
+        QFile uf(effPath);
         if (uf.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            const QString c = QString::fromUtf8(uf.readAll());
-            if (c.contains("Hidden=true") || c.contains("X-GNOME-Autostart-enabled=false"))
-                disabled = true;
+            bool inEntry = false;
+            for (const QString &ln : QString::fromUtf8(uf.readAll()).split('\n')) {
+                const QString t = ln.trimmed();
+                if (t.startsWith('[') && t.endsWith(']')) { inEntry = (t == QLatin1String("[Desktop Entry]")); continue; }
+                if (inEntry && (t == QLatin1String("Hidden=true") || t == QLatin1String("X-GNOME-Autostart-enabled=false")))
+                    disabled = true;
+            }
         }
         auto *it0 = new QTableWidgetItem(nm);
         it0->setData(Qt::UserRole, files[i]);
@@ -1627,15 +1632,22 @@ void TaskManager::toggleStartupItem()
               << QString("Name=%1").arg(m_startupTable->item(r, 0)->text());
     }
 
-    const QString hiddenLine = currentlyDisabled ? "Hidden=false" : "Hidden=true";
+    const QString hiddenLine = currentlyDisabled ? QStringLiteral("Hidden=false") : QStringLiteral("Hidden=true");
+    bool inEntry = false;
     bool foundHidden = false;
     QStringList outLines;
     for (const QString &ln : lines) {
-        if (ln.startsWith("Hidden=")) {
+        const QString t = ln.trimmed();
+        if (t.startsWith('[') && t.endsWith(']')) {
+            if (inEntry && !foundHidden) { outLines << hiddenLine; foundHidden = true; }
+            inEntry = (t == QLatin1String("[Desktop Entry]"));
+            outLines << ln;
+        } else if (inEntry && t.startsWith("Hidden=")) {
             outLines << hiddenLine;
             foundHidden = true;
-        } else if (ln.startsWith("X-GNOME-Autostart-enabled=")) {
-            outLines << (currentlyDisabled ? "X-GNOME-Autostart-enabled=true" : "X-GNOME-Autostart-enabled=false");
+        } else if (inEntry && t.startsWith("X-GNOME-Autostart-enabled=")) {
+            outLines << (currentlyDisabled ? QStringLiteral("X-GNOME-Autostart-enabled=true")
+                                           : QStringLiteral("X-GNOME-Autostart-enabled=false"));
         } else {
             outLines << ln;
         }

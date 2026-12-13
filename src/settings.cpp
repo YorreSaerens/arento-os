@@ -4091,11 +4091,16 @@ QWidget *SettingsApp::createStartupAppsSubpage()
             QString nm = fn;
             nm.chop(8);
             bool disabled = false;
-            QFile uf(usrDir.filePath(fn));
+            const QString effPath = QFile::exists(usrDir.filePath(fn)) ? usrDir.filePath(fn) : sysDir.filePath(fn);
+            QFile uf(effPath);
             if (uf.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                const QString c = QString::fromUtf8(uf.readAll());
-                if (c.contains("Hidden=true") || c.contains("X-GNOME-Autostart-enabled=false"))
-                    disabled = true;
+                bool inEntry = false;
+                for (const QString &ln : QString::fromUtf8(uf.readAll()).split('\n')) {
+                    const QString t = ln.trimmed();
+                    if (t.startsWith('[') && t.endsWith(']')) { inEntry = (t == QLatin1String("[Desktop Entry]")); continue; }
+                    if (inEntry && (t == QLatin1String("Hidden=true") || t == QLatin1String("X-GNOME-Autostart-enabled=false")))
+                        disabled = true;
+                }
             }
             vl->addWidget(makeToggleRow("power", nm, fn, !disabled, m_dark, page, [fn, nm](bool enable) {
                 const QString usrDirPath = QDir::homePath() + "/.config/autostart";
@@ -4108,14 +4113,26 @@ QWidget *SettingsApp::createStartupAppsSubpage()
                     lines = QString::fromUtf8(in.readAll()).split('\n');
                 else
                     lines << "[Desktop Entry]" << "Type=Application" << ("Name=" + nm);
+                bool inEntry = false;
                 bool foundHidden = false;
+                const QString hiddenLine = enable ? QStringLiteral("Hidden=false") : QStringLiteral("Hidden=true");
                 QStringList outLines;
                 for (const QString &ln : lines) {
-                    if (ln.startsWith("Hidden=")) { outLines << (enable ? "Hidden=false" : "Hidden=true"); foundHidden = true; }
-                    else if (ln.startsWith("X-GNOME-Autostart-enabled=")) outLines << (enable ? "X-GNOME-Autostart-enabled=true" : "X-GNOME-Autostart-enabled=false");
-                    else outLines << ln;
+                    const QString t = ln.trimmed();
+                    if (t.startsWith('[') && t.endsWith(']')) {
+                        if (inEntry && !foundHidden) { outLines << hiddenLine; foundHidden = true; }
+                        inEntry = (t == QLatin1String("[Desktop Entry]"));
+                        outLines << ln;
+                    } else if (inEntry && t.startsWith("Hidden=")) {
+                        outLines << hiddenLine;
+                        foundHidden = true;
+                    } else if (inEntry && t.startsWith("X-GNOME-Autostart-enabled=")) {
+                        outLines << (enable ? QStringLiteral("X-GNOME-Autostart-enabled=true") : QStringLiteral("X-GNOME-Autostart-enabled=false"));
+                    } else {
+                        outLines << ln;
+                    }
                 }
-                if (!foundHidden) outLines << (enable ? "Hidden=false" : "Hidden=true");
+                if (!foundHidden) outLines << hiddenLine;
                 QSaveFile out(target);
                 if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
                     out.write((outLines.join('\n') + '\n').toUtf8());
