@@ -3655,7 +3655,8 @@ void Explorer::deleteSelected()
                 QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
             for (const QString &p : failedTrash) {
                 const QFileInfo fi(p);
-                if (fi.isDir()) QDir(p).removeRecursively();
+                // Never follow a top-level directory symlink with removeRecursively()
+                if (!fi.isSymLink() && fi.isDir()) QDir(p).removeRecursively();
                 else QFile::remove(p);
             }
         }
@@ -3864,9 +3865,12 @@ void Explorer::emptyTrash()
             QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
         return;
     int failed = 0;
-    for (const auto &e : QDir(trashFilesDir()).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot)) {
-        const bool removed = e.isDir() ? QDir(e.absoluteFilePath()).removeRecursively()
-                                       : QFile::remove(e.absoluteFilePath());
+    for (const auto &e : QDir(trashFilesDir()).entryInfoList(
+             QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) {
+        // Never follow a directory symlink into its target when emptying the Trash
+        const bool removed = (!e.isSymLink() && e.isDir())
+            ? QDir(e.absoluteFilePath()).removeRecursively()
+            : QFile::remove(e.absoluteFilePath());
         if (removed)
             QFile::remove(QDir(trashInfoDir()).filePath(e.fileName() + ".trashinfo"));
         else
