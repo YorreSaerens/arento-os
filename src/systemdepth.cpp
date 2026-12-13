@@ -541,9 +541,22 @@ QString generatePamPinScript(bool tpmBound)
         "if [ \"$FAILS\" -ge 5 ]; then sleep $(( FAILS * 5 )); fi\n"
         "%1"
         "EXPECTED=$(cat \"$HASH_FILE\")\n"
-        "SALT=$(printf '%s' \"$EXPECTED\" | cut -d: -f2)\n"
-        "ACTUAL=\"v2:${SALT}:$(printf '%s' \"${SALT}:${TPM_PEPPER}:arento-pin-v2:${USER}:${PIN}\" | sha256sum | awk '{print $1}')\"\n"
-        "if [ \"$ACTUAL\" = \"$EXPECTED\" ]; then echo 0 > \"$FAIL_FILE\" 2>/dev/null || true; exit 0; fi\n"
+        "MATCH=0\n"
+        "if [[ \"$EXPECTED\" == v2:*:* ]]; then\n"
+        "  SALT=$(printf '%s' \"$EXPECTED\" | cut -d: -f2)\n"
+        "  WANT=$(printf '%s' \"$EXPECTED\" | cut -d: -f3)\n"
+        "  if ARENTO_SALT=\"$SALT\" ARENTO_USER=\"$USER\" ARENTO_PIN=\"$PIN\" ARENTO_WANT=\"$WANT\" python3 -c '\n"
+        "import hashlib, hmac, os, sys\n"
+        "cur = (os.environ[\"ARENTO_SALT\"] + \":arento-pin-v2:\" + os.environ[\"ARENTO_USER\"] + \":\" + os.environ[\"ARENTO_PIN\"]).encode()\n"
+        "for _ in range(100000):\n"
+        "    cur = hashlib.sha256(cur).digest()\n"
+        "sys.exit(0 if hmac.compare_digest(cur.hex(), os.environ[\"ARENTO_WANT\"]) else 1)\n"
+        "'; then MATCH=1; fi\n"
+        "else\n"
+        "  ACTUAL=$(printf '%s' \"arento-pin:${USER}:${PIN}\" | sha256sum | awk '{print $1}')\n"
+        "  if [ \"$ACTUAL\" = \"$EXPECTED\" ]; then MATCH=1; fi\n"
+        "fi\n"
+        "if [ \"$MATCH\" -eq 1 ]; then echo 0 > \"$FAIL_FILE\" 2>/dev/null || true; exit 0; fi\n"
         "echo $((FAILS + 1)) > \"$FAIL_FILE\" 2>/dev/null || true\n"
         "sleep 2\n"
         "exit 1\n")
@@ -562,7 +575,7 @@ bool hasTpm2Device()
 
 bool setUserPin(const QString &user, const QString &pin, bool tpmBound)
 {
-    static const QRegularExpression userRe(QStringLiteral("^[a-zA-Z_][a-zA-Z0-9_-]{0,31}$"));
+    static const QRegularExpression userRe(QStringLiteral("^[a-z_][a-z0-9_-]{0,31}$"));
     if (!userRe.match(user).hasMatch() || pin.size() < 4) return false;
     QByteArray salt(16, '\0');
     for (int i = 0; i < salt.size(); ++i)
