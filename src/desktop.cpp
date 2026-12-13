@@ -488,6 +488,7 @@ Desktop::Desktop(QWidget *parent)
         else if (edge == GestureEngine::EdgeSwipeAction::OpenWidgets) toggleWidgets();
         else if (edge == GestureEngine::EdgeSwipeAction::RevealTaskbar) {
             if (m_taskbar->autoHide()) m_taskbar->setFixedHeight(m_taskbar->compactMode() ? 40 : 48);
+            placeChildren();
             m_taskbar->show();
             m_taskbar->raise();
         }
@@ -4359,7 +4360,8 @@ bool Desktop::eventFilter(QObject *watched, QEvent *event)
         return QWidget::eventFilter(watched, event);
     }
     if (m_gestures && (event->type() == QEvent::TouchBegin || event->type() == QEvent::TouchUpdate ||
-                       event->type() == QEvent::TouchEnd || event->type() == QEvent::NativeGesture)) {
+                       event->type() == QEvent::TouchEnd || event->type() == QEvent::TouchCancel ||
+                       event->type() == QEvent::NativeGesture)) {
         if (m_gestures->processEvent(event, size()))
             return true;
     }

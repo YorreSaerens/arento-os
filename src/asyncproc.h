@@ -20,6 +20,7 @@ inline void run(const QString &program,
     // Not a child of context: a QProcess destroyed with its parent kills the program and can
     // still emit finished/errorOccurred, which would run onDone on a half-destroyed widget.
     auto *proc = new QProcess;
+    const bool hasContext = (context != nullptr);
     QPointer<QObject> guard(context);
     // A crash or a kill can report both errorOccurred and finished: call onDone only once
     auto done = std::make_shared<bool>(false);
@@ -31,24 +32,24 @@ inline void run(const QString &program,
         });
     }
 
-    QObject::connect(proc, &QProcess::errorOccurred, proc, [proc, guard, onDone, done](QProcess::ProcessError) {
+    QObject::connect(proc, &QProcess::errorOccurred, proc, [proc, hasContext, guard, onDone, done](QProcess::ProcessError) {
         if (proc->state() == QProcess::NotRunning) {
             const QString err = proc->errorString();
             proc->deleteLater();
             if (*done) return;
             *done = true;
-            if (guard && onDone) onDone(-1, QString(), err);
+            if ((!hasContext || guard) && onDone) onDone(-1, QString(), err);
         }
     });
 
     QObject::connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), proc,
-                     [proc, guard, onDone, done](int code, QProcess::ExitStatus st) {
+                     [proc, hasContext, guard, onDone, done](int code, QProcess::ExitStatus st) {
         proc->deleteLater();
         if (*done) return;
         *done = true;
         const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
         const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
-        if (guard && onDone)
+        if ((!hasContext || guard) && onDone)
             onDone(st == QProcess::NormalExit ? code : -1, out, err);
     });
 
