@@ -234,7 +234,8 @@ void WindowThumbCard::mousePressEvent(QMouseEvent *e)
         m_pressed = true;
         m_pressPos = e->position().toPoint();
     } else if (e->button() == Qt::MiddleButton && m_closable) {
-        emit closeRequested(m_item.key); // middle click closes, like Windows
+        const QString key = m_item.key; // copy: the slot rebuilds (and frees) this card
+        emit closeRequested(key); // middle click closes, like Windows
     }
     e->accept();
 }
@@ -247,10 +248,12 @@ void WindowThumbCard::mouseReleaseEvent(QMouseEvent *e)
     const QPoint pos = e->position().toPoint();
     if (!rect().contains(pos))
         return;
+    // Copy the key: the slots rebuild the cards, which frees this card and its m_item.
+    const QString key = m_item.key;
     if (closeButtonVisible() && closeRect().contains(pos))
-        emit closeRequested(m_item.key);
+        emit closeRequested(key);
     else
-        emit activated(m_item.key);
+        emit activated(key);
 }
 
 // ---------------------------------------------------------------------------
@@ -467,7 +470,12 @@ void TaskViewOverlay::setItems(const QList<SwitchItem> &items, bool dark)
 
 void TaskViewOverlay::rebuildCards()
 {
-    qDeleteAll(m_cards);
+    // A card may be the sender of the signal that triggered this rebuild: never delete it
+    // synchronously, only hide it and let the event loop free it.
+    for (QWidget *old : std::as_const(m_cards)) {
+        old->hide();
+        old->deleteLater();
+    }
     m_cards.clear();
     QList<QSize> aspects;
     for (const auto &it : m_items)
@@ -1098,9 +1106,16 @@ QSize VirtualDesktopStrip::sizeHint() const
 void VirtualDesktopStrip::setDesktops(const QList<DesktopInfo> &desktops, bool dark)
 {
     m_dark = dark;
-    qDeleteAll(m_cards);
+    // Cards can emit the signal that leads here: free them from the event loop.
+    for (QWidget *old : std::as_const(m_cards)) {
+        old->hide();
+        old->deleteLater();
+    }
     m_cards.clear();
-    delete m_newCard;
+    if (m_newCard) {
+        m_newCard->hide();
+        m_newCard->deleteLater();
+    }
     m_newCard = nullptr;
     for (int i = 0; i < desktops.size(); ++i) {
         auto *c = new DesktopStripCard(i, desktops.at(i), dark, m_content);
