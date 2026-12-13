@@ -1208,7 +1208,8 @@ int main(int argc, char *argv[])
                       "Visual Multi-Monitor arrangement builds xrandr args for Extend/Clone, Rotation & Refresh Rate");
 
         const QString pwConf = SystemDepth::generatePipeWireVoiceClarityConfig(true, true);
-        ARENTO_ASSERT(pwConf.contains("rnnoise") && pwConf.contains("libpipewire-module-echo-cancel"),
+        ARENTO_ASSERT(pwConf.contains("rnnoise") && pwConf.contains("libpipewire-module-echo-cancel")
+                          && pwConf.contains("flags = [ ifexists nofail ]"),
                       "PipeWire Voice Clarity generates RNNoise filter-chain & WebRTC echo-cancel config");
 
         ARENTO_ASSERT(SystemDepth::routeAppAudioStream(42, "alsa_output.usb", false),
@@ -1708,6 +1709,8 @@ int main(int argc, char *argv[])
         const auto smartRep = ProApps3::parseSmartctlOutput("SMART overall-health: PASSED\n194 Temperature_Celsius 0x0022 100 100 000 - 38\n");
         ARENTO_ASSERT(smartRep.passed && smartRep.temperatureC == 38 &&
                       ProApps3::buildFormatFilesystemCommand("/dev/sdb1", "btrfs", "Data").contains("mkfs.btrfs") &&
+                      ProApps3::buildFormatFilesystemCommand("/dev/sdb1", "unknownfs", "Data").isEmpty() &&
+                      ProApps3::buildLuks2FormatCommand("/dev/sdb1").contains("--batch-mode") &&
                       ProApps3::buildLuks2FormatCommand("/dev/sdb1").contains("luks2"),
                       "Disk Manager Pro builds parted/mkfs/LUKS2 commands & parses SMART health");
         const QByteArray cfgJson = ProApps3::exportConfigEntriesJson({{"dconf", "/org/arento/dark", "true"}});
@@ -1835,6 +1838,8 @@ int main(int argc, char *argv[])
         // 36. Sections 12 & 13: Updates/Backup/Recovery + Network (Consumer & Enterprise)
         const QByteArray cloudJson = RecoveryNetwork::exportCloudSettingsBundleJson({{"theme", "dark"}, {"accent", "#0067c0"}});
         ARENTO_ASSERT(RecoveryNetwork::generateWinReGrubEntry("/vmlinuz", "/initrd.img").contains("arento.recovery=1") &&
+                      !RecoveryNetwork::generateWinReGrubEntry("/vmlinuz", "/initrd.img").contains("UUID=auto") &&
+                      RecoveryNetwork::generateWinReGrubEntry("/vmlinuz\ninitrd /evil", "/initrd.img").isEmpty() &&
                       RecoveryNetwork::buildAtomicUpgradeCommand("ghcr.io/arento/os:latest").contains("bootc") &&
                       RecoveryNetwork::isWithinActiveHours(14, 8, 22) && !RecoveryNetwork::isWithinActiveHours(3, 8, 22) &&
                       RecoveryNetwork::buildResticBackupCommand("sftp:nas:/bak", "/home").contains("restic") &&

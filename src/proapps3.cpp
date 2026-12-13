@@ -166,24 +166,46 @@ QStringList buildIoPriorityCommand(qint64 pid, int ioClass, int level)
 }
 
 // 5. Schijfbeheer Pro
+namespace {
+bool isValidBlockDevicePath(const QString &dev)
+{
+    static const QRegularExpression devRe(QStringLiteral("^/dev/[A-Za-z0-9_./-]+$"));
+    return devRe.match(dev).hasMatch() && !dev.contains(QStringLiteral(".."));
+}
+} // namespace
+
 QStringList buildPartitionResizeCommand(const QString &device, int partNum, const QString &newEnd)
 {
-    return {"parted", "-s", device, "resizepart", QString::number(partNum), newEnd};
+    static const QRegularExpression endRe(QStringLiteral("^[0-9]+(\\.[0-9]+)?(%|[KMGT]i?B|s)?$"));
+    if (!isValidBlockDevicePath(device) || partNum <= 0 || !endRe.match(newEnd).hasMatch())
+        return {};
+    return {"parted", "-s", "--", device, "resizepart", QString::number(partNum), newEnd};
 }
 
 QStringList buildFormatFilesystemCommand(const QString &partDev, const QString &fsType, const QString &label)
 {
-    const QString fs = fsType.toLower();
-    if (fs == "btrfs") return {"mkfs.btrfs", "-f", "-L", label, partDev};
-    if (fs == "exfat") return {"mkfs.exfat", "-L", label, partDev};
-    if (fs == "ntfs")  return {"mkfs.ntfs", "-f", "-L", label, partDev};
-    if (fs == "fat32") return {"mkfs.vfat", "-F", "32", "-n", label.left(11), partDev};
-    return {"mkfs.ext4", "-F", "-L", label, partDev};
+    if (!isValidBlockDevicePath(partDev))
+        return {};
+    QString safeLabel = label;
+    safeLabel.remove(QRegularExpression(QStringLiteral("[\\r\\n\\x00]")));
+    if (safeLabel.startsWith('-'))
+        safeLabel.clear();
+
+    const QString fs = fsType.trimmed().toLower();
+    if (fs == "ext4")  return {"mkfs.ext4", "-F", "-L", safeLabel, "--", partDev};
+    if (fs == "btrfs") return {"mkfs.btrfs", "-f", "-L", safeLabel, "--", partDev};
+    if (fs == "exfat") return {"mkfs.exfat", "-L", safeLabel, "--", partDev};
+    if (fs == "ntfs")  return {"mkfs.ntfs", "-f", "-L", safeLabel, "--", partDev};
+    if (fs == "fat32") return {"mkfs.vfat", "-F", "32", "-n", safeLabel.left(11), "--", partDev};
+    // Reject unknown or empty filesystem types instead of silently formatting as ext4.
+    return {};
 }
 
 QStringList buildLuks2FormatCommand(const QString &partDev)
 {
-    return {"cryptsetup", "luksFormat", "--type", "luks2", partDev};
+    if (!isValidBlockDevicePath(partDev))
+        return {};
+    return {"cryptsetup", "luksFormat", "--batch-mode", "--type", "luks2", "--", partDev};
 }
 
 SmartHealthReport parseSmartctlOutput(const QString &smartOutput)

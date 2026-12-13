@@ -180,27 +180,40 @@ ContactsApp::ContactsApp(QWidget *parent) : QWidget(parent)
     right->addStretch();
     outer->addLayout(right, 1);
 
+    auto selectedContactIndex = [this]() -> int {
+        QListWidgetItem *it = m_list->currentItem();
+        if (!it) return -1;
+        bool ok = false;
+        const int idx = it->data(Qt::UserRole).toInt(&ok);
+        return (ok && idx >= 0 && idx < m_contacts.size()) ? idx : -1;
+    };
+
     connect(m_search, &QLineEdit::textChanged, this, [this](const QString &) { refreshList(); });
-    connect(m_list, &QListWidget::currentRowChanged, this, [this](int row) {
-        if (row < 0 || row >= m_contacts.size()) return;
-        const auto &c = m_contacts[row];
+    connect(m_list, &QListWidget::currentRowChanged, this, [this, selectedContactIndex](int) {
+        const int idx = selectedContactIndex();
+        if (idx < 0) return;
+        const auto &c = m_contacts[idx];
         m_name->setText(c.name); m_email->setText(c.email); m_phone->setText(c.phone); m_notes->setText(c.notes);
     });
-    connect(saveBtn, &QPushButton::clicked, this, [this] {
+    connect(saveBtn, &QPushButton::clicked, this, [this, selectedContactIndex] {
         Contact c{m_name->text().trimmed(), m_email->text().trimmed(), m_phone->text().trimmed(), m_notes->text().trimmed()};
         if (c.name.isEmpty()) return;
-        m_contacts.append(c);
+        const int idx = selectedContactIndex();
+        if (idx >= 0 && m_contacts[idx].name.compare(c.name, Qt::CaseInsensitive) == 0)
+            m_contacts[idx] = c;
+        else
+            m_contacts.append(c);
         saveContacts();
         refreshList();
         m_status->setText("Contact opgeslagen: " + c.name);
     });
-    connect(delBtn, &QPushButton::clicked, this, [this] {
-        const int r = m_list->currentRow();
-        if (r >= 0 && r < m_contacts.size()) { m_contacts.removeAt(r); saveContacts(); refreshList(); }
+    connect(delBtn, &QPushButton::clicked, this, [this, selectedContactIndex] {
+        const int r = selectedContactIndex();
+        if (r >= 0) { m_contacts.removeAt(r); saveContacts(); refreshList(); }
     });
-    connect(vcfBtn, &QPushButton::clicked, this, [this] {
-        const int r = m_list->currentRow();
-        if (r < 0 || r >= m_contacts.size()) return;
+    connect(vcfBtn, &QPushButton::clicked, this, [this, selectedContactIndex] {
+        const int r = selectedContactIndex();
+        if (r < 0) return;
         const QString p = QFileDialog::getSaveFileName(this, "vCard opslaan", QDir::homePath() + "/" + m_contacts[r].name + ".vcf", "vCard (*.vcf)");
         if (!p.isEmpty()) {
             QFile f(p);
@@ -253,9 +266,12 @@ void ContactsApp::refreshList()
 {
     const QString q = m_search->text().trimmed().toLower();
     m_list->clear();
-    for (const auto &c : m_contacts) {
-        if (q.isEmpty() || c.name.toLower().contains(q) || c.email.toLower().contains(q))
-            m_list->addItem(c.name + (c.phone.isEmpty() ? "" : " (" + c.phone + ")"));
+    for (int i = 0; i < m_contacts.size(); ++i) {
+        const auto &c = m_contacts[i];
+        if (q.isEmpty() || c.name.toLower().contains(q) || c.email.toLower().contains(q)) {
+            auto *item = new QListWidgetItem(c.name + (c.phone.isEmpty() ? "" : " (" + c.phone + ")"), m_list);
+            item->setData(Qt::UserRole, i);
+        }
     }
 }
 

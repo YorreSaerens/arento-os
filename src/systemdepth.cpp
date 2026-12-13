@@ -237,6 +237,7 @@ QString generatePipeWireVoiceClarityConfig(bool rnnoiseEnabled, bool echoCancelE
     QString out = "# Arento OS PipeWire Voice Clarity (RNNoise + Echo Cancellation)\ncontext.modules = [\n";
     if (rnnoiseEnabled) {
         out += "  { name = libpipewire-module-filter-chain\n"
+               "    flags = [ ifexists nofail ]\n"
                "    args = {\n"
                "      node.description = \"Arento RNNoise Microfoon\"\n"
                "      media.name = \"Arento RNNoise Microfoon\"\n"
@@ -250,6 +251,7 @@ QString generatePipeWireVoiceClarityConfig(bool rnnoiseEnabled, bool echoCancelE
     }
     if (echoCancelEnabled) {
         out += "  { name = libpipewire-module-echo-cancel\n"
+               "    flags = [ ifexists nofail ]\n"
                "    args = {\n"
                "      library.name = aec/libspa-aec-webrtc\n"
                "      node.description = \"Arento Voice Clarity Echo Cancel\"\n"
