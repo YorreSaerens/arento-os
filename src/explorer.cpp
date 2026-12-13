@@ -186,8 +186,10 @@ public:
                     QImageReader reader(info.absoluteFilePath());
                     reader.setAutoTransform(true);
                     const QSize origSize = reader.size();
-                    if (origSize.isValid())
-                        reader.setScaledSize(origSize.scaled(128, 128, Qt::KeepAspectRatio));
+                    if (origSize.isValid()) {
+                        const QSize scaled = origSize.scaled(128, 128, Qt::KeepAspectRatio);
+                        reader.setScaledSize(QSize(qMax(1, scaled.width()), qMax(1, scaled.height())));
+                    }
                     img = reader.read();
                     if (!img.isNull()) {
                         if (img.width() > 128 || img.height() > 128)
