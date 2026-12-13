@@ -3159,7 +3159,7 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
             menu.addAction("Terugzetten", this, &Explorer::restoreFromTrash);
             menu.addSeparator();
         }
-        menu.addAction("Openen", this, [this, idx] { openItem(idx); });
+        menu.addAction("Openen", this, [this, pidx] { if (pidx.isValid()) openItem(pidx); });
         if (fi.isDir()) {
             menu.addAction("Openen in nieuw tabblad", this, [this, path] { addTab(path); });
             const QStringList pinned = QSettings("Arento", "ArentoOS").value("explorer/pinnedFolders").toStringList();
@@ -3627,16 +3627,24 @@ void Explorer::deleteSelected()
 {
     const auto sel = selectedFileIndexes();
     if (sel.isEmpty()) return;
+    // Snapshot file paths before the modal dialog so background model updates cannot invalidate QModelIndex.
+    QStringList paths;
+    paths.reserve(sel.size());
+    for (const QModelIndex &i : sel) {
+        const QString p = m_model->filePath(i);
+        if (!p.isEmpty())
+            paths << p;
+    }
+    if (paths.isEmpty()) return;
     if (QMessageBox::question(this, "Verwijderen",
-            QString("Weet je zeker dat je %1 item(s) naar de Prullenbak wilt verplaatsen?").arg(sel.size()))
+            QString("Weet je zeker dat je %1 item(s) naar de Prullenbak wilt verplaatsen?").arg(paths.size()))
         != QMessageBox::Yes)
         return;
 
     QStringList failedTrash;
     UndoEntry trashUndo;
     trashUndo.kind = UndoEntry::Trash;
-    for (const QModelIndex &i : sel) {
-        const QString path = m_model->filePath(i);
+    for (const QString &path : paths) {
         QString trashedPath;
         if (QFile::moveToTrash(path, &trashedPath)) {
             trashUndo.pairs.append({path, trashedPath});
