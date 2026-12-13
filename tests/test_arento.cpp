@@ -1750,7 +1750,8 @@ int main(int argc, char *argv[])
                       "ODRS reviews, APT status-fd, OARS parental control, PWA installer & Arento Flatpak remote work");
 
         // 33. Pillar C: Gaming Pro (Gamescope, GE-Proton, Launch Profiles, 1% Lows, Controller Hub, 8 Launchers, Prefixes, Anti-Cheat, .exe Icons)
-        const auto geRels = GamingPro::parseGeProtonReleasesJson("[{\"tag_name\":\"GE-Proton9-20\",\"assets\":[{\"browser_download_url\":\"https://gh/GE-Proton9-20.tar.gz\",\"size\":400000000}]}]");
+        const auto geRels = GamingPro::parseGeProtonReleasesJson(
+            "[{\"tag_name\":\"GE-Proton9-20\",\"assets\":[{\"browser_download_url\":\"https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton9-20/GE-Proton9-20.tar.gz\",\"size\":400000000}]}]");
         GamingPro::GameLaunchProfile glp{"steam_1091500", "GE-Proton9-20", true, true, 2560, 1440, "fsr", 120, true, {}};
         GamingPro::saveGameLaunchProfile(glp);
         ARENTO_ASSERT(geRels.size() == 1 && GamingPro::loadGameLaunchProfile("steam_1091500").fpsLimit == 120 &&
