@@ -27,6 +27,7 @@ apt-ftparchive \
     -o APT::FTPArchive::Release::Components="main" \
     -o APT::FTPArchive::Release::Description="Official Arento OS Debian 12 packages" \
     release dists/bookworm > "${TMP_REL}"
+chmod 0644 "${TMP_REL}"
 mv "${TMP_REL}" dists/bookworm/Release
 
 if [ -n "${GPG_KEY}" ]; then

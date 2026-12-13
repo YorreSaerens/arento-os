@@ -51,6 +51,7 @@ cp -f "${DEB_DIR}"/arento-os_*.deb "${REPO_DIR}/pool/main/" 2>/dev/null || true
       done)
     } > "${TMP_REL}"
   fi
+  chmod 0644 "${TMP_REL}"
   mv "${TMP_REL}" dists/stable/Release
 )
 

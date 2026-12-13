@@ -47,6 +47,7 @@ else
     done)
   } > "${TMP_REL}"
 fi
+chmod 0644 "${TMP_REL}"
 mv "${TMP_REL}" dists/bookworm/Release
 
 echo "APT repository generated at: ${REPO_OUT}"
