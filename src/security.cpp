@@ -438,14 +438,17 @@ void SecurityCenterApp::refreshStatus()
             for (const QString &ln : txt.split('\n')) {
                 const QString t = ln.trimmed();
                 if (t.startsWith("ENABLED=")) {
-                    enabled = t.mid(8).trimmed().compare("yes", Qt::CaseInsensitive) == 0;
+                    QString val = t.mid(8).trimmed();
+                    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith('\'') && val.endsWith('\'')))
+                        val = val.mid(1, val.size() - 2).trimmed();
+                    enabled = val.compare("yes", Qt::CaseInsensitive) == 0;
                     break;
                 }
             }
         }
         m_ufwActive = enabled;
         m_fwStatus->setText(m_ufwActive
-            ? "\u2705 Actief — Inkomend verkeer wordt gefilterd (UFW)"
+            ? "\u2705 Ingeschakeld (opstartconfiguratie — UFW)"
             : "\u26A0 Uitgeschakeld — Klik om in te schakelen");
     } else {
         m_ufwActive = false;
