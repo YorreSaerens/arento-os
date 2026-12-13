@@ -437,9 +437,10 @@
           </div>
           <button class="cmd-copy" id="copyCmd">Kopieer</button>
         </div>
-        <pre id="cmdPre"># Download nieuwste .deb vanaf GitHub Releases
-gh release download --repo YorreSaerens/arento-os -p "*.deb"
-sudo apt install ./arento-os_*_amd64.deb</pre>
+        <pre id="cmdPre"># Download en installeer nieuwste .deb vanaf GitHub Releases (geen gh vereist)
+DEB_URL=$(curl -fsSL https://api.github.com/repos/YorreSaerens/arento-os/releases/latest \
+  | grep -oE 'https://[^"]+_amd64\.deb' | head -n1)
+curl -fL "$DEB_URL" -o arento-os-latest_amd64.deb &amp;&amp; sudo apt install ./arento-os-latest_amd64.deb</pre>
       </div>
     </div>
   </section>
@@ -501,8 +502,8 @@ sudo apt install ./arento-os_*_amd64.deb</pre>
 
     // 4. Command Tabs & Copy
     const cmds = {
-      deb: `# Download nieuwste .deb vanaf GitHub Releases\ngh release download --repo YorreSaerens/arento-os -p "*.deb"\nsudo apt install ./arento-os_*_amd64.deb`,
-      src: `git clone https://github.com/YorreSaerens/arento-os.git && cd arento-os\n./install.sh`,
+      deb: `# Download en installeer nieuwste .deb vanaf GitHub Releases (geen gh vereist)\nDEB_URL=$(curl -fsSL https://api.github.com/repos/YorreSaerens/arento-os/releases/latest \\\n  | grep -oE 'https://[^"]+_amd64\\.deb' | head -n1)\ncurl -fL "$DEB_URL" -o arento-os-latest_amd64.deb && sudo apt install ./arento-os-latest_amd64.deb`,
+      src: `git clone https://github.com/YorreSaerens/arento-os.git && cd arento-os\nbash ./install.sh`,
       wl:  `sudo apt install -y labwc qt6-wayland wlr-randr xwayland\nsudo install -m 755 session/arento-wayland-session /usr/local/bin/\nsudo install -m 644 session/arento-wayland.desktop /usr/share/wayland-sessions/`,
       cli: `arento version\narento search firefox\narento install app.zen_browser.zen\narento update`
     };
