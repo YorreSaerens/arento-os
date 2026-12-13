@@ -63,8 +63,11 @@ add_library(arento_core STATIC
     src/fluentfont.cpp
     src/taskview.cpp
     src/powermenus.cpp
+    src/powermenus.h
     src/useraccount.cpp
+    src/useraccount.h
     src/contextmenu.cpp
+    src/contextmenu.h
     src/fluentfont.h
     src/taskview.h
     src/fluentcalendar.cpp

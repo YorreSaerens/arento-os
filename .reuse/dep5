@@ -3,10 +3,22 @@ Upstream-Name: Arento OS
 Upstream-Contact: Yorre Saerens <https://github.com/YorreSaerens/arento-os>
 Source: https://github.com/YorreSaerens/arento-os
 
-Files: src/* tests/* scripts/* packaging/*
+Files: src/* tests/* scripts/* packaging/* iso/* session/* theme/* translations/* .github/* CMakeLists.txt install.sh
 Copyright: 2026 Yorre Saerens
 License: GPL-3.0-or-later
 
-Files: docs/* *.md
+Files: assets/*
+Copyright: 2026 Yorre Saerens
+License: GPL-3.0-or-later
+
+Files: assets/fonts/selawk*.ttf assets/fonts/LICENSE-Selawik.txt
+Copyright: Microsoft Corporation
+License: OFL-1.1
+
+Files: assets/fonts/FluentSystemIcons* assets/fonts/LICENSE-FluentSystemIcons.txt
+Copyright: Microsoft Corporation
+License: MIT
+
+Files: docs/* *.md NOTICE
 Copyright: 2026 Yorre Saerens
 License: CC-BY-SA-4.0
