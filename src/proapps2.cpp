@@ -559,7 +559,7 @@ struct ExprParser {
         if (++depth > kMaxDepth) { ok = false; --depth; return 0.0; }
         double base = parsePrimary();
         skipWs();
-        if (pos < s.size() && s[pos] == '^') {
+        if (ok && pos < s.size() && s[pos] == '^') {
             ++pos;
             base = std::pow(base, parseUnary());
         }
@@ -586,7 +586,10 @@ struct ExprParser {
                 if (pos < s.size() && (s[pos] == '+' || s[pos] == '-')) ++pos;
                 while (pos < s.size() && s[pos].isDigit()) ++pos;
             }
-            return s.mid(start, pos - start).toDouble(&ok);
+            bool numOk = false;
+            const double val = s.mid(start, pos - start).toDouble(&numOk);
+            if (!numOk) ok = false;
+            return val;
         }
         if (s[pos].isLetter()) {
             int start = pos;
