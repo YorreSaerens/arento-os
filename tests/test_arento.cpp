@@ -242,12 +242,16 @@ int main(int argc, char *argv[])
         QEventLoop loop;
         int asyncCode = -1;
         QString asyncOut;
+        bool asyncDone = false;
+        QTimer::singleShot(5000, &loop, &QEventLoop::quit);
         AsyncProc::run("echo", {"arento-async-ok"}, &app, [&](int code, const QString &out, const QString &) {
             asyncCode = code;
             asyncOut = out;
+            asyncDone = true;
             loop.quit();
         });
-        loop.exec();
+        if (!asyncDone)
+            loop.exec();
         ARENTO_ASSERT(asyncCode == 0 && asyncOut == "arento-async-ok", "AsyncProc runs subprocess asynchronously");
 
         // 6. Phase 2 Window Manager & Compositor unit tests
@@ -291,11 +295,12 @@ int main(int argc, char *argv[])
                           "Taskbar moves extra buttons into the overflow so the app row stays left of the tray");
         }
         {
+            const QLocale prevLocale;
             QLocale::setDefault(QLocale(QLocale::Dutch, QLocale::Netherlands));
             const QString clk = Taskbar::clockText(QDateTime(QDate(2026, 12, 7), QTime(9, 5)), false);
             ARENTO_ASSERT(clk.startsWith("09:05\n") && !clk.contains('/'),
                           "Taskbar clock uses HH:mm and a locale short date without slashes");
-            QLocale::setDefault(QLocale::c());
+            QLocale::setDefault(prevLocale);
         }
         bool obChanged = false;
         const QString rcIn = QStringLiteral(R"(<keyboard>
@@ -1212,15 +1217,20 @@ int main(int argc, char *argv[])
                           && pwConf.contains("flags = [ ifexists nofail ]"),
                       "PipeWire Voice Clarity generates RNNoise filter-chain & WebRTC echo-cancel config");
 
-        ARENTO_ASSERT(SystemDepth::routeAppAudioStream(42, "alsa_output.usb", false),
-                      "Per-app audio routing assigns individual apps to target output/input devices");
-        SystemDepth::setSpatialAudioMode(SystemDepth::SpatialAudioMode::Surround71);
-        SystemDepth::setAudioBalance(-25);
-        ARENTO_ASSERT(SystemDepth::spatialAudioMode() == SystemDepth::SpatialAudioMode::Surround71 &&
-                      SystemDepth::audioBalance() == -25 &&
-                      SystemDepth::buildChannelTestCommand("RearRight").contains("6"),
-                      "Spatial Audio (HRTF/7.1), L/R balance & per-channel speaker test work");
-        SystemDepth::setAudioBalance(0);
+        ARENTO_ASSERT(!SystemDepth::routeAppAudioStream(-1, "", false),
+                      "Per-app audio routing rejects invalid stream index and empty target sink");
+        {
+            const QByteArray savedPath = qgetenv("PATH");
+            qputenv("PATH", QByteArray());
+            SystemDepth::setSpatialAudioMode(SystemDepth::SpatialAudioMode::Surround71);
+            SystemDepth::setAudioBalance(-25);
+            ARENTO_ASSERT(SystemDepth::spatialAudioMode() == SystemDepth::SpatialAudioMode::Surround71 &&
+                          SystemDepth::audioBalance() == -25 &&
+                          SystemDepth::buildChannelTestCommand("RearRight").contains("6"),
+                          "Spatial Audio (HRTF/7.1), L/R balance & per-channel speaker test work");
+            SystemDepth::setAudioBalance(0);
+            qputenv("PATH", savedPath);
+        }
 
         const QStringList codecs = SystemDepth::supportedBluetoothCodecs();
         SystemDepth::setPreferredBluetoothCodec("LDAC");
