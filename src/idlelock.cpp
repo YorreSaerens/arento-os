@@ -21,9 +21,11 @@
 
 #include <unistd.h>
 
-// X11 last: its macros (None, Bool, Status, ...) clash with Qt headers.
+// X11 last: its macros (None, Bool, Status, KeyPress, KeyRelease, ...) clash with Qt headers.
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
+#undef KeyPress
+#undef KeyRelease
 
 namespace {
 
