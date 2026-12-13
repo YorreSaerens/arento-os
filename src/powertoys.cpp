@@ -424,7 +424,11 @@ void ClipboardHistoryDialog::rebuildList()
     if (m_listHost->layout()) {
         QLayoutItem *it;
         while ((it = m_listHost->layout()->takeAt(0))) {
-            delete it->widget();
+            // Defer widget deletion: rebuildList() is called directly from pinBtn's clicked slot.
+            if (QWidget *w = it->widget()) {
+                w->hide();
+                w->deleteLater();
+            }
             delete it;
         }
         delete m_listHost->layout();
