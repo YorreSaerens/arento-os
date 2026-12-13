@@ -1481,7 +1481,15 @@ void StartMenu::rebuildPinnedGrid()
                 m.addAction("Losmaken van Start", this, [this, id] { unpinApp(id); });
                 m.addAction("Als beheerder uitvoeren", this, [this, id] {
                     hide();
-                    QProcess::startDetached("pkexec", {"/usr/local/bin/arento", "--app=" + id});
+                    const QString bin = QFileInfo::exists("/usr/local/bin/arento")
+                        ? QStringLiteral("/usr/local/bin/arento")
+                        : QCoreApplication::applicationFilePath();
+                    QStringList args = {bin, "--app=" + id};
+                    const QString wl = qEnvironmentVariable("WAYLAND_DISPLAY");
+                    const QString xdg = qEnvironmentVariable("XDG_RUNTIME_DIR");
+                    if (!wl.isEmpty()) args << ("--wayland-display=" + wl);
+                    if (!xdg.isEmpty()) args << ("--xdg-runtime-dir=" + xdg);
+                    QProcess::startDetached("pkexec", args);
                 });
                 m.addAction("Bestandslocatie openen", this, [this] {
                     hide();

@@ -2394,11 +2394,15 @@ void Desktop::runWinXAction(const QString &a)
     else if (a == "computermgmt")  runSystemAction("services");
     else if (a == "terminal")      openTerminal();
     else if (a == "terminaladmin") {
-        QString xauth = qEnvironmentVariable("XAUTHORITY");
-        if (xauth.isEmpty())
-            xauth = QDir::homePath() + "/.Xauthority";
-        QProcess::startDetached("pkexec", {"env", "DISPLAY=" + qEnvironmentVariable("DISPLAY"), "XAUTHORITY=" + xauth,
-                                           QCoreApplication::applicationFilePath(), "--app=terminal", "--standalone"});
+        const QString bin = QFileInfo::exists("/usr/local/bin/arento")
+            ? QStringLiteral("/usr/local/bin/arento")
+            : QCoreApplication::applicationFilePath();
+        QStringList args = {bin, "--app=terminal", "--standalone"};
+        const QString wl = qEnvironmentVariable("WAYLAND_DISPLAY");
+        const QString xdg = qEnvironmentVariable("XDG_RUNTIME_DIR");
+        if (!wl.isEmpty()) args << ("--wayland-display=" + wl);
+        if (!xdg.isEmpty()) args << ("--xdg-runtime-dir=" + xdg);
+        QProcess::startDetached("pkexec", args);
     }
     else if (a == "taskmgr")       openTaskManager();
     else if (a == "explorer")      openExplorerAt();
