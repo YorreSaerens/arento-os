@@ -694,6 +694,9 @@ Desktop::Desktop(QWidget *parent)
 
     // While Super is held the keyboard is grabbed by the hotkey manager; replay other Win+<key> combos here
     connect(m_globalHotkeys, &GlobalHotkeyManager::superComboPressed, this, [this](int key, int mods) {
+        // No Win+<key> shell shortcuts while the screen is locked.
+        if (m_lockScreen && m_lockScreen->isEngaged())
+            return;
         QKeyEvent ev(QEvent::KeyPress, key, Qt::KeyboardModifiers(mods));
         keyPressEvent(&ev);
     });
@@ -1120,6 +1123,12 @@ void Desktop::lockScreen()
 {
     if (!m_lockScreen) return;
     hidePopups();
+    // The security screen (Ctrl+Alt+Del) and the shutdown dialog hold a keyboard grab:
+    // close them first, otherwise the password cannot be typed on the lock screen.
+    if (m_securityScreen && m_securityScreen->isVisible())
+        m_securityScreen->dismiss();
+    if (m_shutdownDialog && m_shutdownDialog->isVisible())
+        m_shutdownDialog->reject();
     // An open selection holds the keyboard above the lock screen, and a capture still running
     // would open one after locking
     cancelSnipFlow();
@@ -4254,6 +4263,34 @@ void Desktop::contextMenuEvent(QContextMenuEvent *e)
 
 bool Desktop::eventFilter(QObject *watched, QEvent *event)
 {
+    // While the screen is locked the shell must not react to any shortcut, Win-tap or
+    // gesture: swallow them so Win+X / Win+R / Alt+Tab / swipes cannot bypass the lock.
+    if (m_lockScreen && m_lockScreen->isEngaged()) {
+        switch (event->type()) {
+        case QEvent::TouchBegin:
+        case QEvent::TouchUpdate:
+        case QEvent::TouchEnd:
+        case QEvent::NativeGesture:
+            return true;
+        case QEvent::KeyPress:
+        case QEvent::KeyRelease: {
+            auto *lk = static_cast<QKeyEvent *>(event);
+            const auto lmods = lk->modifiers();
+            const bool shellKey = (lmods & Qt::MetaModifier) || lk->key() == Qt::Key_Meta
+                || lk->key() == Qt::Key_Super_L || lk->key() == Qt::Key_Super_R
+                || ((lmods & Qt::AltModifier) && (lk->key() == Qt::Key_Tab || lk->key() == Qt::Key_Backtab
+                                                  || lk->key() == Qt::Key_F4))
+                || ((lmods & (Qt::ControlModifier | Qt::ShiftModifier)) == (Qt::ControlModifier | Qt::ShiftModifier)
+                    && (lk->key() == Qt::Key_Escape || lk->key() == Qt::Key_V));
+            if (shellKey)
+                return true;
+            break;
+        }
+        default:
+            break;
+        }
+        return QWidget::eventFilter(watched, event);
+    }
     if (m_gestures && (event->type() == QEvent::TouchBegin || event->type() == QEvent::TouchUpdate ||
                        event->type() == QEvent::TouchEnd || event->type() == QEvent::NativeGesture)) {
         if (m_gestures->processEvent(event, size()))
@@ -4303,6 +4340,10 @@ bool Desktop::eventFilter(QObject *watched, QEvent *event)
 
 void Desktop::keyPressEvent(QKeyEvent *e)
 {
+    if (m_lockScreen && m_lockScreen->isEngaged()) {
+        e->accept();
+        return;
+    }
     const auto mods = e->modifiers();
     if ((mods & (Qt::ControlModifier | Qt::ShiftModifier)) == (Qt::ControlModifier | Qt::ShiftModifier)
         && e->key() == Qt::Key_Escape) {
