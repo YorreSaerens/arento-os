@@ -18,6 +18,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDateTime>
+#include <csignal>
 #include <QStandardPaths>
 #include <QRegularExpression>
 #include <QCryptographicHash>
@@ -589,15 +590,28 @@ void GameBarOverlay::toggleRecording()
                     proc->waitForFinished(2000);
                 }
             } else {
-                proc->terminate();
-                proc->waitForFinished(3000);
+                const qint64 pid = proc->processId();
+                if (pid > 0)
+                    ::kill(static_cast<pid_t>(pid), SIGINT);
+                else
+                    proc->terminate();
+                if (!proc->waitForFinished(3000)) {
+                    proc->terminate();
+                    proc->waitForFinished(2000);
+                }
             }
         }
-        const bool ok = (proc->exitStatus() == QProcess::NormalExit && proc->exitCode() == 0 && QFileInfo(m_recPath).size() > 0);
-        proc->deleteLater();
+        const bool stillRunning = (proc->state() != QProcess::NotRunning);
+        const bool ok = !stillRunning && proc->exitStatus() == QProcess::NormalExit
+                        && proc->exitCode() == 0 && QFileInfo(m_recPath).size() > 0;
+        if (stillRunning)
+            connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), proc, &QObject::deleteLater);
+        else
+            proc->deleteLater();
         m_recBtn->setText("\u23FA  Gameplay opnemen (MP4)");
         emit toastRequested("Arento Game Bar", ok ? "Gameplay-opname opgeslagen in Video's."
-                                                  : "Gameplay-opname afgebroken of mislukt.");
+                                                  : (stillRunning ? "Gameplay-opname wordt afgerond..."
+                                                                  : "Gameplay-opname afgebroken of mislukt."));
         return;
     }
     const bool isWayland = !qEnvironmentVariable("WAYLAND_DISPLAY").isEmpty();
@@ -619,14 +633,32 @@ void GameBarOverlay::toggleRecording()
         m_recBtn->setText("\u23FA  Gameplay opnemen (MP4)");
         emit toastRequested("Arento Game Bar", "Gameplay-opname kon niet worden gestart.");
     });
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, proc](int code, QProcess::ExitStatus st) {
+        if (m_recProc != proc) return;
+        m_recProc = nullptr;
+        proc->deleteLater();
+        m_recBtn->setText("\u23FA  Gameplay opnemen (MP4)");
+        emit toastRequested("Arento Game Bar",
+                            (st == QProcess::NormalExit && code == 0 && QFileInfo(m_recPath).size() > 0)
+                                ? "Gameplay-opname opgeslagen in Video's."
+                                : QString("Gameplay-opname onverwacht gestopt (foutcode %1).").arg(code));
+    });
+    QScreen *scr = QGuiApplication::primaryScreen();
     if (isWayland && hasWfRec) {
-        m_recProc->start("wf-recorder", {"-f", m_recPath});
+        QStringList wfArgs;
+        if (scr && !scr->name().isEmpty())
+            wfArgs << "-o" << scr->name();
+        wfArgs << "-f" << m_recPath;
+        m_recProc->start("wf-recorder", wfArgs);
     } else {
         const QString disp = qEnvironmentVariable("DISPLAY", ":0.0");
-        const QRect sg = QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry() : QRect(0, 0, 1920, 1080);
-        const QString sz = QString("%1x%2").arg(sg.width()).arg(sg.height());
+        const QRect sg = scr ? scr->geometry() : QRect(0, 0, 1920, 1080);
+        const qreal dpr = scr ? qMax<qreal>(1.0, scr->devicePixelRatio()) : 1.0;
+        const QString sz = QString("%1x%2").arg(qRound(sg.width() * dpr)).arg(qRound(sg.height() * dpr));
+        const QString dispIn = QString("%1+%2,%3").arg(disp).arg(sg.x()).arg(sg.y());
         m_recProc->start("ffmpeg", {"-y", "-f", "x11grab", "-video_size", sz, "-framerate", "60",
-                                    "-i", disp, "-pix_fmt", "yuv420p", "-movflags", "+faststart", m_recPath});
+                                    "-i", dispIn, "-pix_fmt", "yuv420p", m_recPath});
     }
     m_recBtn->setText("\u23F9  Opname stoppen");
     emit toastRequested("Arento Game Bar", "60fps gameplay-opname gestart!");
@@ -661,11 +693,14 @@ void GameBarOverlay::toggleReplayBuffer()
     QDir().mkpath(ringDir);
     QFile::setPermissions(ringDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
     const QString disp = qEnvironmentVariable("DISPLAY", ":0.0");
-    const QRect sg = QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry() : QRect(0, 0, 1920, 1080);
-    const QString sz = QString("%1x%2").arg(sg.width()).arg(sg.height());
+    QScreen *scr = QGuiApplication::primaryScreen();
+    const QRect sg = scr ? scr->geometry() : QRect(0, 0, 1920, 1080);
+    const qreal dpr = scr ? qMax<qreal>(1.0, scr->devicePixelRatio()) : 1.0;
+    const QString sz = QString("%1x%2").arg(qRound(sg.width() * dpr)).arg(qRound(sg.height() * dpr));
+    const QString dispIn = QString("%1+%2,%3").arg(disp).arg(sg.x()).arg(sg.y());
     m_replayProc = new QProcess(this);
     m_replayProc->start("ffmpeg", {
-        "-y", "-f", "x11grab", "-video_size", sz, "-framerate", "30", "-i", disp,
+        "-y", "-f", "x11grab", "-video_size", sz, "-framerate", "30", "-i", dispIn,
         "-c:v", "libx264", "-preset", "ultrafast",
         "-f", "segment", "-segment_time", "5", "-segment_wrap", "6",
         ringDir + "/seg_%02d.mp4"
@@ -683,7 +718,7 @@ void GameBarOverlay::saveReplayClip()
     QDir rdir(ringDir);
     QFileInfoList segs = rdir.entryInfoList({"seg_*.mp4"}, QDir::Files | QDir::NoSymLinks, QDir::Time | QDir::Reversed);
     // Exclude the newest (currently open/actively written) segment while the replay buffer is running
-    if (m_replayProc && m_replayProc->state() == QProcess::Running && segs.size() > 1)
+    if (m_replayProc && m_replayProc->state() == QProcess::Running && !segs.isEmpty())
         segs.removeLast();
     if (segs.isEmpty()) {
         emit toastRequested("Arento Game Bar", "Geen voltooide replay-segmenten gevonden.");
