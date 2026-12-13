@@ -2947,7 +2947,7 @@ void Desktop::toggleWindowOnAllDesktops(int winId)
 
 void Desktop::mergeWindowAsTab(int winId)
 {
-    auto *host = m_windows.value(winId, nullptr);
+    QPointer<WinWindow> host = m_windows.value(winId, nullptr);
     if (!host) return;
     QStringList choices;
     QList<int> ids;
@@ -2963,19 +2963,33 @@ void Desktop::mergeWindowAsTab(int winId)
     bool ok = false;
     const QString picked = QInputDialog::getItem(this, "Samenvoegen als tabblad",
         "Kies welk venster als tabblad moet worden toegevoegd:", choices, 0, false, &ok);
-    if (!ok) return;
+    if (!ok || !host || !m_windows.contains(winId)) return;
     const int idx = choices.indexOf(picked);
     if (idx < 0 || idx >= ids.size()) return;
     const int otherId = ids[idx];
     if (auto *other = m_windows.take(otherId)) {
+        const bool otherWasActive = (m_activeWindowId == otherId);
         m_windowAppIds.remove(otherId);
         m_windowDesktop.remove(otherId);
         m_stickyAllDesktops.remove(otherId);
+        m_pinnedOnTop.remove(otherId);
+        if (m_snapGroups.contains(otherId)) {
+            const int partner = m_snapGroups.take(otherId);
+            m_snapGroups.remove(partner);
+        }
+        if (m_snapPair.leftWinId == otherId || m_snapPair.rightWinId == otherId) {
+            m_snapPair = {};
+            if (m_snapDivider) m_snapDivider->detach();
+        }
+        m_aeroShakenIds.removeAll(otherId);
+        m_focusHistory.removeAll(QString("i:%1").arg(otherId));
         m_taskbar->removeWindow(otherId);
         for (auto *tb : m_secondaryTaskbars) tb->removeWindow(otherId);
         host->addTabbedContent(other->title(), other->contentWidget());
         other->hide();
         other->deleteLater();
+        if (otherWasActive)
+            activateWindow(winId);
         showToast("Venstertabbladen", QString("'%1' toegevoegd als tabblad.").arg(picked));
     }
 }
