@@ -1,5 +1,8 @@
 name: Build & QEMU-Test Arento OS Live ISO
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 on:
   push:
     tags:
@@ -31,6 +34,7 @@ jobs:
 
       - name: Install QEMU, socat and ISO tools
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 socat python3 live-build
 

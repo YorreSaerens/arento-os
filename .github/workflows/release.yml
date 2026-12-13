@@ -1,5 +1,8 @@
 name: Release Arento OS (.deb)
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 on:
   push:
     tags:
