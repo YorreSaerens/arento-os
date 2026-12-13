@@ -70,7 +70,9 @@ with open(path, "rb") as f:
     w, h = map(int, line.split())
     maxval = int(f.readline().strip())
     data = f.read()
-unique_samples = set(data[i:i+3] for i in range(0, min(len(data), 150000), 99))
+# Sample evenly across the full framebuffer so centered Plymouth splash graphics are included
+step = max(3, (len(data) // 3 // 5000) * 3)
+unique_samples = set(data[i:i+3] for i in range(0, len(data) - 2, step))
 print(f"QEMU framebuffer captured: {w}x{h} (maxval={maxval}, distinct sampled colors={len(unique_samples)})")
 if len(unique_samples) < 2:
     print("ERROR: Framebuffer appears completely blank/single-color!", file=sys.stderr)
