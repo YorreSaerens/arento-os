@@ -165,12 +165,17 @@ void scanPathWithClamAV(const QString &path, QWidget *parent)
     }
     QPointer<QWidget> safeParent(parent);
     QObject *ctx = parent ? static_cast<QObject *>(parent) : static_cast<QObject *>(qApp);
-    AsyncProc::run("clamscan", {"--no-summary", "-r", path}, ctx,
-                   [safeParent, path](int code, const QString &out, const QString &) {
-        if (code == 0)
+    AsyncProc::run("clamscan", {"--no-summary", "-r", "--", path}, ctx,
+                   [safeParent, path](int code, const QString &out, const QString &err) {
+        if (code == 0) {
             QMessageBox::information(safeParent, "Arento Beveiliging", QString("Geen bedreigingen gevonden in:\n%1").arg(path));
-        else
-            QMessageBox::warning(safeParent, "Arento Beveiliging — Bedreiging gedetecteerd!", out.isEmpty() ? "Scan waarschuwing." : out);
+        } else if (code == 1) {
+            QMessageBox::warning(safeParent, "Arento Beveiliging — Bedreiging gedetecteerd!", out.isEmpty() ? "Malware gedetecteerd." : out);
+        } else {
+            const QString msg = err.trimmed().isEmpty() ? out.trimmed() : err.trimmed();
+            QMessageBox::warning(safeParent, "Arento Beveiliging — Scanfout",
+                                 msg.isEmpty() ? QString("ClamAV-scan mislukt (foutcode %1; controleer of virusdatabases bijgewerkt zijn met freshclam).").arg(code) : msg);
+        }
     });
 }
 
