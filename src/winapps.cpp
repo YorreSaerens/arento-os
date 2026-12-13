@@ -2165,9 +2165,10 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
     }
     mcBtn->setEnabled(false);
     mrBtn->setEnabled(false);
+    auto opJustSet = std::make_shared<bool>(false);
     for (QPushButton *b : memRow->findChildren<QPushButton *>()) {
         const QString m = b->text();
-        connect(b, &QPushButton::clicked, w, [disp, fresh, mem, err, mcBtn, mrBtn, m] {
+        connect(b, &QPushButton::clicked, w, [disp, fresh, mem, err, opJustSet, mcBtn, mrBtn, m] {
             if (m == QLatin1String("MC")) {
                 *mem = 0.0;
                 mcBtn->setEnabled(false);
@@ -2177,6 +2178,7 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
             if (m == QLatin1String("MR")) {
                 disp->setText(calcFormat(*mem));
                 *fresh = true;
+                *opJustSet = false;
                 *err = false;
                 return;
             }
@@ -2207,7 +2209,9 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
         b->setFocusPolicy(Qt::NoFocus);
         b->setMinimumHeight(44);
         b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        connect(b, &QPushButton::clicked, w, [disp, expr, acc, op, fresh, err, t, hist, histEmpty, minus] {
+        connect(b, &QPushButton::clicked, w, [disp, expr, acc, op, fresh, err, opJustSet, t, hist, histEmpty, minus] {
+            const bool isOpKey = (t == "+" || t == minus || t == "×" || t == "÷" || t == "xʸ");
+            if (!isOpKey) *opJustSet = false;
             const bool digitKey = (t.size() == 1 && t.at(0).isDigit()) || t == ",";
             if (t == "C") { *acc = 0; op->clear(); *fresh = true; *err = false; disp->setText("0"); expr->clear(); return; }
             if (t == "CE" || (*err && t == "⌫")) {
@@ -2278,9 +2282,26 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
             if (t == "ln") { if (cur > 0) show(std::log(cur), 10); else fail(QStringLiteral("Ongeldige invoer")); return; }
             if (t == "10ˣ") { show(std::pow(10.0, cur), 10); return; }
             if (t == "π") { show(M_PI, 10); return; }
-            if (t == "+" || t == minus || t == "×" || t == "÷" || t == "xʸ") {
-                *acc = cur; *op = t; *fresh = true;
-                expr->setText(calcFormat(cur) + " " + calcOpSymbol(t));
+            if (isOpKey) {
+                if (!op->isEmpty() && *opJustSet) {
+                    *op = t;
+                    expr->setText(calcFormat(*acc) + " " + calcOpSymbol(t));
+                    return;
+                }
+                double nextAcc = cur;
+                if (!op->isEmpty() && !*fresh) {
+                    if (*op == "+") nextAcc = *acc + cur;
+                    else if (*op == minus) nextAcc = *acc - cur;
+                    else if (*op == "×") nextAcc = *acc * cur;
+                    else if (*op == "÷") {
+                        if (cur == 0.0) { fail(QStringLiteral("Kan niet delen door nul")); return; }
+                        nextAcc = *acc / cur;
+                    } else if (*op == "xʸ") nextAcc = std::pow(*acc, cur);
+                    show(nextAcc, 12);
+                    if (*err) return;
+                }
+                *acc = nextAcc; *op = t; *fresh = true; *opJustSet = true;
+                expr->setText(calcFormat(*acc) + " " + calcOpSymbol(t));
                 return;
             }
             if (t == "=") {
