@@ -19,7 +19,7 @@ sudo apt-get update
 # Build dependencies
 sudo apt-get install -y \
     build-essential cmake pkg-config qt6-base-dev qt6-base-private-dev libx11-dev libwayland-dev libgl-dev
-sudo apt-get install -y qt6-l10n-tools || true
+sudo apt-get install -y qt6-tools-dev qt6-l10n-tools || true
 
 # Pick the first alternative of "a | b" that exists in the configured archives.
 resolve_pkg() {

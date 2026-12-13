@@ -22,7 +22,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config qt6-base-dev qt6-base-private-dev qt6-l10n-tools \
+            build-essential cmake pkg-config qt6-base-dev qt6-base-private-dev qt6-tools-dev qt6-l10n-tools \
             libqt6svg6 libx11-dev libwayland-dev dpkg-dev ca-certificates git
 
       - name: Checkout repository
