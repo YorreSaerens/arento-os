@@ -266,8 +266,11 @@ struct MathParser {
     QString s;
     int i = 0;
     bool ok = true;
+    int depth = 0;
+    static constexpr int kMaxDepth = 64;
     void skip() { while (i < s.size() && s[i].isSpace()) ++i; }
     double parseExpr() {
+        if (++depth > kMaxDepth) { ok = false; --depth; return 0; }
         double v = parseTerm();
         while (ok) {
             skip();
@@ -275,6 +278,7 @@ struct MathParser {
             else if (i < s.size() && s[i] == '-') { ++i; v -= parseTerm(); }
             else break;
         }
+        --depth;
         return v;
     }
     double parseTerm() {
@@ -292,6 +296,7 @@ struct MathParser {
         return v;
     }
     double parseFactor() {
+        if (++depth > kMaxDepth) { ok = false; --depth; return 0; }
         skip();
         if (i < s.size() && s[i] == '(') {
             ++i;
@@ -299,16 +304,23 @@ struct MathParser {
             skip();
             if (i < s.size() && s[i] == ')') ++i;
             else ok = false;
+            --depth;
             return v;
         }
-        if (i < s.size() && s[i] == '-') { ++i; return -parseFactor(); }
+        if (i < s.size() && s[i] == '-') {
+            ++i;
+            const double v = -parseFactor();
+            --depth;
+            return v;
+        }
         const int start = i;
         while (i < s.size() && (s[i].isDigit() || s[i] == '.' || s[i] == ',')) ++i;
-        if (i == start) { ok = false; return 0; }
+        if (i == start) { ok = false; --depth; return 0; }
         QString tok = s.mid(start, i - start).replace(',', '.');
         bool numOk = false;
         const double val = tok.toDouble(&numOk);
         if (!numOk) ok = false;
+        --depth;
         return val;
     }
 };
@@ -317,14 +329,18 @@ bool tryEvaluateMath(const QString &q, QString &outAnswer)
 {
     if (!q.contains(QRegularExpression("[+\\-*/xX]")) || !q.contains(QRegularExpression("\\d")))
         return false;
-    MathParser mp{q.trimmed(), 0, true};
+    MathParser mp{q.trimmed(), 0, true, 0};
     const double val = mp.parseExpr();
     mp.skip();
     if (!mp.ok || mp.i != mp.s.size() || !std::isfinite(val))
         return false;
-    outAnswer = (qAbs(val - qRound64(val)) < 1e-9)
-        ? QString::number(qRound64(val))
-        : QString::number(val, 'f', 4).remove(QRegularExpression("0+$")).remove(QRegularExpression("\\.$"));
+    if (std::fabs(val) < 9e18 && qAbs(val - double(qRound64(val))) < 1e-9) {
+        outAnswer = QString::number(qRound64(val));
+    } else if (std::fabs(val) >= 1e15) {
+        outAnswer = QString::number(val, 'g', 10);
+    } else {
+        outAnswer = QString::number(val, 'f', 4).remove(QRegularExpression("0+$")).remove(QRegularExpression("\\.$"));
+    }
     return true;
 }
 

@@ -511,10 +511,13 @@ struct ExprParser {
     int pos = 0;
     double x = 0.0;
     bool ok = true;
+    int depth = 0;
+    static constexpr int kMaxDepth = 64;
 
     void skipWs() { while (pos < s.size() && s[pos].isSpace()) ++pos; }
 
     double parseExpr() {
+        if (++depth > kMaxDepth) { ok = false; --depth; return 0.0; }
         double v = parseTerm();
         while (ok) {
             skipWs();
@@ -522,39 +525,46 @@ struct ExprParser {
             else if (pos < s.size() && s[pos] == '-') { ++pos; v -= parseTerm(); }
             else break;
         }
+        --depth;
         return v;
     }
 
     double parseTerm() {
-        double v = parsePower();
+        double v = parseUnary();
         while (ok) {
             skipWs();
-            if (pos < s.size() && s[pos] == '*') { ++pos; v *= parsePower(); }
+            if (pos < s.size() && s[pos] == '*') { ++pos; v *= parseUnary(); }
             else if (pos < s.size() && s[pos] == '/') {
                 ++pos;
-                const double d = parsePower();
-                if (std::fabs(d) < 1e-12) { ok = false; return 0.0; }
+                const double d = parseUnary();
+                if (d == 0.0) { ok = false; return 0.0; }
                 v /= d;
             } else break;
         }
         return v;
     }
 
-    double parsePower() {
-        double base = parseUnary();
+    double parseUnary() {
+        if (++depth > kMaxDepth) { ok = false; --depth; return 0.0; }
         skipWs();
-        if (pos < s.size() && s[pos] == '^') {
-            ++pos;
-            return std::pow(base, parsePower());
-        }
-        return base;
+        double v = 0.0;
+        if (pos < s.size() && s[pos] == '-') { ++pos; v = -parseUnary(); }
+        else if (pos < s.size() && s[pos] == '+') { ++pos; v = parseUnary(); }
+        else v = parsePower();
+        --depth;
+        return v;
     }
 
-    double parseUnary() {
+    double parsePower() {
+        if (++depth > kMaxDepth) { ok = false; --depth; return 0.0; }
+        double base = parsePrimary();
         skipWs();
-        if (pos < s.size() && s[pos] == '-') { ++pos; return -parseUnary(); }
-        if (pos < s.size() && s[pos] == '+') { ++pos; return parseUnary(); }
-        return parsePrimary();
+        if (ok && pos < s.size() && s[pos] == '^') {
+            ++pos;
+            base = std::pow(base, parseUnary());
+        }
+        --depth;
+        return base;
     }
 
     double parsePrimary() {
@@ -571,7 +581,15 @@ struct ExprParser {
         if (s[pos].isDigit() || s[pos] == '.') {
             int start = pos;
             while (pos < s.size() && (s[pos].isDigit() || s[pos] == '.')) ++pos;
-            return s.mid(start, pos - start).toDouble(&ok);
+            if (pos < s.size() && (s[pos] == 'e' || s[pos] == 'E')) {
+                ++pos;
+                if (pos < s.size() && (s[pos] == '+' || s[pos] == '-')) ++pos;
+                while (pos < s.size() && s[pos].isDigit()) ++pos;
+            }
+            bool numOk = false;
+            const double val = s.mid(start, pos - start).toDouble(&numOk);
+            if (!numOk) ok = false;
+            return val;
         }
         if (s[pos].isLetter()) {
             int start = pos;
@@ -591,7 +609,8 @@ struct ExprParser {
                 if (id == "tan") return std::tan(arg);
                 if (id == "sqrt") return arg >= 0.0 ? std::sqrt(arg) : (ok = false, 0.0);
                 if (id == "abs") return std::fabs(arg);
-                if (id == "ln" || id == "log") return arg > 0.0 ? std::log(arg) : (ok = false, 0.0);
+                if (id == "ln") return arg > 0.0 ? std::log(arg) : (ok = false, 0.0);
+                if (id == "log") return arg > 0.0 ? std::log10(arg) : (ok = false, 0.0);
             }
         }
         ok = false;

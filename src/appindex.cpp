@@ -530,19 +530,24 @@ struct InstantMathParser {
     QString s;
     int i = 0;
     bool ok = true;
+    int depth = 0;
+    static constexpr int kMaxDepth = 64;
     void skip() { while (i < s.size() && s[i].isSpace()) ++i; }
     double parseExpr() {
+        if (++depth > kMaxDepth) { ok = false; --depth; return 0; }
         double v = parseTerm();
-        for (;;) {
+        while (ok) {
             skip();
             if (i < s.size() && s[i] == '+') { ++i; v += parseTerm(); }
             else if (i < s.size() && s[i] == '-') { ++i; v -= parseTerm(); }
-            else return v;
+            else break;
         }
+        --depth;
+        return v;
     }
     double parseTerm() {
         double v = parsePow();
-        for (;;) {
+        while (ok) {
             skip();
             if (i < s.size() && (s[i] == '*' || s[i] == 'x' || s[i] == 'X' || s[i] == QChar(0x00D7))) { ++i; v *= parsePow(); }
             else if (i < s.size() && (s[i] == '/' || s[i] == ':' || s[i] == QChar(0x00F7))) {
@@ -550,16 +555,21 @@ struct InstantMathParser {
                 const double d = parsePow();
                 if (d == 0.0) ok = false;
                 else v /= d;
-            } else return v;
+            } else break;
         }
+        return v;
     }
     double parsePow() {
+        if (++depth > kMaxDepth) { ok = false; --depth; return 0; }
         const double b = parseFactor();
         skip();
-        if (i < s.size() && s[i] == '^') { ++i; return std::pow(b, parsePow()); }
-        return b;
+        double res = b;
+        if (ok && i < s.size() && s[i] == '^') { ++i; res = std::pow(b, parsePow()); }
+        --depth;
+        return res;
     }
     double parseFactor() {
+        if (++depth > kMaxDepth) { ok = false; --depth; return 0; }
         skip();
         if (i < s.size() && s[i] == '(') {
             ++i;
@@ -567,16 +577,18 @@ struct InstantMathParser {
             skip();
             if (i < s.size() && s[i] == ')') ++i;
             else ok = false;
+            --depth;
             return v;
         }
-        if (i < s.size() && s[i] == '-') { ++i; return -parseFactor(); }
-        if (i < s.size() && s[i] == '+') { ++i; return parseFactor(); }
+        if (i < s.size() && s[i] == '-') { ++i; const double v = -parseFactor(); --depth; return v; }
+        if (i < s.size() && s[i] == '+') { ++i; const double v = parseFactor(); --depth; return v; }
         const int start = i;
         while (i < s.size() && (s[i].isDigit() || s[i] == '.' || s[i] == ',')) ++i;
-        if (i == start) { ok = false; return 0; }
+        if (i == start) { ok = false; --depth; return 0; }
         bool numOk = false;
         const double val = s.mid(start, i - start).replace(',', '.').toDouble(&numOk);
         if (!numOk) ok = false;
+        --depth;
         return val;
     }
 };
@@ -588,13 +600,15 @@ bool instantMath(const QString &q, QString &out)
     static const QRegularExpression reOnlyNumber("^\\s*-?\\d+(?:[.,]\\d+)?\\s*$");
     if (!q.contains(reOp) || !q.contains(reDigit) || reOnlyNumber.match(q).hasMatch())
         return false;
-    InstantMathParser mp{q.trimmed(), 0, true};
+    InstantMathParser mp{q.trimmed(), 0, true, 0};
     const double val = mp.parseExpr();
     mp.skip();
     if (!mp.ok || mp.i != mp.s.size() || !std::isfinite(val))
         return false;
-    if (std::fabs(val - double(qRound64(val))) < 1e-9) {
+    if (std::fabs(val) < 9e18 && std::fabs(val - double(qRound64(val))) < 1e-9) {
         out = QString::number(qRound64(val));
+    } else if (std::fabs(val) >= 1e15) {
+        out = QString::number(val, 'g', 10);
     } else {
         out = QString::number(val, 'f', 6);
         while (out.endsWith('0')) out.chop(1);
