@@ -3349,12 +3349,18 @@ void Explorer::newTextFile()
 
 void Explorer::newTextFileIn(const QString &dir)
 {
-    if (dir.isEmpty() && m_currentPath == kThisPcUri) return;
+    if (dir.isEmpty() && isVirtualUri(m_currentPath)) return;
     bool ok = false;
     const QString name = QInputDialog::getText(this, "Nieuw tekstdocument", "Naam:", QLineEdit::Normal, "Nieuw document.txt", &ok);
     if (ok && !name.isEmpty()) {
-        QFile f(QDir(dir.isEmpty() ? currentDirPath() : dir).filePath(name));
-        if (f.open(QIODevice::WriteOnly)) f.close();
+        const QString target = QDir(dir.isEmpty() ? currentDirPath() : dir).filePath(name);
+        QFile f(target);
+        // Never silently truncate an existing file to 0 bytes.
+        if (f.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+            f.close();
+        } else {
+            m_status->setText("Bestand bestaat al of kon niet worden aangemaakt: " + name);
+        }
     }
 }
 

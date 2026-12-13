@@ -460,12 +460,21 @@ void FileOpWorker::run()
         // Never copy/move a folder into itself or one of its subfolders
         const QString srcCanon = fi.canonicalFilePath();
         const QString dstParentCanon = QFileInfo(QFileInfo(dst).path()).canonicalFilePath();
+        const QString srcPrefix = (srcCanon == QLatin1String("/")) ? QStringLiteral("/") : (srcCanon + QLatin1Char('/'));
         if (fi.isDir() && !fi.isSymLink() && !srcCanon.isEmpty() && !dstParentCanon.isEmpty()
-            && (dstParentCanon == srcCanon || dstParentCanon.startsWith(srcCanon + '/'))) {
+            && (dstParentCanon == srcCanon || dstParentCanon.startsWith(srcPrefix))) {
             m_result.errors << QStringLiteral("De doelmap is een submap van de bronmap: %1").arg(fi.fileName());
             continue;
         }
-        if (dst == src) {
+        const QString srcParentCanon = QFileInfo(fi.path()).canonicalFilePath();
+        const QString srcEntryId = srcParentCanon.isEmpty() ? src : QDir(srcParentCanon).filePath(fi.fileName());
+        const QString dstEntryId = dstParentCanon.isEmpty() ? dst : QDir(dstParentCanon).filePath(QFileInfo(dst).fileName());
+        const QString dstCanon = QFileInfo(dst).canonicalFilePath();
+        const bool sameEntry = (dst == src) || (dstEntryId == srcEntryId);
+        const bool sameNonLink = !fi.isSymLink() && !QFileInfo(dst).isSymLink()
+                              && !srcCanon.isEmpty() && !dstCanon.isEmpty() && dstCanon == srcCanon;
+        const bool sameTarget = sameEntry || sameNonLink;
+        if (sameTarget) {
             if (m_move) continue; // moving onto itself: no-op
             dst = FileOps::copyNameInSameFolder(src, fi.isDir() && !fi.isSymLink());
         }
