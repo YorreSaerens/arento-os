@@ -348,10 +348,17 @@ void RecoveryCenterWidget::runFileBackup()
     if (dest.isEmpty()) return;
 
     const QString destCanon = QFileInfo(dest).canonicalFilePath();
-    QStringList sources;
-    for (auto loc : {QStandardPaths::DocumentsLocation, QStandardPaths::PicturesLocation,
-                     QStandardPaths::DesktopLocation, QStandardPaths::MusicLocation}) {
-        const QString p = QStandardPaths::writableLocation(loc);
+    const QList<QPair<QStandardPaths::StandardLocation, QString>> locMap = {
+        {QStandardPaths::DocumentsLocation, QStringLiteral("Documents")},
+        {QStandardPaths::PicturesLocation,  QStringLiteral("Pictures")},
+        {QStandardPaths::DesktopLocation,   QStringLiteral("Desktop")},
+        {QStandardPaths::MusicLocation,     QStringLiteral("Music")},
+        {QStandardPaths::MoviesLocation,    QStringLiteral("Videos")}
+    };
+    QList<QPair<QString, QString>> sources;
+    QStringList seenCanon;
+    for (const auto &entry : locMap) {
+        const QString p = QStandardPaths::writableLocation(entry.first);
         if (!p.isEmpty() && QDir(p).exists()) {
             const QString srcCanon = QFileInfo(p).canonicalFilePath();
             if (!destCanon.isEmpty() && (destCanon == srcCanon || destCanon.startsWith(srcCanon + "/"))) {
@@ -359,7 +366,11 @@ void RecoveryCenterWidget::runFileBackup()
                     "Kies een externe USB-schijf of een map buiten je persoonlijke bronmappen om oneindige kopieën te voorkomen.");
                 return;
             }
-            sources << p;
+            if (!srcCanon.isEmpty() && seenCanon.contains(srcCanon))
+                continue;
+            if (!srcCanon.isEmpty())
+                seenCanon << srcCanon;
+            sources.append({p, entry.second});
         }
     }
     if (sources.isEmpty()) return;
@@ -369,10 +380,16 @@ void RecoveryCenterWidget::runFileBackup()
     m_backupBar->show();
     m_backupLbl->setText("Back-up wordt gemaakt naar " + target + "...");
     auto *proc = new QProcess(this);
-    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, proc, target](int code, QProcess::ExitStatus) {
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
+        if (err != QProcess::FailedToStart) return;
         proc->deleteLater();
         m_backupBar->hide();
-        if (code == 0) {
+        m_backupLbl->setText("Back-up kon niet starten (rsync/cp niet gevonden).");
+    });
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, proc, target](int code, QProcess::ExitStatus st) {
+        proc->deleteLater();
+        m_backupBar->hide();
+        if (st == QProcess::NormalExit && code == 0) {
             const QString ts = QDateTime::currentDateTime().toString("dd-MM-yyyy HH:mm");
             QSettings("Arento", "ArentoOS").setValue("backup/lastRun", ts + " (" + target + ")");
             m_backupLbl->setText("\u2705 Back-up voltooid op " + ts + " → " + target);
@@ -380,17 +397,16 @@ void RecoveryCenterWidget::runFileBackup()
             m_backupLbl->setText("Back-up voltooid met waarschuwingen.");
         }
     });
-    if (!QStandardPaths::findExecutable("rsync").isEmpty()) {
-        QStringList args = {"-a"};
-        args.append(sources);
-        args << target;
-        proc->start("rsync", args);
-    } else {
-        QStringList args = {"-r"};
-        args.append(sources);
-        args << target;
-        proc->start("cp", args);
+    const bool hasRsync = !QStandardPaths::findExecutable("rsync").isEmpty();
+    QStringList shArgs = {"-c",
+        hasRsync
+            ? QStringLiteral("rc=0; while [ $# -ge 2 ]; do mkdir -p -- \"$2\" && rsync -a -- \"$1/\" \"$2/\" || rc=1; shift 2; done; exit $rc")
+            : QStringLiteral("rc=0; while [ $# -ge 2 ]; do mkdir -p -- \"$2\" && cp -a -- \"$1/.\" \"$2/\" || rc=1; shift 2; done; exit $rc"),
+        "arento-backup"};
+    for (const auto &sp : sources) {
+        shArgs << sp.first << QDir(target).filePath(sp.second);
     }
+    proc->start("sh", shArgs);
 }
 
 void RecoveryCenterWidget::resetSettingsKeepFiles()
@@ -416,7 +432,10 @@ void RecoveryCenterWidget::fullFactoryReset()
     QDir(QDir::homePath() + "/.config/arento").removeRecursively();
     QDir(QDir::homePath() + "/.local/share/arento").removeRecursively();
     QDir(QDir::homePath() + "/.cache/thumbnails").removeRecursively();
-    QDir(QDir::homePath() + "/.config/autostart").removeRecursively();
+    // Only remove Arento-owned autostart entries; never wipe third-party user autostart apps.
+    QDir autoDir(QDir::homePath() + "/.config/autostart");
+    for (const QString &f : autoDir.entryList({"arento*.desktop"}, QDir::Files))
+        autoDir.remove(f);
     if (QMessageBox::question(this, "Fabrieksreset voltooid",
             "Je gebruikersomgeving is teruggezet naar fabrieksstaat.\nWil je nu afmelden om Arento OS opnieuw in te stellen via de OOBE?",
             QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
