@@ -526,13 +526,21 @@ void IdleWatcher::releaseSleepDelayLock()
 
 void IdleWatcher::onPrepareForSleep(bool start)
 {
+    if (!m_sleepReleaseTimer) {
+        m_sleepReleaseTimer = new QTimer(this);
+        m_sleepReleaseTimer->setSingleShot(true);
+        m_sleepReleaseTimer->setInterval(500);
+        connect(m_sleepReleaseTimer, &QTimer::timeout, this, &IdleWatcher::releaseSleepDelayLock);
+    }
     if (start) {
         if (!m_locked)
             emit lockRequested();
         // Give the lock window time to map and paint before the delay lock
         // is released, so the desktop never flashes on resume.
-        QTimer::singleShot(500, this, &IdleWatcher::releaseSleepDelayLock);
+        m_sleepReleaseTimer->start();
     } else {
+        // Cancel any pending release from a fast/aborted suspend so m_sleepFd is not dropped.
+        m_sleepReleaseTimer->stop();
         simulateActivity();
         takeSleepDelayLock();
     }
