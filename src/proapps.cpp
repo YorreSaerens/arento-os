@@ -387,6 +387,27 @@ CrashReporterApp::CrashReporterApp(QWidget *parent) : QWidget(parent)
     vl->addWidget(m_status);
 
     connect(refBtn, &QPushButton::clicked, this, &CrashReporterApp::refreshCrashes);
+    connect(m_table, &QTableWidget::currentCellChanged, this,
+            [this](int row, int, int, int) {
+        if (row < 0) return;
+        auto *pidItem = m_table->item(row, 1);
+        if (!pidItem) return;
+        const QString pid = pidItem->text().trimmed();
+        if (pid.isEmpty()) return;
+        m_detail->setPlainText(QString("Details laden voor PID %1...").arg(pid));
+        QPointer<CrashReporterApp> self(this);
+        AsyncProc::run("coredumpctl", {"info", "--no-pager", pid}, this,
+                       [self, pid](int code, const QString &out, const QString &err) {
+            if (!self) return;
+            if (code == 0 && !out.trimmed().isEmpty()) {
+                self->m_detail->setPlainText(out.trimmed());
+            } else {
+                const QString msg = err.trimmed().isEmpty() ? out.trimmed() : err.trimmed();
+                self->m_detail->setPlainText(
+                    msg.isEmpty() ? QString("Geen crash-details beschikbaar voor PID %1.").arg(pid) : msg);
+            }
+        });
+    });
     setDarkTheme(false);
     refreshCrashes();
 }
@@ -396,6 +417,7 @@ void CrashReporterApp::setDarkTheme(bool dark) { m_dark = dark; setStyleSheet(pr
 void CrashReporterApp::refreshCrashes()
 {
     m_table->setRowCount(0);
+    m_detail->clear();
     QPointer<CrashReporterApp> self(this);
     AsyncProc::run("coredumpctl", {"list", "--no-pager", "--no-legend", "-n", "25"}, this,
                    [self](int code, const QString &out, const QString &) {
@@ -408,14 +430,19 @@ void CrashReporterApp::refreshCrashes()
         for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
             const QStringList p = ln.simplified().split(' ');
             if (p.size() < 9) continue;
+            const QString exe = (p.size() >= 11)
+                ? p.mid(9, p.size() - 10).join(' ')
+                : (p.size() == 10 ? p[9] : p[8]);
             const int row = self->m_table->rowCount();
             self->m_table->insertRow(row);
             self->m_table->setItem(row, 0, new QTableWidgetItem(p[0] + " " + p[1] + " " + p[2]));
             self->m_table->setItem(row, 1, new QTableWidgetItem(p[4]));
-            self->m_table->setItem(row, 2, new QTableWidgetItem(p.last()));
+            self->m_table->setItem(row, 2, new QTableWidgetItem(exe));
             ++cnt;
         }
         self->m_status->setText(QString("%1 recente crash(es) gevonden.").arg(cnt));
+        if (cnt > 0)
+            self->m_table->selectRow(0);
     });
 }
 
