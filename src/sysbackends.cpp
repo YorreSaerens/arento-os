@@ -4,6 +4,8 @@
 #include <QDBusConnection>
 #include <QDBusInterface>
 #include <QDBusMessage>
+#include <QDBusPendingCall>
+#include <QDBusPendingCallWatcher>
 #include <QDBusReply>
 #include <QDBusArgument>
 #include <QDBusObjectPath>
@@ -79,21 +81,37 @@ QList<BluetoothDevice> listBluezDevices()
 
 bool bluezPairWithPinConfirm(const BluetoothDevice &dev, QWidget *parent)
 {
-    const quint32 pin = 100000 + (QRandomGenerator::system()->generate() % 900000);
     if (parent) {
         const auto res = QMessageBox::question(
             parent,
-            "Bluetooth koppelen (PIN-bevestiging)",
-            QString("Wil je koppelen met <b>%1</b> (%2)?\n\nControleer of de bevestigingscode overeenkomt:\n\nPIN: %3")
-                .arg(dev.name.toHtmlEscaped(), dev.address, QString::number(pin)),
+            "Bluetooth koppelen",
+            QString("Wil je koppelen met <b>%1</b> (%2)?\n\n"
+                    "Bevestig een eventuele koppelingscode rechtstreeks op het andere apparaat en in de systeemagent.")
+                .arg(dev.name.toHtmlEscaped(), dev.address.toHtmlEscaped()),
             QMessageBox::Yes | QMessageBox::No);
         if (res != QMessageBox::Yes)
             return false;
     }
-    QDBusInterface iface("org.bluez", dev.objectPath, "org.bluez.Device1", QDBusConnection::systemBus());
-    if (!iface.isValid()) return false;
-    iface.asyncCall("Pair");
-    iface.setProperty("Trusted", true);
+    auto bus = QDBusConnection::systemBus();
+    if (!bus.isConnected())
+        return false;
+
+    const QString objPath = dev.objectPath;
+    QDBusMessage pairMsg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.bluez"), objPath, QStringLiteral("org.bluez.Device1"), QStringLiteral("Pair"));
+    QDBusPendingCall call = bus.asyncCall(pairMsg, 30000);
+    auto *watcher = new QDBusPendingCallWatcher(call, parent);
+    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, watcher, [objPath](QDBusPendingCallWatcher *w) {
+        w->deleteLater();
+        if (w->isError())
+            return;
+        // Only mark the device Trusted after BlueZ Pair actually succeeded.
+        QDBusMessage setMsg = QDBusMessage::createMethodCall(
+            QStringLiteral("org.bluez"), objPath,
+            QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Set"));
+        setMsg << QStringLiteral("org.bluez.Device1") << QStringLiteral("Trusted") << QVariant::fromValue(QDBusVariant(true));
+        QDBusConnection::systemBus().asyncCall(setMsg);
+    });
     return true;
 }
 
