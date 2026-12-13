@@ -4327,7 +4327,8 @@ bool Desktop::eventFilter(QObject *watched, QEvent *event)
         return QWidget::eventFilter(watched, event);
     }
     if (m_gestures && (event->type() == QEvent::TouchBegin || event->type() == QEvent::TouchUpdate ||
-                       event->type() == QEvent::TouchEnd || event->type() == QEvent::NativeGesture)) {
+                       event->type() == QEvent::TouchEnd || event->type() == QEvent::TouchCancel ||
+                       event->type() == QEvent::NativeGesture)) {
         if (m_gestures->processEvent(event, size()))
             return true;
     }

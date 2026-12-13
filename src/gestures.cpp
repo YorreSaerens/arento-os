@@ -73,11 +73,11 @@ bool GestureEngine::processEvent(QEvent *event, const QSize &screenSize)
     if (!event)
         return false;
 
-    auto centroidOf = [](const QList<QEventPoint> &pts) -> QPoint {
+    auto avgDeltaOf = [](const QList<QEventPoint> &pts) -> QPointF {
         if (pts.isEmpty()) return {};
         QPointF sum;
-        for (const auto &pt : pts) sum += pt.position();
-        return (sum / pts.size()).toPoint();
+        for (const auto &pt : pts) sum += (pt.position() - pt.pressPosition());
+        return sum / pts.size();
     };
 
     if (event->type() == QEvent::TouchCancel) {
@@ -97,7 +97,7 @@ bool GestureEngine::processEvent(QEvent *event, const QSize &screenSize)
         if (!pts.isEmpty()) {
             m_touchActive = true;
             m_touchFingerCount = pts.size();
-            m_touchStartPos = centroidOf(pts);
+            m_touchStartPos = pts.first().pressPosition().toPoint();
             m_accumFourFingerX = 0.0;
         }
         return false;
@@ -108,7 +108,7 @@ bool GestureEngine::processEvent(QEvent *event, const QSize &screenSize)
         const auto &pts = te->points();
         m_touchFingerCount = qMax(m_touchFingerCount, int(pts.size()));
         if (m_touchFingerCount >= 4 && !pts.isEmpty()) {
-            const qreal dx = centroidOf(pts).x() - m_touchStartPos.x();
+            const qreal dx = avgDeltaOf(pts).x();
             feedFourFingerSwipe(dx, false, screenSize.width());
             return true;
         }
@@ -122,9 +122,10 @@ bool GestureEngine::processEvent(QEvent *event, const QSize &screenSize)
         if (pts.isEmpty())
             return false;
 
-        const QPoint endPos = centroidOf(pts);
-        const qreal dx = endPos.x() - m_touchStartPos.x();
-        const qreal dy = endPos.y() - m_touchStartPos.y();
+        const QPointF delta = avgDeltaOf(pts);
+        const QPoint endPos = pts.first().position().toPoint();
+        const qreal dx = delta.x();
+        const qreal dy = delta.y();
 
         if (m_touchFingerCount >= 4) {
             feedFourFingerSwipe(dx, true, screenSize.width());
