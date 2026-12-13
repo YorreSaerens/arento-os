@@ -1787,6 +1787,8 @@ int main(int argc, char *argv[])
                       HardwarePro::orientationToRotationDegrees("left-up") == 270 &&
                       HardwarePro::buildBoltAuthorizeCommand("uuid-1").contains("boltctl") &&
                       HardwarePro::buildEgpuSafeEjectCommand("0000:08:00.0").contains("sh") &&
+                      HardwarePro::buildEgpuSafeEjectCommand("0000:08:00.0; touch /tmp/pwn").isEmpty() &&
+                      HardwarePro::buildEgpuSafeEjectCommand("../../etc/passwd").isEmpty() &&
                       jobs.size() == 1 && HardwarePro::buildSaneScanCommand("pdf", 300, "/tmp/s.pdf").contains("scanimage") &&
                       HardwarePro::buildColordAssignIccCommand("disp0", "/tmp/srgb.icc").contains("colormgr"),
                       "fwupd JSON UI, Stylus pressure curve, Tablet Mode rotation, Thunderbolt/eGPU, CUPS/SANE & colord ICC work");

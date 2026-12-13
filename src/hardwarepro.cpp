@@ -249,7 +249,12 @@ QStringList buildBoltAuthorizeCommand(const QString &uuid)
 // 11. eGPU Safe Eject
 QStringList buildEgpuSafeEjectCommand(const QString &pciAddress)
 {
-    return {"pkexec", "sh", "-c", QString("echo 1 > /sys/bus/pci/devices/%1/remove").arg(pciAddress)};
+    // Only a well-formed PCI address (domain:bus:slot.function) may reach the root shell.
+    static const QRegularExpression bdf(QStringLiteral("^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\\.[0-7]$"));
+    if (!bdf.match(pciAddress).hasMatch())
+        return {};
+    // The address is passed as a positional argument, never interpolated into the script.
+    return {"pkexec", "sh", "-c", "echo 1 > \"/sys/bus/pci/devices/$1/remove\"", "sh", pciAddress};
 }
 
 // 12. Printer Queue & SANE Scanner
