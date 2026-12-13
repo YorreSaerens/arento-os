@@ -315,27 +315,33 @@ QList<GameEntry> scanInstalledGames()
         }
     }
 
-    // 2. Heroic Games Launcher (Epic / Legendary)
-    const QString heroicJson = QDir::homePath() + "/.config/heroic/legendaryConfig/legendary/installed.json";
-    QFile hf(heroicJson);
-    if (hf.open(QIODevice::ReadOnly)) {
-        const QJsonObject root = QJsonDocument::fromJson(hf.readAll()).object();
-        for (auto it = root.begin(); it != root.end(); ++it) {
-            const QJsonObject obj = it.value().toObject();
-            const QString title = obj.value("title").toString(it.key());
-            const QString key = "heroic:" + it.key();
-            if (seen.contains(key)) continue;
-            seen.insert(key);
-            games.append({key, title, "Heroic", "xdg-open", {"heroic://launch/" + it.key()}, obj.value("install_path").toString()});
+    // 2. Heroic Games Launcher (Epic / Legendary — native & Flatpak)
+    const QStringList heroicJsons = {
+        QDir::homePath() + "/.config/heroic/legendaryConfig/legendary/installed.json",
+        QDir::homePath() + "/.var/app/com.heroicgameslauncher.hgl/config/heroic/legendaryConfig/legendary/installed.json"
+    };
+    for (const QString &heroicJson : heroicJsons) {
+        QFile hf(heroicJson);
+        if (hf.open(QIODevice::ReadOnly)) {
+            const QJsonObject root = QJsonDocument::fromJson(hf.readAll()).object();
+            for (auto it = root.begin(); it != root.end(); ++it) {
+                const QJsonObject obj = it.value().toObject();
+                const QString title = obj.value("title").toString(it.key());
+                const QString key = "heroic:" + it.key();
+                if (seen.contains(key)) continue;
+                seen.insert(key);
+                games.append({key, title, "Heroic", "xdg-open", {"heroic://launch/" + it.key()}, obj.value("install_path").toString()});
+            }
         }
     }
 
-    // 3. Arento isolated Wine prefixes
+    // 3. Arento isolated Wine prefixes (<slug>_<8hex>)
     QDir wdir(QDir::homePath() + "/.local/share/arento/wine-prefixes");
     if (wdir.exists()) {
         for (const QString &sub : wdir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
             const QString key = "wine:" + sub;
-            games.append({key, sub.section('_', 0, 0), "Wine", "winecfg", {}, wdir.filePath(sub)});
+            const QString name = sub.contains('_') ? sub.section('_', 0, -2) : sub;
+            games.append({key, name.isEmpty() ? sub : name, "Wine", "winecfg", {}, wdir.filePath(sub)});
         }
     }
     return games;
