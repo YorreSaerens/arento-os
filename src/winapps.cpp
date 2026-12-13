@@ -2278,8 +2278,20 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
             if (t == "10ˣ") { show(std::pow(10.0, cur), 10); return; }
             if (t == "π") { show(M_PI, 10); return; }
             if (t == "+" || t == minus || t == "×" || t == "÷" || t == "xʸ") {
-                *acc = cur; *op = t; *fresh = true;
-                expr->setText(calcFormat(cur) + " " + calcOpSymbol(t));
+                double nextAcc = cur;
+                if (!op->isEmpty() && !*fresh) {
+                    if (*op == "+") nextAcc = *acc + cur;
+                    else if (*op == minus) nextAcc = *acc - cur;
+                    else if (*op == "×") nextAcc = *acc * cur;
+                    else if (*op == "÷") {
+                        if (cur == 0.0) { fail(QStringLiteral("Kan niet delen door nul")); return; }
+                        nextAcc = *acc / cur;
+                    } else if (*op == "xʸ") nextAcc = std::pow(*acc, cur);
+                    show(nextAcc, 12);
+                    if (*err) return;
+                }
+                *acc = nextAcc; *op = t; *fresh = true;
+                expr->setText(calcFormat(*acc) + " " + calcOpSymbol(t));
                 return;
             }
             if (t == "=") {
