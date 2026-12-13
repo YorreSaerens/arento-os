@@ -156,6 +156,39 @@ mkdir -p "${GRUB_DST}"
 chmod 755 "${GRUB_DST}"
 install -m 644 "${SCRIPT_DIR}/grub/theme.txt" "${GRUB_DST}/theme.txt"
 
+# Generate the .pf2 bitmap fonts referenced by iso/grub/theme.txt
+if command -v grub-mkfont >/dev/null 2>&1; then
+    SANS_TTF=""
+    for candidate in \
+        /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
+        /usr/share/fonts/truetype/selawik/selawk.ttf \
+        /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf; do
+        if [ -f "${candidate}" ]; then
+            SANS_TTF="${candidate}"
+            break
+        fi
+    done
+    MONO_TTF=""
+    for candidate in \
+        /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf \
+        /usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf \
+        "${SANS_TTF}"; do
+        if [ -n "${candidate}" ] && [ -f "${candidate}" ]; then
+            MONO_TTF="${candidate}"
+            break
+        fi
+    done
+    if [ -n "${SANS_TTF}" ]; then
+        grub-mkfont -s 20 -n "DejaVu Sans" -o "${GRUB_DST}/dejavu_sans_20.pf2" "${SANS_TTF}" || true
+        grub-mkfont -s 14 -n "DejaVu Sans" -o "${GRUB_DST}/dejavu_sans_14.pf2" "${SANS_TTF}" || true
+        grub-mkfont -s 11 -n "DejaVu Sans" -o "${GRUB_DST}/dejavu_sans_11.pf2" "${SANS_TTF}" || true
+    fi
+    if [ -n "${MONO_TTF}" ]; then
+        grub-mkfont -s 12 -n "DejaVu Sans Mono" -o "${GRUB_DST}/dejavu_sans_mono_12.pf2" "${MONO_TTF}" || true
+    fi
+    chmod 644 "${GRUB_DST}"/*.pf2 2>/dev/null || true
+fi
+
 # Windows-style quiet boot: no menu, no countdown. Holding Shift while GRUB
 # starts reveals the menu (dual boot, recovery, snapshots) without a timeout.
 if [ -d /etc/grub.d ]; then
