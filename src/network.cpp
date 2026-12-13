@@ -633,7 +633,7 @@ QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
     auto *hostStatus = new QLabel(QString("<span style='color:%1;font-size:12px;'>Schermdeling is standaard uitgeschakeld voor jouw veiligheid.</span>").arg(muted), hostCard);
     hl->addWidget(hostStatus);
 
-    QObject::connect(vncStartBtn, &QPushButton::clicked, hostCard, [hostStatus, myIp, hostCard]() {
+    QObject::connect(vncStartBtn, &QPushButton::clicked, hostCard, [hostStatus, hostCard]() {
         if (runCmd("which", {"x11vnc"}).isEmpty()) {
             hostStatus->setText("Installeer 'x11vnc' om lokaal VNC-schermdelen te gebruiken.");
             return;
@@ -646,20 +646,27 @@ QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
             hostStatus->setText("Schermdeling geannuleerd — wachtwoord van minstens 6 tekens is vereist.");
             return;
         }
-        const QString pwFile = QDir::homePath() + "/.config/arento/vnc.passwd";
-        QDir().mkpath(QDir::homePath() + "/.config/arento");
+        const QString cfgDir = QDir::homePath() + "/.config/arento";
+        const QString pwFile = cfgDir + "/vnc.passwd";
+        QDir().mkpath(cfgDir);
+        QFile::setPermissions(cfgDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        // Remove any prior file, create empty, lock permissions to 0600 before writing the secret.
+        QFile::remove(pwFile);
         QFile f(pwFile);
         if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
             f.write((pw + "\n").toUtf8());
             f.close();
-            QProcess::startDetached("x11vnc", {"-display", ":0", "-forever", "-shared", "-passwdfile", pwFile});
-            hostStatus->setText(QString("<span style='color:#16a34a;'>✓ Beveiligde VNC-schermdeling actief op %1:5900</span>").arg(myIp));
+            const QString disp = qEnvironmentVariable("DISPLAY", ":0");
+            // Bind to localhost by default (use SSH tunnel / Tailscale) instead of exposing unencrypted VNC on 0.0.0.0.
+            QProcess::startDetached("x11vnc", {"-display", disp, "-localhost", "-forever", "-shared", "-passwdfile", pwFile});
+            hostStatus->setText("<span style='color:#16a34a;'>✓ Lokale VNC-schermdeling actief op 127.0.0.1:5900 (gebruik SSH-tunnel)</span>");
         }
     });
     QObject::connect(vncStopBtn, &QPushButton::clicked, hostCard, [hostStatus]() {
         QProcess::startDetached("pkill", {"-x", "x11vnc"});
-        hostStatus->setText("VNC-schermdeling gestopt.");
+        QFile::remove(QDir::homePath() + "/.config/arento/vnc.passwd");
+        hostStatus->setText("VNC-schermdeling gestopt en wachtwoordbestand gewist.");
     });
     QObject::connect(rustBtn, &QPushButton::clicked, hostCard, [hostStatus]() {
         if (!runCmd("which", {"rustdesk"}).isEmpty()) {
