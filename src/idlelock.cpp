@@ -1,5 +1,6 @@
 #include "idlelock.h"
 
+#include <QCursor>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
@@ -9,10 +10,12 @@
 #include <QDBusServiceWatcher>
 #include <QDBusVariant>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QGuiApplication>
 #include <QLibrary>
 #include <QProcess>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QtGlobal>
 
@@ -212,8 +215,15 @@ IdleWatcher::IdleWatcher(QObject *parent)
     m_lastActivityMs = monotonicMs();
     readSettings();
 
-    if (QGuiApplication::platformName() == "xcb")
+    const QString platform = QGuiApplication::platformName();
+    if (platform == QLatin1String("xcb"))
         x->dpy = XOpenDisplay(nullptr);
+    else if (platform.contains(QLatin1String("wayland"), Qt::CaseInsensitive)) {
+        m_waylandMode = true;
+        m_lastCursorPos = QCursor::pos();
+        if (qGuiApp)
+            qGuiApp->installEventFilter(this);
+    }
     if (x->dpy) {
         x->root = DefaultRootWindow(x->dpy);
         x->netActiveWindow = XInternAtom(x->dpy, "_NET_ACTIVE_WINDOW", False);
@@ -270,11 +280,34 @@ IdleWatcher::IdleWatcher(QObject *parent)
 
 IdleWatcher::~IdleWatcher()
 {
+    if (m_waylandMode && qGuiApp)
+        qGuiApp->removeEventFilter(this);
     if (x->info)
         XFree(x->info);
     if (x->dpy)
         XCloseDisplay(x->dpy);
     delete x;
+}
+
+bool IdleWatcher::eventFilter(QObject *watched, QEvent *event)
+{
+    if (m_waylandMode && event) {
+        switch (event->type()) {
+        case QEvent::MouseMove:
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
+        case QEvent::KeyPress:
+        case QEvent::KeyRelease:
+        case QEvent::Wheel:
+        case QEvent::TouchBegin:
+        case QEvent::TouchUpdate:
+            simulateActivity();
+            break;
+        default:
+            break;
+        }
+    }
+    return QObject::eventFilter(watched, event);
 }
 
 void IdleWatcher::readSettings()
@@ -309,7 +342,11 @@ qint64 IdleWatcher::serverIdleMs() const
             return qint64(x->info->idle);
         return -1;
     }
-    return m_xprintidle ? m_xprintidleMs : -1;
+    if (m_xprintidle)
+        return m_xprintidleMs;
+    if (m_waylandMode)
+        return qMax<qint64>(0, monotonicMs() - m_lastActivityMs);
+    return -1;
 }
 
 qint64 IdleWatcher::idleMs() const
@@ -456,8 +493,19 @@ void IdleWatcher::pollXprintidle()
 void IdleWatcher::setScreenOff(bool off)
 {
     m_screenIsOff = off;
-    if (x->dpy)
+    if (x->dpy) {
         QProcess::startDetached("xset", {"dpms", "force", off ? "off" : "on"});
+    } else if (m_waylandMode) {
+        if (!QStandardPaths::findExecutable(QStringLiteral("wlopm")).isEmpty()) {
+            QProcess::startDetached(QStringLiteral("wlopm"),
+                                    {off ? QStringLiteral("--off") : QStringLiteral("--on"),
+                                     QStringLiteral("*")});
+        } else if (!QStandardPaths::findExecutable(QStringLiteral("wlr-randr")).isEmpty()) {
+            QProcess::startDetached(QStringLiteral("wlr-randr"),
+                                    {QStringLiteral("--output"), QStringLiteral("*"),
+                                     off ? QStringLiteral("--off") : QStringLiteral("--on")});
+        }
+    }
 }
 
 void IdleWatcher::tick()
@@ -465,6 +513,14 @@ void IdleWatcher::tick()
     readSettings();
     pollLogindIdleInhibit();
     pollXprintidle();
+
+    if (m_waylandMode) {
+        const QPoint cur = QCursor::pos();
+        if (cur != m_lastCursorPos) {
+            m_lastCursorPos = cur;
+            m_lastActivityMs = monotonicMs();
+        }
+    }
 
     const qint64 idle = idleMs();
     if (idle < 0)

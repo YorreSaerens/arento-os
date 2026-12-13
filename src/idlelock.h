@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QHash>
+#include <QPoint>
 #include <QString>
 #include <QDBusContext>
 #include <QDBusUnixFileDescriptor>
@@ -76,6 +77,9 @@ public:
     int screenOffMinutes() const { return m_screenOffMin; }
     int lockAfterMinutes() const { return m_lockMin; }
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 signals:
     void lockRequested();
     void unlockRequested();
@@ -114,6 +118,8 @@ private:
     bool m_screenIsOff = false;
     bool m_lockFired = false;
     bool m_logindIdleInhibited = false;
+    bool m_waylandMode = false;
+    QPoint m_lastCursorPos;
     QString m_sessionPath;
     QDBusUnixFileDescriptor m_sleepFd;
 };
