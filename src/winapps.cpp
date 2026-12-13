@@ -36,6 +36,7 @@
 #include <QSaveFile>
 #include <QEvent>
 #include <QPointer>
+#include "asyncproc.h"
 #include <QDateTime>
 #include <QTimer>
 #include <QProcess>
@@ -3189,13 +3190,20 @@ void DiskManagerApp::refreshDisks()
     }
 
     QProcess p;
-    p.start("lsblk", {"-J", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL,TYPE"});
+    p.start("lsblk", {"-J", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL,TYPE,RM,HOTPLUG"});
     if (p.waitForFinished(2500)) {
+        auto jsonBool = [](const QJsonValue &v) {
+            if (v.isBool()) return v.toBool();
+            if (v.isDouble()) return v.toInt() != 0;
+            const QString s = v.toString().trimmed().toLower();
+            return s == "1" || s == "true";
+        };
         const auto doc = QJsonDocument::fromJson(p.readAllStandardOutput());
         const auto devs = doc.object().value("blockdevices").toArray();
         for (const auto &dv : devs) {
             const auto d = dv.toObject();
             if (d["type"].toString() == "loop") continue;
+            const bool diskRemovable = jsonBool(d["rm"]) || jsonBool(d["hotplug"]);
             auto *card = new QWidget(m_listBox);
             card->setObjectName("diskCard");
             auto *cl = new QVBoxLayout(card);
@@ -3225,14 +3233,31 @@ void DiskManagerApp::refreshDisks()
                         : "background: rgba(22,163,74,24); border: 1px solid #16a34a; border-radius: 6px; padding: 8px 10px; font-size: 11px;");
                     partRow->addWidget(pb, 1);
 
-                    // UDisks2 Safe Eject for removable/non-system partitions
-                    if (!mnt.isEmpty() && mnt != "/" && !mnt.startsWith("/boot")) {
+                    // UDisks2 Safe Eject only for genuinely removable/hotplug non-system partitions
+                    const bool partRemovable = diskRemovable || jsonBool(c["rm"]) || jsonBool(c["hotplug"]);
+                    const bool isSystemMount = mnt == "/" || mnt == "[SWAP]" || mnt.startsWith("/boot")
+                        || mnt == "/home" || mnt == "/var" || mnt == "/usr" || mnt == "/etc" || mnt == "/opt";
+                    if (partRemovable && !mnt.isEmpty() && !isSystemMount) {
                         const QString devPath = "/dev/" + c["name"].toString();
                         auto *ejBtn = new QPushButton("Uitwerpen", card);
                         ejBtn->setFocusPolicy(Qt::NoFocus);
-                        connect(ejBtn, &QPushButton::clicked, this, [this, devPath] {
-                            QProcess::startDetached("udisksctl", {"unmount", "-b", devPath});
-                            m_status->setText("Veilig ontkoppeld via UDisks2: " + devPath);
+                        QPointer<DiskManagerApp> self(this);
+                        QPointer<QPushButton> safeBtn(ejBtn);
+                        connect(ejBtn, &QPushButton::clicked, this, [self, safeBtn, devPath] {
+                            if (!self) return;
+                            if (safeBtn) safeBtn->setEnabled(false);
+                            self->m_status->setText("Ontkoppelen via UDisks2: " + devPath + "...");
+                            AsyncProc::run("udisksctl", {"unmount", "-b", devPath}, self,
+                                           [self, safeBtn, devPath](int code, const QString &, const QString &err) {
+                                if (!self) return;
+                                if (code == 0) {
+                                    self->m_status->setText("Veilig ontkoppeld via UDisks2: " + devPath);
+                                    self->refreshDisks();
+                                } else {
+                                    if (safeBtn) safeBtn->setEnabled(true);
+                                    self->m_status->setText("Ontkoppelen mislukt voor " + devPath + ": " + err.trimmed());
+                                }
+                            });
                         });
                         partRow->addWidget(ejBtn);
                     }
