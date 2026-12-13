@@ -1,4 +1,5 @@
 #include "winapps.h"
+#include <QTemporaryDir>
 #include "icons.h"
 #include "printhelper.h"
 #include <QShortcut>
@@ -677,7 +678,9 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
             m_status->setText("Installeer 'tesseract-ocr' voor automatische tekstherkenning.");
             return;
         }
-        const QString tmp = QDir::tempPath() + "/arento_ocr.png";
+        QTemporaryDir tmpDir;
+        if (!tmpDir.isValid()) return;
+        const QString tmp = tmpDir.filePath("ocr.png");
         m_canvas->image().save(tmp);
         QProcess p;
         p.start("tesseract", {tmp, "stdout"});
@@ -686,7 +689,6 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
             QApplication::clipboard()->setText(txt);
             m_status->setText(txt.isEmpty() ? "Geen tekst herkend." : "Tekst herkend en gekopieerd naar klembord!");
         }
-        QFile::remove(tmp);
     });
 
     setSnipMode(0);

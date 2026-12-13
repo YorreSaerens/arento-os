@@ -1,4 +1,6 @@
 #include "accessibility.h"
+#include <QTemporaryDir>
+#include <memory>
 #include "theme.h"
 #include "asyncproc.h"
 #include <QPointer>
@@ -404,20 +406,22 @@ void LiveCaptionsBar::stopCaptureLoop()
 void LiveCaptionsBar::captureAndTranscribeChunk()
 {
     if (m_busy || !isVisible() || m_engine.isEmpty()) return;
+    auto tmpDir = std::make_shared<QTemporaryDir>();
+    if (!tmpDir->isValid()) return;
     m_busy = true;
-    const QString wav = QDir::tempPath() + "/arento-caption-chunk.wav";
+    const QString wav = tmpDir->filePath("caption-chunk.wav");
     QPointer<LiveCaptionsBar> self(this);
 
-    // Capture 4s of PipeWire/PulseAudio monitor source (16kHz mono PCM)
-    const QString recCmd = QString(
+    // Capture 4s of PipeWire/PulseAudio monitor source (16kHz mono PCM); pass wav via $1 (no shell interpolation)
+    const QString recScript = QStringLiteral(
         "MON=$(pactl get-default-sink 2>/dev/null).monitor; "
         "if command -v ffmpeg >/dev/null 2>&1; then "
-        "  ffmpeg -y -f pulse -i \"$MON\" -t 4 -ar 16000 -ac 1 \"%1\" >/dev/null 2>&1; "
+        "  ffmpeg -y -f pulse -i \"$MON\" -t 4 -ar 16000 -ac 1 -- \"$1\" >/dev/null 2>&1; "
         "elif command -v arecord >/dev/null 2>&1; then "
-        "  arecord -d 4 -r 16000 -c 1 -f S16_LE -q \"%1\"; "
-        "fi").arg(wav);
+        "  arecord -d 4 -r 16000 -c 1 -f S16_LE -q -- \"$1\"; "
+        "fi");
 
-    AsyncProc::run("sh", {"-c", recCmd}, this, [self, wav](int code, const QString &, const QString &) {
+    AsyncProc::run("sh", {"-c", recScript, "arento-captions", wav}, this, [self, tmpDir, wav](int code, const QString &, const QString &) {
         if (!self || !self->isVisible()) return;
         if (code != 0 || !QFile::exists(wav)) {
             self->m_busy = false;
@@ -430,8 +434,7 @@ void LiveCaptionsBar::captureAndTranscribeChunk()
         } else {
             args << "-i" << wav;
         }
-        AsyncProc::run(self->m_engine, args, self, [self, wav](int, const QString &out, const QString &) {
-            QFile::remove(wav);
+        AsyncProc::run(self->m_engine, args, self, [self, tmpDir](int, const QString &out, const QString &) {
             if (!self) return;
             self->m_busy = false;
             const QString clean = cleanTranscriptLine(out);
