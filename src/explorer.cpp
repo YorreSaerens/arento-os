@@ -2951,9 +2951,14 @@ void Explorer::openItem(const QModelIndex &index)
 
 void Explorer::showContextMenu(const QPoint &pos)
 {
-    auto *v = activeView();
+    auto *v = focusedFileView();
     if (!v) return;
-    popupContextMenu(QPersistentModelIndex(v->indexAt(pos)), v->viewport()->mapToGlobal(pos));
+    const QModelIndex hit = v->indexAt(pos);
+    // Match Windows Explorer: right-clicking an unselected item selects it first so
+    // Delete/Cut/Copy/Rename always operate on the clicked item instead of another selection.
+    if (hit.isValid() && v->selectionModel() && !v->selectionModel()->isSelected(hit))
+        v->selectionModel()->setCurrentIndex(hit, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    popupContextMenu(QPersistentModelIndex(hit), v->viewport()->mapToGlobal(pos));
 }
 
 void Explorer::popupContextMenu(const QPersistentModelIndex &idx, const QPoint &gpos)
