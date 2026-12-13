@@ -1179,8 +1179,14 @@ void StoreAppV2::installLocalPackage()
         const QString appDir = QDir::homePath() + "/Applications";
         QDir().mkpath(appDir);
         const QString dst = QDir(appDir).filePath(fi.fileName());
-        QFile::remove(dst);
-        QFile::copy(path, dst);
+        const bool sameFile = QFileInfo(path) == QFileInfo(dst);
+        if (!sameFile) {
+            QFile::remove(dst);
+            if (!QFile::copy(path, dst)) {
+                emit toastRequested("AppImage fout", QString("Kon %1 niet kopiëren naar ~/Applications.").arg(fi.fileName()));
+                return;
+            }
+        }
         QFile::setPermissions(dst, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner
                                  | QFileDevice::ReadGroup | QFileDevice::ExeGroup);
         // Auto-integrate into Start Menu (.desktop)

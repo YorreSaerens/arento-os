@@ -454,12 +454,15 @@ void FileOpWorker::run()
         // Never copy/move a folder into itself or one of its subfolders
         const QString srcCanon = fi.canonicalFilePath();
         const QString dstParentCanon = QFileInfo(QFileInfo(dst).path()).canonicalFilePath();
+        const QString srcPrefix = (srcCanon == QLatin1String("/")) ? QStringLiteral("/") : (srcCanon + QLatin1Char('/'));
         if (fi.isDir() && !fi.isSymLink() && !srcCanon.isEmpty() && !dstParentCanon.isEmpty()
-            && (dstParentCanon == srcCanon || dstParentCanon.startsWith(srcCanon + '/'))) {
+            && (dstParentCanon == srcCanon || dstParentCanon.startsWith(srcPrefix))) {
             m_result.errors << QStringLiteral("De doelmap is een submap van de bronmap: %1").arg(fi.fileName());
             continue;
         }
-        if (dst == src) {
+        const QString dstCanon = QFileInfo(dst).canonicalFilePath();
+        const bool sameTarget = (dst == src) || (!srcCanon.isEmpty() && !dstCanon.isEmpty() && dstCanon == srcCanon);
+        if (sameTarget) {
             if (m_move) continue; // moving onto itself: no-op
             dst = FileOps::copyNameInSameFolder(src, fi.isDir() && !fi.isSymLink());
         }
