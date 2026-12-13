@@ -3231,14 +3231,17 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
             menu.addAction("Koppelen (ISO als virtuele schijf)", this, [this, path] { mountIsoFile(path); });
         }
         menu.addAction("Comprimeren naar ZIP", this, &Explorer::compressSelected);
-        menu.addAction("Comprimeren naar .tar.gz", this, [this, path] {
+        menu.addAction("Comprimeren naar archief (7z / ZIP / TAR)...", this, [this, path] {
             const QFileInfo fi(path);
-            const QString out = fi.completeBaseName() + ".tar.gz";
-            m_status->setText("Archief maken: " + out + "...");
-            AsyncProc::run("tar", {"--force-local", "-czf", QDir(fi.absolutePath()).filePath(out), "-C", fi.absolutePath(), "--", fi.fileName()},
-                           this, [this, out](int code, const QString &, const QString &) {
+            ArchiveCompressDialog dlg({path}, fi.absolutePath(), m_dark, this);
+            if (dlg.exec() != QDialog::Accepted) return;
+            const auto opts = dlg.options();
+            const auto cmd = FileOps::buildArchiveCommand(opts);
+            const QString outName = QFileInfo(opts.outputPath).fileName();
+            m_status->setText("Archief maken: " + outName + "...");
+            AsyncProc::run(cmd.first, cmd.second, this, [this, outName](int code, const QString &, const QString &) {
                 refreshView();
-                m_status->setText(code == 0 ? ("Gecomprimeerd naar " + out) : "Comprimeren naar .tar.gz mislukt");
+                m_status->setText(code == 0 ? ("Gecomprimeerd naar " + outName) : "Comprimeren mislukt");
             });
         });
         if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
