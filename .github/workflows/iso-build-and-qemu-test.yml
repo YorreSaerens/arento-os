@@ -38,12 +38,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 socat python3 live-build
 
-      - name: Build Arento OS Live ISO (inside native Debian 12 Bookworm container)
+      - name: Build Arento OS Live ISO (inside native Debian 13 Trixie container)
         env:
           INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
           chmod +x iso/build-iso.sh iso/qemu-boot-test.sh
-          docker run --privileged --rm -v "${PWD}:/work" -w /work debian:bookworm \
+          docker run --privileged --rm -v "${PWD}:/work" -w /work debian:trixie \
             bash -c "apt-get update && apt-get install -y live-build && ./iso/build-iso.sh"
           VER="${INPUT_VERSION}"
           if ! printf '%s' "${VER}" | grep -Eq '^[0-9A-Za-z._+-]*$'; then
