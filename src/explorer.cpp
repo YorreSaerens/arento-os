@@ -4272,9 +4272,15 @@ void Explorer::undoLastAction()
         const QString &origPath = pr.first;
         const QString &newPath = pr.second;
         if (u.kind == UndoEntry::NewFolder) {
-            if (!newPath.isEmpty() && QDir(newPath).exists()) {
-                if (QDir().rmdir(newPath) || QDir(newPath).removeRecursively())
+            const QFileInfo nfi(newPath);
+            // Only remove the folder if it is still an empty non-symlink directory:
+            // never recursively destroy user files placed inside it.
+            if (!newPath.isEmpty() && !nfi.isSymLink() && nfi.isDir()) {
+                if (QDir().rmdir(newPath)) {
                     ++undone;
+                } else {
+                    m_status->setText("Map is niet leeg en werd niet verwijderd bij Ongedaan maken");
+                }
             }
         } else if (!newPath.isEmpty() && QFileInfo::exists(newPath)) {
             QDir().mkpath(QFileInfo(origPath).absolutePath());
