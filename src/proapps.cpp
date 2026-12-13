@@ -387,6 +387,40 @@ CrashReporterApp::CrashReporterApp(QWidget *parent) : QWidget(parent)
     vl->addWidget(m_status);
 
     connect(refBtn, &QPushButton::clicked, this, &CrashReporterApp::refreshCrashes);
+    connect(m_table, &QTableWidget::currentCellChanged, this,
+            [this](int row, int, int, int) {
+        if (row < 0) return;
+        auto *pidItem = m_table->item(row, 1);
+        if (!pidItem) return;
+        const QString pid = pidItem->text().trimmed();
+        if (pid.isEmpty()) return;
+        const quint64 seq = ++m_detailSeq;
+        m_detail->setPlainText(QString("Details laden voor PID %1...").arg(pid));
+        QStringList args = {"info", "--no-pager", "-1"};
+        if (auto *tsItem = m_table->item(row, 0)) {
+            const QString ts = tsItem->data(Qt::UserRole).toString().trimmed();
+            if (!ts.isEmpty())
+                args << "--since" << ts << "--until" << ts;
+        }
+        args << ("COREDUMP_PID=" + pid);
+        if (auto *exeItem = m_table->item(row, 2)) {
+            const QString exe = exeItem->text().trimmed();
+            if (exe.startsWith('/'))
+                args << ("COREDUMP_EXE=" + exe);
+        }
+        QPointer<CrashReporterApp> self(this);
+        AsyncProc::run("coredumpctl", args, this,
+                       [self, pid, seq](int code, const QString &out, const QString &err) {
+            if (!self || self->m_detailSeq != seq) return;
+            if (code == 0 && !out.trimmed().isEmpty()) {
+                self->m_detail->setPlainText(out.trimmed());
+            } else {
+                const QString msg = err.trimmed().isEmpty() ? out.trimmed() : err.trimmed();
+                self->m_detail->setPlainText(
+                    msg.isEmpty() ? QString("Geen crash-details beschikbaar voor PID %1.").arg(pid) : msg);
+            }
+        });
+    });
     setDarkTheme(false);
     refreshCrashes();
 }
@@ -395,7 +429,9 @@ void CrashReporterApp::setDarkTheme(bool dark) { m_dark = dark; setStyleSheet(pr
 
 void CrashReporterApp::refreshCrashes()
 {
+    ++m_detailSeq;
     m_table->setRowCount(0);
+    m_detail->clear();
     QPointer<CrashReporterApp> self(this);
     AsyncProc::run("coredumpctl", {"list", "--no-pager", "--no-legend", "-n", "25"}, this,
                    [self](int code, const QString &out, const QString &) {
@@ -408,14 +444,21 @@ void CrashReporterApp::refreshCrashes()
         for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
             const QStringList p = ln.simplified().split(' ');
             if (p.size() < 9) continue;
+            const QString exe = (p.size() >= 11)
+                ? p.mid(9, p.size() - 10).join(' ')
+                : (p.size() == 10 ? p[9] : p[8]);
             const int row = self->m_table->rowCount();
             self->m_table->insertRow(row);
-            self->m_table->setItem(row, 0, new QTableWidgetItem(p[0] + " " + p[1] + " " + p[2]));
+            auto *tsItem = new QTableWidgetItem(p[0] + " " + p[1] + " " + p[2]);
+            tsItem->setData(Qt::UserRole, p[1] + " " + p[2] + " " + p[3]);
+            self->m_table->setItem(row, 0, tsItem);
             self->m_table->setItem(row, 1, new QTableWidgetItem(p[4]));
-            self->m_table->setItem(row, 2, new QTableWidgetItem(p.last()));
+            self->m_table->setItem(row, 2, new QTableWidgetItem(exe));
             ++cnt;
         }
         self->m_status->setText(QString("%1 recente crash(es) gevonden.").arg(cnt));
+        if (cnt > 0)
+            self->m_table->selectRow(0);
     });
 }
 
