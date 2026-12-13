@@ -3669,16 +3669,27 @@ QWidget *SettingsApp::createPrivacyPage()
     QPointer<QPushButton> safeFwBtn(fwBtn);
     auto refreshUfw = [safeFwLbl, safeFwBtn]() {
         if (!safeFwLbl || !safeFwBtn) return;
-        QProcess p;
-        p.start("ufw", {"status"});
-        if (p.waitForFinished(1200) && p.exitCode() == 0) {
-            const bool active = QString::fromUtf8(p.readAllStandardOutput()).toLower().contains("status: active");
+        // 'ufw status' requires root on Debian; read /etc/ufw/ufw.conf directly.
+        QFile conf("/etc/ufw/ufw.conf");
+        if (conf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            bool active = false;
+            for (const QString &ln : QString::fromUtf8(conf.readAll()).split('\n')) {
+                const QString t = ln.trimmed();
+                if (t.startsWith("ENABLED=")) {
+                    QString val = t.mid(8).trimmed();
+                    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith('\'') && val.endsWith('\'')))
+                        val = val.mid(1, val.size() - 2).trimmed();
+                    active = val.compare("yes", Qt::CaseInsensitive) == 0;
+                    break;
+                }
+            }
             safeFwLbl->setText(QString("<b>Firewall (UFW)</b><br><span style='color:%1;font-size:11px;'>%2</span>")
-                               .arg(active ? "#16a34a" : "#71717a", active ? "Actief" : "Uitgeschakeld"));
+                               .arg(active ? "#16a34a" : "#71717a",
+                                    active ? "Ingeschakeld (opstartconfiguratie)" : "Uitgeschakeld"));
             safeFwBtn->setText(active ? "Uitschakelen" : "Inschakelen");
             safeFwBtn->setProperty("ufwActive", active);
         } else {
-            safeFwLbl->setText("<b>Firewall (UFW)</b><br><span style='color:#71717a;font-size:11px;'>Beheerdersrechten vereist of niet geïnstalleerd</span>");
+            safeFwLbl->setText("<b>Firewall (UFW)</b><br><span style='color:#71717a;font-size:11px;'>Niet geïnstalleerd</span>");
             safeFwBtn->setText("Inschakelen");
             safeFwBtn->setProperty("ufwActive", false);
         }
@@ -3687,7 +3698,7 @@ QWidget *SettingsApp::createPrivacyPage()
     connect(fwBtn, &QPushButton::clicked, fwCard, [fwCard, safeFwBtn, refreshUfw] {
         if (!safeFwBtn) return;
         const bool active = safeFwBtn->property("ufwActive").toBool();
-        AsyncProc::run("pkexec", {"ufw", active ? "disable" : "enable"}, fwCard,
+        AsyncProc::run("pkexec", active ? QStringList{"ufw", "disable"} : QStringList{"ufw", "--force", "enable"}, fwCard,
                        [refreshUfw](int, const QString &, const QString &) {
             refreshUfw();
         });
