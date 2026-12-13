@@ -429,15 +429,24 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
 
 void SecurityCenterApp::refreshStatus()
 {
-    // 1. Firewall status
-    QProcess ufw;
-    ufw.start("ufw", {"status"});
-    if (ufw.waitForFinished(800)) {
-        const QString out = QString::fromUtf8(ufw.readAllStandardOutput());
-        m_ufwActive = out.contains("active", Qt::CaseInsensitive) && !out.contains("inactive", Qt::CaseInsensitive);
+    // 1. Firewall status (read /etc/ufw/ufw.conf because 'ufw status' requires root on Debian)
+    if (!QStandardPaths::findExecutable("ufw").isEmpty() || QFile::exists("/etc/ufw/ufw.conf")) {
+        bool enabled = false;
+        QFile conf("/etc/ufw/ufw.conf");
+        if (conf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QString txt = QString::fromUtf8(conf.readAll());
+            for (const QString &ln : txt.split('\n')) {
+                const QString t = ln.trimmed();
+                if (t.startsWith("ENABLED=")) {
+                    enabled = t.mid(8).trimmed().compare("yes", Qt::CaseInsensitive) == 0;
+                    break;
+                }
+            }
+        }
+        m_ufwActive = enabled;
         m_fwStatus->setText(m_ufwActive
             ? "\u2705 Actief — Inkomend verkeer wordt gefilterd (UFW)"
-            : "\u26A0 Inactief of vereist beheerdersrechten — Klik om in te schakelen");
+            : "\u26A0 Uitgeschakeld — Klik om in te schakelen");
     } else {
         m_ufwActive = false;
         m_fwStatus->setText("UFW-firewall nog niet geïnstalleerd (beschikbaar via APT).");
