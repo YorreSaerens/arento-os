@@ -15,17 +15,17 @@ jobs:
     container:
       image: debian:bookworm
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
       - name: Install Qt6, X11, Wayland and packaging tools
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential cmake pkg-config qt6-base-dev qt6-base-private-dev \
             libqt6svg6 libx11-dev libwayland-dev dpkg-dev ca-certificates git
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set reproducible SOURCE_DATE_EPOCH from commit
         run: |
