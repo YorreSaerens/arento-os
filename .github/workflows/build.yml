@@ -31,7 +31,9 @@ jobs:
 
       - name: Static analysis (cppcheck)
         run: |
-          cppcheck --enable=warning,performance,portability --error-exitcode=0 --suppress=missingIncludeSystem src/
+          cppcheck --library=qt --enable=warning,performance,portability --error-exitcode=0 \
+            -DQT_VERSION=0x060402 '-DQT_VERSION_CHECK(a,b,c)=(((a)<<16)|((b)<<8)|(c))' \
+            --suppress=missingIncludeSystem src/
 
       - name: Configure and build Arento OS (0 warnings, -Werror)
         run: |

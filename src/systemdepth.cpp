@@ -963,9 +963,10 @@ LanguageManager &LanguageManager::instance()
     return inst;
 }
 
-LanguageManager::LanguageManager(QObject *parent) : QObject(parent)
+LanguageManager::LanguageManager(QObject *parent)
+    : QObject(parent)
+    , m_lang(QSettings("Arento", "ArentoOS").value("region/language", "nl_NL").toString())
 {
-    m_lang = QSettings("Arento", "ArentoOS").value("region/language", "nl_NL").toString();
 }
 
 void LanguageManager::setLanguage(const QString &langCode)
