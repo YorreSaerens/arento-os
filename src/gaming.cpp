@@ -232,10 +232,15 @@ QMap<QString, int> readControllerBatteries()
 
 bool launchWithHybridGpu(const QString &program, const QStringList &args)
 {
+    const bool hasNvidia = QFileInfo::exists("/dev/nvidiactl") || QFileInfo::exists("/proc/driver/nvidia/version");
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.insert("DRI_PRIME", "1");
-    env.insert("__NV_PRIME_RENDER_OFFLOAD", "1");
-    env.insert("__GLX_VENDOR_LIBRARY_NAME", "nvidia");
+    if (hasNvidia) {
+        env.insert("__NV_PRIME_RENDER_OFFLOAD", "1");
+        env.insert("__GLX_VENDOR_LIBRARY_NAME", "nvidia");
+        env.insert("__VK_LAYER_NV_optimus", "NVIDIA_only");
+    } else {
+        env.insert("DRI_PRIME", "1");
+    }
     QProcess p;
     p.setProgram(program);
     p.setArguments(args);
