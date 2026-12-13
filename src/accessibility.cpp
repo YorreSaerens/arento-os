@@ -660,11 +660,14 @@ void setSystemLanguage(const QString &langLabel)
     cfg.setValue("locale/language", langLabel);
     QString code = "nl_BE.UTF-8";
     QString qmLocale = "nl";
-    if (langLabel.contains("Nederland"))     { code = "nl_NL.UTF-8"; qmLocale = "nl"; }
-    else if (langLabel.contains("English"))  { code = "en_US.UTF-8"; qmLocale = "en"; }
-    else if (langLabel.contains("Français")) { code = "fr_BE.UTF-8"; qmLocale = "fr"; }
-    else if (langLabel.contains("Deutsch"))  { code = "de_DE.UTF-8"; qmLocale = "de"; }
+    if (langLabel.contains("België") || langLabel.contains("Belgium")) { code = "nl_BE.UTF-8"; qmLocale = "nl"; }
+    else if (langLabel.contains("Nederland")) { code = "nl_NL.UTF-8"; qmLocale = "nl"; }
+    else if (langLabel.contains("English"))   { code = "en_US.UTF-8"; qmLocale = "en"; }
+    else if (langLabel.contains("Français"))  { code = "fr_BE.UTF-8"; qmLocale = "fr"; }
+    else if (langLabel.contains("Deutsch"))   { code = "de_DE.UTF-8"; qmLocale = "de"; }
+    else if (langLabel.contains("Español"))   { code = "es_ES.UTF-8"; qmLocale = "es"; }
     cfg.setValue("i18n/locale", qmLocale);
+    cfg.setValue("region/language", qmLocale);
 
     const QString cfgDir = QDir::homePath() + "/.config/arento";
     QDir().mkpath(cfgDir);
