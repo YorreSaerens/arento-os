@@ -177,8 +177,11 @@ QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &tr
         if (QDir::isAbsolutePath(value))
             return QDir::cleanPath(value);
         // Relative: relative to the directory in which the trash directory resides ($topdir)
-        const QString topDir = QFileInfo(QDir::cleanPath(trashDir)).path();
-        return QDir::cleanPath(QDir(topDir).filePath(value));
+        const QString topDir = QDir::cleanPath(QFileInfo(QDir::cleanPath(trashDir)).path());
+        const QString resolved = QDir::cleanPath(QDir(topDir).filePath(value));
+        if (topDir != QLatin1String("/") && resolved != topDir && !resolved.startsWith(topDir + QLatin1Char('/')))
+            return QString(); // Reject path traversal escaping $topdir
+        return resolved;
     }
     return QString();
 }
