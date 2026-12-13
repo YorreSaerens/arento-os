@@ -61,6 +61,10 @@ void saveGameLaunchProfile(const GameLaunchProfile &prof)
     m["upscaler"] = prof.upscaler;
     m["fps"] = prof.fpsLimit;
     m["hdr"] = prof.hdrEnabled;
+    QVariantMap envMap;
+    for (auto it = prof.customEnv.cbegin(); it != prof.customEnv.cend(); ++it)
+        envMap.insert(it.key(), it.value());
+    m["customEnv"] = envMap;
     QVariantMap all = s.value("gaming/launchProfilesMap").toMap();
     all.insert(prof.gameId, m);
     s.setValue("gaming/launchProfilesMap", all);
@@ -82,6 +86,9 @@ GameLaunchProfile loadGameLaunchProfile(const QString &gameId)
     p.upscaler = m.value("upscaler", "fsr").toString();
     p.fpsLimit = m.value("fps", 0).toInt();
     p.hdrEnabled = m.value("hdr", false).toBool();
+    const QVariantMap envMap = m.value("customEnv").toMap();
+    for (auto it = envMap.cbegin(); it != envMap.cend(); ++it)
+        p.customEnv.insert(it.key(), it.value().toString());
     return p;
 }
 
@@ -90,11 +97,13 @@ QStringList buildGameLaunchEnv(const GameLaunchProfile &prof)
     QStringList env;
     env << QString("PROTON_VERSION=%1").arg(prof.protonVersion);
     if (!prof.useDxvk) env << "PROTON_USE_WINED3D=1";
-    if (prof.useVkd3d) env << "VKD3D_CONFIG=dxr11";
+    if (!prof.useVkd3d) env << "PROTON_NO_D3D12=1";
     if (prof.hdrEnabled) env << "ENABLE_HDR_WSI=1" << "DXVK_HDR=1";
     if (prof.fpsLimit > 0) env << QString("DXVK_FRAME_RATE=%1").arg(prof.fpsLimit);
-    for (auto it = prof.customEnv.cbegin(); it != prof.customEnv.cend(); ++it)
-        env << QString("%1=%2").arg(it.key(), it.value());
+    for (auto it = prof.customEnv.cbegin(); it != prof.customEnv.cend(); ++it) {
+        if (!it.key().isEmpty() && !it.key().contains('=') && !it.key().contains('\n'))
+            env << QString("%1=%2").arg(it.key(), it.value());
+    }
     return env;
 }
 
@@ -154,7 +163,9 @@ QList<WinePrefixUsage> scanWinePrefixes(const QString &prefixesRootDir)
     if (prefixesRootDir.isEmpty() || !QDir(prefixesRootDir).exists()) return out;
     for (const QFileInfo &sub : QDir(prefixesRootDir).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         qint64 bytes = 0;
-        QDirIterator it(sub.absoluteFilePath(), QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+        QDirIterator it(sub.absoluteFilePath(),
+                        QDir::Files | QDir::Hidden | QDir::NoSymLinks | QDir::NoDotAndDotDot,
+                        QDirIterator::Subdirectories);
         while (it.hasNext()) { it.next(); bytes += it.fileInfo().size(); }
         out << WinePrefixUsage{sub.fileName(), sub.absoluteFilePath(), bytes};
     }
