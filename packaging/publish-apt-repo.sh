@@ -10,19 +10,44 @@ mkdir -p "${REPO_OUT}/pool/main" "${REPO_OUT}/dists/bookworm/main/binary-amd64"
 cp "${DEB_FILE}" "${REPO_OUT}/pool/main/"
 
 cd "${REPO_OUT}"
-dpkg-scanpackages --multiversion pool/main > dists/bookworm/main/binary-amd64/Packages
-gzip -k -f dists/bookworm/main/binary-amd64/Packages
+dpkg-scanpackages --multiversion --arch amd64 pool/main > dists/bookworm/main/binary-amd64/Packages
+gzip -9c dists/bookworm/main/binary-amd64/Packages > dists/bookworm/main/binary-amd64/Packages.gz
 
-cat <<EOF > dists/bookworm/Release
-Origin: Arento OS
-Label: Arento OS OTA Repository
-Suite: bookworm
-Codename: bookworm
-Architectures: amd64
-Components: main
-Date: $(LC_ALL=C date -Ru)
-Description: Official OTA APT repository for Arento OS
-EOF
+rm -f dists/bookworm/Release dists/bookworm/Release.gpg dists/bookworm/InRelease
+TMP_REL="$(mktemp)"
+trap 'rm -f "${TMP_REL}"' EXIT
+
+if command -v apt-ftparchive >/dev/null 2>&1; then
+  apt-ftparchive \
+    -o APT::FTPArchive::Release::Origin="Arento OS" \
+    -o APT::FTPArchive::Release::Label="Arento OS OTA Repository" \
+    -o APT::FTPArchive::Release::Suite="bookworm" \
+    -o APT::FTPArchive::Release::Codename="bookworm" \
+    -o APT::FTPArchive::Release::Architectures="amd64" \
+    -o APT::FTPArchive::Release::Components="main" \
+    -o APT::FTPArchive::Release::Description="Official OTA APT repository for Arento OS" \
+    release dists/bookworm > "${TMP_REL}"
+else
+  {
+    echo "Origin: Arento OS"
+    echo "Label: Arento OS OTA Repository"
+    echo "Suite: bookworm"
+    echo "Codename: bookworm"
+    echo "Date: $(LC_ALL=C date -Ru)"
+    echo "Architectures: amd64"
+    echo "Components: main"
+    echo "Description: Official OTA APT repository for Arento OS"
+    echo "MD5Sum:"
+    (cd dists/bookworm && for f in main/binary-amd64/Packages main/binary-amd64/Packages.gz; do
+      printf " %s %16d %s\n" "$(md5sum "$f" | awk '{print $1}')" "$(wc -c < "$f")" "$f"
+    done)
+    echo "SHA256:"
+    (cd dists/bookworm && for f in main/binary-amd64/Packages main/binary-amd64/Packages.gz; do
+      printf " %s %16d %s\n" "$(sha256sum "$f" | awk '{print $1}')" "$(wc -c < "$f")" "$f"
+    done)
+  } > "${TMP_REL}"
+fi
+mv "${TMP_REL}" dists/bookworm/Release
 
 echo "APT repository generated at: ${REPO_OUT}"
 echo "Sign Release with GPG (gpg --clearsign -o InRelease Release) before publishing."
