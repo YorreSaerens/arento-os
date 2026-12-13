@@ -132,14 +132,37 @@ int runStorageSenseCleanup(const StorageSenseConfig &cfg, bool dryRun, const QSt
     const QString trashDir = overrideTrashDir.isEmpty()
         ? (QDir::homePath() + "/.local/share/Trash/files")
         : overrideTrashDir;
+    const QString trashInfoDir = overrideTrashDir.isEmpty()
+        ? (QDir::homePath() + "/.local/share/Trash/info")
+        : QDir(overrideTrashDir + "/../info").absolutePath();
     if (cfg.trashMaxDays > 0 && QDir(trashDir).exists()) {
         const QDateTime cutoff = now.addDays(-cfg.trashMaxDays);
-        for (const QFileInfo &fi : QDir(trashDir).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot)) {
-            if (fi.lastModified() <= cutoff) {
+        for (const QFileInfo &fi : QDir(trashDir).entryInfoList(
+                 QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) {
+            // Prefer Freedesktop Trash DeletionDate from .trashinfo over file mtime so
+            // recently trashed older files are never permanently deleted early.
+            QDateTime deletedAt = fi.lastModified();
+            const QString infoPath = QDir(trashInfoDir).filePath(fi.fileName() + ".trashinfo");
+            QFile infoF(infoPath);
+            if (infoF.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                while (!infoF.atEnd()) {
+                    const QString ln = QString::fromUtf8(infoF.readLine()).trimmed();
+                    if (ln.startsWith("DeletionDate=")) {
+                        const QDateTime parsed = QDateTime::fromString(ln.mid(13).trimmed(), Qt::ISODate);
+                        if (parsed.isValid())
+                            deletedAt = parsed;
+                        break;
+                    }
+                }
+            }
+            if (deletedAt <= cutoff) {
                 ++cleaned;
                 if (!dryRun) {
-                    if (fi.isDir()) QDir(fi.absoluteFilePath()).removeRecursively();
-                    else QFile::remove(fi.absoluteFilePath());
+                    const bool removed = (!fi.isSymLink() && fi.isDir())
+                        ? QDir(fi.absoluteFilePath()).removeRecursively()
+                        : QFile::remove(fi.absoluteFilePath());
+                    if (removed && QFile::exists(infoPath))
+                        QFile::remove(infoPath);
                 }
             }
         }
