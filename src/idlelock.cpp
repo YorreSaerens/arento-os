@@ -332,10 +332,54 @@ void IdleWatcher::simulateActivity()
         setScreenOff(false);
 }
 
+namespace {
+Display *g_idleGuardedDpy = nullptr;
+XErrorHandler g_idlePrevHandler = nullptr;
+int g_idleGuardDepth = 0;
+
+int idleX11ErrorHandler(Display *dpy, XErrorEvent *ev)
+{
+    if (dpy == g_idleGuardedDpy && ev && (ev->error_code == BadWindow || ev->error_code == BadDrawable
+                                           || ev->error_code == BadMatch))
+        return 0;
+    if (g_idlePrevHandler && g_idlePrevHandler != idleX11ErrorHandler)
+        return g_idlePrevHandler(dpy, ev);
+    return 0;
+}
+
+class ScopedIdleX11Guard
+{
+public:
+    explicit ScopedIdleX11Guard(Display *dpy) : m_dpy(dpy), m_prevDpy(g_idleGuardedDpy)
+    {
+        if (m_dpy) {
+            g_idleGuardedDpy = m_dpy;
+            if (g_idleGuardDepth++ == 0)
+                g_idlePrevHandler = XSetErrorHandler(idleX11ErrorHandler);
+        }
+    }
+    ~ScopedIdleX11Guard()
+    {
+        if (m_dpy) {
+            XSync(m_dpy, False);
+            g_idleGuardedDpy = m_prevDpy;
+            if (--g_idleGuardDepth == 0) {
+                XSetErrorHandler(g_idlePrevHandler);
+                g_idlePrevHandler = nullptr;
+            }
+        }
+    }
+private:
+    Display *m_dpy;
+    Display *m_prevDpy;
+};
+} // namespace
+
 bool IdleWatcher::activeWindowFullscreen() const
 {
     if (!x->dpy)
         return false;
+    ScopedIdleX11Guard guard(x->dpy);
     auto readProp = [this](Window w, Atom prop, Atom type, unsigned long *n) -> unsigned char * {
         Atom actualType = 0;
         int actualFormat = 0;

@@ -2,6 +2,7 @@
 # Arento OS Wayland Session Launcher (wlroots / labwc)
 export XDG_CURRENT_DESKTOP="Arento"
 export XDG_SESSION_TYPE="wayland"
+export XDG_CONFIG_DIRS="/etc/xdg/arento:${XDG_CONFIG_DIRS:-/etc/xdg}"
 export QT_QPA_PLATFORM="wayland;xcb"
 export QT_WAYLAND_SHELL_INTEGRATION="layer-shell;xdg-shell"
 export QT_WAYLAND_DISABLE_WINDOWDECORATION="1"
@@ -12,6 +13,8 @@ export GDK_BACKEND="wayland,x11"
 export GTK_CSD="1"
 export MOZ_ENABLE_WAYLAND="1"
 export SDL_VIDEODRIVER="wayland,x11"
+export XCURSOR_THEME="${XCURSOR_THEME:-Adwaita}"
+export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
 
 # Load user locale & per-monitor fractional DPI (wp-fractional-scale-v1 + crisp XWayland DPI)
 if [ -f "$HOME/.config/arento/locale.env" ]; then
@@ -20,13 +23,17 @@ fi
 if [ -f "$HOME/.config/arento/scale.env" ]; then
     . "$HOME/.config/arento/scale.env"
 fi
-if [ -f "$HOME/.Xresources" ] && command -v xrdb >/dev/null 2>&1; then
-    xrdb -merge "$HOME/.Xresources" 2>/dev/null || true
+
+if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+    dbus-update-activation-environment --systemd \
+        XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_CONFIG_DIRS \
+        QT_QPA_PLATFORM GDK_BACKEND MOZ_ENABLE_WAYLAND 2>/dev/null || true
 fi
 
+# Use -S (--session) so labwc exits cleanly when the Arento shell exits (logout).
 LABWC_CFG="/etc/xdg/arento/labwc"
 if [ -d "$LABWC_CFG" ]; then
-    exec labwc -C "$LABWC_CFG" -s /usr/local/bin/arento
+    exec labwc -C "$LABWC_CFG" -S /usr/local/bin/arento
 else
-    exec labwc -s /usr/local/bin/arento
+    exec labwc -S /usr/local/bin/arento
 fi

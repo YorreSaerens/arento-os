@@ -12,16 +12,20 @@ permissions:
 jobs:
   release-deb:
     runs-on: ubuntu-latest
+    container:
+      image: debian:bookworm
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Install Qt6, X11 and packaging tools
+      - name: Install Qt6, X11, Wayland and packaging tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake qt6-base-dev libqt6svg6 libx11-dev dpkg-dev
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config qt6-base-dev qt6-base-private-dev \
+            libqt6svg6 libx11-dev libwayland-dev dpkg-dev ca-certificates git
 
       - name: Build Reproducible Release binary & run tests
         env:

@@ -161,7 +161,7 @@ private:
     QRect m_workArea;
     SnapZone m_snapZone = SnapNone;
     QTabWidget *m_tabContainer = nullptr;
-    qreal m_lastDpr = 1.0;
+    qreal m_lastDpr = 0.0;
     bool m_pipMode = false;
     bool m_onAllDesktops = false;
 

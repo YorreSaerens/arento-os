@@ -591,8 +591,12 @@ void GameBarOverlay::toggleReplayBuffer()
         emit toastRequested("Arento Game Bar", "30s Replay Buffer gestopt.");
         return;
     }
-    const QString ringDir = "/tmp/arento-replay";
+    const QString runtimeBase = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    const QString ringDir = (runtimeBase.isEmpty()
+        ? QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+        : runtimeBase) + "/arento-replay";
     QDir().mkpath(ringDir);
+    QFile::setPermissions(ringDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
     m_replayProc = new QProcess(this);
     m_replayProc->start("ffmpeg", {
         "-y", "-f", "x11grab", "-framerate", "30", "-i", ":0.0",
@@ -606,13 +610,30 @@ void GameBarOverlay::toggleReplayBuffer()
 
 void GameBarOverlay::saveReplayClip()
 {
+    const QString runtimeBase = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    const QString ringDir = (runtimeBase.isEmpty()
+        ? QStandardPaths::writableLocation(QStandardPaths::CacheLocation)
+        : runtimeBase) + "/arento-replay";
+    QDir rdir(ringDir);
+    const QFileInfoList segs = rdir.entryInfoList({"seg_*.mp4"}, QDir::Files | QDir::NoSymLinks, QDir::Time | QDir::Reversed);
+    if (segs.isEmpty()) {
+        emit toastRequested("Arento Game Bar", "Geen replay-segmenten gevonden.");
+        return;
+    }
+
+    QFile listFile(rdir.filePath("list.txt"));
+    if (!listFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+        return;
+    for (const QFileInfo &fi : segs) {
+        // Use safe relative filenames inside the private 0700 ringDir (no -safe 0, no sh -c).
+        listFile.write(QString("file '%1'\n").arg(fi.fileName()).toUtf8());
+    }
+    listFile.close();
+
     const QString outDir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     QDir().mkpath(outDir);
     const QString out = QDir(outDir).filePath("ArentoReplay_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".mp4");
-    const QString cmd = QString(
-        "ls -tr /tmp/arento-replay/seg_*.mp4 2>/dev/null | sed \"s/^/file '/;s/$/'/\" > /tmp/arento-replay/list.txt && "
-        "ffmpeg -y -f concat -safe 0 -i /tmp/arento-replay/list.txt -c copy \"%1\"").arg(out);
-    QProcess::startDetached("sh", {"-c", cmd});
+    QProcess::startDetached("ffmpeg", {"-y", "-f", "concat", "-i", "list.txt", "-c", "copy", out}, ringDir);
     emit toastRequested("Arento Game Bar", "Laatste 30s opgeslagen naar " + QFileInfo(out).fileName());
 }
 
