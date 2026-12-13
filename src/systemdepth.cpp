@@ -1039,17 +1039,26 @@ QString permissionLabel(AppPermission p)
 
 QStringList buildFlatpakOverrideArgs(const QString &appId, AppPermission perm, bool granted)
 {
-    QString flag;
     switch (perm) {
-    case AppPermission::Camera:        flag = granted ? "--device=all" : "--nodevice=all"; break;
-    case AppPermission::Microphone:    flag = granted ? "--socket=pulseaudio" : "--nosocket=pulseaudio"; break;
-    case AppPermission::Location:      flag = granted ? "--talk-name=org.freedesktop.GeoClue2" : "--no-talk-name=org.freedesktop.GeoClue2"; break;
-    case AppPermission::Notifications: flag = granted ? "--talk-name=org.freedesktop.Notifications" : "--no-talk-name=org.freedesktop.Notifications"; break;
-    case AppPermission::Background:    flag = granted ? "--talk-name=org.freedesktop.portal.Background" : "--no-talk-name=org.freedesktop.portal.Background"; break;
-    case AppPermission::Filesystem:    flag = granted ? "--filesystem=home" : "--nofilesystem=home"; break;
-    case AppPermission::Network:       flag = granted ? "--share=network" : "--unshare=network"; break;
+    // Camera and Microphone are portal-gated via xdg-desktop-portal PermissionStore.
+    // Never pass --device=all / --nodevice=all (breaks GPU / weakens sandbox) or
+    // --nosocket=pulseaudio (kills audio output as well as microphone input).
+    case AppPermission::Camera:
+        return {"permission-set", "devices", "camera", appId, granted ? "yes" : "no"};
+    case AppPermission::Microphone:
+        return {"permission-set", "devices", "microphone", appId, granted ? "yes" : "no"};
+    case AppPermission::Location:
+        return {"permission-set", "location", "location", appId, granted ? "yes" : "no"};
+    case AppPermission::Notifications:
+        return {"permission-set", "notifications", "notification", appId, granted ? "yes" : "no"};
+    case AppPermission::Background:
+        return {"permission-set", "background", "background", appId, granted ? "yes" : "no"};
+    case AppPermission::Filesystem:
+        return {"override", "--user", granted ? "--filesystem=home" : "--nofilesystem=home", appId};
+    case AppPermission::Network:
+        return {"override", "--user", granted ? "--share=network" : "--unshare=network", appId};
     }
-    return {"override", "--user", flag, appId};
+    return {"override", "--user", granted ? "--share=network" : "--unshare=network", appId};
 }
 
 QList<AppPermissionEntry> listInstalledPermissionApps()
@@ -1076,13 +1085,6 @@ QList<AppPermissionEntry> listInstalledPermissionApps()
             }
         }
     }
-    if (out.isEmpty()) {
-        addApp("app.zen_browser.zen", "Zen Browser");
-        addApp("org.onlyoffice.desktopeditors", "ONLYOFFICE Desktop");
-        addApp("com.vscodium.codium", "VSCodium");
-        addApp("org.videolan.VLC", "VLC Mediaspeler");
-        addApp("com.discordapp.Discord", "Discord");
-    }
     return out;
 }
 
@@ -1096,19 +1098,27 @@ void setAppPermission(const QString &appId, AppPermission perm, bool granted)
 
     if (!QStandardPaths::findExecutable("flatpak").isEmpty()) {
         QProcess::startDetached("flatpak", buildFlatpakOverrideArgs(appId, perm, granted));
-        // Also update xdg-desktop-portal permission store for portal-gated permissions
-        if (perm == AppPermission::Camera || perm == AppPermission::Location || perm == AppPermission::Notifications) {
-            const QString table = (perm == AppPermission::Camera) ? "devices"
-                                : (perm == AppPermission::Location) ? "location" : "notifications";
-            const QString id = (perm == AppPermission::Camera) ? "camera"
-                             : (perm == AppPermission::Location) ? "location" : "notification";
-            QProcess::startDetached("flatpak", {"permission-set", table, id, appId, granted ? "yes" : "no"});
-        }
     }
 }
 
 bool isAppPermissionGranted(const QString &appId, AppPermission perm)
 {
+    // Check real Flatpak user override file first for override-backed permissions
+    if (perm == AppPermission::Filesystem || perm == AppPermission::Network) {
+        const QString ovPath = QDir::homePath() + "/.local/share/flatpak/overrides/" + appId;
+        if (QFileInfo::exists(ovPath)) {
+            QSettings ov(ovPath, QSettings::IniFormat);
+            if (perm == AppPermission::Filesystem) {
+                const QString fs = ov.value("Context/filesystems").toString();
+                if (fs.contains("!home")) return false;
+                if (fs.contains("home")) return true;
+            } else if (perm == AppPermission::Network) {
+                const QString sh = ov.value("Context/shared").toString();
+                if (sh.contains("!network")) return false;
+                if (sh.contains("network")) return true;
+            }
+        }
+    }
     QSettings s("Arento", "ArentoOS");
     const QVariantMap all = s.value("privacy/appPermissionsMap").toMap();
     const QString k = appId + "|" + permissionKey(perm);
