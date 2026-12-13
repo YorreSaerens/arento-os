@@ -51,11 +51,14 @@ lightdm-gtk-greeter
 plymouth
 plymouth-themes
 shim-signed
+grub-efi-amd64
 grub-efi-amd64-signed
+grub-pc
 grub-pc-bin
 efibootmgr
 os-prober
 btrfs-progs
+xfsprogs
 cryptsetup
 calamares
 calamares-settings-debian
@@ -82,7 +85,12 @@ EOF
 install -d -m 755 config/includes.chroot/usr/local/bin \
          config/includes.chroot/usr/local/share/arento \
          config/includes.chroot/usr/share/xsessions \
+         config/includes.chroot/usr/share/wayland-sessions \
+         config/includes.chroot/etc/xdg/arento/labwc \
          config/includes.chroot/etc/lightdm/lightdm.conf.d
+install -m 755 "${REPO_DIR}/session/arento-wayland-session" config/includes.chroot/usr/local/bin/arento-wayland-session
+install -m 644 "${REPO_DIR}/session/arento-wayland.desktop" config/includes.chroot/usr/share/wayland-sessions/arento-wayland.desktop
+install -m 644 "${REPO_DIR}/session/labwc-rc.xml" config/includes.chroot/etc/xdg/arento/labwc/rc.xml
 
 install -m 755 "${REPO_DIR}/build-iso-bin/arento" config/includes.chroot/usr/local/bin/arento
 install -m 644 "${REPO_DIR}/assets/wallpaper.jpg" config/includes.chroot/usr/local/share/arento/wallpaper.jpg
@@ -166,6 +174,7 @@ install -m 644 "${REPO_DIR}/iso/calamares/settings.conf" config/includes.chroot/
 install -m 644 "${REPO_DIR}/iso/calamares/modules/partition.conf" config/includes.chroot/etc/calamares/modules/partition.conf
 install -m 644 "${REPO_DIR}/iso/calamares/modules/users.conf" config/includes.chroot/etc/calamares/modules/users.conf
 install -m 644 "${REPO_DIR}/iso/calamares/modules/displaymanager.conf" config/includes.chroot/etc/calamares/modules/displaymanager.conf
+install -m 644 "${REPO_DIR}/iso/calamares/modules/services-systemd.conf" config/includes.chroot/etc/calamares/modules/services-systemd.conf
 install -m 644 "${REPO_DIR}/iso/calamares/branding/arento/branding.desc" config/includes.chroot/etc/calamares/branding/arento/branding.desc
 install -m 644 "${REPO_DIR}/iso/calamares/branding/arento/show.qml" config/includes.chroot/etc/calamares/branding/arento/show.qml
 install -m 644 "${REPO_DIR}/assets/arento-logo.svg" config/includes.chroot/etc/calamares/branding/arento/arento-logo.svg
