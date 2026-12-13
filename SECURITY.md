@@ -10,7 +10,7 @@
 If you discover a security vulnerability in **Arento OS** (privilege escalation, PAM/PIN bypass, parser memory safety, Flatpak sandbox escape, or CI/supply-chain issue):
 
 1. **Do NOT open a public GitHub Issue.**
-2. Report privately via **GitHub Security Advisories** (`Security` -> `Report a vulnerability` on `YorreSaerens/arento-os`) or encrypt your report with our project PGP key (published on every GitHub Release).
+2. Report privately via **GitHub Security Advisories** (`Security` -> `Report a vulnerability` on `YorreSaerens/arento-os`, or https://github.com/YorreSaerens/arento-os/security/advisories/new).
 3. Include reproduction steps, affected version/commit, and impact assessment.
 
 ## Response & CVE Handling SLA

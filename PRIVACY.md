@@ -15,4 +15,5 @@ Arento OS is built with **privacy by default**:
   - **Firmware updates** (optional) query LVFS via `fwupd` only when triggered.
 
 ## Contact
-For privacy questions or security disclosures, open an issue at https://github.com/YorreSaerens/arento-os/issues.
+- For general privacy questions, open an issue at https://github.com/YorreSaerens/arento-os/issues.
+- For security vulnerabilities, **do not open a public issue** — follow [SECURITY.md](SECURITY.md) and report privately via [GitHub Security Advisories](https://github.com/YorreSaerens/arento-os/security/advisories/new).
