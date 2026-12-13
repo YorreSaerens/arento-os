@@ -1429,13 +1429,26 @@ QString Explorer::pathForDriveInput(const QString &typed, const QStringList &mou
         || (typed.size() > 2 && typed.at(2) != QLatin1Char('\\') && typed.at(2) != QLatin1Char('/')))
         return typed;
     const QChar letter = typed.at(0).toUpper();
-    // Cleaned from the drive's own root first, so "D:\\.." stays on D: as in Windows
-    const QString rest = QDir::cleanPath(QStringLiteral("/") + typed.mid(2).replace(QLatin1Char('\\'), QLatin1Char('/')));
+    // Resolve "." and ".." against the drive's own root so "D:\\.." never escapes D:
+    QString raw = typed.mid(2);
+    raw.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    QStringList parts;
+    for (const QString &seg : raw.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+        if (seg == QLatin1String("."))
+            continue;
+        if (seg == QLatin1String("..")) {
+            if (!parts.isEmpty())
+                parts.removeLast();
+        } else {
+            parts.append(seg);
+        }
+    }
+    const QString rest = parts.isEmpty() ? QStringLiteral("/") : (QLatin1Char('/') + parts.join(QLatin1Char('/')));
     if (letter == QLatin1Char('C'))
         return rest;
     for (const QString &mount : mountPoints) {
         if (driveLetterFor(mount, mountPoints) == letter)
-            return QDir::cleanPath(mount + rest);
+            return QDir::cleanPath(parts.isEmpty() ? mount : (mount + rest));
     }
     return typed;
 }

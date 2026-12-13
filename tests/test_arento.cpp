@@ -3647,7 +3647,9 @@ int main(int argc, char *argv[])
         const QString typedOther = Explorer::pathForDriveInput("smb://nas/data", driveMounts);
         ARENTO_ASSERT(typedRoot == "/" && typedFolder == "/usr/share" && typedData == "/home/data/map"
                           && typedOther == "smb://nas/data"
-                          && Explorer::pathForDriveInput("D:\\..", driveMounts) == "/home/data",
+                          && Explorer::pathForDriveInput("D:\\..", driveMounts) == "/home/data"
+                          && Explorer::pathForDriveInput("D:\\a\\..\\..\\b", driveMounts) == "/home/data/b"
+                          && Explorer::pathForDriveInput("C:\\..", driveMounts) == "/",
                       "Verkenner: een getypte stationsletter (C:, D:) opent die schijf");
         const QString rootDrive = Explorer::driveDisplayName("/", "", driveMounts);
         const QString dataDrive = Explorer::driveDisplayName("/home/data", "", driveMounts);
