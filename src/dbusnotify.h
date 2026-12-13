@@ -7,6 +7,7 @@
 
 struct ActiveNotification {
     uint id = 0;
+    quint64 generation = 0;
     QString appName;
     QString summary;
     QString body;
@@ -41,10 +42,12 @@ public slots:
 
 signals:
     void notificationReceived(const QString &appName, const QString &summary, const QString &body);
+    void notificationPresented(uint id, const QString &appName, const QString &summary, const QString &body, int expireMs);
     void NotificationClosed(uint id, uint reason);
     void ActionInvoked(uint id, const QString &actionKey);
 
 private:
     uint m_nextId = 1;
+    quint64 m_nextGen = 1;
     QMap<uint, ActiveNotification> m_active;
 };

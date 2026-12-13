@@ -74,17 +74,21 @@ uint DbusNotificationServer::Notify(const QString &appName, uint replacesId, con
         emit NotificationClosed(oldest, 1);
     }
 
-    m_active.insert(id, {id, resolvedApp, title, body, actions});
+    const quint64 gen = m_nextGen++;
+    m_active.insert(id, {id, gen, resolvedApp, title, body, actions});
 
     // Honor expireTimeout (ms; -1 = server default 10s, 0 = never expire)
     const int effectiveMs = (expireTimeout < 0) ? 10000 : expireTimeout;
     if (effectiveMs > 0) {
         const int clampedMs = qBound(500, effectiveMs, 300000);
         QPointer<DbusNotificationServer> self(this);
-        QTimer::singleShot(clampedMs, this, [self, id] {
+        QTimer::singleShot(clampedMs, this, [self, id, gen] {
             if (!self) return;
-            if (self->m_active.remove(id) > 0)
+            auto it = self->m_active.find(id);
+            if (it != self->m_active.end() && it->generation == gen) {
+                self->m_active.erase(it);
                 emit self->NotificationClosed(id, 1); // 1 = expired
+            }
         });
     }
 
@@ -94,6 +98,7 @@ uint DbusNotificationServer::Notify(const QString &appName, uint replacesId, con
                   || isDndScheduleActive();
     if (enabled && !dnd && !isAppMuted(resolvedApp)) {
         emit notificationReceived(resolvedApp, title, body);
+        emit notificationPresented(id, resolvedApp, title, body, effectiveMs);
     }
     return id;
 }
