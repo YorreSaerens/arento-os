@@ -5,6 +5,8 @@
 #include <QList>
 #include <QDBusContext>
 
+class QDBusServiceWatcher;
+
 struct SniTrayItem {
     QString service;    // e.g. ":1.84" or "org.kde.StatusNotifierItem-1234-1"
     QString objectPath; // e.g. "/StatusNotifierItem"
@@ -46,8 +48,9 @@ signals:
 
 private:
     void onServiceUnregistered(const QString &service);
-    SniTrayItem probeItem(const QString &service, const QString &path);
+    void probeItemAsync(const QString &service, const QString &path);
 
     QList<SniTrayItem> m_items;
+    QDBusServiceWatcher *m_watcher = nullptr;
     bool m_registered = false;
 };
