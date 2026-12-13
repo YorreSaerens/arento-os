@@ -1,6 +1,8 @@
 #include "recoverynetwork.h"
+#include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 
 namespace RecoveryNetwork {
 
@@ -9,9 +11,22 @@ namespace RecoveryNetwork {
 // ============================================================================
 QString generateWinReGrubEntry(const QString &kernelPath, const QString &initrdPath)
 {
+    static const QRegularExpression pathRe(QStringLiteral("^/[A-Za-z0-9_./+-]+$"));
+    if (!pathRe.match(kernelPath).hasMatch() || !pathRe.match(initrdPath).hasMatch())
+        return {};
+
+    // Read the running kernel's root= parameter when available; never emit invalid root=UUID=auto.
+    QString rootArg = QStringLiteral("root=LABEL=ARENTO_ROOT");
+    QFile cmdline(QStringLiteral("/proc/cmdline"));
+    if (cmdline.open(QIODevice::ReadOnly)) {
+        static const QRegularExpression rootRe(QStringLiteral("(?:^|\\s)(root=[A-Za-z0-9_=:/.-]+)(?:\\s|$)"));
+        const auto m = rootRe.match(QString::fromUtf8(cmdline.readAll()));
+        if (m.hasMatch())
+            rootArg = m.captured(1);
+    }
     return QString("menuentry 'Arento Herstelmodus (WinRE / GRUB-Btrfs)' {\n"
-                   "  linux %1 root=UUID=auto ro systemd.unit=rescue.target arento.recovery=1\n"
-                   "  initrd %2\n}\n").arg(kernelPath, initrdPath);
+                   "  linux %1 %2 ro systemd.unit=rescue.target arento.recovery=1\n"
+                   "  initrd %3\n}\n").arg(kernelPath, rootArg, initrdPath);
 }
 
 QStringList buildAtomicUpgradeCommand(const QString &imageRef)
