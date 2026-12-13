@@ -14,6 +14,7 @@
 #include <QStandardPaths>
 #include <QDateTime>
 #include <QDir>
+#include <memory>
 
 // ============================================================================
 // 1. UpdateCenterWidget (APT + Kernel + Flatpak + LVFS Firmware)
@@ -107,31 +108,16 @@ void UpdateCenterWidget::checkAllUpdates()
     if (SysBackends::isMeteredConnection()) {
         m_headline->setText("<b style='font-size:17px;'>Gemeten verbinding — automatische downloads gepauzeerd</b>");
         m_aptLbl->setText("Verbonden via een gemeten netwerk (bijv. 4G/hotspot). Klik op 'Alles installeren' om handmatig door te gaan.");
+        m_instBtn->show();
         return;
     }
     m_bar->show();
     m_checkBtn->setEnabled(false);
     m_headline->setText("<b style='font-size:17px;'>Controleren op updates...</b>");
 
-    // 1. Check APT upgradable packages
-    auto *aptP = new QProcess(this);
-    connect(aptP, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, aptP] {
-        const auto lines = QString::fromUtf8(aptP->readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
-        aptP->deleteLater();
-        const int cnt = qMax(0, int(lines.size()) - 1);
-        m_aptLbl->setText(cnt == 0 ? "\u2705 Alle systeempakketten en kernel zijn up-to-date."
-                                   : QString("%1 systeem-update(s) beschikbaar.").arg(cnt));
-        if (cnt > 0) m_instBtn->show();
-    });
-    aptP->start("apt", {"list", "--upgradable"});
-
-    // 2. Check Flatpak remote updates
-    auto *fpP = new QProcess(this);
-    auto finishCheck = [this](int cnt, bool ok) {
-        if (!ok) m_fpLbl->setText("Flatpak niet beschikbaar op dit systeem.");
-        else m_fpLbl->setText(cnt == 0 ? "\u2705 Alle Flathub-apps zijn up-to-date."
-                                       : QString("%1 app-update(s) beschikbaar via Flathub.").arg(cnt));
-        if (ok && cnt > 0) m_instBtn->show();
+    auto pending = std::make_shared<int>(2);
+    auto completeOne = [this, pending]() {
+        if (--(*pending) > 0) return;
         m_bar->hide();
         m_checkBtn->setEnabled(true);
         m_headline->setText(m_instBtn->isVisible()
@@ -139,13 +125,51 @@ void UpdateCenterWidget::checkAllUpdates()
             : "<b style='font-size:17px;'>U bent up-to-date</b>");
         QSettings("Arento", "ArentoOS").setValue("update/lastCheck", QDateTime::currentDateTime().toString("dd-MM-yyyy HH:mm"));
     };
-    connect(fpP, &QProcess::errorOccurred, this, [fpP, finishCheck](QProcess::ProcessError) {
+
+    // 1. Check APT upgradable packages
+    auto *aptP = new QProcess(this);
+    auto aptDone = std::make_shared<bool>(false);
+    auto finishApt = [this, aptP, aptDone, completeOne](bool ok, int cnt) {
+        if (*aptDone) return;
+        *aptDone = true;
+        aptP->deleteLater();
+        if (!ok) {
+            m_aptLbl->setText("APT niet beschikbaar of controle mislukt.");
+        } else {
+            m_aptLbl->setText(cnt == 0 ? "\u2705 Alle systeempakketten en kernel zijn up-to-date."
+                                       : QString("%1 systeem-update(s) beschikbaar.").arg(cnt));
+            if (cnt > 0) m_instBtn->show();
+        }
+        completeOne();
+    };
+    connect(aptP, &QProcess::errorOccurred, this, [finishApt](QProcess::ProcessError) {
+        finishApt(false, 0);
+    });
+    connect(aptP, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [aptP, finishApt](int code, QProcess::ExitStatus st) {
+        const auto lines = QString::fromUtf8(aptP->readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
+        const int cnt = qMax(0, int(lines.size()) - 1);
+        finishApt(st == QProcess::NormalExit && code == 0, cnt);
+    });
+    aptP->start("apt", {"list", "--upgradable"});
+
+    // 2. Check Flatpak remote updates
+    auto *fpP = new QProcess(this);
+    auto fpDone = std::make_shared<bool>(false);
+    auto finishCheck = [this, fpP, fpDone, completeOne](int cnt, bool ok) {
+        if (*fpDone) return;
+        *fpDone = true;
         fpP->deleteLater();
+        if (!ok) m_fpLbl->setText("Flatpak niet beschikbaar op dit systeem.");
+        else m_fpLbl->setText(cnt == 0 ? "\u2705 Alle Flathub-apps zijn up-to-date."
+                                       : QString("%1 app-update(s) beschikbaar via Flathub.").arg(cnt));
+        if (ok && cnt > 0) m_instBtn->show();
+        completeOne();
+    };
+    connect(fpP, &QProcess::errorOccurred, this, [finishCheck](QProcess::ProcessError) {
         finishCheck(0, false);
     });
     connect(fpP, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [fpP, finishCheck](int code, QProcess::ExitStatus st) {
         const auto lines = QString::fromUtf8(fpP->readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
-        fpP->deleteLater();
         finishCheck(lines.size(), st == QProcess::NormalExit && code == 0);
     });
     fpP->start("flatpak", {"remote-ls", "--updates", "--user", "--columns=application"});
@@ -183,7 +207,11 @@ void UpdateCenterWidget::installAllUpdates()
 
     // 3. Update Flatpaks in-app
     auto *fp = new QProcess(this);
-    auto finishAll = [this, aptOk](bool fpOk) {
+    auto fpDone = std::make_shared<bool>(false);
+    auto finishAll = [this, aptOk, fp, fpDone](bool fpOk) {
+        if (*fpDone) return;
+        *fpDone = true;
+        fp->deleteLater();
         m_fpLbl->setText(fpOk ? "\u2705 Flathub-apps bijgewerkt." : "Flatpak-update niet uitgevoerd.");
         m_bar->hide();
         m_instBtn->setEnabled(true);
@@ -194,12 +222,10 @@ void UpdateCenterWidget::installAllUpdates()
             m_headline->setText("<b style='font-size:17px;'>Updates gedeeltelijk uitgevoerd</b>");
         }
     };
-    connect(fp, &QProcess::errorOccurred, this, [fp, finishAll](QProcess::ProcessError) {
-        fp->deleteLater();
+    connect(fp, &QProcess::errorOccurred, this, [finishAll](QProcess::ProcessError) {
         finishAll(false);
     });
-    connect(fp, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [fp, finishAll](int code, QProcess::ExitStatus st) {
-        fp->deleteLater();
+    connect(fp, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [finishAll](int code, QProcess::ExitStatus st) {
         finishAll(st == QProcess::NormalExit && code == 0);
     });
     fp->start("flatpak", {"update", "-y", "--user", "--noninteractive"});
@@ -264,7 +290,8 @@ RecoveryCenterWidget::RecoveryCenterWidget(bool dark, QWidget *parent)
             if (QMessageBox::question(this, "Timeshift installeren",
                     "Timeshift is nog niet geïnstalleerd.\nWil je Timeshift nu installeren voor automatische systeem-snapshots?",
                     QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
-                QProcess::startDetached("x-terminal-emulator", {"-e", "sudo apt-get update && sudo apt-get install -y timeshift; read -p 'Klaar. Druk op Enter...'"});
+                QProcess::startDetached("x-terminal-emulator",
+                    {"-e", "sh", "-c", "sudo apt-get update && sudo apt-get install -y timeshift; printf 'Klaar. Druk op Enter...'; read _"});
             }
             return;
         }
