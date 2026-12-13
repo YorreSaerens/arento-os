@@ -173,11 +173,14 @@ void UpdateCenterWidget::installAllUpdates()
                                      "timeshift", {"--create", "--comments", "Voor Arento Update"}, this, &snapOut, 180000);
     }
 
-    // 2. System APT dist-upgrade via UAC (supports kernel upgrades & new dependencies)
+    // 2. System APT dist-upgrade via UAC (noninteractive + confdef/confold so dpkg never hangs on prompts)
     QString out;
     const bool aptOk = Security::runElevatedCommand(
         "Arento OS Systeemupdates installeren (APT)",
-        "apt-get", {"dist-upgrade", "-y"}, this, &out, 300000);
+        "env", {"DEBIAN_FRONTEND=noninteractive", "apt-get",
+                "-o", "Dpkg::Options::=--force-confdef",
+                "-o", "Dpkg::Options::=--force-confold",
+                "dist-upgrade", "-y"}, this, &out, 600000);
     m_aptLbl->setText(aptOk ? "\u2705 Systeempakketten en kernel bijgewerkt."
                             : "Systeemupdate geannuleerd of mislukt.");
 
