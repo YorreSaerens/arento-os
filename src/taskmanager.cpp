@@ -499,7 +499,8 @@ QList<ProcInfo> readProcesses(const QHash<int, quint64> &prevTicks, quint64 tota
         outTicks.insert(pid, info.cpuTicks);
         if (totalCpuDelta > 0 && prevTicks.contains(pid) && info.cpuTicks >= prevTicks.value(pid)) {
             const quint64 dt = info.cpuTicks - prevTicks.value(pid);
-            info.cpuPct = qBound(0.0, 100.0 * double(dt) / double(totalCpuDelta) * QThread::idealThreadCount(), 100.0);
+            // /proc/stat totalCpuDelta already sums all logical CPUs.
+            info.cpuPct = qBound(0.0, 100.0 * double(dt) / double(totalCpuDelta), 100.0);
         }
         const quint64 io = readProcIo(pid);
         outIo.insert(pid, io);
@@ -1916,10 +1917,11 @@ void TaskManager::refresh()
         if (parts.size() >= 5 && parts[0] == "cpu") {
             quint64 total = 0;
             for (int i = 1; i < parts.size(); ++i) total += parts[i].toULongLong();
-            const quint64 idle = parts[4].toULongLong();
+            const quint64 idle = parts[4].toULongLong() + (parts.size() > 5 ? parts[5].toULongLong() : 0ULL);
             if (m_prevTotal > 0 && total > m_prevTotal) {
                 totalDelta = total - m_prevTotal;
-                cpuPct = qBound(0, int(100.0 * (1.0 - double(idle - m_prevIdle) / double(totalDelta)) + 0.5), 100);
+                const quint64 idleDelta = (idle >= m_prevIdle) ? qMin(idle - m_prevIdle, totalDelta) : 0ULL;
+                cpuPct = qBound(0, int(100.0 * (1.0 - double(idleDelta) / double(totalDelta)) + 0.5), 100);
             }
             m_prevTotal = total;
             m_prevIdle = idle;
@@ -2072,9 +2074,11 @@ void TaskManager::refresh()
                 if (m_prevCoreTicks.size() == curCores.size()) {
                     QStringList cp;
                     for (int ci = 0; ci < curCores.size() && ci < 8; ++ci) {
-                        const quint64 dt = curCores[ci].total - m_prevCoreTicks[ci].total;
-                        const quint64 di = curCores[ci].idle - m_prevCoreTicks[ci].idle;
-                        const int pct = dt > 0 ? int((dt - di) * 100 / dt) : 0;
+                        const quint64 dt = (curCores[ci].total > m_prevCoreTicks[ci].total)
+                            ? (curCores[ci].total - m_prevCoreTicks[ci].total) : 0ULL;
+                        const quint64 di = (curCores[ci].idle >= m_prevCoreTicks[ci].idle)
+                            ? qMin(curCores[ci].idle - m_prevCoreTicks[ci].idle, dt) : 0ULL;
+                        const int pct = dt > 0 ? qBound(0, int((dt - di) * 100 / dt), 100) : 0;
                         cp << QString("K%1: %2%").arg(ci).arg(pct);
                     }
                     foot = "Gebruik per kern: " + cp.join("  ·  ") + "    |    " + readGpuTelemetry();
