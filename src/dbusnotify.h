@@ -25,6 +25,8 @@ public:
 
     int activeCount() const { return m_active.size(); }
     void invokeAction(uint id, const QString &actionKey);
+    void dismissNotification(uint id);
+    void clearAll();
     static void setAppMuted(const QString &appName, bool muted);
     static bool isAppMuted(const QString &appName);
     static bool isDndScheduleActive(const QTime &now = QTime::currentTime());
