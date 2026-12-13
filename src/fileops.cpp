@@ -266,15 +266,21 @@ bool FileOpWorker::waitWhilePaused()
 FileOps::ConflictChoice FileOpWorker::askConflict(const QString &src, const QString &dst)
 {
     using FileOps::ConflictChoice;
+    if (cancelled)
+        return ConflictChoice::Skip;
     if (m_policy != ConflictChoice::Ask)
         return m_policy;
-    if (!m_resolver || !m_resolverContext)
+    if (!m_resolver)
         return ConflictChoice::Skip;
     ConflictChoice c = ConflictChoice::Skip;
     bool all = false;
     reportProgress(true);
-    QMetaObject::invokeMethod(m_resolverContext, [&] { c = m_resolver(src, dst, all); },
-                              Qt::BlockingQueuedConnection);
+    if (m_resolverContext) {
+        QMetaObject::invokeMethod(m_resolverContext, [&] { c = m_resolver(src, dst, all); },
+                                  Qt::BlockingQueuedConnection);
+    } else {
+        c = m_resolver(src, dst, all);
+    }
     if (all && c != ConflictChoice::Ask)
         m_policy = c;
     return c;
@@ -588,11 +594,18 @@ FileOpProgressDialog::~FileOpProgressDialog()
         m_worker->cancelled = true;
         m_worker->paused = false;
     }
+    if (m_activeConflictDlg)
+        m_activeConflictDlg->reject();
+    {
+        QMutexLocker lk(&m_conflictMutex);
+        m_conflictAnswered = true;
+        m_conflictChoice = FileOps::ConflictChoice::Skip;
+        m_conflictApplyAll = false;
+        m_conflictCond.wakeAll();
+    }
     if (m_thread) {
         m_thread->quit();
-        // A worker may be blocked on a conflict question queued to us: answer it (Skip) so it can stop
-        while (!m_thread->wait(25))
-            QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
+        m_thread->wait();
     }
     if (m_daemonJob)
         FileOps::Daemon::instance().finishJob(m_daemonJob);
@@ -660,22 +673,59 @@ void FileOpProgressDialog::buildUi()
     vl->addLayout(btnRow);
 }
 
-FileOps::ConflictChoice FileOpProgressDialog::askConflictOnGui(const QString &src, const QString &dst, bool &applyAll)
+void FileOpProgressDialog::showConflictDialog(const QString &src, const QString &dst)
 {
-    if (m_destroying)
-        return FileOps::ConflictChoice::Skip;
+    if (m_destroying || (m_worker && m_worker->cancelled)) {
+        QMutexLocker lk(&m_conflictMutex);
+        m_conflictChoice = FileOps::ConflictChoice::Skip;
+        m_conflictApplyAll = false;
+        m_conflictAnswered = true;
+        m_conflictCond.wakeAll();
+        return;
+    }
     if (!isVisible() && !m_finished)
         show();
-    FileConflictDialog dlg(src, dst, m_dark, this);
-    const int rc = dlg.exec();
-    m_samples.clear();
-    if (rc != QDialog::Accepted) { // "Annuleren" in conflict dialog cancels the whole operation
-        cancel();
+    auto *dlg = new FileConflictDialog(src, dst, m_dark, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    m_activeConflictDlg = dlg;
+    connect(dlg, &QDialog::finished, this, [this, dlg](int rc) {
+        m_activeConflictDlg = nullptr;
+        m_samples.clear();
+        FileOps::ConflictChoice choice = FileOps::ConflictChoice::Skip;
+        bool applyAll = false;
+        if (rc != QDialog::Accepted) {
+            cancel();
+        } else {
+            choice = dlg->choice();
+            applyAll = dlg->applyToAll();
+        }
+        {
+            QMutexLocker lk(&m_conflictMutex);
+            m_conflictChoice = choice;
+            m_conflictApplyAll = applyAll;
+            m_conflictAnswered = true;
+            m_conflictCond.wakeAll();
+        }
+    });
+    dlg->open();
+}
+
+FileOps::ConflictChoice FileOpProgressDialog::askConflictOnGui(const QString &src, const QString &dst, bool &applyAll)
+{
+    QMutexLocker lk(&m_conflictMutex);
+    if (m_destroying || (m_worker && m_worker->cancelled)) {
         applyAll = false;
         return FileOps::ConflictChoice::Skip;
     }
-    applyAll = dlg.applyToAll();
-    return dlg.choice();
+    m_conflictAnswered = false;
+    m_conflictChoice = FileOps::ConflictChoice::Skip;
+    m_conflictApplyAll = false;
+    QMetaObject::invokeMethod(this, [this, src, dst] { showConflictDialog(src, dst); },
+                              Qt::QueuedConnection);
+    while (!m_conflictAnswered && !m_destroying && !(m_worker && m_worker->cancelled))
+        m_conflictCond.wait(&m_conflictMutex, 50);
+    applyAll = m_conflictApplyAll;
+    return m_conflictChoice;
 }
 
 void FileOpProgressDialog::start()
@@ -692,7 +742,7 @@ void FileOpProgressDialog::start()
     m_thread = new QThread(this);
     m_worker = new FileOpWorker(m_items, m_move);
     m_worker->setConflictPolicy(m_policy);
-    m_worker->setConflictResolver(this, [this](const QString &s, const QString &d, bool &all) {
+    m_worker->setConflictResolver(nullptr, [this](const QString &s, const QString &d, bool &all) {
         return askConflictOnGui(s, d, all);
     });
     m_worker->moveToThread(m_thread);
@@ -715,12 +765,14 @@ void FileOpProgressDialog::start()
 
 FileOpResult FileOpProgressDialog::runOperation()
 {
+    QPointer<FileOpProgressDialog> self(this);
     QEventLoop loop;
     connect(this, &FileOpProgressDialog::operationFinished, &loop, &QEventLoop::quit);
+    connect(this, &QObject::destroyed, &loop, &QEventLoop::quit);
     start();
-    if (!m_finished)
+    if (self && !m_finished)
         loop.exec();
-    return m_result;
+    return self ? m_result : FileOpResult{};
 }
 
 void FileOpProgressDialog::onProgress(qint64 done, qint64 total, const QString &name, int filesDone, int filesTotal)
@@ -807,6 +859,15 @@ void FileOpProgressDialog::cancel()
     if (!m_worker) return;
     m_worker->cancelled = true;
     m_worker->paused = false;
+    {
+        QMutexLocker lk(&m_conflictMutex);
+        m_conflictAnswered = true;
+        m_conflictChoice = FileOps::ConflictChoice::Skip;
+        m_conflictApplyAll = false;
+        m_conflictCond.wakeAll();
+    }
+    if (m_activeConflictDlg)
+        m_activeConflictDlg->reject();
     m_cancelBtn->setEnabled(false);
     m_pauseBtn->setEnabled(false);
     m_fileLbl->setText(QStringLiteral("Annuleren..."));

@@ -6,6 +6,9 @@
 #include <QPair>
 #include <QList>
 #include <QElapsedTimer>
+#include <QMutex>
+#include <QPointer>
+#include <QWaitCondition>
 #include <atomic>
 #include <functional>
 
@@ -154,6 +157,7 @@ private:
     void togglePause();
     void cancel();
     FileOps::ConflictChoice askConflictOnGui(const QString &src, const QString &dst, bool &applyAll);
+    void showConflictDialog(const QString &src, const QString &dst);
 
     QList<QPair<QString, QString>> m_items;
     QString m_destLabel;
@@ -162,11 +166,18 @@ private:
     bool m_dark = false;
     bool m_running = false;
     bool m_finished = false;
-    bool m_destroying = false;
+    std::atomic<bool> m_destroying{false};
     int m_showDelayMs = 400;
     int m_daemonJob = 0;
     FileOps::ConflictChoice m_policy = FileOps::ConflictChoice::Ask;
     FileOpResult m_result;
+
+    QMutex m_conflictMutex;
+    QWaitCondition m_conflictCond;
+    bool m_conflictAnswered = false;
+    FileOps::ConflictChoice m_conflictChoice = FileOps::ConflictChoice::Skip;
+    bool m_conflictApplyAll = false;
+    QPointer<FileConflictDialog> m_activeConflictDlg;
 
     QThread *m_thread = nullptr;
     FileOpWorker *m_worker = nullptr;
