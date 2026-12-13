@@ -720,7 +720,9 @@ QString generateGuestSessionScript()
            "trap 'rm -rf \"$GUEST_HOME\"' EXIT\n"
            "export HOME=\"$GUEST_HOME\" XDG_CONFIG_HOME=\"$GUEST_HOME/.config\" XDG_DATA_HOME=\"$GUEST_HOME/.local/share\"\n"
            "mkdir -p \"$XDG_CONFIG_HOME\" \"$XDG_DATA_HOME\"\n"
-           "exec /usr/local/bin/arento\n";
+           "# No 'exec': it would replace this shell and discard the EXIT trap, so the\n"
+           "# guest home would never be wiped.\n"
+           "/usr/local/bin/arento || true\n";
 }
 
 bool isGuestAccountEnabled()

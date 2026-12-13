@@ -1268,7 +1268,8 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(!dynLock.isGraceCountdownActive(),
                       "Dynamic Lock cancels countdown when Bluetooth phone returns in range");
 
-        ARENTO_ASSERT(SystemDepth::generateGuestSessionScript().contains("rm -rf"),
+        ARENTO_ASSERT(SystemDepth::generateGuestSessionScript().contains("rm -rf")
+                          && !SystemDepth::generateGuestSessionScript().contains("\nexec "),
                       "Ephemeral Guest Account script wipes session on logout");
         SystemDepth::ChildAccountConfig kid{"junior", 90, 8, 20};
         SystemDepth::saveChildAccountConfig(kid);
