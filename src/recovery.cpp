@@ -345,11 +345,17 @@ void RecoveryCenterWidget::runFileBackup()
     if (dest.isEmpty()) return;
 
     const QString destCanon = QFileInfo(dest).canonicalFilePath();
-    QStringList sources;
-    for (auto loc : {QStandardPaths::DocumentsLocation, QStandardPaths::PicturesLocation,
-                     QStandardPaths::DesktopLocation, QStandardPaths::MusicLocation,
-                     QStandardPaths::MoviesLocation}) {
-        const QString p = QStandardPaths::writableLocation(loc);
+    const QList<QPair<QStandardPaths::StandardLocation, QString>> locMap = {
+        {QStandardPaths::DocumentsLocation, QStringLiteral("Documents")},
+        {QStandardPaths::PicturesLocation,  QStringLiteral("Pictures")},
+        {QStandardPaths::DesktopLocation,   QStringLiteral("Desktop")},
+        {QStandardPaths::MusicLocation,     QStringLiteral("Music")},
+        {QStandardPaths::MoviesLocation,    QStringLiteral("Videos")}
+    };
+    QList<QPair<QString, QString>> sources;
+    QStringList seenCanon;
+    for (const auto &entry : locMap) {
+        const QString p = QStandardPaths::writableLocation(entry.first);
         if (!p.isEmpty() && QDir(p).exists()) {
             const QString srcCanon = QFileInfo(p).canonicalFilePath();
             if (!destCanon.isEmpty() && (destCanon == srcCanon || destCanon.startsWith(srcCanon + "/"))) {
@@ -357,7 +363,11 @@ void RecoveryCenterWidget::runFileBackup()
                     "Kies een externe USB-schijf of een map buiten je persoonlijke bronmappen om oneindige kopieën te voorkomen.");
                 return;
             }
-            sources << p;
+            if (!srcCanon.isEmpty() && seenCanon.contains(srcCanon))
+                continue;
+            if (!srcCanon.isEmpty())
+                seenCanon << srcCanon;
+            sources.append({p, entry.second});
         }
     }
     if (sources.isEmpty()) return;
@@ -384,17 +394,16 @@ void RecoveryCenterWidget::runFileBackup()
             m_backupLbl->setText("Back-up voltooid met waarschuwingen.");
         }
     });
-    if (!QStandardPaths::findExecutable("rsync").isEmpty()) {
-        QStringList args = {"-a"};
-        args.append(sources);
-        args << target;
-        proc->start("rsync", args);
-    } else {
-        QStringList args = {"-r"};
-        args.append(sources);
-        args << target;
-        proc->start("cp", args);
+    const bool hasRsync = !QStandardPaths::findExecutable("rsync").isEmpty();
+    QStringList shArgs = {"-c",
+        hasRsync
+            ? QStringLiteral("rc=0; while [ $# -ge 2 ]; do mkdir -p -- \"$2\" && rsync -a -- \"$1/\" \"$2/\" || rc=1; shift 2; done; exit $rc")
+            : QStringLiteral("rc=0; while [ $# -ge 2 ]; do mkdir -p -- \"$2\" && cp -a -- \"$1/.\" \"$2/\" || rc=1; shift 2; done; exit $rc"),
+        "arento-backup"};
+    for (const auto &sp : sources) {
+        shArgs << sp.first << QDir(target).filePath(sp.second);
     }
+    proc->start("sh", shArgs);
 }
 
 void RecoveryCenterWidget::resetSettingsKeepFiles()
