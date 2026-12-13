@@ -134,6 +134,15 @@ int main(int argc, char *argv[])
     if (cliRc >= 0)
         return cliRc;
 
+    // Restore Wayland session variables forwarded across pkexec (allow_gui only preserves DISPLAY/XAUTHORITY)
+    for (int i = 1; i < argc; ++i) {
+        const QByteArray arg(argv[i]);
+        if (arg.startsWith("--wayland-display=") && qgetenv("WAYLAND_DISPLAY").isEmpty())
+            qputenv("WAYLAND_DISPLAY", arg.mid(18));
+        else if (arg.startsWith("--xdg-runtime-dir=") && qgetenv("XDG_RUNTIME_DIR").isEmpty())
+            qputenv("XDG_RUNTIME_DIR", arg.mid(18));
+    }
+
     // arento-session exports QT_QPA_PLATFORMTHEME (qt5ct or gtk3) so external Qt apps follow
     // the Arento light/dark theme. The shell styles itself (ArentoTheme), so it starts without that
     // platform theme and restores the variable afterwards for the apps it launches.
