@@ -3235,7 +3235,7 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
             const QFileInfo fi(path);
             const QString out = fi.completeBaseName() + ".tar.gz";
             m_status->setText("Archief maken: " + out + "...");
-            AsyncProc::run("tar", {"-czf", QDir(fi.absolutePath()).filePath(out), "-C", fi.absolutePath(), fi.fileName()},
+            AsyncProc::run("tar", {"--force-local", "-czf", QDir(fi.absolutePath()).filePath(out), "-C", fi.absolutePath(), "--", fi.fileName()},
                            this, [this, out](int code, const QString &, const QString &) {
                 refreshView();
                 m_status->setText(code == 0 ? ("Gecomprimeerd naar " + out) : "Comprimeren naar .tar.gz mislukt");
@@ -3852,9 +3852,16 @@ QPair<QString, QStringList> Explorer::compressPlan(const QStringList &paths)
     // main view: work in the folder of the selected items, not in the current folder.
     const QString workDir = QFileInfo(paths.first()).absolutePath();
     const QDir base(workDir);
-    QStringList args = {"-r", QFileInfo(paths.first()).completeBaseName() + ".zip"};
-    for (const QString &p : paths)
-        args << base.relativeFilePath(QFileInfo(p).absoluteFilePath());
+    QString zipName = QFileInfo(paths.first()).completeBaseName() + ".zip";
+    if (zipName.startsWith('-'))
+        zipName.prepend("./");
+    QStringList args = {"-r", zipName};
+    for (const QString &p : paths) {
+        QString rel = base.relativeFilePath(QFileInfo(p).absoluteFilePath());
+        if (rel.startsWith('-'))
+            rel.prepend("./");
+        args << rel;
+    }
     return {workDir, args};
 }
 
