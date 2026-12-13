@@ -1191,7 +1191,12 @@ void StoreAppV2::installLocalPackage()
         emit toastRequested("AppImage geïntegreerd", QString("%1 is toegevoegd aan ~/Applications en gestart.").arg(fi.fileName()));
     } else if (lower.endsWith(".deb")) {
         emit toastRequested("Installatiepakket", QString("%1 installeren...").arg(fi.fileName()));
-        QProcess::startDetached("x-terminal-emulator", {"-e", QString("sudo apt-get install -y \"%1\"; read -p 'Klaar. Druk op Enter...'").arg(path)});
+        // Pass path as positional $1 to sh -c (never interpolate into shell string) and use -- before path.
+        QProcess::startDetached("x-terminal-emulator", {
+            "-e", "sh", "-c",
+            "sudo apt-get install -y -- \"$1\"; read -p 'Klaar. Druk op Enter...'",
+            "sh", path
+        });
     } else if (lower.endsWith(".msi") || lower.endsWith(".exe")) {
         Gaming::launchWindowsBinary(path, this);
     }
