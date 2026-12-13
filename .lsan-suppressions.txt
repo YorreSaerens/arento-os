@@ -1,13 +1,13 @@
-# Known one-time static allocations inside external system/Qt6 libraries during headless QTest runs
-leak:libQt6Core
-leak:libQt6Gui
-leak:libQt6Widgets
-leak:libQt6DBus
-leak:libQt6Svg
-leak:libfontconfig
-leak:libfreetype
-leak:libglib-2.0
-leak:libdbus-1
-leak:libX11
-leak:libxcb
-leak:libwayland
+# Targeted suppressions for known one-time static allocations in external libraries
+# (never suppress broad libQt6Core/Gui/Widgets so real Arento slot leaks are still caught)
+leak:FcConfig
+leak:FcPattern
+leak:FcFont
+leak:FT_Init_FreeType
+leak:dbus_
+leak:g_type_
+leak:XOpenDisplay
+leak:xcb_connect
+leak:QFontDatabase
+leak:QPlatformTheme
+leak:QOffscreenIntegration
