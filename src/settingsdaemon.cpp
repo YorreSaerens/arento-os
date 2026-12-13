@@ -8,7 +8,7 @@ SettingsDaemon::SettingsDaemon(QObject *parent)
 {
     QSettings s("Arento", "ArentoOS");
     m_dark = s.value("theme/dark", false).toBool();
-    m_accent = s.value("theme/accent", "#0067c0").toString();
+    m_accent = s.value("ui/accent", s.value("theme/accent", "#0067c0")).toString();
     m_centered = s.value("taskbar/centered", true).toBool();
     m_language = s.value("locale/language", "Nederlands (België)").toString();
 }
@@ -27,7 +27,9 @@ void SettingsDaemon::SetDarkTheme(bool dark)
 {
     if (m_dark == dark) return;
     m_dark = dark;
-    QSettings("Arento", "ArentoOS").setValue("theme/dark", dark);
+    QSettings s("Arento", "ArentoOS");
+    s.setValue("theme/dark", dark);
+    s.setValue("ui/darkMode", dark);
     emit ThemeChanged(dark);
 }
 
@@ -35,7 +37,9 @@ void SettingsDaemon::SetAccentColor(const QString &hex)
 {
     if (hex.isEmpty() || m_accent == hex) return;
     m_accent = hex;
-    QSettings("Arento", "ArentoOS").setValue("theme/accent", hex);
+    QSettings s("Arento", "ArentoOS");
+    s.setValue("ui/accent", hex);
+    s.setValue("theme/accent", hex);
     emit AccentChanged(hex);
 }
 

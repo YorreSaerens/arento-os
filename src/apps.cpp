@@ -1,4 +1,5 @@
 #include "apps.h"
+#include "hardware.h"
 #include "icons.h"
 #include "accessibility.h"
 #include "security.h"
@@ -4196,7 +4197,9 @@ OobeWizard::OobeWizard(QWidget *parent)
         sw->setStyleSheet(QString("background:%1; color:white; border:none; border-radius:6px; padding:6px 12px; font-size:12px; font-weight:bold;").arg(ac.second));
         const QString hex = ac.second;
         connect(sw, &QPushButton::clicked, this, [hex] {
-            QSettings("Arento", "ArentoOS").setValue("theme/accent", hex);
+            QSettings s("Arento", "ArentoOS");
+            s.setValue("ui/accent", hex);
+            s.setValue("theme/accent", hex);
         });
         accRow->addWidget(sw);
     }
@@ -4316,7 +4319,12 @@ OobeWizard::OobeWizard(QWidget *parent)
             QSettings st("Arento", "ArentoOS");
             st.setValue("oobe/completed", true);
             st.setValue("update/autoSnapshot", cbSnap->isChecked());
-            st.setValue("power/battery80", cbBat80->isChecked());
+            const bool bat80 = cbBat80->isChecked();
+            st.setValue("power/chargeLimit80", bat80);
+            st.setValue("power/hwChargeLimit", bat80 ? 80 : 100);
+            st.setValue("power/battery80", bat80);
+            if (Hardware::hasBatteryChargeLimit())
+                Hardware::setBatteryChargeLimit(bat80 ? 80 : 100);
 
             QStringList flatpaks;
             if (cbBrowser->isChecked())  flatpaks << "org.mozilla.firefox" << "com.discordapp.Discord" << "org.mozilla.Thunderbird";

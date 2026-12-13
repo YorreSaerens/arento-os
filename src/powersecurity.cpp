@@ -86,12 +86,21 @@ QStringList knownChargeLimitSysfsPaths()
 void setHardwareChargeLimit(int maxPercent)
 {
     const int p = qBound(50, maxPercent, 100);
-    QSettings("Arento", "ArentoOS").setValue("power/hwChargeLimit", p);
+    QSettings s("Arento", "ArentoOS");
+    s.setValue("power/hwChargeLimit", p);
+    s.setValue("power/chargeLimit80", p <= 80);
 }
 
 int hardwareChargeLimit()
 {
-    return qBound(50, QSettings("Arento", "ArentoOS").value("power/hwChargeLimit", 80).toInt(), 100);
+    QSettings s("Arento", "ArentoOS");
+    if (s.contains("power/hwChargeLimit"))
+        return qBound(50, s.value("power/hwChargeLimit", 80).toInt(), 100);
+    if (s.contains("power/chargeLimit80"))
+        return s.value("power/chargeLimit80", false).toBool() ? 80 : 100;
+    if (s.contains("power/battery80"))
+        return s.value("power/battery80", false).toBool() ? 80 : 100;
+    return 80;
 }
 
 QStringList buildWakeOnLanCommand(const QString &iface, bool enable)

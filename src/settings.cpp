@@ -1371,8 +1371,13 @@ QWidget *SettingsApp::createSystemPage()
         vl->addWidget(makeToggleRow("power", "Accubescherming (laadlimiet op 80%)",
             Hardware::hasBatteryChargeLimit() ? "Beperkt opladen tot 80% voor een langere levensduur van de laptopaccu"
                                               : "Hardware-laadlimiet niet gedetecteerd (alleen ondersteunde laptops)",
-            cfg.value("power/chargeLimit80", false).toBool(), m_dark, sub, [](bool on) {
-                QSettings("Arento", "ArentoOS").setValue("power/chargeLimit80", on);
+            cfg.contains("power/chargeLimit80")
+                ? cfg.value("power/chargeLimit80", false).toBool()
+                : cfg.value("power/battery80", false).toBool(),
+            m_dark, sub, [](bool on) {
+                QSettings s("Arento", "ArentoOS");
+                s.setValue("power/chargeLimit80", on);
+                s.setValue("power/hwChargeLimit", on ? 80 : 100);
                 if (Hardware::hasBatteryChargeLimit())
                     Hardware::setBatteryChargeLimit(on ? 80 : 100);
             }));
@@ -2611,6 +2616,7 @@ QWidget *SettingsApp::createPersonalizationPage()
             btn->setObjectName("actionBtn");
             connect(btn, &QPushButton::clicked, this, [this, tp] {
                 UxOobe::applyThemePack(tp);
+                setDarkTheme(tp.darkMode);
                 emit themeChanged(tp.darkMode);
             });
             cl->addWidget(btn);
@@ -2776,7 +2782,9 @@ QWidget *SettingsApp::createColorsSubpage()
         sw->setToolTip(ac.first);
         sw->setStyleSheet(QString("QPushButton { background: %1; border: 2px solid white; border-radius: 13px; }").arg(ac.second));
         connect(sw, &QPushButton::clicked, this, [this, hex = ac.second] {
-            QSettings("Arento", "ArentoOS").setValue("ui/accent", hex);
+            QSettings s("Arento", "ArentoOS");
+            s.setValue("ui/accent", hex);
+            s.setValue("theme/accent", hex);
             ArentoTheme::applyAppTheme(qApp, m_dark);
         });
         acl->addWidget(sw);

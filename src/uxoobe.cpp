@@ -1,6 +1,7 @@
 #include "uxoobe.h"
 #include "accessibility.h"
 #include "fluentfont.h"
+#include "hardware.h"
 #include "theme.h"
 #include "useraccount.h"
 #include "asyncproc.h"
@@ -71,6 +72,8 @@ void applyThemePack(const ThemePack &pack)
     QSettings s("Arento", "ArentoOS");
     s.setValue("ui/themePack", pack.id);
     s.setValue("ui/accent", pack.accentHex);
+    s.setValue("theme/accent", pack.accentHex);
+    s.setValue("theme/dark", pack.darkMode);
     s.setValue("ui/darkMode", pack.darkMode);
     s.setValue("ui/soundSet", pack.soundSet);
     s.setValue("ui/cursorTheme", pack.cursorTheme);
@@ -1203,7 +1206,12 @@ void SetupWizard::finish()
     st.setValue("oobe/completed", true);
     st.setValue("oobe/usage", m_usage);
     st.setValue("update/autoSnapshot", m_privacyList->item(0)->checkState() == Qt::Checked);
-    st.setValue("power/battery80", m_privacyList->item(1)->checkState() == Qt::Checked);
+    const bool bat80 = (m_privacyList->item(1)->checkState() == Qt::Checked);
+    st.setValue("power/chargeLimit80", bat80);
+    st.setValue("power/hwChargeLimit", bat80 ? 80 : 100);
+    st.setValue("power/battery80", bat80);
+    if (Hardware::hasBatteryChargeLimit())
+        Hardware::setBatteryChargeLimit(bat80 ? 80 : 100);
 
     const QList<QStringList> packApps = {
         {"org.mozilla.firefox", "com.discordapp.Discord", "org.mozilla.Thunderbird"},
