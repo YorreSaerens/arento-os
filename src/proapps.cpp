@@ -505,8 +505,9 @@ MailApp::MailApp(QWidget *parent) : QWidget(parent)
     auto *sendBtn = new QPushButton("Verzenden via standaard e-mailclient (mailto:)", this);
     sendBtn->setObjectName("primaryBtn");
     connect(sendBtn, &QPushButton::clicked, this, [this] {
+        const QString encodedTo = QString::fromUtf8(QUrl::toPercentEncoding(m_to->text().trimmed(), "@.+_-"));
         const QString url = QString("mailto:%1?subject=%2&body=%3")
-            .arg(m_to->text().trimmed(),
+            .arg(encodedTo,
                  QString::fromUtf8(QUrl::toPercentEncoding(m_subject->text())),
                  QString::fromUtf8(QUrl::toPercentEncoding(m_body->toPlainText())));
         QDesktopServices::openUrl(QUrl(url));

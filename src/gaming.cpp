@@ -127,18 +127,31 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
         if (chkProton->isEnabled())
             cfg.setValue("gaming/preferProton", chkProton->isChecked());
         if (chkShortcut->isChecked()) {
+            auto stripCtrl = [](QString s) {
+                s.remove(QRegularExpression(QStringLiteral("[\\r\\n\\x00]")));
+                return s;
+            };
+            auto escExecArg = [&](QString s) {
+                s = stripCtrl(s);
+                s.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('`', "\\`").replace('%', "%%");
+                return s;
+            };
             const QString deskDir = QDir::homePath() + "/.local/share/applications";
             QDir().mkpath(deskDir);
-            QFile df(QDir(deskDir).filePath("arento-wine-" + slug + ".desktop"));
+            const QString pathHash = QString::fromLatin1(
+                QCryptographicHash::hash(filePath.toUtf8(), QCryptographicHash::Sha256).toHex().left(8));
+            const QString runner = filePath.endsWith(QLatin1String(".msi"), Qt::CaseInsensitive)
+                ? QStringLiteral("msiexec /i") : QStringLiteral("wine");
+            QFile df(QDir(deskDir).filePath("arento-wine-" + slug + "-" + pathHash + ".desktop"));
             if (df.open(QIODevice::WriteOnly | QIODevice::Text)) {
                 df.write(QString(
                     "[Desktop Entry]\n"
                     "Type=Application\n"
                     "Name=%1 (Windows)\n"
-                    "Exec=env WINEPREFIX=\"%2\" WINEESYNC=1 WINEFSYNC=1 wine \"%3\"\n"
+                    "Exec=env WINEPREFIX=\"%2\" WINEESYNC=1 WINEFSYNC=1 %3 \"%4\"\n"
                     "Terminal=false\n"
                     "Categories=Game;Utility;\n")
-                    .arg(fi.completeBaseName(), prefixDir, filePath).toUtf8());
+                    .arg(stripCtrl(fi.completeBaseName()), escExecArg(prefixDir), runner, escExecArg(filePath)).toUtf8());
             }
         }
     }
