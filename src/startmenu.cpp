@@ -1474,7 +1474,7 @@ void StartMenu::rebuildPinnedGrid()
             emit openAppRequested(id);
         });
         connect(b, &QWidget::customContextMenuRequested, this, [this, b, id, isUserFolder](const QPoint &p) {
-            QMenu m(b);
+            QMenu m(this);
             if (isUserFolder) {
                 m.addAction("Map openen / hernoemen", this, [this, id] { openFolderDialog(id); });
             } else {

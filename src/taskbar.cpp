@@ -1373,7 +1373,10 @@ void Taskbar::rebuildSniTray()
     auto *hl = qobject_cast<QHBoxLayout *>(m_sniBox->layout());
     if (!hl) return;
     while (QLayoutItem *it = hl->takeAt(0)) {
-        delete it->widget();
+        if (QWidget *w = it->widget()) {
+            w->hide();
+            w->deleteLater();
+        }
         delete it;
     }
     for (const SniTrayItem &item : m_allSniItems) {
@@ -1396,7 +1399,7 @@ void Taskbar::rebuildSniTray()
             emit sniItemActivated(svc, path, gp.x(), gp.y());
         });
         connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, svc, path](const QPoint &p) {
-            QMenu m(btn);
+            QMenu m(this);
             m.addAction("Naar verborgen pictogrammen (^) verplaatsen", this, [this, svc] {
                 setTrayItemOverflow(svc, true);
             });

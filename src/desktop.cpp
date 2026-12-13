@@ -3111,7 +3111,7 @@ void Desktop::rebuildVirtualDesktopBar()
         const QPointer<VirtualDesktopStrip> stripGuard(strip);
         connect(strip, &VirtualDesktopStrip::contextMenuRequested, this,
                 [this, stripGuard](int i, const QPoint &globalPos) {
-            QMenu m(stripGuard.data());
+            QMenu m(this);
             m.addAction("Hernoemen", this, [stripGuard, i] {
                 if (stripGuard && i >= 0 && i < stripGuard->cards().size())
                     stripGuard->cards().at(i)->beginRename();
@@ -3161,7 +3161,7 @@ void Desktop::rebuildVirtualDesktopBar()
             chip->setToolTip("Sleep naar een bureaublad om te verplaatsen • Rechtermuisklik voor opties");
             chip->setContextMenuPolicy(Qt::CustomContextMenu);
             connect(chip, &QWidget::customContextMenuRequested, this, [this, wid, chip](const QPoint &p) {
-                QMenu m(chip);
+                QMenu m(this);
                 auto *st = m.addAction("Dit venster op alle bureaubladen tonen");
                 st->setCheckable(true);
                 st->setChecked(m_stickyAllDesktops.contains(wid));
@@ -3200,7 +3200,7 @@ void Desktop::rebuildVirtualDesktopBar()
         b->onWinDropped = [this, i](int wid) { moveWindowToDesktop(wid, i); };
         connect(b, &QPushButton::clicked, this, [this, i] { switchVirtualDesktop(i); });
         connect(b, &QWidget::customContextMenuRequested, this, [this, i, deskName, b](const QPoint &p) {
-            QMenu m(b);
+            QMenu m(this);
             m.addAction("Bureaublad hernoemen...", this, [this, i, deskName] {
                 closeTaskView();
                 bool ok = false;
