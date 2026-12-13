@@ -4329,7 +4329,7 @@ bool Desktop::eventFilter(QObject *watched, QEvent *event)
                                              || ke->key() == Qt::Key_F4))
             || (ke->key() == Qt::Key_Escape && m_altTabOverlay && m_altTabOverlay->isVisible())
             || ((mods & (Qt::ControlModifier | Qt::ShiftModifier)) == (Qt::ControlModifier | Qt::ShiftModifier)
-                && ke->key() == Qt::Key_Escape);
+                && (ke->key() == Qt::Key_Escape || ke->key() == Qt::Key_V));
         if (isGlobalShortcut) {
             keyPressEvent(ke);
             return true;

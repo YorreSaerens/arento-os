@@ -258,6 +258,7 @@ static int qtKeyForKeysym(KeySym ks)
     if (ks >= XK_a && ks <= XK_z) return Qt::Key_A + static_cast<int>(ks - XK_a);
     if (ks >= XK_A && ks <= XK_Z) return Qt::Key_A + static_cast<int>(ks - XK_A);
     if (ks >= XK_0 && ks <= XK_9) return Qt::Key_0 + static_cast<int>(ks - XK_0);
+    if (ks >= XK_F1 && ks <= XK_F12) return Qt::Key_F1 + static_cast<int>(ks - XK_F1);
     switch (ks) {
     case XK_Left:        return Qt::Key_Left;
     case XK_Right:       return Qt::Key_Right;
