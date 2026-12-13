@@ -664,10 +664,13 @@ Fido2EnrollDialog::Fido2EnrollDialog(bool dark, QWidget *parent) : QDialog(paren
 
         const QString user = qEnvironmentVariable("USER");
         QByteArray existing;
-        {
+        if (QFileInfo::exists(keysPath)) {
             QFile rf(keysPath);
-            if (rf.open(QIODevice::ReadOnly))
-                existing = rf.readAll();
+            if (!rf.open(QIODevice::ReadOnly)) {
+                status->setText("Kan bestaand u2f_keys-bestand niet lezen (controleer bestandsrechten).");
+                return;
+            }
+            existing = rf.readAll();
         }
         const QByteArray userPrefix = (user + ":").toUtf8();
         const bool hasUserLine = !user.isEmpty() && (existing.startsWith(userPrefix) || existing.contains("\n" + userPrefix));
@@ -687,10 +690,13 @@ Fido2EnrollDialog::Fido2EnrollDialog(bool dark, QWidget *parent) : QDialog(paren
                 return;
             }
             QByteArray cur;
-            {
+            if (QFileInfo::exists(keysPath)) {
                 QFile rf(keysPath);
-                if (rf.open(QIODevice::ReadOnly))
-                    cur = rf.readAll();
+                if (!rf.open(QIODevice::ReadOnly)) {
+                    statusGuard->setText("Kan bestaand u2f_keys-bestand niet lezen; registratie afgebroken om sleutels te behouden.");
+                    return;
+                }
+                cur = rf.readAll();
             }
             QByteArray updated;
             if (hasUserLine) {
@@ -702,8 +708,16 @@ Fido2EnrollDialog::Fido2EnrollDialog(bool dark, QWidget *parent) : QDialog(paren
                         patched = true;
                     }
                 }
-                updated = lines.join('\n');
-                if (!updated.endsWith('\n')) updated.append('\n');
+                if (patched) {
+                    updated = lines.join('\n');
+                    if (!updated.endsWith('\n')) updated.append('\n');
+                } else {
+                    // User line was removed while pamu2fcfg was waiting: recreate it with userPrefix + suffix
+                    updated = cur;
+                    if (!updated.isEmpty() && !updated.endsWith('\n')) updated.append('\n');
+                    const QByteArray suffix = keyData.startsWith(':') ? keyData.mid(1) : keyData;
+                    updated.append(userPrefix).append(suffix).append('\n');
+                }
             } else {
                 updated = cur;
                 if (!updated.isEmpty() && !updated.endsWith('\n')) updated.append('\n');
