@@ -39,6 +39,8 @@ void ColorPickerLens::paintEvent(QPaintEvent *)
     QPainter p(this);
     p.drawPixmap(0, 0, m_shot);
 
+    if (m_img.width() <= 0 || m_img.height() <= 0)
+        return;
     const QPoint pt = mapFromGlobal(QCursor::pos());
     const int px = qBound(0, pt.x(), m_img.width() - 1);
     const int py = qBound(0, pt.y(), m_img.height() - 1);
@@ -86,6 +88,10 @@ void ColorPickerLens::mouseMoveEvent(QMouseEvent *e)
 void ColorPickerLens::mousePressEvent(QMouseEvent *e)
 {
     if (e->button() == Qt::LeftButton) {
+        if (m_img.width() <= 0 || m_img.height() <= 0) {
+            emit cancelled();
+            return;
+        }
         const int px = qBound(0, e->pos().x(), m_img.width() - 1);
         const int py = qBound(0, e->pos().y(), m_img.height() - 1);
         emit colorPicked(m_img.pixelColor(px, py));

@@ -272,8 +272,11 @@ protected:
             return;
         }
         if (e->mimeData()->hasUrls() && onFileDropped) {
-            const QString p = e->mimeData()->urls().first().toLocalFile();
-            if (!p.isEmpty()) onFileDropped(p);
+            const auto urls = e->mimeData()->urls();
+            if (!urls.isEmpty()) {
+                const QString p = urls.first().toLocalFile();
+                if (!p.isEmpty()) onFileDropped(p);
+            }
             e->acceptProposedAction();
         }
     }
