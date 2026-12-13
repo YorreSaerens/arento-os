@@ -31,13 +31,14 @@ struct X11WindowTracker::Impl
 namespace {
 Display *g_guardedDisplay = nullptr;
 XErrorHandler g_prevX11Handler = nullptr;
+int g_guardDepth = 0;
 
 int scopedX11ErrorHandler(Display *dpy, XErrorEvent *ev)
 {
     if (dpy == g_guardedDisplay && ev && (ev->error_code == BadWindow || ev->error_code == BadDrawable
                                                || ev->error_code == BadMatch))
         return 0; // Ignore transient BadWindow/BadDrawable when an external app closes mid-poll
-    if (g_prevX11Handler)
+    if (g_prevX11Handler && g_prevX11Handler != scopedX11ErrorHandler)
         return g_prevX11Handler(dpy, ev);
     return 0;
 }
@@ -45,24 +46,28 @@ int scopedX11ErrorHandler(Display *dpy, XErrorEvent *ev)
 class ScopedX11ErrorGuard
 {
 public:
-    explicit ScopedX11ErrorGuard(Display *dpy) : m_dpy(dpy)
+    explicit ScopedX11ErrorGuard(Display *dpy) : m_dpy(dpy), m_prevDisplay(g_guardedDisplay)
     {
         if (m_dpy) {
             g_guardedDisplay = m_dpy;
-            g_prevX11Handler = XSetErrorHandler(scopedX11ErrorHandler);
+            if (g_guardDepth++ == 0)
+                g_prevX11Handler = XSetErrorHandler(scopedX11ErrorHandler);
         }
     }
     ~ScopedX11ErrorGuard()
     {
         if (m_dpy) {
             XSync(m_dpy, False);
-            XSetErrorHandler(g_prevX11Handler);
-            g_guardedDisplay = nullptr;
-            g_prevX11Handler = nullptr;
+            g_guardedDisplay = m_prevDisplay;
+            if (--g_guardDepth == 0) {
+                XSetErrorHandler(g_prevX11Handler);
+                g_prevX11Handler = nullptr;
+            }
         }
     }
 private:
     Display *m_dpy;
+    Display *m_prevDisplay;
 };
 
 QString readWindowTitle(Display *dpy, Window w, Atom netWmName, Atom utf8String)
