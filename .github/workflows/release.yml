@@ -27,10 +27,15 @@ jobs:
             build-essential cmake pkg-config qt6-base-dev qt6-base-private-dev \
             libqt6svg6 libx11-dev libwayland-dev dpkg-dev ca-certificates git
 
+      - name: Set reproducible SOURCE_DATE_EPOCH from commit
+        run: |
+          EPOCH="$(git log -1 --format=%ct)"
+          echo "SOURCE_DATE_EPOCH=${EPOCH}" >> "${GITHUB_ENV}"
+          echo "SBOM_CREATED=$(date -u -d "@${EPOCH}" +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_ENV}"
+
       - name: Build Reproducible Release binary & run tests
         env:
           QT_QPA_PLATFORM: offscreen
-          SOURCE_DATE_EPOCH: "1767225600"
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_FLAGS="-ffile-prefix-map=${PWD}=. -fdebug-prefix-map=${PWD}=."
@@ -38,8 +43,6 @@ jobs:
           ctest --test-dir build --output-on-failure
 
       - name: Package .deb, SHA-256 & SPDX SBOM
-        env:
-          SOURCE_DATE_EPOCH: "1767225600"
         run: |
           VER=""
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then VER="${GITHUB_REF_NAME#v}"; fi
@@ -56,11 +59,82 @@ jobs:
             "SPDXID": "SPDXRef-DOCUMENT",
             "name": "Arento OS ${VER}",
             "documentNamespace": "https://arento-os.org/spdx/arento-os-${VER}",
+            "creationInfo": {
+              "created": "${SBOM_CREATED}",
+              "creators": ["Tool: arento-release-workflow", "Organization: Arento OS"]
+            },
+            "documentDescribes": ["SPDXRef-Package-arento-os"],
             "packages": [
-              {"name": "arento-os", "versionInfo": "${VER}", "licenseConcluded": "GPL-3.0-or-later"},
-              {"name": "qt6-base", "licenseConcluded": "LGPL-3.0-only"},
-              {"name": "wayland-client", "licenseConcluded": "MIT"},
-              {"name": "libx11", "licenseConcluded": "MIT"}
+              {
+                "SPDXID": "SPDXRef-Package-arento-os",
+                "name": "arento-os",
+                "versionInfo": "${VER}",
+                "downloadLocation": "https://github.com/YorreSaerens/arento-os",
+                "filesAnalyzed": false,
+                "licenseConcluded": "GPL-3.0-or-later",
+                "licenseDeclared": "GPL-3.0-or-later",
+                "copyrightText": "Copyright (c) 2026 Yorre Saerens"
+              },
+              {
+                "SPDXID": "SPDXRef-Package-qt6-base",
+                "name": "qt6-base",
+                "versionInfo": "6",
+                "downloadLocation": "https://www.qt.io/",
+                "filesAnalyzed": false,
+                "licenseConcluded": "LGPL-3.0-only",
+                "licenseDeclared": "LGPL-3.0-only",
+                "copyrightText": "The Qt Company Ltd."
+              },
+              {
+                "SPDXID": "SPDXRef-Package-qt6-printsupport",
+                "name": "qt6-printsupport",
+                "versionInfo": "6",
+                "downloadLocation": "https://www.qt.io/",
+                "filesAnalyzed": false,
+                "licenseConcluded": "LGPL-3.0-only",
+                "licenseDeclared": "LGPL-3.0-only",
+                "copyrightText": "The Qt Company Ltd."
+              },
+              {
+                "SPDXID": "SPDXRef-Package-wayland-client",
+                "name": "wayland-client",
+                "versionInfo": "1",
+                "downloadLocation": "https://wayland.freedesktop.org/",
+                "filesAnalyzed": false,
+                "licenseConcluded": "MIT",
+                "licenseDeclared": "MIT",
+                "copyrightText": "Wayland Contributors"
+              },
+              {
+                "SPDXID": "SPDXRef-Package-libx11",
+                "name": "libx11",
+                "versionInfo": "1",
+                "downloadLocation": "https://www.x.org/",
+                "filesAnalyzed": false,
+                "licenseConcluded": "MIT",
+                "licenseDeclared": "MIT",
+                "copyrightText": "X.Org Foundation"
+              },
+              {
+                "SPDXID": "SPDXRef-Package-selawik-font",
+                "name": "selawik-font",
+                "versionInfo": "1.01",
+                "downloadLocation": "https://github.com/microsoft/Selawik",
+                "filesAnalyzed": false,
+                "licenseConcluded": "OFL-1.1",
+                "licenseDeclared": "OFL-1.1",
+                "copyrightText": "Microsoft Corporation"
+              },
+              {
+                "SPDXID": "SPDXRef-Package-fluent-system-icons",
+                "name": "fluent-system-icons",
+                "versionInfo": "1",
+                "downloadLocation": "https://github.com/microsoft/fluentui-system-icons",
+                "filesAnalyzed": false,
+                "licenseConcluded": "MIT",
+                "licenseDeclared": "MIT",
+                "copyrightText": "Microsoft Corporation"
+              }
             ]
           }
           EOF
