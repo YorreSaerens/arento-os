@@ -1,4 +1,5 @@
 #include "accessibility.h"
+#include "theme.h"
 #include "asyncproc.h"
 #include <QPointer>
 #include <QRegularExpression>
@@ -640,7 +641,8 @@ void applyHighContrast(const QString &themeName)
 {
     QSettings("Arento", "ArentoOS").setValue("accessibility/highContrast", themeName);
     if (themeName == "Geen" || themeName.isEmpty()) {
-        qApp->setStyleSheet("");
+        const bool dark = QSettings("Arento", "ArentoOS").value("theme/dark", false).toBool();
+        ArentoTheme::applyAppTheme(qApp, dark);
         return;
     }
     if (themeName == "Nachthemel") {

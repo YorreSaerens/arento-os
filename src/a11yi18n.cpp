@@ -77,15 +77,16 @@ VoiceCommandMatch parseVoiceAccessCommand(const QString &spoken)
 
 QString generateColorFilterGlslMatrix(const QString &filterType)
 {
+    // GLSL mat3(...) arguments are column-major: col0 (R weights), col1 (G weights), col2 (B weights).
     const QString f = filterType.toLower();
     if (f == "deuteranopia")
-        return "mat3(0.625, 0.375, 0.0,  0.700, 0.300, 0.0,  0.0, 0.300, 0.700)";
+        return "mat3(0.625, 0.700, 0.0,  0.375, 0.300, 0.300,  0.0, 0.0, 0.700)";
     if (f == "protanopia")
-        return "mat3(0.567, 0.433, 0.0,  0.558, 0.442, 0.0,  0.0, 0.242, 0.758)";
+        return "mat3(0.567, 0.558, 0.0,  0.433, 0.442, 0.242,  0.0, 0.0, 0.758)";
     if (f == "tritanopia")
-        return "mat3(0.950, 0.050, 0.0,  0.0, 0.433, 0.567,  0.0, 0.475, 0.525)";
+        return "mat3(0.950, 0.0, 0.0,  0.050, 0.433, 0.475,  0.0, 0.567, 0.525)";
     if (f == "grayscale")
-        return "mat3(0.299, 0.587, 0.114,  0.299, 0.587, 0.114,  0.299, 0.587, 0.114)";
+        return "mat3(0.299, 0.299, 0.299,  0.587, 0.587, 0.587,  0.114, 0.114, 0.114)";
     return "mat3(1.0, 0.0, 0.0,  0.0, 1.0, 0.0,  0.0, 0.0, 1.0)";
 }
 
