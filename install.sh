@@ -67,6 +67,12 @@ sudo install -d -m 755 /usr/local/bin /usr/local/share/arento /usr/share/xsessio
     /usr/share/themes/Arento-Dark/openbox-3 /usr/share/themes/Arento-Light/openbox-3 \
     /usr/share/polkit-1/actions /usr/lib/systemd/user
 sudo install -m 755 build/arento /usr/local/bin/arento
+if [ -d build/translations ]; then
+    sudo install -d -m 755 /usr/share/arento/translations
+    for qm in build/translations/*.qm; do
+        [ -f "$qm" ] && sudo install -m 644 "$qm" "/usr/share/arento/translations/$(basename "$qm")"
+    done
+fi
 sudo install -m 755 session/arento-session /usr/local/bin/arento-session
 sudo install -m 755 session/arento-wayland-session /usr/local/bin/arento-wayland-session
 sudo install -m 644 session/arento.desktop /usr/share/xsessions/arento.desktop

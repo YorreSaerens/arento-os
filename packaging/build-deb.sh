@@ -72,6 +72,12 @@ install -d -m 755 "${PKG_ROOT}/DEBIAN" \
          "${PKG_ROOT}/usr/share/doc/arento-os/fonts"
 
 install -m 755 "${BUILD_DIR}/arento" "${PKG_ROOT}/usr/local/bin/arento"
+if [ -d "${BUILD_DIR}/translations" ]; then
+    install -d -m 755 "${PKG_ROOT}/usr/share/arento/translations"
+    for qm in "${BUILD_DIR}/translations"/*.qm; do
+        [ -f "$qm" ] && install -m 644 "$qm" "${PKG_ROOT}/usr/share/arento/translations/$(basename "$qm")"
+    done
+fi
 install -m 755 "${REPO_DIR}/session/arento-session" "${PKG_ROOT}/usr/local/bin/arento-session"
 install -m 755 "${REPO_DIR}/session/arento-wayland-session" "${PKG_ROOT}/usr/local/bin/arento-wayland-session"
 install -m 644 "${REPO_DIR}/session/arento.desktop" "${PKG_ROOT}/usr/share/xsessions/arento.desktop"
