@@ -84,7 +84,9 @@
 #include <QInputDialog>
 #include <QPushButton>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QTextEdit>
 #include <QDateTime>
 #include <QFileDialog>
 #include <QTextStream>
@@ -4350,7 +4352,21 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         openTaskManager();
     } else if ((mods & (Qt::ControlModifier | Qt::ShiftModifier)) == (Qt::ControlModifier | Qt::ShiftModifier)
                && e->key() == Qt::Key_V) {
-        PowerToys::pastePlainText();
+        const QString plain = QApplication::clipboard() ? QApplication::clipboard()->text() : QString();
+        QWidget *fw = QApplication::focusWidget();
+        if (auto *le = qobject_cast<QLineEdit *>(fw)) {
+            if (!le->isReadOnly()) le->insert(plain);
+        } else if (auto *te = qobject_cast<QTextEdit *>(fw)) {
+            if (!te->isReadOnly()) te->insertPlainText(plain);
+        } else if (auto *pe = qobject_cast<QPlainTextEdit *>(fw)) {
+            if (!pe->isReadOnly()) pe->insertPlainText(plain);
+        } else if (!QStandardPaths::findExecutable("xdotool").isEmpty() && !DisplayBackend::isWayland()) {
+            PowerToys::pastePlainText();
+        } else {
+            if (QApplication::clipboard() && !plain.isEmpty())
+                QApplication::clipboard()->setText(plain);
+            showToast("Plakken zonder opmaak", "Platte tekst op klembord geplaatst (druk op Ctrl+V om te plakken).");
+        }
     } else if ((mods & Qt::MetaModifier) && (mods & Qt::ShiftModifier) && e->key() == Qt::Key_S) {
         takeScreenshot();
     } else if ((mods & Qt::MetaModifier) && (mods & Qt::ShiftModifier) && e->key() == Qt::Key_C) {
