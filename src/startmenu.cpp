@@ -1481,7 +1481,7 @@ void StartMenu::rebuildPinnedGrid()
                 m.addAction("Losmaken van Start", this, [this, id] { unpinApp(id); });
                 m.addAction("Als beheerder uitvoeren", this, [this, id] {
                     hide();
-                    QProcess::startDetached("pkexec", {"/usr/local/bin/arento", "--app=" + id});
+                    QProcess::startDetached("pkexec", {QCoreApplication::applicationFilePath(), "--app=" + id});
                 });
                 m.addAction("Bestandslocatie openen", this, [this] {
                     hide();

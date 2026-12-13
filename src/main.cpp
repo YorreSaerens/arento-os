@@ -461,6 +461,8 @@ int main(int argc, char *argv[])
                 frame->focusContent();
             return app.exec();
         }
+        qWarning("Unknown --app target: %s", qPrintable(standaloneApp));
+        return 1;
     }
 
     Desktop desktop;
