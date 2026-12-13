@@ -3184,7 +3184,20 @@ QWidget *SettingsApp::createSignInOptionsSubpage()
     setPinBtn->setObjectName("actionBtn");
     auto *clrPinBtn = new QPushButton("Wissen", pinCard);
     clrPinBtn->setObjectName("secondaryBtn");
-    connect(setPinBtn, &QPushButton::clicked, this, [this, stLbl] {
+    auto verifyCurrentPin = [this](const QString &title) -> bool {
+        if (!Security::hasPinConfigured()) return true;
+        bool ok = false;
+        const QString curPin = QInputDialog::getText(this, title,
+            "Voer eerst je huidige pincode in ter bevestiging:", QLineEdit::Password, "", &ok);
+        if (!ok) return false;
+        if (!Security::verifyPin(curPin)) {
+            QMessageBox::warning(this, title, "Onjuiste huidige pincode.");
+            return false;
+        }
+        return true;
+    };
+    connect(setPinBtn, &QPushButton::clicked, this, [this, stLbl, verifyCurrentPin] {
+        if (!verifyCurrentPin("Pincode wijzigen")) return;
         bool ok = false;
         const QString pin = QInputDialog::getText(this, "Pincode instellen",
             "Kies een pincode (min. 4 tekens) voor het Arento-vergrendelingsscherm (Win + L).\n"
@@ -3201,7 +3214,8 @@ QWidget *SettingsApp::createSignInOptionsSubpage()
             stLbl->setText("<b>Pincode (Vergrendelingsscherm Win + L)</b><br><span style='color:#16a34a;font-size:11px;'>Pincode is ingesteld</span>");
         }
     });
-    connect(clrPinBtn, &QPushButton::clicked, this, [stLbl] {
+    connect(clrPinBtn, &QPushButton::clicked, this, [stLbl, verifyCurrentPin] {
+        if (!verifyCurrentPin("Pincode wissen")) return;
         Security::clearPin();
         QSettings("Arento", "ArentoOS").remove("security/pin");
         stLbl->setText("<b>Pincode (Vergrendelingsscherm Win + L)</b><br><span style='color:#71717a;font-size:11px;'>Geen pincode ingesteld</span>");

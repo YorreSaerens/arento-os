@@ -314,6 +314,8 @@ bool FileOpWorker::copyFile(const QString &src, const QString &dst)
         m_result.errors << QStringLiteral("Kan %1 niet schrijven: %2").arg(dst, out.errorString());
         return false;
     }
+    // Restrict destination to 0600 before writing sensitive file contents; restore full source permissions on completion
+    out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 
     constexpr qint64 kChunk = 1024 * 1024;
     QByteArray buf;

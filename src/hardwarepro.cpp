@@ -18,10 +18,11 @@ NvidiaMokPlan buildNvidiaMokInstallPlan(const QString &keyDir)
     NvidiaMokPlan p;
     const QString priv = keyDir + "/MOK.priv";
     const QString der = keyDir + "/MOK.der";
-    p.opensslKeyGenCmd = {"openssl", "req", "-new", "-x509", "-newkey", "rsa:2048",
-                          "-keyout", priv, "-outform", "DER", "-out", der,
-                          "-nodes", "-days", "36500", "-subj", "/CN=Arento OS NVIDIA MOK/"};
-    p.mokutilImportCmd = {"mokutil", "--import", der};
+    p.opensslKeyGenCmd = {"pkexec", "sh", "-c",
+                          "umask 077 && mkdir -p -- \"$1\" && openssl req -new -x509 -newkey rsa:2048 "
+                          "-keyout \"$2\" -outform DER -out \"$3\" -nodes -days 36500 -subj \"/CN=Arento OS NVIDIA MOK/\" && chmod 0600 -- \"$2\"",
+                          "arento-mok", keyDir, priv, der};
+    p.mokutilImportCmd = {"pkexec", "mokutil", "--import", der};
     p.aptInstallCmd = {"pkexec", "apt-get", "install", "-y", "nvidia-driver", "nvidia-dkms"};
     p.uefiMokSteps = {
         "1. Herstart de pc — het blauwe UEFI MOK Manager-scherm verschijnt automatisch.",
