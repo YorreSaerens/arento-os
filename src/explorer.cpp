@@ -3852,16 +3852,16 @@ void Explorer::extractArchive(const QString &path)
     const QString lower = path.toLower();
     QProcess proc;
     if (lower.endsWith(".zip"))
-        proc.start("unzip", {"-n", path, "-d", outDir});
+        proc.start("unzip", {"-n", "--", path, "-d", outDir});
     else if (lower.endsWith(".7z"))
-        proc.start("7z", {"x", "-y", "-o" + outDir, path});
+        proc.start("7z", {"x", "-y", "-o" + outDir, "--", path});
     else if (lower.endsWith(".rar")) {
         if (!QStandardPaths::findExecutable("unrar").isEmpty())
-            proc.start("unrar", {"x", "-o-", path, outDir + "/"});
+            proc.start("unrar", {"x", "-o-", "--", path, outDir + "/"});
         else
-            proc.start("7z", {"x", "-y", "-o" + outDir, path});
+            proc.start("7z", {"x", "-y", "-o" + outDir, "--", path});
     } else
-        proc.start("tar", {"-xf", path, "-C", outDir});
+        proc.start("tar", {"--force-local", "--no-same-owner", "--no-same-permissions", "-xf", path, "-C", outDir});
 
     const bool finished = proc.waitForFinished(30000);
     const bool ok = finished && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;

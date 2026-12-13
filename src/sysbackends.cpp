@@ -266,11 +266,15 @@ bool setUserProfileIcon(const QString &userObjPath, const QString &iconPath)
 
 bool createSystemUser(const QString &userName, const QString &realName, bool isAdmin, QWidget *parent)
 {
-    if (userName.trimmed().isEmpty()) return false;
-    QStringList args = {"-m", "-c", realName.isEmpty() ? userName : realName};
+    const QString cleanUser = userName.trimmed();
+    static const QRegularExpression validUserRe(QStringLiteral("^[a-z_][a-z0-9_-]{0,31}$"));
+    if (!validUserRe.match(cleanUser).hasMatch()) return false;
+    QString cleanReal = realName.isEmpty() ? cleanUser : realName;
+    cleanReal.remove(QRegularExpression(QStringLiteral("[:\\r\\n\\x00]")));
+    QStringList args = {"-m", "-s", "/bin/bash", "-c", cleanReal};
     if (isAdmin) args << "-G" << "sudo";
-    args << userName.trimmed();
-    return Security::runElevatedCommand("Gebruiker aanmaken: " + userName, "useradd", args, parent);
+    args << "--" << cleanUser;
+    return Security::runElevatedCommand("Gebruiker aanmaken: " + cleanUser, "useradd", args, parent);
 }
 
 // ============================================================================

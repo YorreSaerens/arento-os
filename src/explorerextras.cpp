@@ -142,11 +142,21 @@ QStringList supportedGvfsSchemes()
 
 bool mountGvfsUri(const QString &uri, const QString &user, const QString &password)
 {
-    if (uri.trimmed().isEmpty()) return false;
+    const QString cleanUri = uri.trimmed();
+    if (cleanUri.isEmpty()) return false;
+    bool allowedScheme = false;
+    for (const QString &scheme : supportedGvfsSchemes()) {
+        if (cleanUri.startsWith(scheme, Qt::CaseInsensitive)) {
+            allowedScheme = true;
+            break;
+        }
+    }
+    if (!allowedScheme || cleanUri.contains('\n') || cleanUri.contains('\r') || cleanUri.contains(QChar(0)))
+        return false;
     // Persist password in GNOME Keyring / libsecret via secret-tool when provided
     if (!user.isEmpty() && !password.isEmpty() && !QStandardPaths::findExecutable("secret-tool").isEmpty()) {
         QProcess sp;
-        sp.start("secret-tool", {"store", "--label=Arento GVFS " + uri, "uri", uri, "user", user});
+        sp.start("secret-tool", {"store", "--label=Arento GVFS " + cleanUri, "--", "uri", cleanUri, "user", user});
         if (sp.waitForStarted(400)) {
             sp.write(password.toUtf8());
             sp.closeWriteChannel();
@@ -155,7 +165,7 @@ bool mountGvfsUri(const QString &uri, const QString &user, const QString &passwo
     }
     if (QStandardPaths::findExecutable("gio").isEmpty())
         return false;
-    return QProcess::startDetached("gio", {"mount", uri});
+    return QProcess::startDetached("gio", {"mount", "--", cleanUri});
 }
 
 QList<GvfsMountInfo> parseGvfsMounts(const QString &gioMountOutput)

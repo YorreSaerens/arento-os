@@ -655,7 +655,11 @@ void RdpClientApp::setDarkTheme(bool dark)
 QStringList RdpClientApp::buildFreerdpArgs(const RdpProfile &p)
 {
     QStringList args;
-    args << QString("/v:%1:%2").arg(p.host).arg(p.port > 0 ? p.port : 3389);
+    const int safePort = (p.port >= 1 && p.port <= 65535) ? p.port : 3389;
+    const QString formattedHost = (p.host.contains(':') && !p.host.startsWith('['))
+                                      ? QString("[%1]").arg(p.host)
+                                      : p.host;
+    args << QString("/v:%1:%2").arg(formattedHost).arg(safePort);
     if (!p.user.isEmpty()) args << ("/u:" + p.user);
     if (!p.domain.isEmpty()) args << ("/d:" + p.domain);
     if (p.resolution == "Volledig scherm") args << "/f";
@@ -729,7 +733,18 @@ void RdpClientApp::connectCurrent()
         QProcess::startDetached("xfreerdp", buildFreerdpArgs(p));
         m_status->setText("RDP-sessie gestart met " + p.host);
     } else if (!QStandardPaths::findExecutable("rdesktop").isEmpty()) {
-        QProcess::startDetached("rdesktop", {QString("%1:%2").arg(p.host).arg(p.port)});
+        QStringList rdArgs;
+        if (!p.user.isEmpty()) rdArgs << "-u" << p.user;
+        if (!p.domain.isEmpty()) rdArgs << "-d" << p.domain;
+        if (p.resolution == "Volledig scherm") rdArgs << "-f";
+        else if (!p.resolution.isEmpty()) rdArgs << "-g" << p.resolution;
+        if (p.clipboard) rdArgs << "-r" << "clipboard:PRIMARYCLIPBOARD";
+        const int safePort = (p.port >= 1 && p.port <= 65535) ? p.port : 3389;
+        const QString formattedHost = (p.host.contains(':') && !p.host.startsWith('['))
+                                          ? QString("[%1]").arg(p.host)
+                                          : p.host;
+        rdArgs << "--" << QString("%1:%2").arg(formattedHost).arg(safePort);
+        QProcess::startDetached("rdesktop", rdArgs);
         m_status->setText("RDP-sessie gestart (rdesktop) met " + p.host);
     } else {
         m_status->setText("xfreerdp is niet geïnstalleerd (installeer freerdp2-x11).");

@@ -1192,8 +1192,14 @@ QWidget *SettingsApp::createHomePage()
         const QString newName = QInputDialog::getText(this, "Pc-naam wijzigen",
             "Nieuwe apparaatnaam:", QLineEdit::Normal, QSysInfo::machineHostName(), &ok).trimmed();
         if (ok && !newName.isEmpty()) {
-            QProcess::startDetached("pkexec", {"hostnamectl", "set-hostname", newName});
-            pcNameLbl->setText(QString("<b style='font-size:15px;'>%1</b>").arg(newName));
+            static const QRegularExpression validHostRe(QStringLiteral("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"));
+            if (!validHostRe.match(newName).hasMatch()) {
+                QMessageBox::warning(this, "Ongeldige apparaatnaam",
+                                     "Gebruik alleen letters, cijfers en koppeltekens (max. 63 tekens, mag niet beginnen of eindigen met '-').");
+                return;
+            }
+            QProcess::startDetached("pkexec", {"hostnamectl", "set-hostname", "--", newName});
+            pcNameLbl->setText(QString("<b style='font-size:15px;'>%1</b>").arg(newName.toHtmlEscaped()));
         }
     });
     pcCol->addWidget(pcNameLbl);

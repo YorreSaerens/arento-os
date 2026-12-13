@@ -135,7 +135,10 @@ int parseAptStatusFdPercent(const QString &statusLine)
 
 QStringList buildDebInstallCommand(const QString &debFilePath)
 {
-    return {"pkexec", "apt-get", "install", "-y", "--fix-broken", debFilePath};
+    QString safePath = debFilePath.trimmed();
+    if (!safePath.isEmpty() && !safePath.startsWith('/') && !safePath.startsWith("./") && !safePath.startsWith("../"))
+        safePath.prepend(QStringLiteral("./"));
+    return {"pkexec", "apt-get", "install", "-y", "--fix-broken", "--", safePath};
 }
 
 namespace {
