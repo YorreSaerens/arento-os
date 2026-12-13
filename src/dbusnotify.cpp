@@ -1,6 +1,8 @@
 #include "dbusnotify.h"
 #include <QDBusConnection>
+#include <QPointer>
 #include <QSettings>
+#include <QTimer>
 
 DbusNotificationServer::DbusNotificationServer(QObject *parent)
     : QObject(parent)
@@ -23,7 +25,7 @@ bool DbusNotificationServer::registerService()
 
 QStringList DbusNotificationServer::GetCapabilities() const
 {
-    return {"body", "actions", "persistence", "icon-static"};
+    return {"body", "persistence", "icon-static"};
 }
 
 QString DbusNotificationServer::GetServerInformation(QString &vendor, QString &version, QString &specVersion) const
@@ -52,7 +54,7 @@ bool DbusNotificationServer::isAppMuted(const QString &appName)
 
 uint DbusNotificationServer::Notify(const QString &appName, uint replacesId, const QString &,
                                     const QString &summary, const QString &body, const QStringList &actions,
-                                    const QVariantMap &, int)
+                                    const QVariantMap &, int expireTimeout)
 {
     const QString resolvedApp = appName.isEmpty() ? "Systeem" : appName;
     const QString title = summary.isEmpty() ? resolvedApp : summary;
@@ -64,12 +66,39 @@ uint DbusNotificationServer::Notify(const QString &appName, uint replacesId, con
         id = m_nextId++;
     }
 
-    m_active.insert(id, {id, resolvedApp, title, body, actions});
+    // Bound m_active to prevent unbounded memory growth
+    constexpr int kMaxActive = 200;
+    while (m_active.size() >= kMaxActive && !m_active.contains(id)) {
+        const uint oldest = m_active.firstKey();
+        m_active.remove(oldest);
+        emit NotificationClosed(oldest, 1);
+    }
 
-    const bool dnd = QSettings("Arento", "ArentoOS").value("notifications/dnd", false).toBool()
+    const quint64 gen = m_nextGen++;
+    m_active.insert(id, {id, gen, resolvedApp, title, body, actions});
+
+    // Honor expireTimeout (ms; -1 = server default 10s, 0 = never expire)
+    const int effectiveMs = (expireTimeout < 0) ? 10000 : expireTimeout;
+    if (effectiveMs > 0) {
+        const int clampedMs = qBound(500, effectiveMs, 300000);
+        QPointer<DbusNotificationServer> self(this);
+        QTimer::singleShot(clampedMs, this, [self, id, gen] {
+            if (!self) return;
+            auto it = self->m_active.find(id);
+            if (it != self->m_active.end() && it->generation == gen) {
+                self->m_active.erase(it);
+                emit self->NotificationClosed(id, 1); // 1 = expired
+            }
+        });
+    }
+
+    QSettings cfg("Arento", "ArentoOS");
+    const bool enabled = cfg.value("notifications/enabled", true).toBool();
+    const bool dnd = cfg.value("notifications/dnd", false).toBool()
                   || isDndScheduleActive();
-    if (!dnd && !isAppMuted(resolvedApp)) {
+    if (enabled && !dnd && !isAppMuted(resolvedApp)) {
         emit notificationReceived(resolvedApp, title, body);
+        emit notificationPresented(id, resolvedApp, title, body, effectiveMs);
     }
     return id;
 }
@@ -91,6 +120,20 @@ void DbusNotificationServer::CloseNotification(uint id)
 {
     if (m_active.remove(id) > 0)
         emit NotificationClosed(id, 3);
+}
+
+void DbusNotificationServer::dismissNotification(uint id)
+{
+    if (m_active.remove(id) > 0)
+        emit NotificationClosed(id, 2); // 2 = dismissed by user
+}
+
+void DbusNotificationServer::clearAll()
+{
+    const QList<uint> ids = m_active.keys();
+    m_active.clear();
+    for (uint id : ids)
+        emit NotificationClosed(id, 2);
 }
 
 void DbusNotificationServer::invokeAction(uint id, const QString &actionKey)

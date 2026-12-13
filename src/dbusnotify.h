@@ -7,6 +7,7 @@
 
 struct ActiveNotification {
     uint id = 0;
+    quint64 generation = 0;
     QString appName;
     QString summary;
     QString body;
@@ -25,6 +26,8 @@ public:
 
     int activeCount() const { return m_active.size(); }
     void invokeAction(uint id, const QString &actionKey);
+    void dismissNotification(uint id);
+    void clearAll();
     static void setAppMuted(const QString &appName, bool muted);
     static bool isAppMuted(const QString &appName);
     static bool isDndScheduleActive(const QTime &now = QTime::currentTime());
@@ -39,10 +42,12 @@ public slots:
 
 signals:
     void notificationReceived(const QString &appName, const QString &summary, const QString &body);
+    void notificationPresented(uint id, const QString &appName, const QString &summary, const QString &body, int expireMs);
     void NotificationClosed(uint id, uint reason);
     void ActionInvoked(uint id, const QString &actionKey);
 
 private:
     uint m_nextId = 1;
+    quint64 m_nextGen = 1;
     QMap<uint, ActiveNotification> m_active;
 };

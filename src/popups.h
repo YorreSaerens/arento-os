@@ -127,7 +127,7 @@ class NotificationCalendarPopup : public QWidget
 public:
     explicit NotificationCalendarPopup(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
-    void addNotification(const QString &appName, const QString &title, const QString &body);
+    void addNotification(const QString &appName, const QString &title, const QString &body, uint dbusId = 0);
     int unreadCount() const { return m_notifCount; }
     void addCalendarEvent(const QString &timeStr, const QString &title);
     QStringList todayEvents() const;
@@ -143,6 +143,8 @@ public:
 
 signals:
     void unreadCountChanged(int count);
+    void notificationDismissed(uint dbusId);
+    void allNotificationsCleared();
 
 private:
     void updateFocusLabel();

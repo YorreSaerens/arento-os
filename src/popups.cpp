@@ -1762,6 +1762,7 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
         }
         m_notifCount = 0;
         rebuildNotifEmptyState();
+        emit allNotificationsCleared();
     });
     m_dndBtn = new QPushButton("Niet storen", notifCard);
     m_dndBtn->setObjectName("dndBtn");
@@ -1999,7 +2000,7 @@ void NotificationCalendarPopup::refreshAgendaAndClocks()
     }
 }
 
-void NotificationCalendarPopup::addNotification(const QString &appName, const QString &title, const QString &body)
+void NotificationCalendarPopup::addNotification(const QString &appName, const QString &title, const QString &body, uint dbusId)
 {
     if (!m_notifListBox) return;
     auto *vl = qobject_cast<QVBoxLayout *>(m_notifListBox->layout());
@@ -2017,10 +2018,12 @@ void NotificationCalendarPopup::addNotification(const QString &appName, const QS
     auto *xBtn = new QPushButton("\u2715", item);
     xBtn->setFixedSize(18, 18);
     xBtn->setStyleSheet("QPushButton { border: none; background: transparent; font-size: 10px; padding: 0; }");
-    connect(xBtn, &QPushButton::clicked, this, [this, item] {
+    connect(xBtn, &QPushButton::clicked, this, [this, item, dbusId] {
         item->deleteLater();
         m_notifCount = qMax(0, m_notifCount - 1);
         rebuildNotifEmptyState();
+        if (dbusId > 0)
+            emit notificationDismissed(dbusId);
     });
     top->addWidget(appLbl, 1);
     top->addWidget(xBtn);

@@ -558,12 +558,26 @@ Desktop::Desktop(QWidget *parent)
 
     m_dbusNotify = new DbusNotificationServer(this);
     m_dbusNotify->registerService();
-    connect(m_dbusNotify, &DbusNotificationServer::notificationReceived, this,
-            [this](const QString &app, const QString &summary, const QString &body) {
+    connect(m_dbusNotify, &DbusNotificationServer::notificationPresented, this,
+            [this](uint id, const QString &app, const QString &summary, const QString &body, int) {
         if (m_calendarPopup)
-            m_calendarPopup->addNotification(app, summary, body);
+            m_calendarPopup->addNotification(app, summary, body, id);
         showToast(summary, body.isEmpty() ? app : body);
+        if (m_toast)
+            m_toast->setProperty("dbusNotifId", id);
     });
+    connect(m_dbusNotify, &DbusNotificationServer::NotificationClosed, this, [this](uint id, uint) {
+        if (m_toast && m_toast->isVisible() && m_toast->property("dbusNotifId").toUInt() == id) {
+            m_toast->setProperty("dbusNotifId", 0u);
+            m_toast->hide();
+        }
+    });
+    if (m_calendarPopup) {
+        connect(m_calendarPopup, &NotificationCalendarPopup::notificationDismissed,
+                m_dbusNotify, &DbusNotificationServer::dismissNotification);
+        connect(m_calendarPopup, &NotificationCalendarPopup::allNotificationsCleared,
+                m_dbusNotify, &DbusNotificationServer::clearAll);
+    }
 
     // Phase 1 Architecture: SNI System Tray Host, Central Settings D-Bus Daemon & Real X11 Global Hotkeys
     m_sniHost = new SniHost(this);
