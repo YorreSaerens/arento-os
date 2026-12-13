@@ -1,0 +1,13 @@
+# Known one-time static allocations inside external system/Qt6 libraries during headless QTest runs
+leak:libQt6Core
+leak:libQt6Gui
+leak:libQt6Widgets
+leak:libQt6DBus
+leak:libQt6Svg
+leak:libfontconfig
+leak:libfreetype
+leak:libglib-2.0
+leak:libdbus-1
+leak:libX11
+leak:libxcb
+leak:libwayland
