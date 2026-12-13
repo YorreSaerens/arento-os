@@ -113,6 +113,7 @@ void UpdateCenterWidget::checkAllUpdates()
     }
     m_bar->show();
     m_checkBtn->setEnabled(false);
+    m_instBtn->setEnabled(false);
     m_headline->setText("<b style='font-size:17px;'>Controleren op updates...</b>");
 
     auto pending = std::make_shared<int>(2);
@@ -120,7 +121,8 @@ void UpdateCenterWidget::checkAllUpdates()
         if (--(*pending) > 0) return;
         m_bar->hide();
         m_checkBtn->setEnabled(true);
-        m_headline->setText(m_instBtn->isVisible()
+        m_instBtn->setEnabled(true);
+        m_headline->setText(!m_instBtn->isHidden()
             ? "<b style='font-size:17px;'>Updates beschikbaar</b>"
             : "<b style='font-size:17px;'>U bent up-to-date</b>");
         QSettings("Arento", "ArentoOS").setValue("update/lastCheck", QDateTime::currentDateTime().toString("dd-MM-yyyy HH:mm"));
