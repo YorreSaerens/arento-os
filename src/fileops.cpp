@@ -1037,6 +1037,21 @@ ArchiveCompressDialog::ArchiveCompressDialog(const QStringList &sources, const Q
     form->addRow("Gesplitste volumes:", m_splitBox);
     vl->addLayout(form);
 
+    auto syncFormatCaps = [this](int fi) {
+        const bool supportsEncAndSplit = (fi == 0 || fi == 1); // .7z and .zip only
+        m_passEdit->setEnabled(supportsEncAndSplit);
+        m_splitBox->setEnabled(supportsEncAndSplit);
+        if (!supportsEncAndSplit) {
+            m_passEdit->clear();
+            m_passEdit->setPlaceholderText("Niet ondersteund voor TAR — kies .7z of .zip voor versleuteling");
+            m_splitBox->setCurrentIndex(0);
+        } else {
+            m_passEdit->setPlaceholderText("Optioneel wachtwoord (.7z / .zip)");
+        }
+    };
+    connect(m_fmtBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, syncFormatCaps);
+    syncFormatCaps(m_fmtBox->currentIndex());
+
     auto *row = new QHBoxLayout;
     row->addStretch();
     auto *ok = new QPushButton("Comprimeren", this);
@@ -1065,9 +1080,11 @@ FileOps::ArchiveCompressOptions ArchiveCompressDialog::options() const
     else if (li == 2) o.level = FileOps::CompressionLevel::Normal;
     else o.level = FileOps::CompressionLevel::Ultra;
 
-    o.password = m_passEdit->text();
-    if (m_splitBox->currentIndex() > 0)
-        o.splitVolume = m_splitBox->currentText();
+    if (o.format == FileOps::ArchiveFormat::SevenZip || o.format == FileOps::ArchiveFormat::Zip) {
+        o.password = m_passEdit->text();
+        if (m_splitBox->currentIndex() > 0)
+            o.splitVolume = m_splitBox->currentText();
+    }
 
     QString name = m_nameEdit->text().trimmed();
     if (name.isEmpty()) name = "Archief";
