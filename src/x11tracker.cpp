@@ -294,6 +294,7 @@ void X11WindowTracker::poll()
                                 matchScr = QGuiApplication::primaryScreen();
                             const qreal dpr = matchScr ? qMax<qreal>(1.0, matchScr->devicePixelRatio()) : 1.0;
                             const QPoint scrOrigin = matchScr ? matchScr->geometry().topLeft() : QPoint(0, 0);
+                            ew.nativeGeometry = QRect(rx, ry, static_cast<int>(ww), static_cast<int>(wh));
                             ew.geometry = QRect(scrOrigin.x() + qRound((rx - scrOrigin.x()) / dpr),
                                                 scrOrigin.y() + qRound((ry - scrOrigin.y()) / dpr),
                                                 qRound(ww / dpr),
