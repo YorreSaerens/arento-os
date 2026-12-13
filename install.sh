@@ -61,13 +61,15 @@ echo "Optionele extra's (niet automatisch geïnstalleerd): $(arento_control_fiel
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-sudo install -d -m 755 /usr/local/bin /usr/local/share/arento /usr/share/xsessions \
-    /etc/xdg/arento /etc/xdg/arento/openbox \
+sudo install -d -m 755 /usr/local/bin /usr/local/share/arento /usr/share/xsessions /usr/share/wayland-sessions \
+    /etc/xdg/arento /etc/xdg/arento/openbox /etc/xdg/arento/labwc \
     /usr/share/themes/Arento-Dark/openbox-3 /usr/share/themes/Arento-Light/openbox-3 \
     /usr/share/polkit-1/actions /usr/lib/systemd/user
 sudo install -m 755 build/arento /usr/local/bin/arento
 sudo install -m 755 session/arento-session /usr/local/bin/arento-session
+sudo install -m 755 session/arento-wayland-session /usr/local/bin/arento-wayland-session
 sudo install -m 644 session/arento.desktop /usr/share/xsessions/arento.desktop
+sudo install -m 644 session/arento-wayland.desktop /usr/share/wayland-sessions/arento-wayland.desktop
 sudo install -m 644 assets/wallpaper.jpg /usr/local/share/arento/wallpaper.jpg
 # Blurred, darkened copy of the wallpaper for the LightDM greeter (Windows 11
 # sign-in look). ImageMagick when it is available, otherwise a plain copy.
@@ -80,6 +82,7 @@ sudo install -m 644 assets/arento-logo.svg /usr/local/share/arento/arento-logo.s
 sudo install -m 644 assets/default-user.svg /usr/local/share/arento/default-user.svg
 sudo install -m 644 session/picom.conf /etc/xdg/arento/picom.conf
 sudo install -m 644 session/openbox-rc.xml /etc/xdg/arento/openbox/rc.xml
+sudo install -m 644 session/labwc-rc.xml /etc/xdg/arento/labwc/rc.xml
 sudo install -m 644 session/themerc /usr/share/themes/Arento-Dark/openbox-3/themerc
 sudo install -m 644 session/themerc-light /usr/share/themes/Arento-Light/openbox-3/themerc
 # Windows 11 look for external apps: GTK 3/4 theme, Openbox caption glyphs,

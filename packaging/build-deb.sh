@@ -57,7 +57,9 @@ install -d -m 755 "${PKG_ROOT}/DEBIAN" \
          "${PKG_ROOT}/usr/local/share/arento/boot/plymouth" \
          "${PKG_ROOT}/usr/local/share/arento/boot/grub" \
          "${PKG_ROOT}/usr/share/xsessions" \
+         "${PKG_ROOT}/usr/share/wayland-sessions" \
          "${PKG_ROOT}/etc/xdg/arento/openbox" \
+         "${PKG_ROOT}/etc/xdg/arento/labwc" \
          "${PKG_ROOT}/usr/share/polkit-1/actions" \
          "${PKG_ROOT}/usr/lib/systemd/user" \
          "${PKG_ROOT}/usr/share/lightdm/lightdm-gtk-greeter.conf.d" \
@@ -69,9 +71,12 @@ install -d -m 755 "${PKG_ROOT}/DEBIAN" \
 
 install -m 755 "${BUILD_DIR}/arento" "${PKG_ROOT}/usr/local/bin/arento"
 install -m 755 "${REPO_DIR}/session/arento-session" "${PKG_ROOT}/usr/local/bin/arento-session"
+install -m 755 "${REPO_DIR}/session/arento-wayland-session" "${PKG_ROOT}/usr/local/bin/arento-wayland-session"
 install -m 644 "${REPO_DIR}/session/arento.desktop" "${PKG_ROOT}/usr/share/xsessions/arento.desktop"
+install -m 644 "${REPO_DIR}/session/arento-wayland.desktop" "${PKG_ROOT}/usr/share/wayland-sessions/arento-wayland.desktop"
 install -m 644 "${REPO_DIR}/session/picom.conf" "${PKG_ROOT}/etc/xdg/arento/picom.conf"
 install -m 644 "${REPO_DIR}/session/openbox-rc.xml" "${PKG_ROOT}/etc/xdg/arento/openbox/rc.xml"
+install -m 644 "${REPO_DIR}/session/labwc-rc.xml" "${PKG_ROOT}/etc/xdg/arento/labwc/rc.xml"
 install -m 644 "${REPO_DIR}/session/themerc" "${PKG_ROOT}/usr/share/themes/Arento-Dark/openbox-3/themerc"
 install -m 644 "${REPO_DIR}/session/themerc-light" "${PKG_ROOT}/usr/share/themes/Arento-Light/openbox-3/themerc"
 # Windows 11 look for external apps: GTK 3/4 theme, Openbox caption glyphs,
@@ -166,6 +171,7 @@ EOF
 cat <<'EOF' > "${PKG_ROOT}/DEBIAN/conffiles"
 /etc/xdg/arento/picom.conf
 /etc/xdg/arento/openbox/rc.xml
+/etc/xdg/arento/labwc/rc.xml
 /etc/xdg/arento/gtk-3.0/settings.ini
 /etc/xdg/arento/gtk-4.0/settings.ini
 EOF
