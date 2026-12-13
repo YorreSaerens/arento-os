@@ -174,6 +174,8 @@ cat <<'EOF' > "${PKG_ROOT}/DEBIAN/conffiles"
 /etc/xdg/arento/labwc/rc.xml
 /etc/xdg/arento/gtk-3.0/settings.ini
 /etc/xdg/arento/gtk-4.0/settings.ini
+/etc/xdg/arento-mimeapps.list
+/etc/fonts/conf.d/60-arento-selawik.conf
 EOF
 chmod 644 "${PKG_ROOT}/DEBIAN/control" "${PKG_ROOT}/DEBIAN/conffiles"
 
@@ -187,18 +189,47 @@ chmod 644 /etc/xdg/arento/picom.conf /etc/xdg/arento/openbox/rc.xml 2>/dev/null 
 if [ -x /usr/local/share/arento/boot/install-boot-theme.sh ]; then
     /usr/local/share/arento/boot/install-boot-theme.sh || true
 fi
-# Activate /usr/share/glib-2.0/schemas/90_arento.gschema.override
+# Activate /usr/share/glib-2.0/schemas/90_arento.gschema.override and refresh desktop/font/icon caches
 if command -v glib-compile-schemas >/dev/null 2>&1; then
     glib-compile-schemas /usr/share/glib-2.0/schemas || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/share/applications || true
+fi
+if command -v fc-cache >/dev/null 2>&1; then
+    fc-cache -f || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -d /usr/share/icons/Arento ]; then
+    gtk-update-icon-cache -f -t /usr/share/icons/Arento || true
 fi
 exit 0
 EOF
 cat <<'EOF' > "${PKG_ROOT}/DEBIAN/postrm"
 #!/bin/sh
 set -e
-# Drop the removed Arento GSettings override from the compiled schema cache.
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    rm -f /etc/grub.d/01_arento_shift
+    if [ -f /etc/default/grub ] && grep -q '/boot/grub/themes/arento/theme.txt' /etc/default/grub; then
+        sed -i '/\/boot\/grub\/themes\/arento\/theme\.txt/d' /etc/default/grub || true
+        if command -v update-grub >/dev/null 2>&1; then
+            update-grub || true
+        fi
+    fi
+    if command -v plymouth-set-default-theme >/dev/null 2>&1; then
+        if [ "$(plymouth-set-default-theme 2>/dev/null || true)" = "arento" ]; then
+            plymouth-set-default-theme -R --reset || true
+        fi
+    fi
+fi
+# Drop the removed Arento GSettings override from the compiled schema cache and refresh caches.
 if command -v glib-compile-schemas >/dev/null 2>&1 && [ -d /usr/share/glib-2.0/schemas ]; then
     glib-compile-schemas /usr/share/glib-2.0/schemas || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/share/applications || true
+fi
+if command -v fc-cache >/dev/null 2>&1; then
+    fc-cache -f || true
 fi
 exit 0
 EOF

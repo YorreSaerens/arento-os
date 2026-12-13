@@ -18,7 +18,8 @@ sudo apt-get update
 
 # Build dependencies
 sudo apt-get install -y \
-    build-essential cmake pkg-config qt6-base-dev libx11-dev libgl-dev
+    build-essential cmake pkg-config qt6-base-dev qt6-base-private-dev libx11-dev libwayland-dev libgl-dev
+sudo apt-get install -y qt6-l10n-tools || true
 
 # Pick the first alternative of "a | b" that exists in the configured archives.
 resolve_pkg() {
@@ -80,6 +81,13 @@ if [ -z "${ARENTO_IM}" ] || ! sudo "${ARENTO_IM}" assets/wallpaper.jpg -resize 2
 fi
 sudo install -m 644 assets/arento-logo.svg /usr/local/share/arento/arento-logo.svg
 sudo install -m 644 assets/default-user.svg /usr/local/share/arento/default-user.svg
+sudo install -d -m 755 /usr/share/fonts/truetype/arento /etc/fonts/conf.d /usr/share/lightdm/lightdm-gtk-greeter.conf.d
+for f in selawk selawksl selawkl selawksb selawkb; do
+    sudo install -m 644 "assets/fonts/${f}.ttf" "/usr/share/fonts/truetype/arento/${f}.ttf"
+done
+sudo install -m 644 session/60-arento-selawik.conf /etc/fonts/conf.d/60-arento-selawik.conf
+sudo install -m 644 session/lightdm-gtk-greeter.conf /usr/share/lightdm/lightdm-gtk-greeter.conf.d/50-arento.conf
+command -v fc-cache >/dev/null 2>&1 && sudo fc-cache -f || true
 sudo install -m 644 session/picom.conf /etc/xdg/arento/picom.conf
 sudo install -m 644 session/openbox-rc.xml /etc/xdg/arento/openbox/rc.xml
 sudo install -m 644 session/labwc-rc.xml /etc/xdg/arento/labwc/rc.xml
