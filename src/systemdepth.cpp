@@ -16,6 +16,7 @@
 #include <QPainter>
 #include <QProcess>
 #include <QPushButton>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QSettings>
@@ -516,27 +517,70 @@ void SwiftPairMonitor::simulateNearbyDevice(const QString &name, const QString &
 // ============================================================================
 // 7, 8, 9, 10. PAM-PIN (Brute-force + TPM2), Howdy + Dark Room, FIDO2, Dynamic Lock
 // ============================================================================
+namespace {
+QByteArray stretchPinHash(const QByteArray &salt, const QString &user, const QString &pin)
+{
+    QByteArray cur = salt + ":arento-pin-v2:" + user.toUtf8() + ":" + pin.toUtf8();
+    for (int i = 0; i < 100000; ++i)
+        cur = QCryptographicHash::hash(cur, QCryptographicHash::Sha256);
+    return cur.toHex();
+}
+
+bool constantTimeEquals(const QByteArray &a, const QByteArray &b)
+{
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (int i = 0; i < a.size(); ++i)
+        diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    return diff == 0;
+}
+} // namespace
+
 QString generatePamPinScript(bool tpmBound)
 {
+    const QString tpmSnippet = tpmBound
+        ? "if [ -f \"/var/lib/arento-pin/${USER}.tpm.ctx\" ] && command -v tpm2_unseal >/dev/null 2>&1; then\n"
+          "  TPM_PEPPER=$(tpm2_unseal -c \"/var/lib/arento-pin/${USER}.tpm.ctx\" 2>/dev/null) || exit 1\n"
+          "else\n"
+          "  TPM_PEPPER=\"\"\n"
+          "fi\n"
+        : "TPM_PEPPER=\"\"\n";
     return QString(
         "#!/bin/bash\n"
         "# Arento OS PAM-PIN authenticator (pam_exec for GDM3, LightDM & sudo)\n"
         "set -euo pipefail\n"
-        "USER=\"${PAM_USER:-$USER}\"\n"
-        "read -r PIN || exit 1\n"
+        "USER=\"${PAM_USER:-}\"\n"
+        "# Reject path traversal or invalid usernames before accessing /var/lib/arento-pin\n"
+        "[[ \"$USER\" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || exit 1\n"
+        "# pam_exec expose_authtok sends a NUL-terminated token without a trailing newline\n"
+        "IFS= read -r -d '' PIN || [ -n \"${PIN:-}\" ] || exit 1\n"
         "FAIL_FILE=\"/var/lib/arento-pin/${USER}.fails\"\n"
         "HASH_FILE=\"/var/lib/arento-pin/${USER}.sha256\"\n"
         "[ -f \"$HASH_FILE\" ] || exit 1\n"
         "FAILS=$(cat \"$FAIL_FILE\" 2>/dev/null || echo 0)\n"
-        "if [ \"$FAILS\" -ge 5 ]; then sleep $(( FAIL_DELAY = FAILS * 5 )); fi\n"
+        "if [ \"$FAILS\" -ge 5 ]; then sleep $(( FAILS * 5 )); fi\n"
         "%1"
-        "ACTUAL=$(printf '%s' \"arento-pin:${USER}:${PIN}\" | sha256sum | awk '{print $1}')\n"
         "EXPECTED=$(cat \"$HASH_FILE\")\n"
-        "if [ \"$ACTUAL\" = \"$EXPECTED\" ]; then echo 0 > \"$FAIL_FILE\" 2>/dev/null || true; exit 0; fi\n"
+        "MATCH=0\n"
+        "if [[ \"$EXPECTED\" == v2:*:* ]]; then\n"
+        "  SALT=$(printf '%s' \"$EXPECTED\" | cut -d: -f2)\n"
+        "  WANT=$(printf '%s' \"$EXPECTED\" | cut -d: -f3)\n"
+        "  if ARENTO_SALT=\"$SALT\" ARENTO_USER=\"$USER\" ARENTO_PIN=\"$PIN\" ARENTO_WANT=\"$WANT\" python3 -c '\n"
+        "import hashlib, hmac, os, sys\n"
+        "cur = (os.environ[\"ARENTO_SALT\"] + \":arento-pin-v2:\" + os.environ[\"ARENTO_USER\"] + \":\" + os.environ[\"ARENTO_PIN\"]).encode()\n"
+        "for _ in range(100000):\n"
+        "    cur = hashlib.sha256(cur).digest()\n"
+        "sys.exit(0 if hmac.compare_digest(cur.hex(), os.environ[\"ARENTO_WANT\"]) else 1)\n"
+        "'; then MATCH=1; fi\n"
+        "else\n"
+        "  ACTUAL=$(printf '%s' \"arento-pin:${USER}:${PIN}\" | sha256sum | awk '{print $1}')\n"
+        "  if [ \"$ACTUAL\" = \"$EXPECTED\" ]; then MATCH=1; fi\n"
+        "fi\n"
+        "if [ \"$MATCH\" -eq 1 ]; then echo 0 > \"$FAIL_FILE\" 2>/dev/null || true; exit 0; fi\n"
         "echo $((FAILS + 1)) > \"$FAIL_FILE\" 2>/dev/null || true\n"
         "sleep 2\n"
         "exit 1\n")
-        .arg(tpmBound ? "# TPM2 hardware-sealed PIN policy active (tpm2_unseal)\n" : "");
+        .arg(tpmSnippet);
 }
 
 QString generatePamExecConfigLine()
@@ -551,11 +595,15 @@ bool hasTpm2Device()
 
 bool setUserPin(const QString &user, const QString &pin, bool tpmBound)
 {
-    if (user.isEmpty() || pin.size() < 4) return false;
-    const QByteArray hash = QCryptographicHash::hash(
-        QString("arento-pin:%1:%2").arg(user, pin).toUtf8(), QCryptographicHash::Sha256).toHex();
+    static const QRegularExpression userRe(QStringLiteral("^[a-z_][a-z0-9_-]{0,31}$"));
+    if (!userRe.match(user).hasMatch() || pin.size() < 4) return false;
+    QByteArray salt(16, '\0');
+    for (int i = 0; i < salt.size(); ++i)
+        salt[i] = static_cast<char>(QRandomGenerator::system()->generate() & 0xFF);
+    const QByteArray saltHex = salt.toHex();
+    const QByteArray hash = stretchPinHash(saltHex, user, pin);
     QSettings cfg("Arento", "ArentoOS");
-    cfg.setValue("security/pinHash/" + user, QString::fromLatin1(hash));
+    cfg.setValue("security/pinHash/" + user, QString::fromLatin1("v2:" + saltHex + ":" + hash));
     cfg.setValue("security/pinTpmBound/" + user, tpmBound);
     cfg.setValue("security/pinFails/" + user, 0);
     cfg.setValue("security/pinLockUntil/" + user, 0);
@@ -573,10 +621,19 @@ bool verifyUserPin(const QString &user, const QString &pin, int *lockoutSecondsO
     }
     const QString expected = cfg.value("security/pinHash/" + user).toString();
     if (expected.isEmpty()) return false;
-    const QString actual = QString::fromLatin1(
-        QCryptographicHash::hash(QString("arento-pin:%1:%2").arg(user, pin).toUtf8(),
-                                 QCryptographicHash::Sha256).toHex());
-    if (actual == expected) {
+    bool matched = false;
+    if (expected.startsWith("v2:")) {
+        const QStringList parts = expected.split(':');
+        if (parts.size() == 3) {
+            const QByteArray actual = stretchPinHash(parts[1].toLatin1(), user, pin);
+            matched = constantTimeEquals(actual, parts[2].toLatin1());
+        }
+    } else {
+        const QByteArray actual = QCryptographicHash::hash(
+            QString("arento-pin:%1:%2").arg(user, pin).toUtf8(), QCryptographicHash::Sha256).toHex();
+        matched = constantTimeEquals(actual, expected.toLatin1());
+    }
+    if (matched) {
         cfg.setValue("security/pinFails/" + user, 0);
         cfg.setValue("security/pinLockUntil/" + user, 0);
         if (lockoutSecondsOut) *lockoutSecondsOut = 0;
