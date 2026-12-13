@@ -2,6 +2,7 @@
 #include "accessibility.h"
 #include "fluentfont.h"
 #include "hardware.h"
+#include "sysbackends.h"
 #include "theme.h"
 #include "useraccount.h"
 #include "asyncproc.h"
@@ -804,10 +805,7 @@ QWidget *SetupWizard::buildNetworkPage()
         const QString ssid = cur->data(kValueRole).toString();
         if (ssid.isEmpty()) return;
         m_netStatus->setText(QString("Verbinding maken met %1...").arg(ssid));
-        QStringList args = {"dev", "wifi", "connect", ssid};
-        if (!m_wifiPass->text().isEmpty())
-            args << "password" << m_wifiPass->text();
-        QProcess::startDetached("nmcli", args);
+        SysBackends::connectWifiWithSecret(ssid, m_wifiPass->text(), false);
     });
     return page;
 }

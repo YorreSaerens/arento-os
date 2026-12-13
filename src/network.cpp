@@ -1,4 +1,7 @@
 #include "network.h"
+#include "sysbackends.h"
+#include <QRandomGenerator>
+#include <QTemporaryDir>
 #include "security.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -88,17 +91,20 @@ bool togglePrimaryVpn(bool enable)
 // deterministic matrix with genuine QR finder patterns so the preview is always crisp.
 static QPixmap renderQrPixmap(const QString &payload, int sizePx = 152)
 {
-    QTemporaryFile tmp;
-    tmp.setAutoRemove(true);
-    if (tmp.open()) {
-        const QString path = tmp.fileName() + ".png";
+    QTemporaryDir tmpDir;
+    if (tmpDir.isValid()) {
+        const QString path = tmpDir.filePath("qr.png");
         QProcess p;
-        p.start("qrencode", {"-o", path, "-s", "6", "-m", "2", payload});
-        if (p.waitForFinished(2000) && p.exitCode() == 0) {
-            QPixmap px(path);
-            QFile::remove(path);
-            if (!px.isNull())
-                return px.scaled(sizePx, sizePx, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        // Pass Wi-Fi payload via stdin instead of argv so hotspot secrets never appear in /proc/<pid>/cmdline
+        p.start("qrencode", {"-o", path, "-s", "6", "-m", "2"});
+        if (p.waitForStarted(1000)) {
+            p.write(payload.toUtf8());
+            p.closeWriteChannel();
+            if (p.waitForFinished(2000) && p.exitCode() == 0) {
+                QPixmap px(path);
+                if (!px.isNull())
+                    return px.scaled(sizePx, sizePx, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            }
         }
     }
 
@@ -216,16 +222,15 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         const QString ssid = cur->data(Qt::UserRole).toString();
         const QString sec = cur->data(Qt::UserRole + 1).toString();
         if (ssid.isEmpty()) return;
-        QStringList args = {"dev", "wifi", "connect", ssid};
+        QString pw;
         if (sec != "Open") {
             bool ok = false;
-            const QString pw = QInputDialog::getText(wifiCard, "Wi-Fi wachtwoord",
+            pw = QInputDialog::getText(wifiCard, "Wi-Fi wachtwoord",
                 QString("Voer het WPA2/WPA3-wachtwoord in voor '%1':").arg(ssid),
                 QLineEdit::Password, "", &ok);
             if (!ok) return;
-            args << "password" << pw;
         }
-        QProcess::startDetached("nmcli", args);
+        SysBackends::connectWifiWithSecret(ssid, pw, false);
         wStatus->setText("Verbinden met " + ssid + "...");
     });
     QObject::connect(hiddenBtn, &QPushButton::clicked, wifiCard, [wStatus, wifiCard]() {
@@ -235,9 +240,7 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         bool ok2 = false;
         const QString pw = QInputDialog::getText(wifiCard, "Verborgen netwerk", "Wachtwoord (leeg voor open):", QLineEdit::Password, "", &ok2);
         if (!ok2) return;
-        QStringList args = {"dev", "wifi", "connect", ssid.trimmed(), "hidden", "yes"};
-        if (!pw.isEmpty()) args << "password" << pw;
-        QProcess::startDetached("nmcli", args);
+        SysBackends::connectWifiWithSecret(ssid.trimmed(), pw, true);
         wStatus->setText("Verbinden met verborgen netwerk " + ssid.trimmed() + "...");
     });
     doScan();
@@ -345,7 +348,14 @@ QWidget *createHotspotSubpage(bool dark, QWidget *parent)
     QSettings st("Arento", "ArentoOS");
     auto *ssidEdit = new QLineEdit(st.value("hotspot/ssid", "Arento-Hotspot").toString(), card);
     ssidEdit->setPlaceholderText("Netwerknaam (SSID)");
-    auto *passEdit = new QLineEdit(st.value("hotspot/password", "arento1234").toString(), card);
+    // Generate an ephemeral CSPRNG hotspot password instead of a hardcoded default or plaintext QSettings key
+    const char kAlphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    QString genPw;
+    genPw.reserve(12);
+    for (int i = 0; i < 12; ++i)
+        genPw.append(QLatin1Char(kAlphabet[QRandomGenerator::system()->bounded(int(sizeof(kAlphabet) - 1))]));
+    auto *passEdit = new QLineEdit(genPw, card);
+    passEdit->setEchoMode(QLineEdit::PasswordEchoOnEdit);
     passEdit->setPlaceholderText("Wachtwoord (min. 8 tekens)");
     left->addWidget(new QLabel(QString("<span style='color:%1;font-size:12px;'>Netwerknaam (SSID):</span>").arg(muted), card));
     left->addWidget(ssidEdit);
@@ -395,7 +405,7 @@ QWidget *createHotspotSubpage(bool dark, QWidget *parent)
         }
         QSettings st2("Arento", "ArentoOS");
         st2.setValue("hotspot/ssid", s);
-        st2.setValue("hotspot/password", p);
+        st2.remove("hotspot/password");
         QProcess::startDetached("nmcli", {"dev", "wifi", "hotspot", "ssid", s, "password", p});
         statusLbl->setText(QString("<span style='color:#16a34a;'>✓ Hotspot '%1' gestart — scan de QR-code om te verbinden.</span>").arg(s));
     });

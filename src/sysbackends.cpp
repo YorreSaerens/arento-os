@@ -1,5 +1,7 @@
 #include "sysbackends.h"
 #include <QCoreApplication>
+#include <QTemporaryDir>
+#include <memory>
 #include "asyncproc.h"
 #include "security.h"
 #include <QDBusConnection>
@@ -327,6 +329,38 @@ void setWifiScanResultForTests(const QList<WifiEntry> *nets)
         wifiScanResultForTests() = *nets;
     else
         wifiScanResultForTests().reset();
+}
+
+void connectWifiWithSecret(const QString &ssid, const QString &password, bool hidden)
+{
+    if (ssid.isEmpty()) return;
+    if (password.isEmpty()) {
+        QStringList args = {"dev", "wifi", "connect", "--", ssid};
+        if (hidden) args << "hidden" << "yes";
+        QProcess::startDetached("nmcli", args);
+        return;
+    }
+    // Pass Wi-Fi PSK via a 0600 passwd-file instead of argv so /proc/<pid>/cmdline never leaks secrets
+    auto tmpDir = std::make_shared<QTemporaryDir>();
+    if (!tmpDir->isValid()) return;
+    const QString pwFile = tmpDir->filePath("nm-psk.conf");
+    QFile f(pwFile);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
+    QFile::setPermissions(pwFile, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    f.write("802-11-wireless-security.psk:");
+    f.write(password.toUtf8());
+    f.write("\n");
+    f.close();
+
+    const QString script = QStringLiteral(
+        "nmcli connection delete -- \"$1\" >/dev/null 2>&1 || true; "
+        "nmcli connection add type wifi ifname '*' con-name \"$1\" ssid \"$1\" "
+        "wifi-sec.key-mgmt wpa-psk >/dev/null 2>&1 && "
+        "nmcli connection up -- \"$1\" passwd-file \"$2\"");
+    AsyncProc::run("sh", {"-c", script, "arento-wifi", ssid, pwFile}, QCoreApplication::instance(),
+                   [tmpDir](int, const QString &, const QString &) {
+        Q_UNUSED(tmpDir);
+    }, 20000);
 }
 
 void scanWifiAsync(QObject *ctx, std::function<void(const QList<WifiEntry> &)> cb)

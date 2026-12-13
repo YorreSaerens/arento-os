@@ -143,14 +143,21 @@ void ArentoAiApp::sendPrompt()
     body["model"] = m_modelCombo->currentText().trimmed();
     body["prompt"] = prompt;
     body["stream"] = false;
-    const QString payload = QString::fromUtf8(QJsonDocument(body).toJson(QJsonDocument::Compact));
+    const QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
 
+    // Send prompt JSON via stdin (--data-binary @-) so private prompts never appear in /proc/<pid>/cmdline
     QPointer<ArentoAiApp> self(this);
-    AsyncProc::run("curl", {"-sS", "--max-time", "20", "-X", "POST",
-                            "http://127.0.0.1:11434/api/generate",
-                            "-H", "Content-Type: application/json",
-                            "-d", payload},
-                   this, [self](int code, const QString &out, const QString &) {
+    auto *proc = new QProcess(this);
+    connect(proc, &QProcess::errorOccurred, this, [self, proc](QProcess::ProcessError err) {
+        if (err != QProcess::FailedToStart) return;
+        proc->deleteLater();
+        if (!self) return;
+        self->m_status->setText("curl niet gevonden (kan Ollama niet bereiken).");
+    });
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [self, proc](int code, QProcess::ExitStatus) {
+        const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+        proc->deleteLater();
         if (!self) return;
         if (code != 0 || out.isEmpty()) {
             self->appendBubble("Arento AI",
@@ -164,4 +171,10 @@ void ArentoAiApp::sendPrompt()
         self->appendBubble("Arento AI", resp.isEmpty() ? out : resp, false);
         self->m_status->setText("Antwoord ontvangen van lokaal Ollama-model.");
     });
+    proc->start("curl", {"-sS", "--max-time", "20", "-X", "POST",
+                         "http://127.0.0.1:11434/api/generate",
+                         "-H", "Content-Type: application/json",
+                         "--data-binary", "@-"});
+    proc->write(payload);
+    proc->closeWriteChannel();
 }
