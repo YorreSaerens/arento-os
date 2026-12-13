@@ -780,11 +780,19 @@ QList<PhoneLinkApp::PhoneDevice> PhoneLinkApp::parseKdeConnectDevices(const QStr
     QList<PhoneDevice> out;
     for (const QString &raw : output.split('\n', Qt::SkipEmptyParts)) {
         const QString ln = raw.trimmed();
-        const int colon = ln.indexOf(':');
-        if (colon <= 0) continue;
+        if (ln.isEmpty()) continue;
+        // 'kdeconnect-cli --id-name-only' outputs "<id> <name>" (space-separated, no colon);
+        // also accept legacy "<id>: <name>" format for backward compatibility.
+        const int sepSpace = ln.indexOf(' ');
+        const int sepColon = ln.indexOf(':');
         PhoneDevice d;
-        d.id = ln.left(colon).trimmed();
-        d.name = ln.mid(colon + 1).trimmed();
+        if (sepColon > 0 && (sepSpace < 0 || sepColon < sepSpace)) {
+            d.id = ln.left(sepColon).trimmed();
+            d.name = ln.mid(sepColon + 1).trimmed();
+        } else if (sepSpace > 0) {
+            d.id = ln.left(sepSpace).trimmed();
+            d.name = ln.mid(sepSpace + 1).trimmed();
+        }
         if (!d.id.isEmpty() && !d.name.isEmpty())
             out.append(d);
     }
