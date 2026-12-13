@@ -2619,12 +2619,12 @@ void Desktop::closeWindow(int id)
         m_aeroShakenIds.removeAll(id);
         m_taskbar->removeWindow(id);
         for (auto *tb : m_secondaryTaskbars) tb->removeWindow(id);
-        if (m_activeWindowId == id) {
+        const bool wasActive = (m_activeWindowId == id);
+        if (wasActive) {
             m_activeWindowId = -1;
             m_taskbar->setActiveWindow(-1);
             for (auto *tb : m_secondaryTaskbars) tb->setActiveWindow(-1);
         }
-        const bool wasActive = (m_activeWindowId == -1);
         m_focusHistory.removeAll(QString("i:%1").arg(id));
         win->animateClose([win] { win->deleteLater(); });
         // Like Windows: focus moves to the next window in MRU order when that is a built-in one
