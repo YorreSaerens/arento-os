@@ -11,8 +11,9 @@ if [ -z "${ISO_PATH}" ] || [ ! -f "${ISO_PATH}" ]; then
     exit 1
 fi
 
-MON_SOCK="/tmp/arento-qemu-mon-$$.sock"
-rm -f "${MON_SOCK}" "${OUT_PPM}"
+MON_DIR="$(mktemp -d)"
+MON_SOCK="${MON_DIR}/mon.sock"
+rm -f "${OUT_PPM}"
 
 KVM_ARGS=""
 if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then

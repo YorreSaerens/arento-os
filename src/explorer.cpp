@@ -23,6 +23,7 @@
 #include <utility>
 #include <QFileIconProvider>
 #include <QSaveFile>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QListView>
 #include <QTreeView>
@@ -2869,13 +2870,14 @@ void Explorer::updateDetailsPane()
             extraMeta = QString("\nRegels (voorbeeld): %1").arg(raw.count('\n') + 1);
         }
     } else if (!fi.isDir() && ext == "pdf" && !QStandardPaths::findExecutable("pdftoppm").isEmpty()) {
-        const QString tmpBase = QDir::tempPath() + "/arento_pdf_prev";
+        QTemporaryDir tmpDir;
+        const QString tmpBase = tmpDir.isValid() ? tmpDir.filePath("pdf_prev") : QString();
         QProcess proc;
-        proc.start("pdftoppm", {"-png", "-f", "1", "-l", "1", "-singlefile", "-scale-to", "236", fi.absoluteFilePath(), tmpBase});
-        if (proc.waitForFinished(2500) && QFile::exists(tmpBase + ".png")) {
+        if (!tmpBase.isEmpty())
+            proc.start("pdftoppm", {"-png", "-f", "1", "-l", "1", "-singlefile", "-scale-to", "236", fi.absoluteFilePath(), tmpBase});
+        if (!tmpBase.isEmpty() && proc.waitForFinished(2500) && QFile::exists(tmpBase + ".png")) {
             QPixmap pm(tmpBase + ".png");
             m_detIcon->setPixmap(pm.scaled(236, 176, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-            QFile::remove(tmpBase + ".png");
         } else {
             m_detIcon->setPixmap(sharedIconProvider()->icon(fi).pixmap(64, 64));
         }

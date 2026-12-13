@@ -3416,8 +3416,13 @@ QString LockScreen::incorrectMessage(bool pin)
 QString LockScreen::lockStatePath()
 {
     QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-    if (dir.isEmpty())
-        dir = QDir::tempPath();
+    if (dir.isEmpty()) {
+        dir = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+        if (!dir.isEmpty()) {
+            QDir().mkpath(dir);
+            QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        }
+    }
     return dir + "/arento-locked";
 }
 

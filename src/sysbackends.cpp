@@ -1,5 +1,7 @@
 #include "sysbackends.h"
 #include <QCoreApplication>
+#include <QTemporaryDir>
+#include <memory>
 #include "asyncproc.h"
 #include "security.h"
 #include <QDBusConnection>
@@ -199,22 +201,26 @@ void setAppStreamMuted(int index, bool muted)
 
 void runMicrophoneTestAsync(QObject *ctx, std::function<void(const QString &status)> onStatus)
 {
-    const QString tmpWav = QDir::tempPath() + "/arento-mic-test.wav";
     const bool hasArecord = !QStandardPaths::findExecutable("arecord").isEmpty();
     const bool hasAplay   = !QStandardPaths::findExecutable("aplay").isEmpty();
     if (!hasArecord || !hasAplay) {
         if (onStatus) onStatus("Microfoontest vereist arecord/aplay (alsa-utils).");
         return;
     }
+    auto tmpDir = std::make_shared<QTemporaryDir>();
+    if (!tmpDir->isValid()) {
+        if (onStatus) onStatus("Kon tijdelijke map voor microfoontest niet aanmaken.");
+        return;
+    }
+    const QString tmpWav = tmpDir->filePath("mic-test.wav");
     if (onStatus) onStatus("Microfoon opnemen (3 seconden)... Spreek nu!");
-    AsyncProc::run("arecord", {"-d", "3", "-f", "cd", "-q", tmpWav}, ctx, [ctx, tmpWav, onStatus](int code, const QString &, const QString &) {
+    AsyncProc::run("arecord", {"-d", "3", "-f", "cd", "-q", tmpWav}, ctx, [ctx, tmpDir, tmpWav, onStatus](int code, const QString &, const QString &) {
         if (code != 0) {
             if (onStatus) onStatus("Geen microfoon gevonden of opname mislukt.");
             return;
         }
         if (onStatus) onStatus("Opname afspelen...");
-        AsyncProc::run("aplay", {"-q", tmpWav}, ctx, [tmpWav, onStatus](int, const QString &, const QString &) {
-            QFile::remove(tmpWav);
+        AsyncProc::run("aplay", {"-q", tmpWav}, ctx, [tmpDir, onStatus](int, const QString &, const QString &) {
             if (onStatus) onStatus("Microfoontest voltooid.");
         });
     });

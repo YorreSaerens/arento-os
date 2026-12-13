@@ -34,8 +34,10 @@ derive_version() {
 VERSION="${1:-$(derive_version)}"
 VERSION="${VERSION#v}"
 ARCH="${2:-amd64}"
-BUILD_DIR="${BUILD_DIR:-/tmp/arento-deb-build}"
-PKG_ROOT="/tmp/arento-os_${VERSION}_${ARCH}"
+TMP_WORK="$(mktemp -d)"
+trap 'rm -rf "${TMP_WORK}"' EXIT
+BUILD_DIR="${BUILD_DIR:-${TMP_WORK}/build}"
+PKG_ROOT="${TMP_WORK}/arento-os_${VERSION}_${ARCH}"
 OUT_DEB="${REPO_DIR}/arento-os_${VERSION}_${ARCH}.deb"
 
 if ! printf '%s' "$VERSION" | grep -Eq '^[0-9][A-Za-z0-9.+~-]*$'; then
