@@ -8,5 +8,6 @@ QT_QPA_PLATFORM=offscreen valgrind \
   --leak-check=full \
   --show-leak-kinds=definite \
   --errors-for-leak-kinds=definite \
+  --error-exitcode=1 \
   --track-origins=yes \
   "$BIN"
