@@ -120,14 +120,15 @@ void MagnifierOverlay::zoomOut()
 
 void MagnifierOverlay::captureFrame()
 {
-    auto *scr = QGuiApplication::primaryScreen();
-    if (!scr || !isVisible()) return;
     const QPoint cur = QCursor::pos();
-    const int srcW = qMax(32, qRound(m_canvas->width() / m_zoom));
-    const int srcH = qMax(24, qRound(m_canvas->height() / m_zoom));
+    auto *scr = QGuiApplication::screenAt(cur);
+    if (!scr) scr = QGuiApplication::primaryScreen();
+    if (!scr || !isVisible()) return;
     const QRect sg = scr->geometry();
-    const int sx = qBound(sg.left(), cur.x() - srcW / 2, sg.right() - srcW);
-    const int sy = qBound(sg.top(), cur.y() - srcH / 2, sg.bottom() - srcH);
+    const int srcW = qMin(sg.width(), qMax(32, qRound(m_canvas->width() / m_zoom)));
+    const int srcH = qMin(sg.height(), qMax(24, qRound(m_canvas->height() / m_zoom)));
+    const int sx = qBound(sg.left(), cur.x() - srcW / 2, qMax(sg.left(), sg.right() - srcW));
+    const int sy = qBound(sg.top(), cur.y() - srcH / 2, qMax(sg.top(), sg.bottom() - srcH));
     const QPixmap shot = scr->grabWindow(0, sx, sy, srcW, srcH);
     if (!shot.isNull())
         m_canvas->setPixmap(shot.scaled(m_canvas->size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation));

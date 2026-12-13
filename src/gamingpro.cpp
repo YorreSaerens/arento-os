@@ -101,8 +101,13 @@ QStringList buildGameLaunchEnv(const GameLaunchProfile &prof)
 // 4. 1% Low FPS from Frametimes
 double computeOnePercentLowFps(const QList<double> &frameTimesMs)
 {
-    if (frameTimesMs.isEmpty()) return 0.0;
-    QList<double> sorted = frameTimesMs;
+    QList<double> sorted;
+    sorted.reserve(frameTimesMs.size());
+    for (double ft : frameTimesMs) {
+        if (std::isfinite(ft) && ft > 0.0)
+            sorted.append(ft);
+    }
+    if (sorted.isEmpty()) return 0.0;
     std::sort(sorted.begin(), sorted.end(), std::greater<double>()); // slowest frametimes first
     const int n = qMax(1, static_cast<int>(std::ceil(sorted.size() * 0.01)));
     double sum = 0.0;

@@ -898,7 +898,7 @@ void SnippingToolApp::setDarkTheme(bool dark)
     retintDrawn(this, dark);
     if (m_modeBtn && m_modeBtn->menu()) {
         for (QAction *a : m_modeBtn->menu()->actions()) {
-            const int i = qBound(0, a->data().toInt(), 3);
+            const int i = qBound(0, a->data().toInt(), kSnipModeCount - 1);
             a->setIcon(drawnIcon(QString::fromLatin1(kSnipModes[i].icon), 16, themeInk(dark)));
         }
     }
@@ -2382,12 +2382,17 @@ QWidget *CalculatorAppV2::buildProgrammerPage()
     for (const QString &op : QStringList{"<< 1", ">> 1", "NOT", "0xFF"}) {
         auto *b = new QPushButton(op, w);
         connect(b, &QPushButton::clicked, w, [in, op] {
-            qint64 v = in->text().trimmed().toLongLong();
-            if (op == "<< 1") v <<= 1;
-            else if (op == ">> 1") v >>= 1;
-            else if (op == "NOT") v = ~v;
-            else if (op == "0xFF") v = 255;
-            in->setText(QString::number(v));
+            bool ok = false;
+            const QString s = in->text().trimmed();
+            qint64 signedVal = s.startsWith("0x", Qt::CaseInsensitive) ? s.mid(2).toLongLong(&ok, 16)
+                             : (s.startsWith("0b", Qt::CaseInsensitive) ? s.mid(2).toLongLong(&ok, 2)
+                                                                        : s.toLongLong(&ok, 10));
+            quint64 uv = ok ? static_cast<quint64>(signedVal) : 0ULL;
+            if (op == "<< 1") uv <<= 1;
+            else if (op == ">> 1") uv >>= 1;
+            else if (op == "NOT") uv = ~uv;
+            else if (op == "0xFF") uv = 255ULL;
+            in->setText(QString::number(static_cast<qint64>(uv)));
         });
         bitRow->addWidget(b);
     }
