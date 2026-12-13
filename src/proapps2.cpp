@@ -148,14 +148,23 @@ QString serializeVCard(const ContactCard &c)
 
 ContactCard parseVCard(const QString &vcardText)
 {
+    auto vcardValue = [](const QString &ln) -> QString {
+        bool inQuotes = false;
+        for (int i = 0; i < ln.size(); ++i) {
+            const QChar ch = ln[i];
+            if (ch == '"') inQuotes = !inQuotes;
+            else if (ch == ':' && !inQuotes) return ln.mid(i + 1);
+        }
+        return {};
+    };
     ContactCard c;
     for (const QString &raw : vcardText.split('\n')) {
         const QString ln = raw.trimmed();
-        if (ln.startsWith("UID:") || ln.startsWith("UID;")) c.uid = ln.section(':', 1);
-        else if (ln.startsWith("FN:") || ln.startsWith("FN;")) c.fullName = ln.section(':', 1);
-        else if (ln.startsWith("EMAIL:") || ln.startsWith("EMAIL;")) c.email = ln.section(':', 1);
-        else if (ln.startsWith("TEL:") || ln.startsWith("TEL;")) c.phone = ln.section(':', 1);
-        else if (ln.startsWith("ORG:") || ln.startsWith("ORG;")) c.org = ln.section(':', 1);
+        if (ln.startsWith("UID:") || ln.startsWith("UID;")) c.uid = vcardValue(ln);
+        else if (ln.startsWith("FN:") || ln.startsWith("FN;")) c.fullName = vcardValue(ln);
+        else if (ln.startsWith("EMAIL:") || ln.startsWith("EMAIL;")) c.email = vcardValue(ln);
+        else if (ln.startsWith("TEL:") || ln.startsWith("TEL;")) c.phone = vcardValue(ln);
+        else if (ln.startsWith("ORG:") || ln.startsWith("ORG;")) c.org = vcardValue(ln);
     }
     return c;
 }
@@ -371,13 +380,28 @@ QStringList buildVideoExportCommand(const VideoTimelineProject &proj, const QStr
              << "-to" << QString::number(c.outSec, 'f', 2)
              << "-i" << c.sourcePath;
     }
+    const int musicIdx = proj.clips.size();
     if (!proj.musicTrackPath.isEmpty())
         args << "-i" << proj.musicTrackPath;
-    if (proj.hardwareAccel)
-        args << "-vf" << "format=nv12,hwupload" << "-c:v" << "h264_vaapi";
-    else
-        args << "-c:v" << "libx264";
-    args << "-c:a" << "aac" << outputMp4;
+
+    if (proj.clips.size() > 1) {
+        QString fc;
+        for (int i = 0; i < proj.clips.size(); ++i)
+            fc += QString("[%1:v]").arg(i);
+        fc += QString("concat=n=%1:v=1:a=0").arg(proj.clips.size());
+        if (proj.hardwareAccel)
+            fc += ",format=nv12,hwupload";
+        fc += "[vout]";
+        args << "-filter_complex" << fc << "-map" << "[vout]";
+        if (!proj.musicTrackPath.isEmpty())
+            args << "-map" << QString("%1:a").arg(musicIdx);
+        else
+            args << "-map" << "0:a?";
+    } else if (proj.hardwareAccel) {
+        args << "-vf" << "format=nv12,hwupload";
+    }
+    args << "-c:v" << (proj.hardwareAccel ? "h264_vaapi" : "libx264")
+         << "-c:a" << "aac" << outputMp4;
     return args;
 }
 

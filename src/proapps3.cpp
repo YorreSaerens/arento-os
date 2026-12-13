@@ -211,23 +211,24 @@ QStringList buildLuks2FormatCommand(const QString &partDev)
 SmartHealthReport parseSmartctlOutput(const QString &smartOutput)
 {
     SmartHealthReport r;
-    const bool hasPass = smartOutput.contains("PASSED", Qt::CaseInsensitive)
-                      || smartOutput.contains("SMART Health Status: OK", Qt::CaseInsensitive);
-    const bool hasFail = smartOutput.contains("FAILED", Qt::CaseInsensitive);
+    const QRegularExpression healthPassRe("(?:overall-health|SMART Health Status).*?(?:PASSED|OK)", QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpression healthFailRe("(?:overall-health|SMART Health Status).*?FAILED", QRegularExpression::CaseInsensitiveOption);
+    const bool hasPass = healthPassRe.match(smartOutput).hasMatch();
+    const bool hasFail = healthFailRe.match(smartOutput).hasMatch();
     r.passed = hasPass && !hasFail;
 
-    // SATA SMART table (handles trailing "(Min/Max 20/48)") and NVMe "Temperature: 42 Celsius"
+    // SATA SMART table (handles '-', 'FAILING_NOW', 'In_the_past', trailing '(Min/Max ...)') and NVMe
     const QRegularExpression tempSataRe("Temperature_Celsius\\s+\\S+\\s+\\d+\\s+\\d+\\s+\\d+\\s+\\S+\\s+\\S+\\s+\\S+\\s+(\\d+)");
-    const QRegularExpression tempLegacyRe("Temperature_Celsius.*?\\s-\\s+(\\d+)");
+    const QRegularExpression tempLegacyRe("Temperature_Celsius.*?\\s(?:-|FAILING_NOW|In_the_past)\\s+(\\d+)");
     const QRegularExpression tempNvmeRe("Temperature:\\s*(\\d+)\\s*Celsius", QRegularExpression::CaseInsensitiveOption);
     if (const auto m = tempSataRe.match(smartOutput); m.hasMatch()) r.temperatureC = m.captured(1).toInt();
     else if (const auto m2 = tempLegacyRe.match(smartOutput); m2.hasMatch()) r.temperatureC = m2.captured(1).toInt();
     else if (const auto m3 = tempNvmeRe.match(smartOutput); m3.hasMatch()) r.temperatureC = m3.captured(1).toInt();
 
-    const QRegularExpression reallocRe("Reallocated_Sector_Ct.*?\\s-\\s+(\\d+)");
+    const QRegularExpression reallocRe("Reallocated_Sector_Ct.*?\\s(?:-|FAILING_NOW|In_the_past)\\s+(\\d+)");
     if (const auto m = reallocRe.match(smartOutput); m.hasMatch()) r.reallocatedSectors = m.captured(1).toInt();
 
-    const QRegularExpression pohSataRe("Power_On_Hours.*?\\s-\\s+(\\d+)");
+    const QRegularExpression pohSataRe("Power_On_Hours.*?\\s(?:-|FAILING_NOW|In_the_past)\\s+(\\d+)");
     const QRegularExpression pohNvmeRe("Power On Hours:\\s*([\\d,]+)", QRegularExpression::CaseInsensitiveOption);
     if (const auto m = pohSataRe.match(smartOutput); m.hasMatch()) r.powerOnHours = m.captured(1).toInt();
     else if (const auto m2 = pohNvmeRe.match(smartOutput); m2.hasMatch()) r.powerOnHours = m2.captured(1).remove(',').toInt();
