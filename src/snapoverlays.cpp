@@ -160,7 +160,12 @@ void SnapPreviewOverlay::showAt(const QRect &targetRect)
         raise();
         m_revealAnim = animateReveal(this, 0.0, 1.0);
     } else if (geometry() != inset) {
+        if (auto *prev = findChild<QPropertyAnimation *>(QStringLiteral("snapGeomAnim"))) {
+            prev->stop();
+            prev->deleteLater();
+        }
         auto *anim = new QPropertyAnimation(this, "geometry", this);
+        anim->setObjectName(QStringLiteral("snapGeomAnim"));
         anim->setDuration(overlayAnimationMs() > 0 ? 150 : 0);
         anim->setEasingCurve(QEasingCurve::OutCubic);
         anim->setStartValue(geometry());
@@ -274,6 +279,7 @@ void SnapBarOverlay::showAnimated(int desktopWidth)
 
 void SnapBarOverlay::hideAnimated()
 {
+    setAttribute(Qt::WA_TransparentForMouseEvents, true);
     if (!m_visibleState)
         return;
     m_visibleState = false;

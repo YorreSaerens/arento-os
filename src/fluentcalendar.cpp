@@ -241,6 +241,7 @@ public:
     }
     QAccessibleInterface *childAt(int x, int y) const override
     {
+        if (!calendar()) return nullptr;
         for (int i = 0; i < FluentCalendar::kCellCount; ++i) {
             const QRect r = calendar()->cellRectAt(i);
             if (QRect(calendar()->mapToGlobal(r.topLeft()), r.size()).contains(x, y))
@@ -250,6 +251,7 @@ public:
     }
     QString text(QAccessible::Text t) const override
     {
+        if (!calendar()) return QString();
         if (t == QAccessible::Name)
             return QStringLiteral("Kalender, %1").arg(calendar()->monthTitle());
         if (t == QAccessible::Value && calendar()->selectedDate().isValid())
@@ -286,6 +288,7 @@ QString FluentCalendar::accessibleDateName(const QDate &date)
 
 int FluentCalendar::indexOfDate(const QDate &date) const
 {
+    if (!date.isValid()) return -1;
     const int i = int(dateAt(0, 0).daysTo(date));
     return (i >= 0 && i < kCellCount) ? i : -1;
 }

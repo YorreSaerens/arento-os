@@ -487,6 +487,7 @@ Desktop::Desktop(QWidget *parent)
         else if (edge == GestureEngine::EdgeSwipeAction::OpenWidgets) toggleWidgets();
         else if (edge == GestureEngine::EdgeSwipeAction::RevealTaskbar) {
             if (m_taskbar->autoHide()) m_taskbar->setFixedHeight(m_taskbar->compactMode() ? 40 : 48);
+            placeChildren();
             m_taskbar->show();
             m_taskbar->raise();
         }

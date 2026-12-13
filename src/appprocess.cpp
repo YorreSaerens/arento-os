@@ -36,6 +36,7 @@ const Entry kEntries[] = {
     {"disks",         "Schijfbeheer",         780, 520},
     {"drivers",       "Stuurprogrammabeheer", 800, 560},
     {"security",      "Arento Beveiliging",   860, 580},
+    {"recovery",      "Arento Systeemherstel", 820, 560},
     {"eventviewer",   "Logboeken",            880, 560},
     {"devicemanager", "Apparaatbeheer",       780, 540},
     {"services",      "Services",             880, 560},
