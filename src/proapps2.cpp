@@ -151,11 +151,11 @@ ContactCard parseVCard(const QString &vcardText)
     ContactCard c;
     for (const QString &raw : vcardText.split('\n')) {
         const QString ln = raw.trimmed();
-        if (ln.startsWith("UID:")) c.uid = ln.mid(4);
-        else if (ln.startsWith("FN:")) c.fullName = ln.mid(3);
-        else if (ln.startsWith("EMAIL")) c.email = ln.section(':', 1);
-        else if (ln.startsWith("TEL")) c.phone = ln.section(':', 1);
-        else if (ln.startsWith("ORG:")) c.org = ln.mid(4);
+        if (ln.startsWith("UID:") || ln.startsWith("UID;")) c.uid = ln.section(':', 1);
+        else if (ln.startsWith("FN:") || ln.startsWith("FN;")) c.fullName = ln.section(':', 1);
+        else if (ln.startsWith("EMAIL:") || ln.startsWith("EMAIL;")) c.email = ln.section(':', 1);
+        else if (ln.startsWith("TEL:") || ln.startsWith("TEL;")) c.phone = ln.section(':', 1);
+        else if (ln.startsWith("ORG:") || ln.startsWith("ORG;")) c.org = ln.section(':', 1);
     }
     return c;
 }
@@ -174,9 +174,10 @@ OsmTileCoord lonLatToTile(double lon, double lat, int zoom)
     const double n = std::pow(2.0, z);
     const double latRad = qDegreesToRadians(qBound(-85.0511, lat, 85.0511));
     OsmTileCoord c;
+    const int maxTile = (1 << z) - 1;
     c.z = z;
-    c.x = static_cast<int>(std::floor((lon + 180.0) / 360.0 * n));
-    c.y = static_cast<int>(std::floor((1.0 - std::log(std::tan(latRad) + 1.0 / std::cos(latRad)) / M_PI) / 2.0 * n));
+    c.x = qBound(0, static_cast<int>(std::floor((lon + 180.0) / 360.0 * n)), maxTile);
+    c.y = qBound(0, static_cast<int>(std::floor((1.0 - std::log(std::tan(latRad) + 1.0 / std::cos(latRad)) / M_PI) / 2.0 * n)), maxTile);
     return c;
 }
 
@@ -195,9 +196,11 @@ double haversineDistanceKm(const GeoPoint &a, const GeoPoint &b)
     constexpr double R = 6371.0;
     const double dLat = qDegreesToRadians(b.lat - a.lat);
     const double dLon = qDegreesToRadians(b.lon - a.lon);
-    const double s = std::sin(dLat / 2.0) * std::sin(dLat / 2.0) +
-                     std::cos(qDegreesToRadians(a.lat)) * std::cos(qDegreesToRadians(b.lat)) *
-                     std::sin(dLon / 2.0) * std::sin(dLon / 2.0);
+    const double s = qBound(0.0,
+                            std::sin(dLat / 2.0) * std::sin(dLat / 2.0) +
+                            std::cos(qDegreesToRadians(a.lat)) * std::cos(qDegreesToRadians(b.lat)) *
+                            std::sin(dLon / 2.0) * std::sin(dLon / 2.0),
+                            1.0);
     return R * 2.0 * std::atan2(std::sqrt(s), std::sqrt(1.0 - s));
 }
 
@@ -361,16 +364,20 @@ QStringList buildVideoTrimCommand(const QString &inputPath, const QString &outpu
 QStringList buildVideoExportCommand(const VideoTimelineProject &proj, const QString &outputMp4)
 {
     QStringList args = {"ffmpeg", "-y"};
-    if (!proj.clips.isEmpty()) {
-        const auto &c = proj.clips.first();
+    if (proj.hardwareAccel)
+        args << "-vaapi_device" << "/dev/dri/renderD128";
+    for (const auto &c : proj.clips) {
         args << "-ss" << QString::number(c.inSec, 'f', 2)
              << "-to" << QString::number(c.outSec, 'f', 2)
              << "-i" << c.sourcePath;
     }
     if (!proj.musicTrackPath.isEmpty())
         args << "-i" << proj.musicTrackPath;
-    args << "-c:v" << (proj.hardwareAccel ? "h264_vaapi" : "libx264")
-         << "-c:a" << "aac" << outputMp4;
+    if (proj.hardwareAccel)
+        args << "-vf" << "format=nv12,hwupload" << "-c:v" << "h264_vaapi";
+    else
+        args << "-c:v" << "libx264";
+    args << "-c:a" << "aac" << outputMp4;
     return args;
 }
 
@@ -399,22 +406,38 @@ QImage compositePaintLayers(const QList<PaintLayer> &layers, const QSize &size)
 int floodFillImage(QImage &img, const QPoint &seed, const QColor &fillColor)
 {
     if (!img.rect().contains(seed)) return 0;
+    const int w = img.width();
+    const int h = img.height();
     const QRgb target = img.pixel(seed);
     const QRgb replacement = fillColor.rgba();
     if (target == replacement) return 0;
 
+    // Mark visited on enqueue so each pixel is visited at most once (even on RGB32 with alpha fill)
+    QVector<uint8_t> visited(static_cast<qsizetype>(w) * h, 0);
+    auto idx = [w](int x, int y) { return static_cast<qsizetype>(y) * w + x; };
+
     QQueue<QPoint> q;
+    visited[idx(seed.x(), seed.y())] = 1;
     q.enqueue(seed);
     int filled = 0;
-    while (!q.isEmpty() && filled < 500000) {
+    while (!q.isEmpty()) {
         const QPoint pt = q.dequeue();
-        if (!img.rect().contains(pt) || img.pixel(pt) != target) continue;
+        if (img.pixel(pt) != target) continue;
         img.setPixel(pt, replacement);
         ++filled;
-        q.enqueue(QPoint(pt.x() + 1, pt.y()));
-        q.enqueue(QPoint(pt.x() - 1, pt.y()));
-        q.enqueue(QPoint(pt.x(), pt.y() + 1));
-        q.enqueue(QPoint(pt.x(), pt.y() - 1));
+        const QPoint nbrs[4] = {
+            {pt.x() + 1, pt.y()}, {pt.x() - 1, pt.y()},
+            {pt.x(), pt.y() + 1}, {pt.x(), pt.y() - 1}
+        };
+        for (const QPoint &n : nbrs) {
+            if (n.x() >= 0 && n.x() < w && n.y() >= 0 && n.y() < h) {
+                const qsizetype k = idx(n.x(), n.y());
+                if (!visited[k] && img.pixel(n) == target) {
+                    visited[k] = 1;
+                    q.enqueue(n);
+                }
+            }
+        }
     }
     return filled;
 }
@@ -470,9 +493,10 @@ QString readLargeLogChunk(const QString &filePath, qint64 byteOffset, qint64 max
 // ============================================================================
 QStringList buildScreenRecordCommand(const QString &outputMp4, bool withMic, bool withSystemAudio, int delaySec)
 {
+    // wf-recorder does not support a --delay flag; callers schedule startup via QTimer when delaySec > 0.
+    Q_UNUSED(delaySec);
     QStringList args = {"wf-recorder", "-f", outputMp4};
     if (withMic || withSystemAudio) args << "--audio";
-    if (delaySec > 0) args << "--delay" << QString::number(delaySec);
     return args;
 }
 
