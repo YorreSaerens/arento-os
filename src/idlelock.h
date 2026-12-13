@@ -102,6 +102,7 @@ private:
     struct X11State;
     X11State *x = nullptr;
     QTimer *m_timer = nullptr;
+    QTimer *m_sleepReleaseTimer = nullptr;
     ScreenSaverService *m_saver = nullptr;
     QProcess *m_xprintidle = nullptr;
     qint64 m_xprintidleMs = -1;
