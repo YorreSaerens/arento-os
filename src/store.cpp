@@ -1,4 +1,5 @@
 #include "store.h"
+#include <memory>
 #include "icons.h"
 #include "asyncproc.h"
 #include <QPointer>
@@ -282,6 +283,9 @@ StoreAppV2::StoreAppV2(QWidget *parent)
     const QString iconDir = QDir::homePath() + "/.local/share/flatpak/appstream/flathub/x86_64/active/icons/128x128";
     if (!QDir(iconDir).exists() && !QStandardPaths::findExecutable("flatpak").isEmpty()) {
         auto *syncProc = new QProcess(this);
+        connect(syncProc, &QProcess::errorOccurred, this, [syncProc](QProcess::ProcessError err) {
+            if (err == QProcess::FailedToStart) syncProc->deleteLater();
+        });
         connect(syncProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
                 [this, syncProc](int code, QProcess::ExitStatus) {
             syncProc->deleteLater();
@@ -421,6 +425,13 @@ void StoreAppV2::installEntry(const StoreEntry &e, QProgressBar *bar, QLabel *st
         QPointer<QProgressBar> safeBar(bar);
         QPointer<QLabel> safeLbl(statusLbl);
         QPointer<QPushButton> safeBtn(actionBtn);
+        connect(proc, &QProcess::errorOccurred, this, [proc, safeBar, safeLbl, safeBtn](QProcess::ProcessError err) {
+            if (err != QProcess::FailedToStart) return;
+            if (safeBar) safeBar->hide();
+            if (safeBtn) safeBtn->setEnabled(true);
+            if (safeLbl) safeLbl->setText("Installatie kon niet starten (flatpak/bash ontbreekt).");
+            proc->deleteLater();
+        });
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
                 [this, proc, e, safeBar, safeLbl, safeBtn](int code, QProcess::ExitStatus st) {
             if (safeBar) safeBar->hide();
@@ -454,6 +465,13 @@ void StoreAppV2::uninstallEntry(const StoreEntry &e, QProgressBar *bar, QLabel *
         QPointer<QProgressBar> safeBar(bar);
         QPointer<QLabel> safeLbl(statusLbl);
         QPointer<QPushButton> safeBtn(actionBtn);
+        connect(proc, &QProcess::errorOccurred, this, [proc, safeBar, safeLbl, safeBtn](QProcess::ProcessError err) {
+            if (err != QProcess::FailedToStart) return;
+            if (safeBar) safeBar->hide();
+            if (safeBtn) safeBtn->setEnabled(true);
+            if (safeLbl) safeLbl->setText("Verwijderen kon niet starten (flatpak ontbreekt).");
+            proc->deleteLater();
+        });
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
                 [this, proc, e, safeBar, safeLbl, safeBtn](int code, QProcess::ExitStatus st) {
             if (safeBar) safeBar->hide();
@@ -1155,6 +1173,12 @@ void StoreAppV2::processQueueNext()
         m_queueBanner->show();
     }
     auto *proc = new QProcess(this);
+    connect(proc, &QProcess::errorOccurred, this, [this, proc, cur](QProcess::ProcessError err) {
+        if (err != QProcess::FailedToStart) return;
+        proc->deleteLater();
+        emit toastRequested("Arento Store", QString("Kon %1 niet installeren (flatpak ontbreekt).").arg(cur.name));
+        processQueueNext();
+    });
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, proc, cur](int code, QProcess::ExitStatus) {
         proc->deleteLater();
@@ -1215,6 +1239,12 @@ void StoreAppV2::loadRemoteDetailsAsync(const StoreEntry &e, QLabel *metaLbl, QL
 
     // 1. Fetch version, download size & installed size via flatpak remote-info
     auto *infoProc = new QProcess(this);
+    connect(infoProc, &QProcess::errorOccurred, this, [infoProc, pMeta](QProcess::ProcessError err) {
+        if (err == QProcess::FailedToStart) {
+            if (pMeta) pMeta->setText("Bron: Flathub (Flatpak — metadata niet beschikbaar)");
+            infoProc->deleteLater();
+        }
+    });
     connect(infoProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [infoProc, pMeta](int, QProcess::ExitStatus) {
         const QString out = QString::fromUtf8(infoProc->readAllStandardOutput());
@@ -1236,12 +1266,30 @@ void StoreAppV2::loadRemoteDetailsAsync(const StoreEntry &e, QLabel *metaLbl, QL
     infoProc->start("flatpak", {"remote-info", "--user", "flathub", fid});
 
     // 2. Fetch screenshots & release notes from Flathub API v2
+    auto setShotsPlaceholder = [](const QPointer<QWidget> &shotsW, const QString &text) {
+        if (!shotsW) return;
+        auto *hl = qobject_cast<QHBoxLayout *>(shotsW->layout());
+        if (!hl || hl->count() < 1) return;
+        if (auto *lbl = qobject_cast<QLabel *>(hl->itemAt(0)->widget())) {
+            if (lbl->text().startsWith("Schermafbeeldingen"))
+                lbl->setText(text);
+        }
+    };
     auto *apiProc = new QProcess(this);
+    connect(apiProc, &QProcess::errorOccurred, this, [apiProc, pShots, setShotsPlaceholder](QProcess::ProcessError err) {
+        if (err == QProcess::FailedToStart) {
+            setShotsPlaceholder(pShots, "Schermafbeeldingen niet beschikbaar (curl ontbreekt).");
+            apiProc->deleteLater();
+        }
+    });
     connect(apiProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, apiProc, fid, pRel, pShots](int code, QProcess::ExitStatus) {
+            [this, apiProc, fid, pRel, pShots, setShotsPlaceholder](int code, QProcess::ExitStatus) {
         const QByteArray raw = apiProc->readAllStandardOutput();
         apiProc->deleteLater();
-        if (code != 0 || raw.isEmpty()) return;
+        if (code != 0 || raw.isEmpty()) {
+            setShotsPlaceholder(pShots, "Schermafbeeldingen niet beschikbaar.");
+            return;
+        }
         const auto obj = QJsonDocument::fromJson(raw).object();
 
         // Release notes
@@ -1262,6 +1310,8 @@ void StoreAppV2::loadRemoteDetailsAsync(const StoreEntry &e, QLabel *metaLbl, QL
         QDir().mkpath(cacheDir);
         int count = 0;
         bool clearedPlaceholder = false;
+        auto pendingDls = std::make_shared<int>(0);
+        auto loadedShots = std::make_shared<int>(0);
         for (const auto &sv : shots) {
             if (count >= 3) break;
             const auto sizes = sv.toObject().value("sizes").toArray();
@@ -1272,7 +1322,7 @@ void StoreAppV2::loadRemoteDetailsAsync(const StoreEntry &e, QLabel *metaLbl, QL
             }
             if (imgUrl.isEmpty()) continue;
             const QString localFile = QDir(cacheDir).filePath(QString("%1_%2.png").arg(fid).arg(count));
-            auto renderShot = [pShots, &clearedPlaceholder](const QString &file) {
+            auto renderShot = [pShots, &clearedPlaceholder, loadedShots](const QString &file) {
                 if (!pShots) return;
                 auto *hl = qobject_cast<QHBoxLayout *>(pShots->layout());
                 if (!hl) return;
@@ -1286,6 +1336,7 @@ void StoreAppV2::loadRemoteDetailsAsync(const StoreEntry &e, QLabel *metaLbl, QL
                 }
                 QPixmap pm(file);
                 if (!pm.isNull()) {
+                    ++(*loadedShots);
                     auto *lbl = new QLabel(pShots);
                     lbl->setPixmap(pm.scaled(290, 174, Qt::KeepAspectRatio, Qt::SmoothTransformation));
                     lbl->setStyleSheet("border: 1px solid rgba(128,128,128,55); border-radius: 8px; padding: 2px;");
@@ -1295,29 +1346,46 @@ void StoreAppV2::loadRemoteDetailsAsync(const StoreEntry &e, QLabel *metaLbl, QL
             if (QFile::exists(localFile)) {
                 renderShot(localFile);
             } else {
+                ++(*pendingDls);
                 auto *dl = new QProcess(this);
+                auto onDlDone = [pShots, pendingDls, loadedShots, setShotsPlaceholder]() {
+                    if (--(*pendingDls) == 0 && *loadedShots == 0)
+                        setShotsPlaceholder(pShots, "Schermafbeeldingen konden niet worden geladen.");
+                };
+                connect(dl, &QProcess::errorOccurred, this, [dl, onDlDone](QProcess::ProcessError err) {
+                    if (err == QProcess::FailedToStart) {
+                        dl->deleteLater();
+                        onDlDone();
+                    }
+                });
                 connect(dl, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                        [dl, pShots, localFile](int dc, QProcess::ExitStatus) {
+                        [dl, pShots, localFile, loadedShots, onDlDone](int dc, QProcess::ExitStatus) {
                     dl->deleteLater();
-                    if (dc != 0 || !pShots || !QFile::exists(localFile)) return;
-                    auto *hl = qobject_cast<QHBoxLayout *>(pShots->layout());
-                    if (!hl) return;
-                    if (hl->count() >= 1 && qobject_cast<QLabel *>(hl->itemAt(0)->widget())
-                        && qobject_cast<QLabel *>(hl->itemAt(0)->widget())->text().startsWith("Schermafbeeldingen")) {
-                        hl->itemAt(0)->widget()->deleteLater();
+                    if (dc == 0 && pShots && QFile::exists(localFile)) {
+                        auto *hl = qobject_cast<QHBoxLayout *>(pShots->layout());
+                        if (hl) {
+                            if (hl->count() >= 1 && qobject_cast<QLabel *>(hl->itemAt(0)->widget())
+                                && qobject_cast<QLabel *>(hl->itemAt(0)->widget())->text().startsWith("Schermafbeeldingen")) {
+                                hl->itemAt(0)->widget()->deleteLater();
+                            }
+                            QPixmap pm(localFile);
+                            if (!pm.isNull()) {
+                                ++(*loadedShots);
+                                auto *lbl = new QLabel(pShots);
+                                lbl->setPixmap(pm.scaled(290, 174, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                                lbl->setStyleSheet("border: 1px solid rgba(128,128,128,55); border-radius: 8px; padding: 2px;");
+                                hl->insertWidget(qMax(0, hl->count() - 1), lbl);
+                            }
+                        }
                     }
-                    QPixmap pm(localFile);
-                    if (!pm.isNull()) {
-                        auto *lbl = new QLabel(pShots);
-                        lbl->setPixmap(pm.scaled(290, 174, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-                        lbl->setStyleSheet("border: 1px solid rgba(128,128,128,55); border-radius: 8px; padding: 2px;");
-                        hl->insertWidget(qMax(0, hl->count() - 1), lbl);
-                    }
+                    onDlDone();
                 });
                 dl->start("curl", {"-sL", "--max-time", "5", "-o", localFile, imgUrl});
             }
             ++count;
         }
+        if (*pendingDls == 0 && *loadedShots == 0)
+            setShotsPlaceholder(pShots, "Geen schermafbeeldingen beschikbaar.");
     });
     apiProc->start("curl", {"-sL", "--max-time", "4", "https://flathub.org/api/v2/appstream/" + fid});
 }
