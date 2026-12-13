@@ -414,6 +414,23 @@ void X11WindowTracker::minimizeAll()
     XFlush(d->display);
 }
 
+void X11WindowTracker::setShowingDesktop(bool show)
+{
+    if (!d->display)
+        return;
+    ScopedX11ErrorGuard guard(d->display);
+    Atom netShowingDesktop = XInternAtom(d->display, "_NET_SHOWING_DESKTOP", False);
+    XEvent ev;
+    std::memset(&ev, 0, sizeof(ev));
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = d->root;
+    ev.xclient.message_type = netShowingDesktop;
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = show ? 1 : 0;
+    XSendEvent(d->display, d->root, False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    XFlush(d->display);
+}
+
 void X11WindowTracker::snapWindow(unsigned long xid, const QRect &targetRect) const
 {
     if (!d->display || xid == 0 || !targetRect.isValid())

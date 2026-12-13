@@ -32,6 +32,7 @@ class TaskViewOverlay;
 class WindowThumbCard;
 struct SwitchItem;
 class GestureEngine;
+class QPropertyAnimation;
 class ScreenShareBorderOverlay;
 class DbusNotificationServer;
 class GameBarOverlay;
@@ -232,6 +233,12 @@ private:
     QSet<int> m_stickyAllDesktops;
     QMap<int, QString> m_desktopWallpapers;
     QMap<int, QPoint> m_swipeOriginPos;
+    QMap<int, QPointer<QPropertyAnimation>> m_vdeskAnims;
+    QMap<int, QPoint> m_vdeskTargetPos;
+    QSet<int> m_vdeskMinimized;
+    bool m_showDesktopActive = false;
+    QSet<int> m_showDesktopHidden;
+    bool m_switchingDesktopWallpaper = false;
     int m_currentDesktop = 0;
     int m_desktopCount = 2;
     QString m_lastTopologySig;
@@ -297,6 +304,7 @@ private:
     bool m_syncingTheme = false;
     QString m_bgColor = "#0b5cad";
     QPixmap m_wallpaper;
+    QPixmap m_defaultWallpaper;
 
     // Rubber-band desktop selection
     bool m_selecting = false;
