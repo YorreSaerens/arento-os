@@ -3,6 +3,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QUuid>
 
 namespace RecoveryNetwork {
 
@@ -97,13 +98,35 @@ WifiChannelInfo classifyWifiFrequency(int freqMhz, bool mloCapable)
     return info;
 }
 
+namespace {
+QString stripIniLine(QString s)
+{
+    s.remove(QRegularExpression(QStringLiteral("[\\r\\n\\x00]")));
+    return s.trimmed();
+}
+QString escapeJsString(QString s)
+{
+    s.remove(QRegularExpression(QStringLiteral("[\\r\\n\\x00]")));
+    s.replace('\\', "\\\\").replace('"', "\\\"");
+    return s;
+}
+} // namespace
+
 QString generateEnterpriseNmProfile(const EnterpriseWifiConfig &cfg)
 {
-    return QString("[connection]\nid=%1\ntype=wifi\n\n"
-                   "[wifi]\nssid=%1\nmode=infrastructure\n\n"
-                   "[wifi-security]\nkey-mgmt=wpa-eap\n\n"
-                   "[802-1x]\neap=%2;\nidentity=%3\nca-cert=%4\nphase2-auth=mschapv2\n")
-        .arg(cfg.ssid, cfg.eapMethod, cfg.identity, cfg.caCertPath);
+    const QString ssid = stripIniLine(cfg.ssid);
+    const QString eap = stripIniLine(cfg.eapMethod).toLower();
+    const QString ident = stripIniLine(cfg.identity);
+    const QString ca = stripIniLine(cfg.caCertPath);
+    const QString uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QString out = QString("[connection]\nid=%1\nuuid=%2\ntype=wifi\n\n"
+                          "[wifi]\nssid=%1\nmode=infrastructure\n\n"
+                          "[wifi-security]\nkey-mgmt=wpa-eap\n\n"
+                          "[802-1x]\neap=%3;\nidentity=%4\nca-cert=%5\n")
+        .arg(ssid, uuid, eap, ident, ca);
+    if (eap != QLatin1String("tls"))
+        out += QStringLiteral("phase2-auth=mschapv2\n");
+    return out;
 }
 
 QStringList supportedVpnProtocols()
@@ -130,17 +153,21 @@ bool isMobileDataCapExceeded(const MobileBroadbandConfig &cfg)
 
 QString generatePacProxyScript(const QString &proxyHost, int port, const QStringList &directDomains)
 {
+    const int safePort = qBound(1, port, 65535);
+    const QString safeHost = escapeJsString(proxyHost.trimmed());
     QString script = "function FindProxyForURL(url, host) {\n";
     for (const QString &d : directDomains)
-        script += QString("  if (shExpMatch(host, \"%1\")) return \"DIRECT\";\n").arg(d);
-    script += QString("  return \"PROXY %1:%2; DIRECT\";\n}\n").arg(proxyHost).arg(port);
+        script += QString("  if (shExpMatch(host, \"%1\")) return \"DIRECT\";\n").arg(escapeJsString(d.trimmed()));
+    script += QString("  return \"PROXY %1:%2; DIRECT\";\n}\n").arg(safeHost).arg(safePort);
     return script;
 }
 
 QString generateMacRandomizationConfig(const QString &ssid, bool randomPerConnection)
 {
-    return QString("[connection]\nid=%1\n[wifi]\ncloned-mac-address=%2\n")
-        .arg(ssid, randomPerConnection ? "random" : "stable");
+    const QString safeSsid = stripIniLine(ssid);
+    const QString uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    return QString("[connection]\nid=%1\nuuid=%2\n[wifi]\ncloned-mac-address=%3\n")
+        .arg(safeSsid, uuid, randomPerConnection ? "random" : "stable");
 }
 
 QList<MdnsServiceEntry> parseAvahiBrowseOutput(const QString &avahiOutput)

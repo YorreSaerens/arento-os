@@ -1,4 +1,5 @@
 #include "storepro.h"
+#include <QUrl>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -137,10 +138,24 @@ QStringList buildDebInstallCommand(const QString &debFilePath)
     return {"pkexec", "apt-get", "install", "-y", "--fix-broken", debFilePath};
 }
 
+namespace {
+QString stripDesktopCtrl(QString s)
+{
+    s.remove(QRegularExpression(QStringLiteral("[\\r\\n\\x00]")));
+    return s;
+}
+QString escapeDesktopExecArg(QString s)
+{
+    s = stripDesktopCtrl(s);
+    s.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('`', "\\`").replace('%', "%%");
+    return s;
+}
+} // namespace
+
 QString generateAppImageDesktopEntry(const QString &appName, const QString &appImagePath, const QString &iconPath)
 {
-    return QString("[Desktop Entry]\nType=Application\nName=%1\nExec=\"%2\" %%U\nIcon=%3\nTerminal=false\nCategories=Utility;\n")
-        .arg(appName, appImagePath, iconPath);
+    return QString("[Desktop Entry]\nType=Application\nName=%1\nExec=\"%2\" %U\nIcon=%3\nTerminal=false\nCategories=Utility;\n")
+        .arg(stripDesktopCtrl(appName), escapeDesktopExecArg(appImagePath), stripDesktopCtrl(iconPath));
 }
 
 // 5. Background Update Service
@@ -176,8 +191,16 @@ bool isAppBlockedForChild(const QString &oarsIntensity, int childAge)
 // 7. PWA Installer
 QString generatePwaDesktopEntry(const QString &appName, const QString &url, const QString &iconPath, const QString &browserCmd)
 {
-    return QString("[Desktop Entry]\nType=Application\nName=%1\nExec=%2 --app=%3 --class=%1\nIcon=%4\nTerminal=false\nCategories=Network;WebBrowser;\n")
-        .arg(appName, browserCmd, url, iconPath);
+    const QUrl parsed(url.trimmed());
+    const QString scheme = parsed.scheme().toLower();
+    if (!parsed.isValid() || (scheme != QLatin1String("https") && scheme != QLatin1String("http")))
+        return {};
+    const QString safeName = stripDesktopCtrl(appName);
+    const QString safeBrowser = escapeDesktopExecArg(browserCmd);
+    const QString safeUrl = escapeDesktopExecArg(parsed.toString(QUrl::FullyEncoded));
+    const QString safeClass = escapeDesktopExecArg(safeName);
+    return QString("[Desktop Entry]\nType=Application\nName=%1\nExec=\"%2\" \"--app=%3\" \"--class=%4\"\nIcon=%5\nTerminal=false\nCategories=Network;WebBrowser;\n")
+        .arg(safeName, safeBrowser, safeUrl, safeClass, stripDesktopCtrl(iconPath));
 }
 
 // 8. Arento Flatpak Remote
