@@ -3936,7 +3936,11 @@ QWidget *SettingsApp::createPrintersSubpage()
         vl->addWidget(makeInfoCard("Printers", "Geen printers geconfigureerd (CUPS driverless IPP gereed)", page));
     } else {
         for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
+            if (!ln.startsWith(QLatin1String("printer ")))
+                continue;
             const QString pname = ln.section(' ', 1, 1);
+            if (pname.isEmpty())
+                continue;
             auto *row = new QWidget(page);
             row->setObjectName("card");
             auto *rl = new QHBoxLayout(row);

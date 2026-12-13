@@ -134,8 +134,10 @@ static QString logindActionStr(PowerAction a)
 
 QString generateLogindPowerConfig(const PowerButtonLidConfig &cfg)
 {
-    return QString("[Login]\nHandleLidSwitch=%1\nHandleLidSwitchExternalPower=%2\nHandlePowerKey=%3\n")
-        .arg(logindActionStr(cfg.lidBattery), logindActionStr(cfg.lidAc), logindActionStr(cfg.powerButtonAc));
+    return QString("[Login]\nHandleLidSwitch=%1\nHandleLidSwitchExternalPower=%2\n"
+                   "HandlePowerKey=%3\nHandlePowerKeyLongPress=%4\n")
+        .arg(logindActionStr(cfg.lidBattery), logindActionStr(cfg.lidAc),
+             logindActionStr(cfg.powerButtonAc), logindActionStr(cfg.powerButtonBattery));
 }
 
 // 6. Keyboard Backlight Slider
@@ -307,7 +309,10 @@ QStringList buildSaneScanCommand(const QString &format, int dpi, const QString &
 // 13. Color Calibration & colord ICC Manager
 QStringList buildColordAssignIccCommand(const QString &deviceId, const QString &iccPath)
 {
-    return {"colormgr", "device-add-profile", deviceId, iccPath};
+    return {"sh", "-c",
+            "pid=$(colormgr import-profile \"$2\" | awk '/Profile ID:/{print $3; exit}'); "
+            "[ -n \"$pid\" ] && colormgr device-add-profile \"$1\" \"$pid\"",
+            "--", deviceId, iccPath};
 }
 
 } // namespace HardwarePro
