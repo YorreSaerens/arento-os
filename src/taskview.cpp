@@ -19,6 +19,7 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QLineEdit>
+#include <QFocusEvent>
 #include <QPropertyAnimation>
 #include <QSettings>
 
@@ -423,10 +424,14 @@ bool thumbLayoutFits(const QList<QSize> &aspects, const QRect &area, int spacing
     for (const QSize &a : aspects)
         sizes << WindowThumbCard::cardSizeFor(a, thumbH);
     const QList<QRect> rects = layoutThumbCards(sizes, area, spacing);
+    // Both directions: a single card wider than the area is not cut off at the right
     int bottom = area.top();
-    for (const QRect &r : rects)
+    int right = area.left();
+    for (const QRect &r : rects) {
         bottom = qMax(bottom, r.bottom());
-    return bottom <= area.bottom();
+        right = qMax(right, r.right());
+    }
+    return bottom <= area.bottom() && right <= area.right();
 }
 
 int fitThumbHeightIn(const QList<QSize> &aspects, const QRect &area, int spacing, int maxH, int minH)
@@ -549,8 +554,10 @@ void TaskViewOverlay::open(const QRect &area)
     m_backdrop = wasVisible ? m_backdrop : blurredScreenBackdrop(area);
     setGeometry(area);
     relayout();
-    if (!wasVisible)
+    if (!wasVisible) {
+        m_deskFocus = -1; // the keyboard starts on the window cards
         animateOpen();
+    }
     show();
     raise();
     activateWindow();
@@ -619,29 +626,118 @@ void TaskViewOverlay::paintEvent(QPaintEvent *)
     }
 }
 
+bool TaskViewOverlay::focusNextPrevChild(bool next)
+{
+    Q_UNUSED(next);
+    return false;
+}
+
 void TaskViewOverlay::keyPressEvent(QKeyEvent *e)
 {
+    // A key the rename editor ignored (e.g. F2) propagates back to this overlay: stop here
+    // instead of sending it to the editor again (endless recursion)
+    if (m_forwardingKey)
+        return;
     // Inline desktop rename: the keyboard grab sends every key here, hand them to the editor
     if (auto *edit = qobject_cast<QLineEdit *>(QApplication::focusWidget()); edit && isAncestorOf(edit)) {
         auto *deskCard = qobject_cast<DesktopStripCard *>(edit->parentWidget());
         if (deskCard && deskCard->isRenaming()) {
             if (e->key() == Qt::Key_Escape)
                 deskCard->cancelRename();
-            else
+            else {
+                m_forwardingKey = true;
                 QApplication::sendEvent(edit, e);
+                m_forwardingKey = false;
+            }
             return;
         }
     }
     const int n = m_cards.size();
+    // Desktop strip (setBottomWidget): Tab moves on from the last window card into the desktop
+    // cards and back. The keyboard grab sends every key here, so the keys for the focused
+    // desktop card (Enter, Space, F2) are forwarded to it.
+    QList<DesktopStripCard *> desks;
+    if (auto *strip = qobject_cast<VirtualDesktopStrip *>(m_bottom.data())) {
+        desks = strip->cards();
+        if (strip->newDesktopCard())
+            desks.append(strip->newDesktopCard());
+    }
+    const int d = desks.size();
+    if (m_deskFocus >= d)
+        m_deskFocus = d - 1; // strip rebuilt with fewer cards
+    // A rename started with the mouse gives its card the focus without a Tab: follow the real
+    // focus, so the next key goes to that card and not to the one Tab reached before
+    for (int i = 0; i < d; ++i) {
+        if (!desks.at(i)->hasFocus() || m_deskFocus == i)
+            continue;
+        m_deskFocus = i;
+        for (auto *c : m_cards)
+            c->setSelected(false);
+        break;
+    }
+    const auto focusDesk = [&](int idx) {
+        m_deskFocus = idx;
+        if (idx >= 0) {
+            desks.at(idx)->setFocus(Qt::TabFocusReason);
+            for (auto *c : m_cards)
+                c->setSelected(false);
+        } else {
+            setFocus(Qt::TabFocusReason);
+        }
+    };
+    if (m_deskFocus >= 0) {
+        switch (e->key()) {
+        case Qt::Key_Escape:
+            dismiss();
+            return;
+        case Qt::Key_Tab:
+            if (e->modifiers() & Qt::MetaModifier) { dismiss(); return; }
+            if (m_deskFocus + 1 < d) {
+                focusDesk(m_deskFocus + 1);
+            } else {
+                focusDesk(-1);
+                if (n) setSelectedIndex(0);
+            }
+            return;
+        case Qt::Key_Backtab:
+            if (m_deskFocus > 0) {
+                focusDesk(m_deskFocus - 1);
+            } else {
+                focusDesk(-1);
+                if (n) setSelectedIndex(n - 1);
+            }
+            return;
+        case Qt::Key_Right:
+        case Qt::Key_Down:
+            focusDesk(qMin(d - 1, m_deskFocus + 1));
+            return;
+        case Qt::Key_Left:
+        case Qt::Key_Up:
+            focusDesk(qMax(0, m_deskFocus - 1));
+            return;
+        case Qt::Key_Return:
+        case Qt::Key_Enter:
+        case Qt::Key_Space:
+        case Qt::Key_F2:
+            m_forwardingKey = true;
+            QApplication::sendEvent(desks.at(m_deskFocus), e);
+            m_forwardingKey = false;
+            return;
+        default:
+            return;
+        }
+    }
     switch (e->key()) {
     case Qt::Key_Escape:
         dismiss();
         return;
     case Qt::Key_Tab:
         if (e->modifiers() & Qt::MetaModifier) { dismiss(); return; } // Win+Tab toggles
+        if (d && (n == 0 || m_sel >= n - 1)) { focusDesk(0); return; }
         if (n) setSelectedIndex((m_sel + 1) % n);
         return;
     case Qt::Key_Backtab:
+        if (d && (n == 0 || m_sel <= 0)) { focusDesk(d - 1); return; }
         if (n) setSelectedIndex((m_sel - 1 + n) % n);
         return;
     case Qt::Key_Right:
@@ -700,7 +796,8 @@ DesktopStripCard::DesktopStripCard(int index, const DesktopInfo &info, bool dark
     setObjectName(m_index < 0 ? QStringLiteral("newDeskCard") : QStringLiteral("deskCard"));
     setAttribute(Qt::WA_Hover, true);
     setMouseTracking(true);
-    setFocusPolicy(Qt::NoFocus);
+    // Tab reaches every card, also "Nieuw bureaublad" when the strip has scrolled it away
+    setFocusPolicy(Qt::TabFocus);
     setAcceptDrops(m_index >= 0);
     setFixedSize(cardSize());
     setAccessibleName(m_info.name);
@@ -735,8 +832,9 @@ void DesktopStripCard::beginRename()
             " border-radius: 4px; padding: 0 4px; font-size: 12px; }")
             .arg(m_dark ? "#2d2d2d" : "#ffffff", m_dark ? "#ffffff" : "#1a1a1a",
                  m_dark ? "rgba(255,255,255,24)" : "rgba(0,0,0,24)", accentColor(m_dark).name()));
-        // Enter and focus loss both end in editingFinished
+        // Enter and focus loss both end the rename (Enter through the event filter)
         connect(m_edit, &QLineEdit::editingFinished, this, [this] { finishRename(true); });
+        m_edit->installEventFilter(this);
     }
     m_renaming = true;
     m_edit->setText(m_info.name);
@@ -757,6 +855,8 @@ void DesktopStripCard::finishRename(bool commit)
         return;
     m_renaming = false; // before hide(): moving focus away emits editingFinished again
     const QString name = m_edit->text().trimmed();
+    if (m_edit->hasFocus())
+        setFocus(Qt::OtherFocusReason); // Enter / Esc: the keyboard stays on this card
     m_edit->hide();
     if (commit && !name.isEmpty() && name != m_info.name) {
         m_info.name = name;
@@ -775,6 +875,12 @@ void DesktopStripCard::paintEvent(QPaintEvent *)
         QColor dropFill = accentColor(m_dark);
         dropFill.setAlpha(40);
         p.setBrush(m_dropTarget ? dropFill : hoverFill(m_dark));
+        p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 8, 8);
+    }
+    if (hasFocus() && !isRenaming()) {
+        // Keyboard focus ring, like Windows 11's focus visual
+        p.setPen(QPen(textColor(m_dark), 2));
+        p.setBrush(Qt::NoBrush);
         p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 8, 8);
     }
 
@@ -878,6 +984,54 @@ void DesktopStripCard::mouseReleaseEvent(QMouseEvent *e)
         emit activated(m_index);
 }
 
+bool DesktopStripCard::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_edit && event->type() == QEvent::KeyPress) {
+        const int key = static_cast<QKeyEvent *>(event)->key();
+        if (key == Qt::Key_Return || key == Qt::Key_Enter) {
+            // QLineEdit ignores Enter, which would then reach keyPressEvent() and activate
+            // the desktop as well: consume it here
+            finishRename(true);
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void DesktopStripCard::keyPressEvent(QKeyEvent *e)
+{
+    if (!isRenaming() && e->modifiers() == Qt::NoModifier) {
+        switch (e->key()) {
+        case Qt::Key_Return:
+        case Qt::Key_Enter:
+        case Qt::Key_Space:
+            emit activated(m_index);
+            return;
+        case Qt::Key_F2:
+            if (!isNewDesktopCard()) {
+                beginRename();
+                return;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    QWidget::keyPressEvent(e);
+}
+
+void DesktopStripCard::focusInEvent(QFocusEvent *e)
+{
+    update();
+    QWidget::focusInEvent(e);
+}
+
+void DesktopStripCard::focusOutEvent(QFocusEvent *e)
+{
+    update();
+    QWidget::focusOutEvent(e);
+}
+
 void DesktopStripCard::contextMenuEvent(QContextMenuEvent *e)
 {
     if (!isNewDesktopCard())
@@ -919,6 +1073,20 @@ VirtualDesktopStrip::VirtualDesktopStrip(QWidget *parent) : QWidget(parent)
 {
     setObjectName(QStringLiteral("vdeskStrip"));
     setAccessibleName(QStringLiteral("Bureaubladen"));
+    m_scroll = new QScrollArea(this);
+    m_scroll->setObjectName(QStringLiteral("vdeskScroll"));
+    m_scroll->setFrameShape(QFrame::NoFrame);
+    m_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_scroll->setFocusPolicy(Qt::NoFocus);
+    m_scroll->setAlignment(Qt::AlignCenter);
+    m_scroll->setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
+    m_scroll->viewport()->setAutoFillBackground(false);
+    m_scroll->viewport()->setStyleSheet(QStringLiteral("background: transparent;"));
+    m_content = new QWidget;
+    m_content->setAutoFillBackground(false);
+    m_scroll->setWidget(m_content);
+    m_scroll->setWidgetResizable(false);
     resize(sizeHint());
 }
 
@@ -935,7 +1103,8 @@ void VirtualDesktopStrip::setDesktops(const QList<DesktopInfo> &desktops, bool d
     delete m_newCard;
     m_newCard = nullptr;
     for (int i = 0; i < desktops.size(); ++i) {
-        auto *c = new DesktopStripCard(i, desktops.at(i), dark, this);
+        auto *c = new DesktopStripCard(i, desktops.at(i), dark, m_content);
+        c->installEventFilter(this);
         connect(c, &DesktopStripCard::activated, this, &VirtualDesktopStrip::desktopActivated);
         connect(c, &DesktopStripCard::renamed, this, &VirtualDesktopStrip::desktopRenamed);
         connect(c, &DesktopStripCard::windowDropped, this, &VirtualDesktopStrip::windowDropped);
@@ -943,7 +1112,8 @@ void VirtualDesktopStrip::setDesktops(const QList<DesktopInfo> &desktops, bool d
         c->show();
         m_cards << c;
     }
-    m_newCard = new DesktopStripCard(-1, DesktopInfo{}, dark, this);
+    m_newCard = new DesktopStripCard(-1, DesktopInfo{}, dark, m_content);
+    m_newCard->installEventFilter(this);
     connect(m_newCard, &DesktopStripCard::activated, this, [this] { emit newDesktopRequested(); });
     m_newCard->show();
     relayout();
@@ -952,6 +1122,7 @@ void VirtualDesktopStrip::setDesktops(const QList<DesktopInfo> &desktops, bool d
 
 void VirtualDesktopStrip::relayout()
 {
+    m_scroll->setGeometry(rect());
     QList<DesktopStripCard *> all = m_cards;
     if (m_newCard)
         all << m_newCard;
@@ -960,11 +1131,17 @@ void VirtualDesktopStrip::relayout()
     const QSize cs = DesktopStripCard::cardSize();
     constexpr int gap = 8;
     const int total = int(all.size()) * cs.width() + (int(all.size()) - 1) * gap;
-    int x = qMax(8, (width() - total) / 2);
-    const int y = qMax(0, (height() - cs.height()) / 2);
+    // Centred when they fit; otherwise the content is wider than the strip and scrolls
+    m_content->resize(qMax(width(), total + 16), cs.height() + 8);
+    int x = qMax(8, (m_content->width() - total) / 2);
     for (auto *c : all) {
-        c->move(x, y);
+        c->move(x, 4);
         x += cs.width() + gap;
+    }
+    // A resize brings no new FocusIn: keep the card that has the keyboard in view
+    for (auto *c : all) {
+        if (c->hasFocus() || c->isRenaming())
+            m_scroll->ensureWidgetVisible(c, 8, 0);
     }
 }
 
@@ -972,6 +1149,15 @@ void VirtualDesktopStrip::resizeEvent(QResizeEvent *e)
 {
     QWidget::resizeEvent(e);
     relayout();
+}
+
+bool VirtualDesktopStrip::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::FocusIn) {
+        if (auto *card = qobject_cast<DesktopStripCard *>(watched))
+            m_scroll->ensureWidgetVisible(card, 8, 0);
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void VirtualDesktopStrip::paintEvent(QPaintEvent *)

@@ -3,10 +3,12 @@
 #include "fluentfont.h"
 #include "theme.h"
 #include "useraccount.h"
+#include "asyncproc.h"
 #include <QAbstractItemModel>
 #include <QEvent>
 #include <QFontMetrics>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -735,12 +737,11 @@ QWidget *SetupWizard::buildKeyboardPage()
     }
     list->setCurrentRow(row);
     m_keyboard = list->item(row)->text();
+    m_keyboardCode = list->item(row)->data(kValueRole).toString();
     connect(list, &QListWidget::currentRowChanged, this, [this, list](int r) {
         if (r < 0) return;
-        const QString code = list->item(r)->data(kValueRole).toString();
         m_keyboard = list->item(r)->text();
-        QSettings("Arento", "ArentoOS").setValue("input/keyboard", code);
-        QProcess::startDetached("setxkbmap", {code});
+        applyKeyboardLayout(list->item(r)->data(kValueRole).toString());
     });
     fitList(list);
     l->addWidget(list);
@@ -749,6 +750,17 @@ QWidget *SetupWizard::buildKeyboardPage()
     l->addWidget(test);
     l->addStretch();
     return page;
+}
+
+void SetupWizard::applyKeyboardLayout(const QString &code)
+{
+    if (code.isEmpty())
+        return;
+    m_keyboardCode = code;
+    QSettings("Arento", "ArentoOS").setValue("input/keyboard", code);
+    // No display server to apply it to on the offscreen platform (tests)
+    if (QGuiApplication::platformName() != QLatin1String("offscreen"))
+        QProcess::startDetached("setxkbmap", {code});
 }
 
 QWidget *SetupWizard::buildNetworkPage()
@@ -799,47 +811,57 @@ QWidget *SetupWizard::buildNetworkPage()
 
 void SetupWizard::scanNetworks()
 {
+    // Both nmcli calls run asynchronously: the wizard keeps responding while they run
     m_networkScanned = true;
+    const int scan = ++m_scanGeneration;
     m_wifiList->clear();
-    bool connected = false;
-    QString activeName;
-    QProcess st;
-    st.start("nmcli", {"-t", "-f", "TYPE,STATE,CONNECTION", "dev"});
-    if (st.waitForFinished(2000)) {
-        const QStringList lines = QString::fromUtf8(st.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
-        for (const QString &ln : lines) {
-            const QStringList parts = ln.split(':');
-            if (parts.size() >= 3 && parts[1] == "connected") {
-                connected = true;
-                activeName = parts[2];
+    m_netStatus->setText("Netwerken zoeken...");
+    AsyncProc::run("nmcli", {"-t", "-f", "TYPE,STATE,CONNECTION", "dev"}, this,
+                   [this, scan](int code, const QString &out, const QString &) {
+        if (scan != m_scanGeneration)
+            return; // "Vernieuwen" started a newer scan
+        bool connected = false;
+        QString activeName;
+        if (code == 0) {
+            const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
+            for (const QString &ln : lines) {
+                const QStringList parts = ln.split(':');
+                if (parts.size() >= 3 && parts[1] == "connected") {
+                    connected = true;
+                    activeName = parts[2];
+                }
             }
         }
-    }
-    m_netStatus->setText(connected
-        ? QString("Verbonden met %1").arg(activeName)
-        : QString("Kies een netwerk om verbinding te maken."));
+        m_netStatus->setText(connected
+            ? QString("Verbonden met %1").arg(activeName)
+            : QString("Kies een netwerk om verbinding te maken."));
 
-    QProcess wp;
-    wp.start("nmcli", {"-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list"});
-    if (wp.waitForFinished(3000)) {
-        const QStringList lines = QString::fromUtf8(wp.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
-        for (const QString &ln : lines) {
-            const QStringList parts = ln.split(':');
-            if (parts.size() >= 2 && !parts[0].trimmed().isEmpty()) {
-                const bool secured = parts.size() >= 3 && !parts[2].isEmpty() && parts[2] != "--";
-                addRow(m_wifiList, parts[0],
-                       QString("%1  •  %2%").arg(secured ? QString("Beveiligd") : QString("Open"), parts[1]),
-                       parts[0]);
+        AsyncProc::run("nmcli", {"-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list"}, this,
+                       [this, scan, connected](int wifiCode, const QString &wifiOut, const QString &) {
+            if (scan != m_scanGeneration)
+                return;
+            m_wifiList->clear();
+            if (wifiCode == 0) {
+                const QStringList lines = wifiOut.split('\n', Qt::SkipEmptyParts);
+                for (const QString &ln : lines) {
+                    const QStringList parts = ln.split(':');
+                    if (parts.size() >= 2 && !parts[0].trimmed().isEmpty()) {
+                        const bool secured = parts.size() >= 3 && !parts[2].isEmpty() && parts[2] != "--";
+                        addRow(m_wifiList, parts[0],
+                               QString("%1  •  %2%").arg(secured ? QString("Beveiligd") : QString("Open"), parts[1]),
+                               parts[0]);
+                    }
+                }
             }
-        }
-    }
-    if (m_wifiList->count() == 0) {
-        auto *it = addRow(m_wifiList,
-                          connected ? QString("Bekabelde verbinding actief") : QString("Geen netwerken gevonden"),
-                          connected ? QString("U hebt geen Wi-Fi nodig om verder te gaan.")
-                                    : QString("U kunt deze stap overslaan en later verbinding maken."));
-        it->setFlags(Qt::ItemIsEnabled);
-    }
+            if (m_wifiList->count() == 0) {
+                auto *it = addRow(m_wifiList,
+                                  connected ? QString("Bekabelde verbinding actief") : QString("Geen netwerken gevonden"),
+                                  connected ? QString("U hebt geen Wi-Fi nodig om verder te gaan.")
+                                            : QString("U kunt deze stap overslaan en later verbinding maken."));
+                it->setFlags(Qt::ItemIsEnabled);
+            }
+        });
+    });
 }
 
 QWidget *SetupWizard::buildSetupTypePage()
@@ -868,13 +890,21 @@ QWidget *SetupWizard::buildUserPage()
     auto *l = new QVBoxLayout(page);
     l->setContentsMargins(0, 0, 0, 0);
     m_nameEdit = new QLineEdit(page);
+    m_nameEdit->setObjectName("oobeNameEdit");
     m_nameEdit->setPlaceholderText("Naam");
     m_nameEdit->setMaxLength(64);
     m_nameEdit->setText(UserAccount::displayName());
+    // Why the chosen name could not be saved for the account (see finish())
+    m_nameError = new QLabel(page);
+    m_nameError->setObjectName("oobeHint");
+    m_nameError->setWordWrap(true);
+    m_nameError->hide();
     connect(m_nameEdit, &QLineEdit::textChanged, this, [this](const QString &t) {
         if (m_page == UserPage) m_primary->setEnabled(!t.trimmed().isEmpty());
+        m_nameError->hide();
     });
     l->addWidget(m_nameEdit);
+    l->addWidget(m_nameError);
     l->addStretch();
     return page;
 }
@@ -1052,6 +1082,9 @@ void SetupWizard::goNext()
         finish();
         return;
     }
+    // "Ja" confirms the selected layout, also when the user never changed the row
+    if (m_page == KeyboardPage)
+        applyKeyboardLayout(m_keyboardCode);
     setCurrentPage(m_page + 1);
 }
 
@@ -1156,10 +1189,19 @@ void SetupWizard::paintEvent(QPaintEvent *)
 
 void SetupWizard::finish()
 {
+    // The name is the account's own full name (AccountsService RealName), which Start, the
+    // lock screen and a new wizard read through UserAccount::displayName(). Not saved: stay
+    // on the name page with the reason instead of reporting the setup as complete.
+    QString nameError;
+    if (!UserAccount::setDisplayName(m_nameEdit->text(), &nameError)) {
+        setCurrentPage(UserPage);
+        m_nameError->setText(nameError);
+        m_nameError->show();
+        return;
+    }
     QSettings st("Arento", "ArentoOS");
     st.setValue("oobe/completed", true);
     st.setValue("oobe/usage", m_usage);
-    st.setValue("oobe/displayName", m_nameEdit->text().trimmed());
     st.setValue("update/autoSnapshot", m_privacyList->item(0)->checkState() == Qt::Checked);
     st.setValue("power/battery80", m_privacyList->item(1)->checkState() == Qt::Checked);
 

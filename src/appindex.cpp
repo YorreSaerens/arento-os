@@ -2,6 +2,7 @@
 #include <cmath>
 #include "icons.h"
 #include "pluginapi.h"
+#include "startmenu.h"
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -651,7 +652,7 @@ QList<UnifiedSearchHit> unifiedSearch(const QString &query)
 
     // 2. Built-in apps (prefix matches rank above substring/keyword matches)
     QList<UnifiedSearchHit> prefix, other;
-    QStringList builtinNames;
+    QStringList builtinIds;
     for (const auto &b : builtinApps()) {
         const QString nl = b.name.toLower();
         const bool isPrefix = nl.startsWith(ql) || nl.contains(" " + ql);
@@ -663,14 +664,16 @@ QList<UnifiedSearchHit> unifiedSearch(const QString &query)
         h.subtitle = b.category;
         h.id = b.id;
         (isPrefix ? prefix : other) << h;
-        builtinNames << nl;
+        builtinIds << b.id;
     }
     out << prefix << other;
 
     if (ql.size() >= 2) {
         // 3. Installed Linux / Flatpak .desktop apps
         for (const auto &app : searchApps(q, 6)) {
-            if (builtinNames.contains(app.name.toLower())) continue;
+            // Same app identity as in the A-Z list: only Arento's own launcher duplicates a
+            // built-in app; another program with the same name stays findable
+            if (builtinIds.contains(StartMenu::builtinIdForDesktopEntry(app))) continue;
             UnifiedSearchHit h;
             h.kind = UnifiedSearchHit::InstalledApp;
             h.title = app.name;

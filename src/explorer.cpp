@@ -1196,8 +1196,18 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         sc->setContext(Qt::WidgetWithChildrenShortcut);
         connect(sc, &QShortcut::activated, this, ns.second);
     }
+    // Ctrl+W while the tab bar has focus: the strip lives in the WinWindow title bar, so the
+    // key would never reach Explorer::keyPressEvent(). The shortcut belongs to the strip and
+    // travels with it between the title bar and Explorer's own layout.
+    auto *closeTabShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_W), m_tabStrip.data());
+    closeTabShortcut->setObjectName(QStringLiteral("closeTabShortcut"));
+    closeTabShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(closeTabShortcut, &QShortcut::activated, this, [this] {
+        if (m_tabs)
+            closeTab(m_tabs->currentIndex());
+    });
     connect(m_pathEdit, &QLineEdit::returnPressed, this, [this] {
-        const QString target = m_pathEdit->text().trimmed();
+        const QString target = pathForDriveInput(m_pathEdit->text().trimmed(), mountPointsOf(driveVolumes()));
         m_pathStack->setCurrentIndex(0);
         navigate(target);
     });
@@ -1411,6 +1421,36 @@ QString Explorer::driveDisplayName(const QString &mountPoint, const QString &lab
     if (letter.isNull())
         return name;
     return QStringLiteral("%1 (%2:)").arg(name, QString(letter));
+}
+
+QString Explorer::pathForDriveInput(const QString &typed, const QStringList &mountPoints)
+{
+    if (typed.size() < 2 || typed.at(1) != QLatin1Char(':') || !typed.at(0).isLetter()
+        || (typed.size() > 2 && typed.at(2) != QLatin1Char('\\') && typed.at(2) != QLatin1Char('/')))
+        return typed;
+    const QChar letter = typed.at(0).toUpper();
+    // Resolve "." and ".." against the drive's own root so "D:\\.." never escapes D:
+    QString raw = typed.mid(2);
+    raw.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    QStringList parts;
+    for (const QString &seg : raw.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+        if (seg == QLatin1String("."))
+            continue;
+        if (seg == QLatin1String("..")) {
+            if (!parts.isEmpty())
+                parts.removeLast();
+        } else {
+            parts.append(seg);
+        }
+    }
+    const QString rest = parts.isEmpty() ? QStringLiteral("/") : (QLatin1Char('/') + parts.join(QLatin1Char('/')));
+    if (letter == QLatin1Char('C'))
+        return rest;
+    for (const QString &mount : mountPoints) {
+        if (driveLetterFor(mount, mountPoints) == letter)
+            return QDir::cleanPath(parts.isEmpty() ? mount : (mount + rest));
+    }
+    return typed;
 }
 
 void Explorer::applyTabStripStyle()

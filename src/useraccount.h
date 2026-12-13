@@ -29,4 +29,8 @@ QPixmap circular(const QPixmap &src, int size);
 // Use a new picture: copied to ~/.face and set as AccountsService IconFile when available
 bool setPicture(const QString &imagePath, QString *error = nullptr);
 
+// Sets the account's full name (AccountsService RealName), which displayName() returns.
+// true without a change when the name is already the display name.
+bool setDisplayName(const QString &name, QString *error = nullptr);
+
 } // namespace UserAccount
