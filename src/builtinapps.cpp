@@ -474,7 +474,10 @@ void ServicesApp::runServiceAction(const QString &action, const QString &label)
         m_status->setText("Selecteer eerst een service in de lijst.");
         return;
     }
-    if (Security::runElevatedCommand(label + ": " + unit, "systemctl", {action, unit}, this)) {
+    QPointer<ServicesApp> self(this);
+    const bool ok = Security::runElevatedCommand(label + ": " + unit, "systemctl", {action, unit}, this);
+    if (!self) return;
+    if (ok) {
         m_status->setText(QString("Actie '%1' uitgevoerd op %2.").arg(action, unit));
         refreshServices();
     } else {
