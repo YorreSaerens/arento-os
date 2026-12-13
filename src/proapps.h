@@ -109,6 +109,7 @@ private:
     QTableWidget *m_table = nullptr;
     QTextEdit *m_detail = nullptr;
     QLabel *m_status = nullptr;
+    quint64 m_detailSeq = 0;
     bool m_dark = false;
 };
 
