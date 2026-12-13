@@ -347,7 +347,8 @@ void RecoveryCenterWidget::runFileBackup()
     const QString destCanon = QFileInfo(dest).canonicalFilePath();
     QStringList sources;
     for (auto loc : {QStandardPaths::DocumentsLocation, QStandardPaths::PicturesLocation,
-                     QStandardPaths::DesktopLocation, QStandardPaths::MusicLocation}) {
+                     QStandardPaths::DesktopLocation, QStandardPaths::MusicLocation,
+                     QStandardPaths::MoviesLocation}) {
         const QString p = QStandardPaths::writableLocation(loc);
         if (!p.isEmpty() && QDir(p).exists()) {
             const QString srcCanon = QFileInfo(p).canonicalFilePath();
@@ -366,10 +367,16 @@ void RecoveryCenterWidget::runFileBackup()
     m_backupBar->show();
     m_backupLbl->setText("Back-up wordt gemaakt naar " + target + "...");
     auto *proc = new QProcess(this);
-    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, proc, target](int code, QProcess::ExitStatus) {
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
+        if (err != QProcess::FailedToStart) return;
         proc->deleteLater();
         m_backupBar->hide();
-        if (code == 0) {
+        m_backupLbl->setText("Back-up kon niet starten (rsync/cp niet gevonden).");
+    });
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, proc, target](int code, QProcess::ExitStatus st) {
+        proc->deleteLater();
+        m_backupBar->hide();
+        if (st == QProcess::NormalExit && code == 0) {
             const QString ts = QDateTime::currentDateTime().toString("dd-MM-yyyy HH:mm");
             QSettings("Arento", "ArentoOS").setValue("backup/lastRun", ts + " (" + target + ")");
             m_backupLbl->setText("\u2705 Back-up voltooid op " + ts + " → " + target);
@@ -413,7 +420,10 @@ void RecoveryCenterWidget::fullFactoryReset()
     QDir(QDir::homePath() + "/.config/arento").removeRecursively();
     QDir(QDir::homePath() + "/.local/share/arento").removeRecursively();
     QDir(QDir::homePath() + "/.cache/thumbnails").removeRecursively();
-    QDir(QDir::homePath() + "/.config/autostart").removeRecursively();
+    // Only remove Arento-owned autostart entries; never wipe third-party user autostart apps.
+    QDir autoDir(QDir::homePath() + "/.config/autostart");
+    for (const QString &f : autoDir.entryList({"arento*.desktop"}, QDir::Files))
+        autoDir.remove(f);
     if (QMessageBox::question(this, "Fabrieksreset voltooid",
             "Je gebruikersomgeving is teruggezet naar fabrieksstaat.\nWil je nu afmelden om Arento OS opnieuw in te stellen via de OOBE?",
             QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {

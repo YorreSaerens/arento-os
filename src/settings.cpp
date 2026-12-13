@@ -2204,7 +2204,11 @@ QWidget *SettingsApp::createStorageSubpage()
     senseLbl->setStyleSheet("font-size: 11px; color: #71717a;");
     auto *cleanBtn = new QPushButton("Tijdelijke bestanden & Prullenbak nu opschonen", senseCard);
     cleanBtn->setObjectName("actionBtn");
-    connect(cleanBtn, &QPushButton::clicked, this, [senseLbl, calcReclaimMb] {
+    connect(cleanBtn, &QPushButton::clicked, this, [this, senseLbl, calcReclaimMb] {
+        if (QMessageBox::warning(this, "Prullenbak & cache legen",
+                "Weet u zeker dat u alle tijdelijke miniatuurcaches en de volledige Prullenbak definitief wilt verwijderen?",
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+            return;
         QDir(QDir::homePath() + "/.cache/thumbnails").removeRecursively();
         QDir(QDir::homePath() + "/.local/share/Trash/files").removeRecursively();
         QDir(QDir::homePath() + "/.local/share/Trash/info").removeRecursively();
