@@ -3,17 +3,22 @@
 #include "icons.h"
 #include "pluginapi.h"
 #include "startmenu.h"
+#include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QReadWriteLock>
 #include <QStandardPaths>
 #include <QRegularExpression>
 #include <QProcess>
+#include <QThread>
 #include <QUrl>
 #include <QXmlStreamReader>
 #include <QSet>
 #include <algorithm>
+#include <atomic>
 
 namespace AppIndex {
 
@@ -333,10 +338,48 @@ struct IndexedDoc {
     QString path;
     QString text;
 };
+QReadWriteLock &fullTextLock()
+{
+    static QReadWriteLock lock;
+    return lock;
+}
 QList<IndexedDoc> &fullTextStore()
 {
     static QList<IndexedDoc> store;
     return store;
+}
+std::atomic<bool> &fullTextStopFlag()
+{
+    static std::atomic<bool> stop{false};
+    return stop;
+}
+
+// Read at most maxBytes from a child process's stdout to prevent zip-bomb OOM
+QByteArray readProcessBounded(const QString &program, const QStringList &args,
+                              int maxBytes = 128 * 1024, int timeoutMs = 1200)
+{
+    QProcess p;
+    p.start(program, args);
+    if (!p.waitForStarted(400))
+        return {};
+    QByteArray out;
+    out.reserve(qMin(maxBytes, 16 * 1024));
+    QElapsedTimer timer;
+    timer.start();
+    while (p.state() != QProcess::NotRunning && out.size() < maxBytes && timer.elapsed() < timeoutMs) {
+        const int rem = qMax(10, timeoutMs - static_cast<int>(timer.elapsed()));
+        p.waitForReadyRead(qMin(rem, 100));
+        const QByteArray chunk = p.read(maxBytes - out.size());
+        if (!chunk.isEmpty())
+            out.append(chunk);
+    }
+    if (out.size() < maxBytes)
+        out.append(p.read(maxBytes - out.size()));
+    if (p.state() != QProcess::NotRunning) {
+        p.kill();
+        p.waitForFinished(200);
+    }
+    return out;
 }
 } // namespace
 
@@ -362,10 +405,14 @@ void indexDirectoryFullText(const QString &rootDir, bool respectBattery)
     static const QStringList kPlainExts = {
         "txt", "md", "cpp", "h", "hpp", "c", "py", "js", "ts", "json", "xml", "yml", "yaml", "sh", "cmake", "rs", "go"
     };
-    auto &store = fullTextStore();
+    const bool hasPdfToText = !QStandardPaths::findExecutable("pdftotext").isEmpty();
+    const bool hasUnzip = !QStandardPaths::findExecutable("unzip").isEmpty();
+
+    QList<IndexedDoc> batch;
+    QSet<QString> seen;
     QDirIterator it(rootDir, QDir::Files, QDirIterator::Subdirectories);
     int indexed = 0;
-    while (it.hasNext() && indexed < 500) {
+    while (it.hasNext() && indexed < 500 && !fullTextStopFlag().load()) {
         const QString path = it.next();
         const QFileInfo fi(path);
         if (fi.size() <= 0 || fi.size() > 2 * 1024 * 1024) continue;
@@ -376,27 +423,31 @@ void indexDirectoryFullText(const QString &rootDir, bool respectBattery)
             QFile f(path);
             if (f.open(QIODevice::ReadOnly | QIODevice::Text))
                 content = QString::fromUtf8(f.read(128 * 1024));
-        } else if (ext == "pdf" && !QStandardPaths::findExecutable("pdftotext").isEmpty()) {
-            QProcess p;
-            p.start("pdftotext", {path, "-"});
-            if (p.waitForFinished(1200))
-                content = QString::fromUtf8(p.readAllStandardOutput().left(128 * 1024));
-        } else if ((ext == "docx" || ext == "odt") && !QStandardPaths::findExecutable("unzip").isEmpty()) {
-            QProcess p;
-            p.start("unzip", {"-p", path, ext == "docx" ? "word/document.xml" : "content.xml"});
-            if (p.waitForFinished(1200)) {
-                content = QString::fromUtf8(p.readAllStandardOutput().left(128 * 1024));
-                content.remove(QRegularExpression("<[^>]+>"));
-            }
+        } else if (ext == "pdf" && hasPdfToText) {
+            content = QString::fromUtf8(readProcessBounded("pdftotext", {path, "-"}));
+        } else if ((ext == "docx" || ext == "odt") && hasUnzip) {
+            content = QString::fromUtf8(readProcessBounded(
+                "unzip", {"-p", path, ext == "docx" ? "word/document.xml" : "content.xml"}));
+            content.remove(QRegularExpression("<[^>]+>"));
         }
         if (!content.isEmpty()) {
-            for (int i = store.size() - 1; i >= 0; --i) {
-                if (store[i].path == path) store.removeAt(i);
-            }
-            store.append({path, content});
+            seen.insert(path);
+            batch.append({path, content});
             ++indexed;
         }
     }
+
+    QWriteLocker wl(&fullTextLock());
+    auto &store = fullTextStore();
+    // Prune deleted files and entries being refreshed
+    const QString normRoot = QDir::cleanPath(rootDir) + QLatin1Char('/');
+    for (int i = store.size() - 1; i >= 0; --i) {
+        if (seen.contains(store[i].path)
+            || (store[i].path.startsWith(normRoot) && !QFileInfo::exists(store[i].path))) {
+            store.removeAt(i);
+        }
+    }
+    store.append(batch);
 }
 
 QList<FullTextHit> searchFullText(const QString &query, int maxResults)
@@ -405,9 +456,11 @@ QList<FullTextHit> searchFullText(const QString &query, int maxResults)
     const QString q = query.trimmed();
     if (q.size() < 2) return hits;
 
+    QReadLocker rl(&fullTextLock());
     for (const auto &doc : fullTextStore()) {
         const int pos = doc.text.indexOf(q, 0, Qt::CaseInsensitive);
         if (pos >= 0) {
+            if (!QFileInfo::exists(doc.path)) continue;
             const int start = qMax(0, pos - 28);
             QString snip = doc.text.mid(start, 96).simplified();
             hits.append({doc.path, snip});
@@ -706,7 +759,20 @@ QList<UnifiedSearchHit> unifiedSearch(const QString &query)
             out << h;
         }
 
-        // 6. Full-text hits and indexed file names
+        // 6. Full-text hits and indexed file names (kick off background indexing once if empty)
+        static std::atomic<bool> bgIndexStarted{false};
+        if (QCoreApplication::instance() && !bgIndexStarted.exchange(true)) {
+            const QString docsDir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+            if (!docsDir.isEmpty() && QDir(docsDir).exists()) {
+                auto *t = QThread::create([docsDir] { indexDirectoryFullText(docsDir, true); });
+                QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, t, [t] {
+                    fullTextStopFlag().store(true);
+                    t->wait(500);
+                });
+                QObject::connect(t, &QThread::finished, t, &QObject::deleteLater);
+                t->start();
+            }
+        }
         QStringList seenPaths;
         for (const auto &hit : searchFullText(q, 3)) {
             const QFileInfo fi(hit.filePath);
