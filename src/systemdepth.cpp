@@ -14,10 +14,12 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QScreen>
 #include <QSettings>
 #include <QStandardPaths>
@@ -726,23 +728,88 @@ Fido2EnrollDialog::Fido2EnrollDialog(bool dark, QWidget *parent) : QDialog(paren
 
     auto *enrollBtn = new QPushButton("Sleutel registreren (pamu2fcfg)", this);
     enrollBtn->setStyleSheet("background: #0067c0; color: white; border: none; border-radius: 6px; padding: 8px 14px; font-weight: bold;");
-    connect(enrollBtn, &QPushButton::clicked, this, [status] {
+    connect(enrollBtn, &QPushButton::clicked, this, [this, enrollBtn, status] {
         if (QStandardPaths::findExecutable("pamu2fcfg").isEmpty()) {
             status->setText("Installeer eerst 'pamu2fcfg' (sudo apt install pamu2fcfg libpam-u2f).");
             return;
         }
-        QDir().mkpath(QFileInfo(fido2KeysFilePath()).absolutePath());
-        QProcess p;
-        p.start("pamu2fcfg", {});
-        if (p.waitForFinished(15000) && p.exitCode() == 0) {
-            QFile f(fido2KeysFilePath());
-            if (f.open(QIODevice::WriteOnly | QIODevice::Append)) {
-                f.write(p.readAllStandardOutput());
-                status->setText("\u2713 FIDO2-sleutel succesvol opgeslagen in u2f_keys!");
+        const QString keysPath = fido2KeysFilePath();
+        const QString keysDir = QFileInfo(keysPath).absolutePath();
+        QDir().mkpath(keysDir);
+        QFile::setPermissions(keysDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+
+        const QString user = qEnvironmentVariable("USER");
+        QByteArray existing;
+        if (QFileInfo::exists(keysPath)) {
+            QFile rf(keysPath);
+            if (!rf.open(QIODevice::ReadOnly)) {
+                status->setText("Kan bestaand u2f_keys-bestand niet lezen (controleer bestandsrechten).");
+                return;
             }
-        } else {
-            status->setText("Registratie mislukt of geannuleerd (controleer of de sleutel is aangesloten).");
+            existing = rf.readAll();
         }
+        const QByteArray userPrefix = (user + ":").toUtf8();
+        const bool hasUserLine = !user.isEmpty() && (existing.startsWith(userPrefix) || existing.contains("\n" + userPrefix));
+        const QStringList args = hasUserLine ? QStringList{"-n"} : QStringList{};
+
+        enrollBtn->setEnabled(false);
+        status->setText("Raak je FIDO2-sleutel aan om te registreren...");
+        QPointer<QPushButton> btnGuard(enrollBtn);
+        QPointer<QLabel> statusGuard(status);
+        AsyncProc::run("pamu2fcfg", args, this,
+                       [keysPath, userPrefix, hasUserLine, btnGuard, statusGuard](int code, const QString &out, const QString &) {
+            if (btnGuard) btnGuard->setEnabled(true);
+            if (!statusGuard) return;
+            const QByteArray keyData = out.trimmed().toUtf8();
+            if (code != 0 || keyData.isEmpty()) {
+                statusGuard->setText("Registratie mislukt of geannuleerd (controleer of de sleutel is aangesloten).");
+                return;
+            }
+            QByteArray cur;
+            if (QFileInfo::exists(keysPath)) {
+                QFile rf(keysPath);
+                if (!rf.open(QIODevice::ReadOnly)) {
+                    statusGuard->setText("Kan bestaand u2f_keys-bestand niet lezen; registratie afgebroken om sleutels te behouden.");
+                    return;
+                }
+                cur = rf.readAll();
+            }
+            QByteArray updated;
+            if (hasUserLine) {
+                QList<QByteArray> lines = cur.split('\n');
+                bool patched = false;
+                for (QByteArray &ln : lines) {
+                    if (!patched && ln.startsWith(userPrefix)) {
+                        ln += keyData;
+                        patched = true;
+                    }
+                }
+                if (patched) {
+                    updated = lines.join('\n');
+                    if (!updated.endsWith('\n')) updated.append('\n');
+                } else {
+                    // User line was removed while pamu2fcfg was waiting: recreate it with userPrefix + suffix
+                    updated = cur;
+                    if (!updated.isEmpty() && !updated.endsWith('\n')) updated.append('\n');
+                    const QByteArray suffix = keyData.startsWith(':') ? keyData.mid(1) : keyData;
+                    updated.append(userPrefix).append(suffix).append('\n');
+                }
+            } else {
+                updated = cur;
+                if (!updated.isEmpty() && !updated.endsWith('\n')) updated.append('\n');
+                updated.append(keyData).append('\n');
+            }
+            QSaveFile sf(keysPath);
+            if (sf.open(QIODevice::WriteOnly)) {
+                sf.write(updated);
+                if (sf.commit()) {
+                    QFile::setPermissions(keysPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+                    statusGuard->setText("\u2713 FIDO2-sleutel succesvol opgeslagen in u2f_keys!");
+                    return;
+                }
+            }
+            statusGuard->setText("Kon u2f_keys niet veilig opslaan.");
+        }, 20000);
     });
     vl->addWidget(enrollBtn, 0, Qt::AlignLeft);
     vl->addStretch();
