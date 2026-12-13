@@ -323,6 +323,9 @@ QList<AudioAppStream> listPerAppAudioStreams()
         return out;
     auto parseKind = [&](bool isInput) {
         QProcess p;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+        p.setProcessEnvironment(env);
         p.start("pactl", {"list", isInput ? "source-outputs" : "sink-inputs"});
         if (!p.waitForFinished(1200) || p.exitCode() != 0) return;
         int curId = -1;
@@ -379,8 +382,24 @@ void setAudioBalance(int balance)
     const int b = qBound(-100, balance, 100);
     QSettings("Arento", "ArentoOS").setValue("audio/balance", b);
     if (!QStandardPaths::findExecutable("pactl").isEmpty()) {
-        const int leftPct = b > 0 ? (100 - b) : 100;
-        const int rightPct = b < 0 ? (100 + b) : 100;
+        // Scale left/right relative to current sink volume so moving balance never blasts 100%.
+        int baseVol = 100;
+        QProcess gp;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+        gp.setProcessEnvironment(env);
+        gp.start("pactl", {"get-sink-volume", "@DEFAULT_SINK@"});
+        if (gp.waitForFinished(800) && gp.exitCode() == 0) {
+            static const QRegularExpression volRe(QStringLiteral("(\\d+)%"));
+            int maxCh = 0;
+            auto it = volRe.globalMatch(QString::fromUtf8(gp.readAllStandardOutput()));
+            while (it.hasNext())
+                maxCh = qMax(maxCh, it.next().captured(1).toInt());
+            if (maxCh > 0)
+                baseVol = qBound(0, maxCh, 150);
+        }
+        const int leftPct = b > 0 ? qRound(baseVol * (100 - b) / 100.0) : baseVol;
+        const int rightPct = b < 0 ? qRound(baseVol * (100 + b) / 100.0) : baseVol;
         QProcess::startDetached("pactl", {"set-sink-volume", "@DEFAULT_SINK@",
                                           QString("%1%").arg(leftPct), QString("%1%").arg(rightPct)});
     }
