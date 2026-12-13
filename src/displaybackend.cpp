@@ -128,16 +128,25 @@ struct WlrLayerClient {
         }
     }
 
-    static void onLayerClosed(void *data, zwlr_layer_surface_v1 *)
+    static void onLayerClosed(void *data, zwlr_layer_surface_v1 *ls)
     {
         auto *w = static_cast<QWidget *>(data);
         if (w)
             WlrLayerClient::instance().surfaces.remove(w);
+        if (ls) {
+            wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 7, nullptr,
+                                   wl_proxy_get_version(reinterpret_cast<wl_proxy *>(ls)),
+                                   WL_MARSHAL_FLAG_DESTROY);
+        }
     }
+
+    bool boundAttempted = false;
 
     bool ensureBound()
     {
         if (shell) return true;
+        if (boundAttempted) return false;
+        boundAttempted = true;
         auto *pni = QGuiApplication::platformNativeInterface();
         if (!pni) return false;
         display = static_cast<wl_display *>(pni->nativeResourceForIntegration("wl_display"));
@@ -213,9 +222,11 @@ struct WlrLayerClient {
                                static_cast<int32_t>(cfg.margins.right()),
                                static_cast<int32_t>(cfg.margins.bottom()),
                                static_cast<int32_t>(cfg.margins.left()));
-        // Opcode 4: set_keyboard_interactivity(mode)
-        wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 4, nullptr, ver, 0,
-                               static_cast<uint32_t>(cfg.keyboard));
+        // Opcode 4: set_keyboard_interactivity(mode); OnDemand (2) requires layer-shell v4+.
+        uint32_t kbMode = static_cast<uint32_t>(cfg.keyboard);
+        if (kbMode == 2u && ver < 4u)
+            kbMode = 1u;
+        wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 4, nullptr, ver, 0, kbMode);
         wl_surface_commit(wlSurf);
         wl_display_flush(display);
         return true;
@@ -325,6 +336,8 @@ Protocol activeProtocol()
     const QString plat = QGuiApplication::platformName().toLower();
     if (plat.contains("wayland")) return Protocol::Wayland;
     if (plat == "xcb") return Protocol::X11;
+    if (plat == "offscreen" || plat == "minimal" || plat == "minimalegl")
+        return Protocol::Offscreen;
     if (qEnvironmentVariableIsSet("WAYLAND_DISPLAY")) return Protocol::Wayland;
     if (qEnvironmentVariableIsSet("DISPLAY")) return Protocol::X11;
     return Protocol::Offscreen;
