@@ -93,6 +93,8 @@ int hardwareChargeLimit()
         return qBound(50, s.value("power/hwChargeLimit", 80).toInt(), 100);
     if (s.contains("power/chargeLimit80"))
         return s.value("power/chargeLimit80", false).toBool() ? 80 : 100;
+    if (s.contains("power/battery80"))
+        return s.value("power/battery80", false).toBool() ? 80 : 100;
     return 80;
 }
 

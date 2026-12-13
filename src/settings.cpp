@@ -1371,7 +1371,10 @@ QWidget *SettingsApp::createSystemPage()
         vl->addWidget(makeToggleRow("power", "Accubescherming (laadlimiet op 80%)",
             Hardware::hasBatteryChargeLimit() ? "Beperkt opladen tot 80% voor een langere levensduur van de laptopaccu"
                                               : "Hardware-laadlimiet niet gedetecteerd (alleen ondersteunde laptops)",
-            cfg.value("power/chargeLimit80", false).toBool(), m_dark, sub, [](bool on) {
+            cfg.contains("power/chargeLimit80")
+                ? cfg.value("power/chargeLimit80", false).toBool()
+                : cfg.value("power/battery80", false).toBool(),
+            m_dark, sub, [](bool on) {
                 QSettings s("Arento", "ArentoOS");
                 s.setValue("power/chargeLimit80", on);
                 s.setValue("power/hwChargeLimit", on ? 80 : 100);

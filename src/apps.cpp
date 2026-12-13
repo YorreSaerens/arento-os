@@ -1,4 +1,5 @@
 #include "apps.h"
+#include "hardware.h"
 #include "icons.h"
 #include "accessibility.h"
 #include "security.h"
@@ -4322,6 +4323,8 @@ OobeWizard::OobeWizard(QWidget *parent)
             st.setValue("power/chargeLimit80", bat80);
             st.setValue("power/hwChargeLimit", bat80 ? 80 : 100);
             st.setValue("power/battery80", bat80);
+            if (Hardware::hasBatteryChargeLimit())
+                Hardware::setBatteryChargeLimit(bat80 ? 80 : 100);
 
             QStringList flatpaks;
             if (cbBrowser->isChecked())  flatpaks << "org.mozilla.firefox" << "com.discordapp.Discord" << "org.mozilla.Thunderbird";
