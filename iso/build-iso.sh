@@ -30,7 +30,7 @@ mkdir -p "${WORK_DIR}"
 cd "${WORK_DIR}"
 
 lb config \
-    --distribution bookworm \
+    --distribution trixie \
     --archive-areas "main contrib non-free non-free-firmware" \
     --architectures amd64 \
     --binary-images iso-hybrid \
