@@ -22,6 +22,8 @@
 #include <unistd.h>
 #include <utility>
 #include <QFileIconProvider>
+#include <QSaveFile>
+#include <QThread>
 #include <QListView>
 #include <QTreeView>
 #include <QTreeWidget>
@@ -143,6 +145,8 @@ class WinFileIconProvider : public QFileIconProvider
 public:
     QIcon icon(IconType type) const override
     {
+        if (!qApp || QThread::currentThread() != qApp->thread())
+            return {};
         if (type == Folder || type == Drive || type == Desktop)
             return WinIcons::folder(52);
         return WinIcons::fileDoc(52);
@@ -150,54 +154,71 @@ public:
 
     QIcon icon(const QFileInfo &info) const override
     {
+        const bool onGui = qApp && (QThread::currentThread() == qApp->thread());
         if (info.isDir())
-            return WinIcons::folder(52);
+            return onGui ? WinIcons::folder(52) : QIcon();
 
         const QString ext = info.suffix().toLower();
         static const QStringList imgExts = {"png", "jpg", "jpeg", "webp", "bmp", "gif"};
         if (imgExts.contains(ext) && info.size() > 0 && info.size() < 8 * 1024 * 1024) {
             const QString key = info.absoluteFilePath() + QLatin1Char('|')
                               + QString::number(info.lastModified().toSecsSinceEpoch());
+            QImage cachedImg;
             {
                 QMutexLocker lock(&m_mutex);
-                if (auto *cached = m_cache.object(key))
-                    return *cached;
+                if (auto *cached = m_imgCache.object(key))
+                    cachedImg = *cached;
             }
-            // Freedesktop.org Thumbnail Cache (~/.cache/thumbnails/normal/<md5>.png)
-            const QString thumbDir = QDir::homePath() + "/.cache/thumbnails/normal";
-            const QByteArray uri = QUrl::fromLocalFile(info.canonicalFilePath().isEmpty()
-                                                       ? info.absoluteFilePath()
-                                                       : info.canonicalFilePath()).toEncoded();
-            const QString md5 = QString::fromLatin1(QCryptographicHash::hash(uri, QCryptographicHash::Md5).toHex());
-            const QString thumbPath = thumbDir + "/" + md5 + ".png";
-            QImage img;
-            const QFileInfo tfi(thumbPath);
-            if (tfi.exists() && tfi.lastModified() >= info.lastModified()) {
-                img.load(thumbPath);
-            }
-            if (img.isNull()) {
-                QImageReader reader(info.absoluteFilePath());
-                reader.setAutoTransform(true);
-                reader.setScaledSize(QSize(128, 128));
-                img = reader.read();
+            if (cachedImg.isNull()) {
+                // Freedesktop.org Thumbnail Cache (~/.cache/thumbnails/normal/<md5>.png)
+                const QString thumbDir = QDir::homePath() + "/.cache/thumbnails/normal";
+                const QByteArray uri = QUrl::fromLocalFile(info.canonicalFilePath().isEmpty()
+                                                           ? info.absoluteFilePath()
+                                                           : info.canonicalFilePath()).toEncoded();
+                const QString md5 = QString::fromLatin1(QCryptographicHash::hash(uri, QCryptographicHash::Md5).toHex());
+                const QString thumbPath = thumbDir + "/" + md5 + ".png";
+                QImage img;
+                const QFileInfo tfi(thumbPath);
+                if (tfi.exists() && tfi.lastModified() >= info.lastModified()) {
+                    img.load(thumbPath);
+                }
+                if (img.isNull()) {
+                    QImageReader reader(info.absoluteFilePath());
+                    reader.setAutoTransform(true);
+                    const QSize origSize = reader.size();
+                    if (origSize.isValid()) {
+                        const QSize scaled = origSize.scaled(128, 128, Qt::KeepAspectRatio);
+                        reader.setScaledSize(QSize(qMax(1, scaled.width()), qMax(1, scaled.height())));
+                    }
+                    img = reader.read();
+                    if (!img.isNull()) {
+                        if (img.width() > 128 || img.height() > 128)
+                            img = img.scaled(128, 128, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                        QDir().mkpath(thumbDir);
+                        QSaveFile sf(thumbPath);
+                        if (sf.open(QIODevice::WriteOnly)) {
+                            if (img.save(&sf, "PNG"))
+                                sf.commit();
+                        }
+                    }
+                }
                 if (!img.isNull()) {
-                    QDir().mkpath(thumbDir);
-                    img.save(thumbPath, "PNG");
+                    cachedImg = img.scaled(56, 56, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                    QMutexLocker lock(&m_mutex);
+                    m_imgCache.insert(key, new QImage(cachedImg));
                 }
             }
-            if (!img.isNull()) {
-                QIcon ic(QPixmap::fromImage(img.scaled(56, 56, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
-                QMutexLocker lock(&m_mutex);
-                m_cache.insert(key, new QIcon(ic));
-                return ic;
-            }
+            if (!cachedImg.isNull() && onGui)
+                return QIcon(QPixmap::fromImage(cachedImg));
+            if (!onGui)
+                return {};
         }
-        return WinIcons::fileDoc(52);
+        return onGui ? WinIcons::fileDoc(52) : QIcon();
     }
 
 private:
     mutable QMutex m_mutex;
-    mutable QCache<QString, QIcon> m_cache{160};
+    mutable QCache<QString, QImage> m_imgCache{160};
 };
 
 // Static lifetime guarantees QFileSystemModel's background gatherer thread never dereferences a freed provider
