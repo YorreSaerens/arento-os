@@ -1,4 +1,5 @@
 #include "a11yi18n.h"
+#include <QDir>
 #include <QAbstractButton>
 #include <QApplication>
 #include <QLabel>
@@ -59,9 +60,19 @@ QString encodeUnicodeBraille(const QString &text)
 
 QStringList buildWhisperModelDownloadCommand(const QString &modelName)
 {
-    const QString m = (modelName == "ggml-small") ? "ggml-small.bin" : "ggml-base.bin";
-    return {"curl", "-fL", "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + m,
-            "-o", "/usr/share/whisper/" + m};
+    static const QMap<QString, QString> kModels = {
+        {"ggml-tiny", "ggml-tiny.bin"},
+        {"ggml-base", "ggml-base.bin"},
+        {"ggml-small", "ggml-small.bin"},
+        {"ggml-medium", "ggml-medium.bin"}
+    };
+    const QString file = kModels.value(modelName.trimmed().toLower());
+    if (file.isEmpty())
+        return {};
+    const QString outPath = QDir::homePath() + "/.local/share/arento/whisper/" + file;
+    return {"curl", "-fL", "--create-dirs",
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + file,
+            "-o", outPath};
 }
 
 VoiceCommandMatch parseVoiceAccessCommand(const QString &spoken)

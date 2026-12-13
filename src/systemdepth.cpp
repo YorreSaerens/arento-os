@@ -444,20 +444,33 @@ QStringList supportedBluetoothCodecs()
 
 void setPreferredBluetoothCodec(const QString &codec)
 {
+    static const QMap<QString, QString> kAllowedCodecs = {
+        {"sbc", "sbc"}, {"aac", "aac"}, {"aptx", "aptx"},
+        {"aptx_hd", "aptx_hd"}, {"ldac", "ldac"}, {"lc3", "lc3"}
+    };
+    const QString norm = codec.trimmed().toLower().replace(' ', '_');
+    const QString safeCodec = kAllowedCodecs.value(norm, QStringLiteral("aac"));
     QSettings("Arento", "ArentoOS").setValue("bluetooth/codec", codec);
-    const QString dir = QDir::homePath() + "/.config/wireplumber/bluetooth.lua.d";
-    QDir().mkpath(dir);
-    QFile f(dir + "/51-arento-codec.lua");
+
+    // Write WirePlumber 0.5+ SPA-JSON config (Debian 13) with SBC fallback
+    const QString wpDir = QDir::homePath() + "/.config/wireplumber/wireplumber.conf.d";
+    QDir().mkpath(wpDir);
+    QFile f(wpDir + "/51-arento-bt-codec.conf");
     if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        const QString lua = QString(
-            "bluez_monitor.properties = {\n"
-            "  [\"bluez5.codecs\"] = \"[%1]\",\n"
-            "  [\"bluez5.enable-sbc-xq\"] = true,\n"
-            "  [\"bluez5.enable-msbc\"] = true,\n"
-            "  [\"bluez5.enable-hw-volume\"] = true\n"
-            "}\n").arg(codec.toLower().replace(' ', '_'));
-        f.write(lua.toUtf8());
+        const QString codecsList = (safeCodec == QLatin1String("sbc"))
+            ? QStringLiteral("[ \"sbc\" \"sbc_xq\" ]")
+            : QStringLiteral("[ \"%1\" \"sbc_xq\" \"sbc\" ]").arg(safeCodec);
+        const QString spa = QString(
+            "monitor.bluez.properties = {\n"
+            "  bluez5.codecs = %1\n"
+            "  bluez5.enable-sbc-xq = true\n"
+            "  bluez5.enable-msbc = true\n"
+            "  bluez5.enable-hw-volume = true\n"
+            "}\n").arg(codecsList);
+        f.write(spa.toUtf8());
     }
+    if (!QStandardPaths::findExecutable("systemctl").isEmpty())
+        QProcess::startDetached("systemctl", {"--user", "try-restart", "wireplumber"});
 }
 
 QString preferredBluetoothCodec()
