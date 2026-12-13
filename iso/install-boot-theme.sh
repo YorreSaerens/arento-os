@@ -16,16 +16,17 @@ PLY_DST="/usr/share/plymouth/themes/arento"
 GRUB_DST="/boot/grub/themes/arento"
 
 echo "=== 1/3 Installing Arento OS Plymouth theme ==="
-mkdir -p "${PLY_DST}"
-chmod 755 "${PLY_DST}"
-install -m 644 "${SCRIPT_DIR}/plymouth/arento.plymouth" "${PLY_DST}/arento.plymouth"
-install -m 644 "${SCRIPT_DIR}/plymouth/arento.script" "${PLY_DST}/arento.script"
+if command -v python3 >/dev/null 2>&1; then
+    mkdir -p "${PLY_DST}"
+    chmod 755 "${PLY_DST}"
+    install -m 644 "${SCRIPT_DIR}/plymouth/arento.plymouth" "${PLY_DST}/arento.plymouth"
+    install -m 644 "${SCRIPT_DIR}/plymouth/arento.script" "${PLY_DST}/arento.script"
 
-# Generate the PNG assets for Plymouth with pure Python (zlib + struct only):
-#   logo.png  - 256x256 raster of assets/arento-logo.svg (same geometry, own artwork)
-#   dot.png   - 32x32 anti-aliased white dot for the progress ring (scaled by the script)
-#   field.png - 320x40 rounded password field (Windows 11 sign-in style)
-python3 - "${PLY_DST}" <<'PYEOF'
+    # Generate the PNG assets for Plymouth with pure Python (zlib + struct only):
+    #   logo.png  - 256x256 raster of assets/arento-logo.svg (same geometry, own artwork)
+    #   dot.png   - 32x32 anti-aliased white dot for the progress ring (scaled by the script)
+    #   field.png - 320x40 rounded password field (Windows 11 sign-in style)
+    python3 - "${PLY_DST}" <<'PYEOF'
 import math, os, struct, sys, zlib
 
 out_dir = sys.argv[1]
@@ -150,6 +151,9 @@ PYEOF
 if command -v plymouth-set-default-theme >/dev/null 2>&1; then
     plymouth-set-default-theme -R arento || true
 fi
+else
+    echo "Warning: python3 not found; skipping Plymouth theme generation." >&2
+fi
 
 echo "=== 2/3 Installing Arento OS GRUB2 theme ==="
 mkdir -p "${GRUB_DST}"
@@ -208,26 +212,37 @@ EOF
 fi
 
 set_grub_var() {
-    sed -i "/^$1=/d" /etc/default/grub
-    echo "$1=$2" >> /etc/default/grub
+    local target="$1" key="$2" val="$3"
+    sed -i "/^${key}=/d" "${target}"
+    printf '%s=%s\n' "${key}" "${val}" >> "${target}"
 }
 
 if [ -f /etc/default/grub ]; then
-    set_grub_var GRUB_THEME '"/boot/grub/themes/arento/theme.txt"'
-    set_grub_var GRUB_TIMEOUT 0
-    set_grub_var GRUB_TIMEOUT_STYLE hidden
-    set_grub_var GRUB_GFXPAYLOAD_LINUX keep
-    set_grub_var GRUB_BACKGROUND '""'
-    # Preserve existing kernel parameters (e.g. cryptdevice, nvidia-drm.modeset) while ensuring quiet splash
-    CUR_CMDLINE=$(grep '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub | sed 's/^GRUB_CMDLINE_LINUX_DEFAULT="//; s/"$//' || true)
+    GRUB_TMP="$(mktemp /etc/default/grub.arento.XXXXXX)"
+    trap 'rm -f "${GRUB_TMP}"' EXIT
+    cp -p /etc/default/grub "${GRUB_TMP}"
+
+    # Preserve existing kernel parameters (last definition, strip trailing comment and single/double quotes)
+    CUR_CMDLINE="$(grep '^GRUB_CMDLINE_LINUX_DEFAULT=' /etc/default/grub | tail -n 1 \
+        | sed -E "s/^GRUB_CMDLINE_LINUX_DEFAULT=//; s/[[:space:]]*#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//; s/^['\"]//; s/['\"]$//" || true)"
     for flag in quiet splash loglevel=3 rd.udev.log_priority=3 vt.global_cursor_default=0; do
         case " ${CUR_CMDLINE} " in
             *" ${flag} "*) ;;
             *) CUR_CMDLINE="${CUR_CMDLINE:+${CUR_CMDLINE} }${flag}" ;;
         esac
     done
-    set_grub_var GRUB_CMDLINE_LINUX_DEFAULT "\"${CUR_CMDLINE}\""
-    set_grub_var GRUB_DISABLE_OS_PROBER false
+
+    set_grub_var "${GRUB_TMP}" GRUB_THEME '"/boot/grub/themes/arento/theme.txt"'
+    set_grub_var "${GRUB_TMP}" GRUB_TIMEOUT 0
+    set_grub_var "${GRUB_TMP}" GRUB_TIMEOUT_STYLE hidden
+    set_grub_var "${GRUB_TMP}" GRUB_GFXPAYLOAD_LINUX keep
+    set_grub_var "${GRUB_TMP}" GRUB_BACKGROUND '""'
+    set_grub_var "${GRUB_TMP}" GRUB_CMDLINE_LINUX_DEFAULT "\"${CUR_CMDLINE}\""
+    set_grub_var "${GRUB_TMP}" GRUB_DISABLE_OS_PROBER false
+
+    chmod 0644 "${GRUB_TMP}"
+    mv "${GRUB_TMP}" /etc/default/grub
+    trap - EXIT
     if command -v update-grub >/dev/null 2>&1; then
         update-grub || true
     fi
