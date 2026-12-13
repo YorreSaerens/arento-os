@@ -276,7 +276,7 @@ QList<ConfigEntry> importConfigEntriesJson(const QByteArray &json)
 // 7. Snelle hulp
 QString generateQuickAssistCode()
 {
-    const int n = QRandomGenerator::global()->bounded(100000, 999999);
+    const quint32 n = QRandomGenerator::system()->bounded(100000u, 1000000u);
     return QString::number(n);
 }
 

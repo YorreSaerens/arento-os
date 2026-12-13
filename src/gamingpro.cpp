@@ -1,4 +1,5 @@
 #include "gamingpro.h"
+#include <QUrl>
 #include <QDir>
 #include <QDirIterator>
 #include <QJsonArray>
@@ -36,13 +37,16 @@ QList<ProtonRelease> parseGeProtonReleasesJson(const QByteArray &githubJson)
         for (const auto &av : rel.value("assets").toArray()) {
             const auto a = av.toObject();
             const QString url = a.value("browser_download_url").toString();
-            if (url.endsWith(".tar.gz")) {
+            const QUrl parsed(url);
+            if (parsed.scheme() == QLatin1String("https")
+                && parsed.host().compare(QLatin1String("github.com"), Qt::CaseInsensitive) == 0
+                && parsed.path().endsWith(QLatin1String(".tar.gz"))) {
                 pr.tarballUrl = url;
                 pr.sizeBytes = a.value("size").toInteger();
                 break;
             }
         }
-        if (!pr.tagName.isEmpty()) out << pr;
+        if (!pr.tagName.isEmpty() && !pr.tarballUrl.isEmpty()) out << pr;
     }
     return out;
 }

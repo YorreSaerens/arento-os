@@ -1,6 +1,7 @@
 #include "settingsdaemon.h"
 #include "accessibility.h"
 #include <QDBusConnection>
+#include <QRegularExpression>
 #include <QSettings>
 
 SettingsDaemon::SettingsDaemon(QObject *parent)
@@ -35,7 +36,8 @@ void SettingsDaemon::SetDarkTheme(bool dark)
 
 void SettingsDaemon::SetAccentColor(const QString &hex)
 {
-    if (hex.isEmpty() || m_accent == hex) return;
+    static const QRegularExpression hexRe(QStringLiteral("^#[0-9A-Fa-f]{6}$"));
+    if (!hexRe.match(hex).hasMatch() || m_accent == hex) return;
     m_accent = hex;
     QSettings s("Arento", "ArentoOS");
     s.setValue("ui/accent", hex);

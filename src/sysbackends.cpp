@@ -352,10 +352,12 @@ bool shareFolderSamba(const QString &folderPath, const QString &shareName, QStri
     }
     QString cleanName = shareName.trimmed();
     cleanName.replace(QRegularExpression("[^a-zA-Z0-9_-]"), "_");
+    while (cleanName.startsWith('-')) cleanName.remove(0, 1);
     if (cleanName.isEmpty()) cleanName = "ArentoShare";
 
     QProcess p;
-    p.start("net", {"usershare", "add", cleanName, folderPath, "Gedeeld vanuit Arento Verkenner", "everyone:R", "guest_ok=y"});
+    p.start("net", {"usershare", "add", "--", cleanName, folderPath,
+                    "Gedeeld vanuit Arento Verkenner", "everyone:R", "guest_ok=n"});
     if (!p.waitForFinished(4000)) {
         if (errOut) *errOut = "Samba-commando time-out.";
         return false;
