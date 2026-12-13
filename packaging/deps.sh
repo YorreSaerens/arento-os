@@ -38,6 +38,7 @@ ARENTO_DEPENDS=(
     "openbox"
     "picom"
     "dbus-x11"
+    "python3"
     # Window management helpers (taskbar, snap, task view)
     "xdotool"
     "wmctrl"
