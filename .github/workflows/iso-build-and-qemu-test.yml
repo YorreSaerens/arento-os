@@ -35,11 +35,17 @@ jobs:
           sudo apt-get install -y qemu-system-x86 socat python3 live-build
 
       - name: Build Arento OS Live ISO (inside native Debian 12 Bookworm container)
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
           chmod +x iso/build-iso.sh iso/qemu-boot-test.sh
           docker run --privileged --rm -v "${PWD}:/work" -w /work debian:bookworm \
             bash -c "apt-get update && apt-get install -y live-build && ./iso/build-iso.sh"
-          VER="${{ github.event.inputs.version }}"
+          VER="${INPUT_VERSION}"
+          if ! printf '%s' "${VER}" | grep -Eq '^[0-9A-Za-z._+-]*$'; then
+            echo "::error::Invalid version label"
+            exit 1
+          fi
           if [ -z "$VER" ]; then
             if [ "${GITHUB_REF_TYPE}" = "tag" ]; then VER="${GITHUB_REF_NAME}"; else VER="$(git describe --tags --always)"; fi
           fi

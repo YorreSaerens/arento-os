@@ -116,7 +116,10 @@ bool runElevatedCommand(const QString &actionTitle, const QString &program,
         if (dlg.exec() != QDialog::Accepted)
             return false;
         password = dlg.password();
-        QStringList sudoArgs = {"-S", "-p", "", program};
+        // -k: ignore the cached credentials so sudo always consumes the password from stdin
+        // itself (otherwise it would be forwarded to the elevated program's stdin);
+        // --: the program name can never be parsed as a sudo option.
+        QStringList sudoArgs = {"-k", "-S", "-p", "", "--", program};
         sudoArgs.append(args);
         proc.start("sudo", sudoArgs);
     }

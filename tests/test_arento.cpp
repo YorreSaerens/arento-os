@@ -1268,7 +1268,8 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(!dynLock.isGraceCountdownActive(),
                       "Dynamic Lock cancels countdown when Bluetooth phone returns in range");
 
-        ARENTO_ASSERT(SystemDepth::generateGuestSessionScript().contains("rm -rf"),
+        ARENTO_ASSERT(SystemDepth::generateGuestSessionScript().contains("rm -rf")
+                          && !SystemDepth::generateGuestSessionScript().contains("\nexec "),
                       "Ephemeral Guest Account script wipes session on logout");
         SystemDepth::ChildAccountConfig kid{"junior", 90, 8, 20};
         SystemDepth::saveChildAccountConfig(kid);
@@ -1787,6 +1788,8 @@ int main(int argc, char *argv[])
                       HardwarePro::orientationToRotationDegrees("left-up") == 270 &&
                       HardwarePro::buildBoltAuthorizeCommand("uuid-1").contains("boltctl") &&
                       HardwarePro::buildEgpuSafeEjectCommand("0000:08:00.0").contains("sh") &&
+                      HardwarePro::buildEgpuSafeEjectCommand("0000:08:00.0; touch /tmp/pwn").isEmpty() &&
+                      HardwarePro::buildEgpuSafeEjectCommand("../../etc/passwd").isEmpty() &&
                       jobs.size() == 1 && HardwarePro::buildSaneScanCommand("pdf", 300, "/tmp/s.pdf").contains("scanimage") &&
                       HardwarePro::buildColordAssignIccCommand("disp0", "/tmp/srgb.icc").contains("colormgr"),
                       "fwupd JSON UI, Stylus pressure curve, Tablet Mode rotation, Thunderbolt/eGPU, CUPS/SANE & colord ICC work");
@@ -1822,6 +1825,8 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(!PowerSecurity::isAppFirewallAllowed("com.app.Test", PowerSecurity::NetworkZone::Public) &&
                       PowerSecurity::buildPersonalDataEncryptionCommand("yorre").contains("--storage=fscrypt") &&
                       PowerSecurity::generateUsbGuardLockPolicy().contains("reject") &&
+                      !PowerSecurity::generateUsbGuardLockPolicy().contains("allow") &&
+                      !PowerSecurity::generateUsbGuardLockPolicy().contains("if !allowed") &&
                       PowerSecurity::buildTpmPcr7ResealCommand("/dev/nvme0n1p3").contains("--tpm2-pcrs=7") &&
                       PowerSecurity::generateArentoAppArmorProfile("/usr/local/bin/arento").contains("profile") &&
                       PowerSecurity::PrivacyAuditLog::eventsForDate(QDate::currentDate()).size() == 1,
