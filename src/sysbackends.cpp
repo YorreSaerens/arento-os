@@ -1,4 +1,5 @@
 #include "sysbackends.h"
+#include <QCoreApplication>
 #include "asyncproc.h"
 #include "security.h"
 #include <QDBusConnection>
@@ -100,7 +101,7 @@ bool bluezPairWithPinConfirm(const BluetoothDevice &dev, QWidget *parent)
     QDBusMessage pairMsg = QDBusMessage::createMethodCall(
         QStringLiteral("org.bluez"), objPath, QStringLiteral("org.bluez.Device1"), QStringLiteral("Pair"));
     QDBusPendingCall call = bus.asyncCall(pairMsg, 30000);
-    auto *watcher = new QDBusPendingCallWatcher(call, parent);
+    auto *watcher = new QDBusPendingCallWatcher(call, QCoreApplication::instance());
     QObject::connect(watcher, &QDBusPendingCallWatcher::finished, watcher, [objPath](QDBusPendingCallWatcher *w) {
         w->deleteLater();
         if (w->isError())
