@@ -1,4 +1,5 @@
 #include "explorer.h"
+#include <cstdio>
 #include "appprocess.h"
 #include "contextmenu.h"
 #include "explorerextras.h"
@@ -3662,7 +3663,11 @@ void Explorer::renameSelected()
 
 void Explorer::deleteSelected()
 {
-    if (QDir::cleanPath(m_currentPath) == QDir::cleanPath(trashFilesDir())) {
+    const QString curCanon = QFileInfo(m_currentPath).canonicalFilePath();
+    const QString trashCanon = QFileInfo(trashFilesDir()).canonicalFilePath();
+    const bool inTrash = (!curCanon.isEmpty() && curCanon == trashCanon)
+                         || (QDir::cleanPath(m_currentPath) == QDir::cleanPath(trashFilesDir()));
+    if (inTrash) {
         const auto sel = selectedFileIndexes();
         if (sel.isEmpty()) return;
         QStringList paths;
@@ -3675,14 +3680,24 @@ void Explorer::deleteSelected()
                 QString("Weet je zeker dat je %1 item(s) definitief uit de Prullenbak wilt verwijderen?").arg(paths.size()),
                 QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
             return;
+        int removedCount = 0;
+        int failedCount = 0;
         for (const QString &p : paths) {
             const QFileInfo fi(p);
-            if (fi.isDir() && !fi.isSymLink()) QDir(p).removeRecursively();
-            else QFile::remove(p);
-            QFile::remove(QDir(trashInfoDir()).filePath(fi.fileName() + ".trashinfo"));
+            const bool removed = (fi.isDir() && !fi.isSymLink())
+                                     ? QDir(p).removeRecursively()
+                                     : QFile::remove(p);
+            if (removed) {
+                QFile::remove(QDir(trashInfoDir()).filePath(fi.fileName() + ".trashinfo"));
+                ++removedCount;
+            } else {
+                ++failedCount;
+            }
         }
         refreshView();
-        m_status->setText(QString("%1 item(s) definitief verwijderd uit de Prullenbak").arg(paths.size()));
+        m_status->setText(failedCount > 0
+            ? QString("%1 item(s) verwijderd, %2 kon(den) niet worden verwijderd").arg(removedCount).arg(failedCount)
+            : QString("%1 item(s) definitief verwijderd uit de Prullenbak").arg(removedCount));
         return;
     }
     const auto sel = selectedFileIndexes();
@@ -3972,9 +3987,14 @@ void Explorer::restoreFromTrash()
         if (QFileInfo(sfi.absolutePath()).canonicalFilePath() != filesCanon) continue;
         const QString infoFile = QDir(trashInfoDir()).filePath(sfi.fileName() + ".trashinfo");
         QString target;
+        bool rejected = false;
         QFile f(infoFile);
         if (f.open(QIODevice::ReadOnly))
-            target = FileOps::trashInfoOriginalPath(QString::fromUtf8(f.readAll()), trashDir);
+            target = FileOps::trashInfoOriginalPath(QString::fromUtf8(f.readAll()), trashDir, &rejected);
+        if (rejected) {
+            m_status->setText("Onveilig herstelpad geweigerd: item blijft in de Prullenbak");
+            continue;
+        }
         if (target.isEmpty())
             target = QDir(QDir::homePath()).filePath(sfi.fileName());
         QDir().mkpath(QFileInfo(target).absolutePath());
@@ -4342,41 +4362,73 @@ void Explorer::undoLastAction()
         return;
     }
     const UndoEntry u = m_undoStack.takeLast();
+    auto movePathSafe = [](const QString &from, const QString &to) -> bool {
+        if (std::rename(QFile::encodeName(from).constData(), QFile::encodeName(to).constData()) == 0)
+            return true;
+        if (QFile::rename(from, to))
+            return true;
+        const QFileInfo fi(from);
+        if (fi.isSymLink()) {
+            if (QFile::link(fi.symLinkTarget(), to)) {
+                if (QFile::remove(from))
+                    return true;
+                QFile::remove(to);
+            }
+            return false;
+        }
+        if (fi.isFile()) {
+            if (QFile::copy(from, to)) {
+                if (QFile::remove(from))
+                    return true;
+                QFile::remove(to);
+            }
+        }
+        return false;
+    };
+
     int undone = 0;
+    QList<QPair<QString, QString>> undonePairs;
+    QList<QPair<QString, QString>> remainingPairs;
     for (const auto &pr : u.pairs) {
         const QString &origPath = pr.first;
         const QString &newPath = pr.second;
+        bool ok = false;
         if (u.kind == UndoEntry::NewFolder) {
             const QFileInfo nfi(newPath);
             // Only remove the folder if it is still an empty non-symlink directory:
             // never recursively destroy user files placed inside it.
             if (!newPath.isEmpty() && !nfi.isSymLink() && nfi.isDir()) {
                 if (QDir().rmdir(newPath)) {
-                    ++undone;
+                    ok = true;
                 } else {
                     m_status->setText("Map is niet leeg en werd niet verwijderd bij Ongedaan maken");
                 }
             }
         } else if (!newPath.isEmpty() && (QFileInfo::exists(newPath) || QFileInfo(newPath).isSymLink())) {
             QDir().mkpath(QFileInfo(origPath).absolutePath());
-            bool moved = QFile::rename(newPath, origPath);
-            if (!moved && QFileInfo(newPath).isFile() && !QFileInfo(newPath).isSymLink()) {
-                if (QFile::copy(newPath, origPath)) {
-                    if (QFile::remove(newPath)) moved = true;
-                    else QFile::remove(origPath);
-                }
-            }
-            if (moved) {
+            if (movePathSafe(newPath, origPath)) {
                 if (u.kind == UndoEntry::Trash)
                     QFile::remove(QDir(trashInfoDir()).filePath(QFileInfo(newPath).fileName() + ".trashinfo"));
-                ++undone;
+                ok = true;
             }
         }
+        if (ok) {
+            undonePairs.append(pr);
+            ++undone;
+        } else {
+            remainingPairs.append(pr);
+        }
     }
-    if (undone > 0)
-        m_redoStack.append(u);
-    else
-        m_undoStack.append(u);
+    if (!undonePairs.isEmpty()) {
+        UndoEntry redoEntry = u;
+        redoEntry.pairs = undonePairs;
+        m_redoStack.append(redoEntry);
+    }
+    if (!remainingPairs.isEmpty()) {
+        UndoEntry remEntry = u;
+        remEntry.pairs = remainingPairs;
+        m_undoStack.append(remEntry);
+    }
     refreshView();
     m_status->setText(QString("Ongedaan gemaakt (%1 item(s))").arg(undone));
 }
@@ -4387,46 +4439,71 @@ void Explorer::redoLastAction()
         m_status->setText("Niets om opnieuw uit te voeren");
         return;
     }
+    auto movePathSafe = [](const QString &from, const QString &to) -> bool {
+        if (std::rename(QFile::encodeName(from).constData(), QFile::encodeName(to).constData()) == 0)
+            return true;
+        if (QFile::rename(from, to))
+            return true;
+        const QFileInfo fi(from);
+        if (fi.isSymLink()) {
+            if (QFile::link(fi.symLinkTarget(), to)) {
+                if (QFile::remove(from))
+                    return true;
+                QFile::remove(to);
+            }
+            return false;
+        }
+        if (fi.isFile()) {
+            if (QFile::copy(from, to)) {
+                if (QFile::remove(from))
+                    return true;
+                QFile::remove(to);
+            }
+        }
+        return false;
+    };
     UndoEntry u = m_redoStack.takeLast();
     int redone = 0;
     QList<QPair<QString, QString>> updatedPairs;
+    QList<QPair<QString, QString>> remainingPairs;
     for (const auto &pr : u.pairs) {
         const QString &origPath = pr.first;
         const QString &newPath = pr.second;
+        bool ok = false;
         if (u.kind == UndoEntry::NewFolder) {
             if (QDir().mkpath(newPath)) {
                 updatedPairs.append(pr);
-                ++redone;
+                ok = true;
             }
         } else if (u.kind == UndoEntry::Trash) {
             if (!origPath.isEmpty() && (QFileInfo::exists(origPath) || QFileInfo(origPath).isSymLink())) {
                 QString trashedPath;
                 if (QFile::moveToTrash(origPath, &trashedPath)) {
                     updatedPairs.append({origPath, trashedPath});
-                    ++redone;
+                    ok = true;
                 }
             }
         } else if (!origPath.isEmpty() && (QFileInfo::exists(origPath) || QFileInfo(origPath).isSymLink())) {
             QDir().mkpath(QFileInfo(newPath).absolutePath());
-            bool moved = QFile::rename(origPath, newPath);
-            if (!moved && QFileInfo(origPath).isFile() && !QFileInfo(origPath).isSymLink()) {
-                if (QFile::copy(origPath, newPath)) {
-                    if (QFile::remove(origPath)) moved = true;
-                    else QFile::remove(newPath);
-                }
-            }
-            if (moved) {
+            if (movePathSafe(origPath, newPath)) {
                 updatedPairs.append(pr);
-                ++redone;
+                ok = true;
             }
         }
+        if (ok)
+            ++redone;
+        else
+            remainingPairs.append(pr);
     }
-    if (redone > 0) {
-        if (!updatedPairs.isEmpty())
-            u.pairs = updatedPairs;
-        m_undoStack.append(u);
-    } else {
-        m_redoStack.append(u);
+    if (!updatedPairs.isEmpty()) {
+        UndoEntry undoEntry = u;
+        undoEntry.pairs = updatedPairs;
+        m_undoStack.append(undoEntry);
+    }
+    if (!remainingPairs.isEmpty()) {
+        UndoEntry remEntry = u;
+        remEntry.pairs = remainingPairs;
+        m_redoStack.append(remEntry);
     }
     refreshView();
     m_status->setText(QString("Opnieuw uitgevoerd (%1 item(s))").arg(redone));

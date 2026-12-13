@@ -47,7 +47,8 @@ Qt::DropAction dropActionForModifiers(Qt::KeyboardModifiers mods);
 
 // freedesktop.org Trash spec: original location from a .trashinfo file ("Path=" key,
 // percent-encoded; relative paths are relative to the directory containing the trash dir).
-QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &trashDir);
+QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &trashDir,
+                              bool *rejected = nullptr);
 
 // "ongeveer 1 minuut en 5 seconden"-style remaining-time label.
 QString formatRemainingTime(qint64 seconds);

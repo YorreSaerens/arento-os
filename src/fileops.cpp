@@ -159,8 +159,10 @@ Qt::DropAction dropActionForModifiers(Qt::KeyboardModifiers mods)
     return Qt::CopyAction;
 }
 
-QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &trashDir)
+QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &trashDir, bool *rejected)
 {
+    if (rejected)
+        *rejected = false;
     bool inGroup = false;
     const QStringList lines = trashInfoContent.split('\n');
     for (QString ln : lines) {
@@ -179,8 +181,11 @@ QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &tr
         // Relative: relative to the directory in which the trash directory resides ($topdir)
         const QString topDir = QDir::cleanPath(QFileInfo(QDir::cleanPath(trashDir)).path());
         const QString resolved = QDir::cleanPath(QDir(topDir).filePath(value));
-        if (topDir != QLatin1String("/") && resolved != topDir && !resolved.startsWith(topDir + QLatin1Char('/')))
+        if (topDir != QLatin1String("/") && resolved != topDir && !resolved.startsWith(topDir + QLatin1Char('/'))) {
+            if (rejected)
+                *rejected = true;
             return QString(); // Reject path traversal escaping $topdir
+        }
         return resolved;
     }
     return QString();
