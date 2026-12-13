@@ -1,4 +1,5 @@
 #include "systemdepth.h"
+#include "asyncproc.h"
 #include <QApplication>
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -21,6 +22,7 @@
 #include <QStandardPaths>
 #include <QVBoxLayout>
 #include <QtMath>
+#include <atomic>
 
 namespace SystemDepth {
 
@@ -381,27 +383,26 @@ void setAudioBalance(int balance)
 {
     const int b = qBound(-100, balance, 100);
     QSettings("Arento", "ArentoOS").setValue("audio/balance", b);
-    if (!QStandardPaths::findExecutable("pactl").isEmpty()) {
-        // Scale left/right relative to current sink volume so moving balance never blasts 100%.
-        int baseVol = 100;
-        QProcess gp;
-        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
-        gp.setProcessEnvironment(env);
-        gp.start("pactl", {"get-sink-volume", "@DEFAULT_SINK@"});
-        if (gp.waitForFinished(800) && gp.exitCode() == 0) {
+    static std::atomic<int> latestBalance{0};
+    latestBalance.store(b);
+    if (!QStandardPaths::findExecutable("pactl").isEmpty() && QCoreApplication::instance()) {
+        // Scale left/right asynchronously relative to current sink volume; never assume 100% on 0% or failure.
+        AsyncProc::run("pactl", {"get-sink-volume", "@DEFAULT_SINK@"}, QCoreApplication::instance(),
+                       [](int code, const QString &out, const QString &) {
+            if (code != 0) return;
             static const QRegularExpression volRe(QStringLiteral("(\\d+)%"));
-            int maxCh = 0;
-            auto it = volRe.globalMatch(QString::fromUtf8(gp.readAllStandardOutput()));
+            int maxCh = -1;
+            auto it = volRe.globalMatch(out);
             while (it.hasNext())
                 maxCh = qMax(maxCh, it.next().captured(1).toInt());
-            if (maxCh > 0)
-                baseVol = qBound(0, maxCh, 150);
-        }
-        const int leftPct = b > 0 ? qRound(baseVol * (100 - b) / 100.0) : baseVol;
-        const int rightPct = b < 0 ? qRound(baseVol * (100 + b) / 100.0) : baseVol;
-        QProcess::startDetached("pactl", {"set-sink-volume", "@DEFAULT_SINK@",
-                                          QString("%1%").arg(leftPct), QString("%1%").arg(rightPct)});
+            if (maxCh < 0) return;
+            const int baseVol = qBound(0, maxCh, 150);
+            const int curB = latestBalance.load();
+            const int leftPct = curB > 0 ? qRound(baseVol * (100 - curB) / 100.0) : baseVol;
+            const int rightPct = curB < 0 ? qRound(baseVol * (100 + curB) / 100.0) : baseVol;
+            QProcess::startDetached("pactl", {"set-sink-volume", "@DEFAULT_SINK@",
+                                              QString("%1%").arg(leftPct), QString("%1%").arg(rightPct)});
+        }, 1500);
     }
 }
 
