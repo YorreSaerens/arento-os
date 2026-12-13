@@ -29,6 +29,33 @@ Many people want to leave behind expensive licenses, forced Microsoft accounts, 
 
 ---
 
+## 🤝 Looking for contributors
+
+Arento OS is built by one developer — and it does not have to stay that way.
+**We are actively looking for contributors.**
+
+You do not need operating-system experience to help. Arento is a working
+Windows 11-inspired desktop shell on Debian Linux, written in C++17 and Qt6,
+so you can build it today and fix or improve something visible tomorrow.
+
+Help is especially welcome with:
+
+- **C++17 / Qt6 development** — shell, File Explorer, Settings and built-in apps
+- **Testing** — trying the ISO or `.deb` in a VM and reporting what breaks
+- **Documentation & translation** — guides, screenshots and language files
+- **Accessibility** — keyboard navigation, screen-reader labels and contrast
+- **Design feedback** — comparing flows with what desktop users expect
+
+New here? Start with an issue labelled
+[`good first issue`](https://github.com/YorreSaerens/arento-os/issues?q=is%3Aopen+label%3A%22good+first+issue%22),
+then read [CONTRIBUTING.md](CONTRIBUTING.md) for build instructions and
+pull-request guidelines.
+
+Questions before your first pull request are welcome — open an issue or join
+the community chat: **[Discord](https://discord.gg/MRHa6bsayJ)**.
+
+---
+
 ## 📸 Visual Tour (Live VM Screenshots)
 
 | Tabbed File Explorer & Live Preview (`Alt+P`) | Arento Store v3 (Flathub + Screenshots + Permissions) |
@@ -92,6 +119,33 @@ Many people want to leave behind expensive licenses, forced Microsoft accounts, 
 
 ---
 
+## 🗺️ Roadmap
+
+Arento OS is under active development. The current focus is stability and
+making the project easier for new contributors to join.
+
+### Now
+- Stabilise the shell, lock screen, File Explorer and built-in apps
+- Fix known split-view and screenshot issues
+- Add labelled `good first issue` tasks and contributor documentation
+- Keep CI green with headless UI and core tests
+
+### Next
+- Improve Wayland/X11 parity across shell components
+- Polish the installer, first-boot experience and update flow
+- Expand accessibility and translation coverage
+- Publish regular test builds for VM feedback
+
+### Later
+- Grow a small contributor community around the project
+- Broaden hardware and gaming compatibility testing
+- Prepare a public beta once installation and recovery are dependable
+
+Want to influence the direction? Open an issue with your use case — concrete
+reports from real desktops and virtual machines are especially valuable.
+
+---
+
 ## ⌨️ Keyboard Shortcuts
 
 | Shortcut | Action | Shortcut | Action |
@@ -146,6 +200,7 @@ sudo ./iso/build-iso.sh
 ## 📄 License, Documentation & Launch Checklist
 
 - **Documentation**: [English README](README.en.md) · [User Guide](docs/USER_GUIDE.md) · [Plugin SDK](docs/PLUGIN_SDK.md) · [Launch Checklist (NL)](LAUNCH_CHECKLIST.md) · [Security Policy](SECURITY.md) · [Accessibility (WCAG 2.1 AA)](ACCESSIBILITY_STATEMENT.md)
+- **Contributing**: [How to contribute](CONTRIBUTING.md) · [Good first issues](https://github.com/YorreSaerens/arento-os/issues?q=is%3Aopen+label%3A%22good+first+issue%22) · [Discord](https://discord.gg/MRHa6bsayJ) · [Code of Conduct](CODE_OF_CONDUCT.md)
 
 **Arento OS** is an independent, free and open-source project licensed under the **[GNU General Public License v3.0](LICENSE)** — © 2026 **Yorre Saerens**.  
 All derivative works must remain free and open source. This project contains **zero proprietary code, icons, wallpapers, or trademarks** from Microsoft and is not affiliated with Microsoft Corporation.
