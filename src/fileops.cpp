@@ -460,8 +460,14 @@ void FileOpWorker::run()
             m_result.errors << QStringLiteral("De doelmap is een submap van de bronmap: %1").arg(fi.fileName());
             continue;
         }
+        const QString srcParentCanon = QFileInfo(fi.path()).canonicalFilePath();
+        const QString srcEntryId = srcParentCanon.isEmpty() ? src : QDir(srcParentCanon).filePath(fi.fileName());
+        const QString dstEntryId = dstParentCanon.isEmpty() ? dst : QDir(dstParentCanon).filePath(QFileInfo(dst).fileName());
         const QString dstCanon = QFileInfo(dst).canonicalFilePath();
-        const bool sameTarget = (dst == src) || (!srcCanon.isEmpty() && !dstCanon.isEmpty() && dstCanon == srcCanon);
+        const bool sameEntry = (dst == src) || (dstEntryId == srcEntryId);
+        const bool sameNonLink = !fi.isSymLink() && !QFileInfo(dst).isSymLink()
+                              && !srcCanon.isEmpty() && !dstCanon.isEmpty() && dstCanon == srcCanon;
+        const bool sameTarget = sameEntry || sameNonLink;
         if (sameTarget) {
             if (m_move) continue; // moving onto itself: no-op
             dst = FileOps::copyNameInSameFolder(src, fi.isDir() && !fi.isSymLink());
