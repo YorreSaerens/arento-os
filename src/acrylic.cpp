@@ -5,6 +5,7 @@
 #include <QRadialGradient>
 #include <QImage>
 #include <QWidget>
+#include <QCoreApplication>
 #include <QGuiApplication>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
@@ -36,6 +37,19 @@ struct BackdropCache {
 BackdropCache &cache()
 {
     static BackdropCache c;
+    static bool cleanupRegistered = false;
+    if (!cleanupRegistered) {
+        cleanupRegistered = true;
+        qAddPostRoutine([] {
+            BackdropCache &bc = cache();
+            bc.blurredBase = QPixmap();
+            bc.micaLight = QPixmap();
+            bc.micaDark = QPixmap();
+            bc.micaAltLight = QPixmap();
+            bc.micaAltDark = QPixmap();
+            bc.liveRegionBlurred = QPixmap();
+        });
+    }
     return c;
 }
 
@@ -105,6 +119,14 @@ QPixmap buildNoiseTile(int alpha = 6)
 {
     static QPixmap tileLight;
     static QPixmap tileMicro;
+    static bool cleanupRegistered = false;
+    if (!cleanupRegistered) {
+        cleanupRegistered = true;
+        qAddPostRoutine([] {
+            tileLight = QPixmap();
+            tileMicro = QPixmap();
+        });
+    }
     QPixmap &target = (alpha >= 6) ? tileLight : tileMicro;
     if (!target.isNull())
         return target;
@@ -301,7 +323,9 @@ bool renderAllMicaPassesGpu(const QImage &blurredSmall, const QSize &desktopSize
         prog.release();
         fbo.release();
 
-        const QImage rendered = fbo.toImage(true);
+        // glTexImage2D uploaded row 0 at v=0 -> FBO y=-1, so row 0 in FBO is already top;
+        // do not flip vertically a second time.
+        const QImage rendered = fbo.toImage(false);
         return QPixmap::fromImage(rendered.scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
     };
 
