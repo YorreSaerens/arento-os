@@ -862,7 +862,7 @@ QPair<QString, QStringList> buildArchiveCommand(const ArchiveCompressOptions &op
             args << ("-p" + opts.password) << "-mhe=on";
         if (!opts.splitVolume.isEmpty())
             args << ("-v" + opts.splitVolume);
-        args << opts.outputPath;
+        args << "--" << opts.outputPath;
         args << opts.sources;
         return {"7z", args};
     }
@@ -873,19 +873,19 @@ QPair<QString, QStringList> buildArchiveCommand(const ArchiveCompressOptions &op
             args << "-P" << opts.password;
         if (!opts.splitVolume.isEmpty())
             args << "-s" << opts.splitVolume;
-        args << opts.outputPath;
+        args << "--" << opts.outputPath;
         args << opts.sources;
         return {"zip", args};
     }
     if (opts.format == ArchiveFormat::TarZst) {
         QStringList args;
-        args << "--zstd" << "-cf" << opts.outputPath;
+        args << "--force-local" << "--zstd" << "-cf" << opts.outputPath << "--";
         args << opts.sources;
         return {"tar", args};
     }
     // TarGz
     QStringList args;
-    args << "-czf" << opts.outputPath;
+    args << "--force-local" << "-czf" << opts.outputPath << "--";
     args << opts.sources;
     return {"tar", args};
 }

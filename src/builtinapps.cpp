@@ -299,12 +299,12 @@ void MediaPlayerApp::playIndex(int idx)
         };
         if (!m_subFile.isEmpty())
             args << ("--sub-file=" + m_subFile);
-        args << file;
+        args << "--" << file;
         m_playerProc->start("mpv", args);
     } else if (hasFfplay) {
-        m_playerProc->start("ffplay", {"-autoexit", "-nodisp", file});
+        m_playerProc->start("ffplay", {"-autoexit", "-nodisp", "--", file});
     } else {
-        m_playerProc->start("vlc", {"--play-and-exit", file});
+        m_playerProc->start("vlc", {"--play-and-exit", "--", file});
     }
 
     m_playPauseBtn->setText("\u23F8 Pauze");

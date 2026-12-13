@@ -123,7 +123,7 @@ QString buildMpvEqualizerFilter(const QList<double> &tenBandDb)
 QStringList buildMpvHwDecodeArgs(const QString &backend, const QString &mediaPath, const QString &ipcSocket)
 {
     const QString hw = (backend.compare("nvdec", Qt::CaseInsensitive) == 0) ? "nvdec" : "vaapi";
-    return {"mpv", "--hwdec=" + hw, "--input-ipc-server=" + ipcSocket, mediaPath};
+    return {"mpv", "--hwdec=" + hw, "--input-ipc-server=" + ipcSocket, "--", mediaPath};
 }
 
 QByteArray buildMpvIpcSeekJson(double targetSeconds)
