@@ -58,7 +58,7 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
         auto *vl = new QVBoxLayout(&dlg);
         vl->setContentsMargins(18, 16, 18, 16);
         vl->setSpacing(10);
-        vl->addWidget(new QLabel(QString("<b style='font-size:15px;'>%1</b>").arg(fi.fileName()), &dlg));
+        vl->addWidget(new QLabel(QString("<b style='font-size:15px;'>%1</b>").arg(fi.fileName().toHtmlEscaped()), &dlg));
 
         // SmartScreen-style download zone warning for files in ~/Downloads or /tmp
         const QString canon = fi.canonicalFilePath();

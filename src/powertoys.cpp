@@ -475,6 +475,7 @@ void ClipboardHistoryDialog::rebuildList()
             hl->addWidget(lbl, 1);
         } else {
             auto *lbl = new QLabel(e.text.left(120).replace('\n', ' '), card);
+            lbl->setTextFormat(Qt::PlainText);
             lbl->setWordWrap(true);
             lbl->setStyleSheet("font-size:12px;");
             hl->addWidget(lbl, 1);

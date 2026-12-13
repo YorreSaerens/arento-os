@@ -49,7 +49,7 @@ UacDialog::UacDialog(const QString &actionTitle, const QString &commandPreview, 
     auto *shield = new QLabel("\U0001F6E1", hdr);
     shield->setStyleSheet("font-size: 28px; background: transparent;");
     auto *ht = new QLabel(QString("<b style='font-size:15px;'>Wilt u toestaan dat deze app wijzigingen aanbrengt?</b><br>"
-                                  "<span style='font-size:12px; color:#e0f2fe;'>%1</span>").arg(actionTitle), hdr);
+                                  "<span style='font-size:12px; color:#e0f2fe;'>%1</span>").arg(actionTitle.toHtmlEscaped()), hdr);
     ht->setWordWrap(true);
     ht->setStyleSheet("background: transparent; color: white;");
     hl->addWidget(shield);
@@ -62,7 +62,7 @@ UacDialog::UacDialog(const QString &actionTitle, const QString &commandPreview, 
     bl->setContentsMargins(20, 16, 20, 18);
     bl->setSpacing(10);
 
-    auto *cmdLbl = new QLabel(QString("Opdracht: <code>%1</code>").arg(commandPreview), body);
+    auto *cmdLbl = new QLabel(QString("Opdracht: <code>%1</code>").arg(commandPreview.toHtmlEscaped()), body);
     cmdLbl->setWordWrap(true);
     cmdLbl->setStyleSheet("font-size: 11px; color: #52525b;");
     bl->addWidget(cmdLbl);

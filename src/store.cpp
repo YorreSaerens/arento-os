@@ -903,7 +903,7 @@ void StoreAppV2::showSearchPage(const QString &query)
     auto *vl = new QVBoxLayout(page);
     vl->setContentsMargins(24, 20, 24, 28);
     vl->setSpacing(14);
-    vl->addWidget(new QLabel(QString("<b style='font-size:18px;'>Resultaten voor \"%1\"</b>").arg(query), page));
+    vl->addWidget(new QLabel(QString("<b style='font-size:18px;'>Resultaten voor \"%1\"</b>").arg(query.toHtmlEscaped()), page));
 
     auto *grid = new QGridLayout();
     grid->setSpacing(12);
