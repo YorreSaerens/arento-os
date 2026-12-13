@@ -947,7 +947,9 @@ void StartMenu::updatePreview(int row)
     }
     const UnifiedSearchHit &h = m_hits.at(row);
     m_prevIcon->setPixmap(iconForHit(h, 48).pixmap(48, 48));
-    m_prevTitle->setText(h.title.toHtmlEscaped());
+    m_prevTitle->setTextFormat(Qt::PlainText);
+    m_prevTitle->setText(h.title);
+    m_prevKind->setTextFormat(Qt::PlainText);
     m_prevKind->setText(kindLabel(h));
     QString detail = h.detail;
     if (h.kind == UnifiedSearchHit::File || h.kind == UnifiedSearchHit::FullTextFile) {
@@ -960,6 +962,7 @@ void StartMenu::updatePreview(int row)
     } else if (detail.isEmpty()) {
         detail = h.subtitle;
     }
+    m_prevDetail->setTextFormat(Qt::PlainText);
     m_prevDetail->setText(detail);
     QString openText = "Openen";
     if (h.kind == UnifiedSearchHit::Instant) openText = "Kopi\u00EBren";

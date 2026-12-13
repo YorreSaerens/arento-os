@@ -798,7 +798,8 @@ void QuickSettingsPopup::refreshMediaControls()
         if (!artists.isEmpty())
             artist = artists.join(", ");
     }
-    m_mediaTitle->setText("<b>" + title.left(34) + "</b>");
+    m_mediaTitle->setText("<b>" + title.left(34).toHtmlEscaped() + "</b>");
+    m_mediaSub->setTextFormat(Qt::PlainText);
     m_mediaSub->setText(artist.left(38));
     m_mediaCard->show();
     fitHeightToPage();
@@ -1995,8 +1996,11 @@ void NotificationCalendarPopup::refreshAgendaAndClocks()
         m_agendaListLbl->setVisible(!evs.isEmpty());
         if (evs.isEmpty())
             m_agendaListLbl->clear();
-        else
-            m_agendaListLbl->setText("<b>Vandaag:</b> " + evs.mid(0, 3).join("  •  "));
+        else {
+            QStringList escapedEvs;
+            for (const QString &ev : evs.mid(0, 3)) escapedEvs << ev.toHtmlEscaped();
+            m_agendaListLbl->setText("<b>Vandaag:</b> " + escapedEvs.join("  •  "));
+        }
     }
 }
 
@@ -2013,7 +2017,7 @@ void NotificationCalendarPopup::addNotification(const QString &appName, const QS
     il->setSpacing(2);
 
     auto *top = new QHBoxLayout();
-    auto *appLbl = new QLabel(QString("<b>%1</b>  •  %2").arg(appName, QTime::currentTime().toString("HH:mm")), item);
+    auto *appLbl = new QLabel(QString("<b>%1</b>  •  %2").arg(appName.toHtmlEscaped(), QTime::currentTime().toString("HH:mm")), item);
     appLbl->setStyleSheet("font-size: 10px; color: #71717a; background: transparent;");
     auto *xBtn = new QPushButton("\u2715", item);
     xBtn->setFixedSize(18, 18);
@@ -2028,9 +2032,10 @@ void NotificationCalendarPopup::addNotification(const QString &appName, const QS
     top->addWidget(appLbl, 1);
     top->addWidget(xBtn);
 
-    auto *tLbl = new QLabel(QString("<b>%1</b>").arg(title), item);
+    auto *tLbl = new QLabel(QString("<b>%1</b>").arg(title.toHtmlEscaped()), item);
     tLbl->setStyleSheet("font-size: 12px; background: transparent;");
     auto *bLbl = new QLabel(body, item);
+    bLbl->setTextFormat(Qt::PlainText);
     bLbl->setWordWrap(true);
     bLbl->setStyleSheet("font-size: 11px; color: #71717a; background: transparent;");
     il->addLayout(top);
