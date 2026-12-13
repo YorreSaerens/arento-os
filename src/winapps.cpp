@@ -2364,30 +2364,36 @@ QWidget *CalculatorAppV2::buildProgrammerPage()
     for (auto *l : {hexLbl, decLbl, octLbl, binLbl})
         l->setStyleSheet("font-family: monospace; font-size: 14px; font-weight: bold; padding: 6px; border-radius: 6px;");
 
-    auto updateBases = [hexLbl, decLbl, octLbl, binLbl](const QString &txt) {
-        bool ok = false;
+    auto parseProgValue = [](const QString &txt, bool &ok) -> quint64 {
         const QString s = txt.trimmed();
-        qint64 val = s.startsWith("0x", Qt::CaseInsensitive) ? s.mid(2).toLongLong(&ok, 16)
-                   : (s.startsWith("0b", Qt::CaseInsensitive) ? s.mid(2).toLongLong(&ok, 2)
-                                                              : s.toLongLong(&ok, 10));
+        ok = false;
+        if (s.startsWith("0x", Qt::CaseInsensitive))
+            return s.mid(2).toULongLong(&ok, 16);
+        if (s.startsWith("0b", Qt::CaseInsensitive))
+            return s.mid(2).toULongLong(&ok, 2);
+        const qint64 sv = s.toLongLong(&ok, 10);
+        if (ok) return static_cast<quint64>(sv);
+        return s.toULongLong(&ok, 10);
+    };
+
+    auto updateBases = [hexLbl, decLbl, octLbl, binLbl, parseProgValue](const QString &txt) {
+        bool ok = false;
+        const quint64 uv = parseProgValue(txt, ok);
         if (!ok) return;
-        hexLbl->setText("HEX:  " + QString::number(val, 16).toUpper());
-        decLbl->setText("DEC:  " + QString::number(val, 10));
-        octLbl->setText("OCT:  " + QString::number(val, 8));
-        binLbl->setText("BIN:  " + QString::number(val, 2));
+        hexLbl->setText("HEX:  " + QString::number(uv, 16).toUpper());
+        decLbl->setText("DEC:  " + QString::number(static_cast<qint64>(uv), 10));
+        octLbl->setText("OCT:  " + QString::number(uv, 8));
+        binLbl->setText("BIN:  " + QString::number(uv, 2));
     };
     connect(in, &QLineEdit::textChanged, w, updateBases);
 
     auto *bitRow = new QHBoxLayout();
     for (const QString &op : QStringList{"<< 1", ">> 1", "NOT", "0xFF"}) {
         auto *b = new QPushButton(op, w);
-        connect(b, &QPushButton::clicked, w, [in, op] {
+        connect(b, &QPushButton::clicked, w, [in, op, parseProgValue] {
             bool ok = false;
-            const QString s = in->text().trimmed();
-            qint64 signedVal = s.startsWith("0x", Qt::CaseInsensitive) ? s.mid(2).toLongLong(&ok, 16)
-                             : (s.startsWith("0b", Qt::CaseInsensitive) ? s.mid(2).toLongLong(&ok, 2)
-                                                                        : s.toLongLong(&ok, 10));
-            quint64 uv = ok ? static_cast<quint64>(signedVal) : 0ULL;
+            quint64 uv = parseProgValue(in->text(), ok);
+            if (!ok) uv = 0ULL;
             if (op == "<< 1") uv <<= 1;
             else if (op == ">> 1") uv >>= 1;
             else if (op == "NOT") uv = ~uv;

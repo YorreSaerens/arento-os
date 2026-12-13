@@ -129,7 +129,7 @@ void MagnifierOverlay::captureFrame()
     const int srcH = qMin(sg.height(), qMax(24, qRound(m_canvas->height() / m_zoom)));
     const int sx = qBound(sg.left(), cur.x() - srcW / 2, qMax(sg.left(), sg.right() - srcW));
     const int sy = qBound(sg.top(), cur.y() - srcH / 2, qMax(sg.top(), sg.bottom() - srcH));
-    const QPixmap shot = scr->grabWindow(0, sx, sy, srcW, srcH);
+    const QPixmap shot = scr->grabWindow(0, sx - sg.x(), sy - sg.y(), srcW, srcH);
     if (!shot.isNull())
         m_canvas->setPixmap(shot.scaled(m_canvas->size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
 }
