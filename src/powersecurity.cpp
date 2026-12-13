@@ -227,9 +227,10 @@ QStringList buildKeyringSearchCommand(const QString &query)
 
 QString generateUsbGuardLockPolicy()
 {
-    return "# Arento OS USBGuard Lock-Screen Policy (block unknown USB storage / BadUSB while locked)\n"
-           "reject with-interface one-of { 08:*:* } if !allowed\n"
-           "allow with-interface one-of { 03:01:01 03:01:02 }\n";
+    // Valid USBGuard rule syntax: newly attached mass-storage (08) and HID (03: keyboards,
+    // mice, BadUSB) interfaces are rejected while the screen is locked.
+    return "# Arento OS USBGuard Lock-Screen Policy (block new USB storage / BadUSB while locked)\n"
+           "reject with-interface one-of { 08:*:* 03:*:* }\n";
 }
 
 QString generateMalcontentDnsFilterConfig(const QString &familyDns)

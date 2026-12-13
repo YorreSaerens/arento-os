@@ -1825,6 +1825,8 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(!PowerSecurity::isAppFirewallAllowed("com.app.Test", PowerSecurity::NetworkZone::Public) &&
                       PowerSecurity::buildPersonalDataEncryptionCommand("yorre").contains("--storage=fscrypt") &&
                       PowerSecurity::generateUsbGuardLockPolicy().contains("reject") &&
+                      !PowerSecurity::generateUsbGuardLockPolicy().contains("allow") &&
+                      !PowerSecurity::generateUsbGuardLockPolicy().contains("if !allowed") &&
                       PowerSecurity::buildTpmPcr7ResealCommand("/dev/nvme0n1p3").contains("--tpm2-pcrs=7") &&
                       PowerSecurity::generateArentoAppArmorProfile("/usr/local/bin/arento").contains("profile") &&
                       PowerSecurity::PrivacyAuditLog::eventsForDate(QDate::currentDate()).size() == 1,
