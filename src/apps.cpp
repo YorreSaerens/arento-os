@@ -3,6 +3,7 @@
 #include "icons.h"
 #include "accessibility.h"
 #include "security.h"
+#include "sysbackends.h"
 #include "printhelper.h"
 #include "startmenu.h"
 #include "useraccount.h"
@@ -4143,9 +4144,7 @@ OobeWizard::OobeWizard(QWidget *parent)
         const QString ssid = cur->data(Qt::UserRole).toString();
         if (ssid.isEmpty()) return;
         netStatus->setText("Verbinden met " + ssid + "...");
-        QStringList args = {"dev", "wifi", "connect", ssid};
-        if (!wifiPass->text().isEmpty()) args << "password" << wifiPass->text();
-        QProcess::startDetached("nmcli", args);
+        SysBackends::connectWifiWithSecret(ssid, wifiPass->text(), false);
     });
     scanWifi();
     l1->addStretch();

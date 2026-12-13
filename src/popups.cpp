@@ -1046,10 +1046,7 @@ void QuickSettingsPopup::refreshWifiList()
                 const QString pw = QInputDialog::getText(self, "Wi-Fi verbinden",
                     QString("Wachtwoord voor %1:").arg(ssid), QLineEdit::Password, QString(), &ok);
                 if (ok) {
-                    if (pw.isEmpty())
-                        QProcess::startDetached("nmcli", {"dev", "wifi", "connect", ssid});
-                    else
-                        QProcess::startDetached("nmcli", {"dev", "wifi", "connect", ssid, "password", pw});
+                    SysBackends::connectWifiWithSecret(ssid, pw, false);
                 }
             });
             vl2->addWidget(btn);

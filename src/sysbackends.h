@@ -66,6 +66,8 @@ struct WifiEntry {
     QString security;
 };
 
+void connectWifiWithSecret(const QString &ssid, const QString &password, bool hidden = false);
+
 enum class ConnectivityState { Unknown, None, Portal, Limited, Full };
 ConnectivityState queryNmConnectivity();
 bool isMeteredConnection();
