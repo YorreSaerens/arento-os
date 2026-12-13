@@ -28,6 +28,12 @@
 #include <QDesktopServices>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QFile>
+#include <csignal>
+#include <cstring>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -147,6 +153,18 @@ MediaPlayerApp::MediaPlayerApp(const QString &initialFile, QWidget *parent)
     ctrl->addStretch();
     vl->addLayout(ctrl);
 
+    connect(m_volSlider, &QSlider::valueChanged, this, [this](int val) {
+        sendMpvIpc(QString("{\"command\":[\"set_property\",\"volume\",%1]}\n").arg(val).toUtf8());
+    });
+    connect(m_speedCombo, &QComboBox::currentTextChanged, this, [this](const QString &txt) {
+        QString sp = txt;
+        sp.remove('x');
+        bool ok = false;
+        const double d = sp.toDouble(&ok);
+        if (ok && d > 0.0)
+            sendMpvIpc(QString("{\"command\":[\"set_property\",\"speed\",%1]}\n").arg(d, 0, 'f', 2).toUtf8());
+    });
+
     auto *foot = new QHBoxLayout();
     m_nowPlaying = new QLabel("Klaar", this);
     m_nowPlaying->setStyleSheet("font-size: 11px; color: #71717a;");
@@ -240,17 +258,44 @@ void MediaPlayerApp::selectSubtitle()
         playIndex(m_curIdx);
 }
 
+void MediaPlayerApp::sendMpvIpc(const QByteArray &jsonLine)
+{
+    if (m_ipcSocket.isEmpty() || !m_playerProc || m_playerProc->state() != QProcess::Running)
+        return;
+    const QByteArray pathBytes = QFile::encodeName(m_ipcSocket);
+    struct sockaddr_un addr{};
+    if (pathBytes.isEmpty() || static_cast<size_t>(pathBytes.size()) >= sizeof(addr.sun_path))
+        return;
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return;
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, pathBytes.constData(), static_cast<size_t>(pathBytes.size()) + 1);
+    if (::connect(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) == 0) {
+        const ssize_t written = ::write(fd, jsonLine.constData(), static_cast<size_t>(jsonLine.size()));
+        Q_UNUSED(written);
+    }
+    ::close(fd);
+}
+
 void MediaPlayerApp::stopPlayback()
 {
     if (m_playerProc) {
         m_playerProc->disconnect(this);
         if (m_playerProc->state() != QProcess::NotRunning) {
+            // Resume stopped process before SIGTERM so it does not hang until kill()
+            if (m_paused && m_playerProc->processId() > 0)
+                ::kill(static_cast<pid_t>(m_playerProc->processId()), SIGCONT);
             m_playerProc->terminate();
             if (!m_playerProc->waitForFinished(600))
                 m_playerProc->kill();
         }
         m_playerProc->deleteLater();
         m_playerProc = nullptr;
+    }
+    if (!m_ipcSocket.isEmpty()) {
+        QFile::remove(m_ipcSocket);
+        m_ipcSocket.clear();
     }
     m_paused = false;
     if (m_playPauseBtn) m_playPauseBtn->setText("\u25B6 Afspelen");
@@ -264,9 +309,13 @@ void MediaPlayerApp::togglePause()
             playIndex(m_curIdx >= 0 ? m_curIdx : 0);
         return;
     }
-    // Restart/stop toggle or SIGSTOP/SIGCONT for universal mpv/ffplay compatibility
     m_paused = !m_paused;
-    QProcess::startDetached("kill", {m_paused ? "-STOP" : "-CONT", QString::number(m_playerProc->processId())});
+    if (!m_ipcSocket.isEmpty()) {
+        sendMpvIpc(QString("{\"command\":[\"set_property\",\"pause\",%1]}\n")
+                       .arg(m_paused ? "true" : "false").toUtf8());
+    } else if (m_playerProc->processId() > 0) {
+        ::kill(static_cast<pid_t>(m_playerProc->processId()), m_paused ? SIGSTOP : SIGCONT);
+    }
     m_playPauseBtn->setText(m_paused ? "\u25B6 Hervatten" : "\u23F8 Pauze");
 }
 
@@ -291,10 +340,17 @@ void MediaPlayerApp::playIndex(int idx)
     m_playerProc = new QProcess(this);
     const QString speed = m_speedCombo->currentText().remove('x');
     if (hasMpv) {
+        const QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+        const QString sockDir = runtimeDir.isEmpty() ? QDir::tempPath() : runtimeDir;
+        m_ipcSocket = QDir(sockDir).filePath(
+            QString("arento-mpv-%1-%2.sock").arg(static_cast<qulonglong>(::getpid()))
+                                            .arg(reinterpret_cast<quintptr>(this), 0, 16));
+        QFile::remove(m_ipcSocket);
         QStringList args = {
             QString("--wid=%1").arg(static_cast<qulonglong>(m_videoSurface->winId())),
             QString("--volume=%1").arg(m_volSlider->value()),
             QString("--speed=%1").arg(speed),
+            "--input-ipc-server=" + m_ipcSocket,
             "--no-terminal"
         };
         if (!m_subFile.isEmpty())
@@ -302,7 +358,12 @@ void MediaPlayerApp::playIndex(int idx)
         args << "--" << file;
         m_playerProc->start("mpv", args);
     } else if (hasFfplay) {
-        m_playerProc->start("ffplay", {"-autoexit", "-nodisp", "--", file});
+        static const QStringList audioExts = {"mp3", "flac", "ogg", "wav", "m4a", "aac", "opus", "wma"};
+        QStringList args = {"-autoexit"};
+        if (audioExts.contains(QFileInfo(file).suffix().toLower()))
+            args << "-nodisp";
+        args << "--" << file;
+        m_playerProc->start("ffplay", args);
     } else {
         m_playerProc->start("vlc", {"--play-and-exit", "--", file});
     }
@@ -310,7 +371,13 @@ void MediaPlayerApp::playIndex(int idx)
     m_playPauseBtn->setText("\u23F8 Pauze");
     m_nowPlaying->setText("Nu afspelen: " + QFileInfo(file).fileName());
     connect(m_playerProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this](int, QProcess::ExitStatus) {
+            [this](int code, QProcess::ExitStatus status) {
+        if (status != QProcess::NormalExit || code != 0) {
+            m_playPauseBtn->setText("\u25B6 Afspelen");
+            m_videoOverlay->show();
+            m_nowPlaying->setText(QString("Afspelen mislukt (foutcode %1).").arg(code));
+            return;
+        }
         if (m_loopChk->isChecked() && m_curIdx >= 0) {
             playIndex(m_curIdx);
         } else if (m_curIdx + 1 < m_files.size()) {

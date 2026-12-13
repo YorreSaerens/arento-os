@@ -34,6 +34,7 @@ private:
     void addFiles();
     void addFolder();
     void selectSubtitle();
+    void sendMpvIpc(const QByteArray &jsonLine);
 
     QWidget *m_videoSurface = nullptr;
     QLabel *m_videoOverlay = nullptr;
@@ -45,6 +46,7 @@ private:
     QComboBox *m_speedCombo = nullptr;
     QCheckBox *m_loopChk = nullptr;
     QProcess *m_playerProc = nullptr;
+    QString m_ipcSocket;
     QStringList m_files;
     QString m_subFile;
     int m_curIdx = -1;
