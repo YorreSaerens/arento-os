@@ -1088,6 +1088,50 @@ QList<AppPermissionEntry> listInstalledPermissionApps()
     return out;
 }
 
+namespace {
+// Parse semicolon-delimited GKeyFile list values under [Context] without treating ';' as a comment.
+QStringList readFlatpakContextList(const QString &appId, const QString &keyName)
+{
+    QFile f(QDir::homePath() + "/.local/share/flatpak/overrides/" + appId);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return {};
+    bool inContext = false;
+    const QString prefix = keyName + QLatin1Char('=');
+    while (!f.atEnd()) {
+        const QString ln = QString::fromUtf8(f.readLine()).trimmed();
+        if (ln.isEmpty() || ln.startsWith('#')) continue;
+        if (ln.startsWith('[') && ln.endsWith(']')) {
+            inContext = (ln == QLatin1String("[Context]"));
+            continue;
+        }
+        if (inContext && ln.startsWith(prefix)) {
+            const QString raw = ln.mid(prefix.size());
+            QStringList tokens;
+            QString cur;
+            bool escaped = false;
+            for (const QChar ch : raw) {
+                if (escaped) {
+                    cur.append(ch);
+                    escaped = false;
+                } else if (ch == '\\') {
+                    escaped = true;
+                } else if (ch == ';') {
+                    if (!cur.trimmed().isEmpty())
+                        tokens.append(cur.trimmed());
+                    cur.clear();
+                } else {
+                    cur.append(ch);
+                }
+            }
+            if (!cur.trimmed().isEmpty())
+                tokens.append(cur.trimmed());
+            return tokens;
+        }
+    }
+    return {};
+}
+} // namespace
+
 void setAppPermission(const QString &appId, AppPermission perm, bool granted)
 {
     if (appId.isEmpty()) return;
@@ -1098,26 +1142,42 @@ void setAppPermission(const QString &appId, AppPermission perm, bool granted)
 
     if (!QStandardPaths::findExecutable("flatpak").isEmpty()) {
         QProcess::startDetached("flatpak", buildFlatpakOverrideArgs(appId, perm, granted));
+        // Migrate legacy overrides written by older Arento versions without clobbering unrelated user overrides
+        if (perm == AppPermission::Camera && !granted) {
+            const QStringList devs = readFlatpakContextList(appId, QStringLiteral("devices"));
+            if (devs.contains(QStringLiteral("all"))) {
+                QProcess::startDetached("flatpak", {"override", "--user", "--nodevice=all", "--device=dri", appId});
+            }
+        } else if (perm == AppPermission::Microphone && granted) {
+            const QStringList socks = readFlatpakContextList(appId, QStringLiteral("sockets"));
+            if (socks.contains(QStringLiteral("!pulseaudio"))) {
+                QProcess::startDetached("flatpak", {"override", "--user", "--socket=pulseaudio", appId});
+            }
+        }
     }
 }
 
 bool isAppPermissionGranted(const QString &appId, AppPermission perm)
 {
     // Check real Flatpak user override file first for override-backed permissions
-    if (perm == AppPermission::Filesystem || perm == AppPermission::Network) {
-        const QString ovPath = QDir::homePath() + "/.local/share/flatpak/overrides/" + appId;
-        if (QFileInfo::exists(ovPath)) {
-            QSettings ov(ovPath, QSettings::IniFormat);
-            if (perm == AppPermission::Filesystem) {
-                const QString fs = ov.value("Context/filesystems").toString();
-                if (fs.contains("!home")) return false;
-                if (fs.contains("home")) return true;
-            } else if (perm == AppPermission::Network) {
-                const QString sh = ov.value("Context/shared").toString();
-                if (sh.contains("!network")) return false;
-                if (sh.contains("network")) return true;
-            }
+    if (perm == AppPermission::Filesystem) {
+        const QStringList fsTokens = readFlatpakContextList(appId, QStringLiteral("filesystems"));
+        int homeState = -1; // -1 = unspecified, 0 = denied, 1 = granted
+        for (const QString &tok : fsTokens) {
+            const bool negated = tok.startsWith('!');
+            const QString base = (negated ? tok.mid(1) : tok).section(':', 0, 0);
+            if (base == QLatin1String("home"))
+                homeState = negated ? 0 : 1;
         }
+        if (homeState >= 0) return homeState == 1;
+    } else if (perm == AppPermission::Network) {
+        const QStringList shTokens = readFlatpakContextList(appId, QStringLiteral("shared"));
+        int netState = -1;
+        for (const QString &tok : shTokens) {
+            if (tok == QLatin1String("!network")) netState = 0;
+            else if (tok == QLatin1String("network")) netState = 1;
+        }
+        if (netState >= 0) return netState == 1;
     }
     QSettings s("Arento", "ArentoOS");
     const QVariantMap all = s.value("privacy/appPermissionsMap").toMap();
