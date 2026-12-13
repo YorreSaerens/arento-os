@@ -282,6 +282,9 @@ StoreAppV2::StoreAppV2(QWidget *parent)
     const QString iconDir = QDir::homePath() + "/.local/share/flatpak/appstream/flathub/x86_64/active/icons/128x128";
     if (!QDir(iconDir).exists() && !QStandardPaths::findExecutable("flatpak").isEmpty()) {
         auto *syncProc = new QProcess(this);
+        connect(syncProc, &QProcess::errorOccurred, this, [syncProc](QProcess::ProcessError err) {
+            if (err == QProcess::FailedToStart) syncProc->deleteLater();
+        });
         connect(syncProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
                 [this, syncProc](int code, QProcess::ExitStatus) {
             syncProc->deleteLater();
@@ -421,6 +424,13 @@ void StoreAppV2::installEntry(const StoreEntry &e, QProgressBar *bar, QLabel *st
         QPointer<QProgressBar> safeBar(bar);
         QPointer<QLabel> safeLbl(statusLbl);
         QPointer<QPushButton> safeBtn(actionBtn);
+        connect(proc, &QProcess::errorOccurred, this, [proc, safeBar, safeLbl, safeBtn](QProcess::ProcessError err) {
+            if (err != QProcess::FailedToStart) return;
+            if (safeBar) safeBar->hide();
+            if (safeBtn) safeBtn->setEnabled(true);
+            if (safeLbl) safeLbl->setText("Installatie kon niet starten (flatpak/bash ontbreekt).");
+            proc->deleteLater();
+        });
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
                 [this, proc, e, safeBar, safeLbl, safeBtn](int code, QProcess::ExitStatus st) {
             if (safeBar) safeBar->hide();
@@ -454,6 +464,13 @@ void StoreAppV2::uninstallEntry(const StoreEntry &e, QProgressBar *bar, QLabel *
         QPointer<QProgressBar> safeBar(bar);
         QPointer<QLabel> safeLbl(statusLbl);
         QPointer<QPushButton> safeBtn(actionBtn);
+        connect(proc, &QProcess::errorOccurred, this, [proc, safeBar, safeLbl, safeBtn](QProcess::ProcessError err) {
+            if (err != QProcess::FailedToStart) return;
+            if (safeBar) safeBar->hide();
+            if (safeBtn) safeBtn->setEnabled(true);
+            if (safeLbl) safeLbl->setText("Verwijderen kon niet starten (flatpak ontbreekt).");
+            proc->deleteLater();
+        });
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
                 [this, proc, e, safeBar, safeLbl, safeBtn](int code, QProcess::ExitStatus st) {
             if (safeBar) safeBar->hide();
@@ -1155,6 +1172,12 @@ void StoreAppV2::processQueueNext()
         m_queueBanner->show();
     }
     auto *proc = new QProcess(this);
+    connect(proc, &QProcess::errorOccurred, this, [this, proc, cur](QProcess::ProcessError err) {
+        if (err != QProcess::FailedToStart) return;
+        proc->deleteLater();
+        emit toastRequested("Arento Store", QString("Kon %1 niet installeren (flatpak ontbreekt).").arg(cur.name));
+        processQueueNext();
+    });
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, proc, cur](int code, QProcess::ExitStatus) {
         proc->deleteLater();
@@ -1215,6 +1238,9 @@ void StoreAppV2::loadRemoteDetailsAsync(const StoreEntry &e, QLabel *metaLbl, QL
 
     // 1. Fetch version, download size & installed size via flatpak remote-info
     auto *infoProc = new QProcess(this);
+    connect(infoProc, &QProcess::errorOccurred, this, [infoProc](QProcess::ProcessError err) {
+        if (err == QProcess::FailedToStart) infoProc->deleteLater();
+    });
     connect(infoProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [infoProc, pMeta](int, QProcess::ExitStatus) {
         const QString out = QString::fromUtf8(infoProc->readAllStandardOutput());
@@ -1237,6 +1263,9 @@ void StoreAppV2::loadRemoteDetailsAsync(const StoreEntry &e, QLabel *metaLbl, QL
 
     // 2. Fetch screenshots & release notes from Flathub API v2
     auto *apiProc = new QProcess(this);
+    connect(apiProc, &QProcess::errorOccurred, this, [apiProc](QProcess::ProcessError err) {
+        if (err == QProcess::FailedToStart) apiProc->deleteLater();
+    });
     connect(apiProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, apiProc, fid, pRel, pShots](int code, QProcess::ExitStatus) {
         const QByteArray raw = apiProc->readAllStandardOutput();
@@ -1296,6 +1325,9 @@ void StoreAppV2::loadRemoteDetailsAsync(const StoreEntry &e, QLabel *metaLbl, QL
                 renderShot(localFile);
             } else {
                 auto *dl = new QProcess(this);
+                connect(dl, &QProcess::errorOccurred, this, [dl](QProcess::ProcessError err) {
+                    if (err == QProcess::FailedToStart) dl->deleteLater();
+                });
                 connect(dl, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
                         [dl, pShots, localFile](int dc, QProcess::ExitStatus) {
                     dl->deleteLater();
