@@ -161,7 +161,7 @@ if command -v grub-mkfont >/dev/null 2>&1; then
     SANS_TTF=""
     for candidate in \
         /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
-        /usr/share/fonts/truetype/selawik/selawk.ttf \
+        /usr/share/fonts/truetype/arento/selawk.ttf \
         /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf; do
         if [ -f "${candidate}" ]; then
             SANS_TTF="${candidate}"
