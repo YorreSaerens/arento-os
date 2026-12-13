@@ -55,6 +55,7 @@ class Desktop : public QWidget
     Q_OBJECT
 public:
     explicit Desktop(QWidget *parent = nullptr);
+    ~Desktop() override;
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;

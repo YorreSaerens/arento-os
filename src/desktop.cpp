@@ -1,4 +1,5 @@
 #include "desktop.h"
+#include <memory>
 #include "fluentfont.h"
 #include "appprocess.h"
 #include "taskbar.h"
@@ -727,10 +728,29 @@ Desktop::Desktop(QWidget *parent)
             update();
         }
     };
-    connect(qGuiApp, &QGuiApplication::screenAdded, this, [updateScreenBounds](QScreen *) { updateScreenBounds(); });
-    connect(qGuiApp, &QGuiApplication::screenRemoved, this, [updateScreenBounds](QScreen *) { updateScreenBounds(); });
-    if (auto *scr = QGuiApplication::primaryScreen())
-        connect(scr, &QScreen::geometryChanged, this, [updateScreenBounds](const QRect &) { updateScreenBounds(); });
+    auto primaryGeomConn = std::make_shared<QMetaObject::Connection>();
+    auto bindPrimaryGeom = [this, updateScreenBounds, primaryGeomConn](QScreen *scr) {
+        if (*primaryGeomConn)
+            QObject::disconnect(*primaryGeomConn);
+        if (scr) {
+            *primaryGeomConn = connect(scr, &QScreen::geometryChanged, this,
+                                       [updateScreenBounds](const QRect &) { updateScreenBounds(); });
+        }
+    };
+    connect(qGuiApp, &QGuiApplication::screenAdded, this, [this, updateScreenBounds](QScreen *) {
+        updateScreenBounds();
+        syncMonitorTaskbars();
+    });
+    connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this, updateScreenBounds](QScreen *) {
+        updateScreenBounds();
+        syncMonitorTaskbars();
+    });
+    connect(qGuiApp, &QGuiApplication::primaryScreenChanged, this, [this, updateScreenBounds, bindPrimaryGeom](QScreen *scr) {
+        bindPrimaryGeom(scr);
+        updateScreenBounds();
+        syncMonitorTaskbars();
+    });
+    bindPrimaryGeom(QGuiApplication::primaryScreen());
 
     // Reserve the taskbar area in the WM work area once the native Desktop window exists
     QTimer::singleShot(0, this, &Desktop::applyTaskbarStrut);
@@ -738,6 +758,19 @@ Desktop::Desktop(QWidget *parent)
     // Auto-launch First-Boot OOBE Wizard on freshly installed ISO systems
     if (!QSettings("Arento", "ArentoOS").value("oobe/completed", true).toBool()) {
         QTimer::singleShot(500, this, &Desktop::openOobeWizard);
+    }
+}
+
+Desktop::~Desktop()
+{
+    for (Taskbar *tb : m_secondaryTaskbars) {
+        if (tb && !tb->parent())
+            delete tb;
+    }
+    m_secondaryTaskbars.clear();
+    if (m_taskbar && !m_taskbar->parent()) {
+        delete m_taskbar;
+        m_taskbar = nullptr;
     }
 }
 
@@ -1963,7 +1996,7 @@ void Desktop::syncMonitorTaskbars()
                 tb->setExternalWindows(m_x11->windows(), m_x11->activeWindowXid());
 
             connectSecondaryTaskbarSignals(tb);
-            connect(scr, &QScreen::geometryChanged, this, [this](const QRect &) { syncMonitorTaskbars(); });
+            connect(scr, &QScreen::geometryChanged, tb, [this](const QRect &) { syncMonitorTaskbars(); });
             tb->show();
             m_secondaryTaskbars.insert(scr, tb);
         } else {
