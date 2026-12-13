@@ -1,4 +1,5 @@
 #include "screencast.h"
+#include "displaybackend.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -91,14 +92,17 @@ ScreenCastPickerDialog::ScreenCastPickerDialog(const QList<ScreenCastSource> &so
 }
 
 ScreenShareBorderOverlay::ScreenShareBorderOverlay(QWidget *parent)
-    : QWidget(parent)
+    : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus)
 {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
-    setAttribute(Qt::WA_NoSystemBackground, true);
+    setAttribute(Qt::WA_TranslucentBackground, true);
+    setAttribute(Qt::WA_ShowWithoutActivating, true);
     hide();
 
-    // Separate clickable floating pill banner at top-center of parent
-    m_banner = new QWidget(parent);
+    // Separate clickable floating pill banner above all windows
+    m_banner = new QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus);
+    m_banner->setAttribute(Qt::WA_TranslucentBackground, true);
+    m_banner->setAttribute(Qt::WA_ShowWithoutActivating, true);
     m_banner->setObjectName("shareBanner");
     m_banner->setStyleSheet(
         "QWidget#shareBanner { background: rgba(220, 38, 38, 240); border-radius: 14px; }"
@@ -173,15 +177,18 @@ QString generatePortalWlrConfig()
     return QStringLiteral(
         "[screencast]\n"
         "max_fps=60\n"
-        "chooser_type=default\n"
+        "chooser_type=simple\n"
         "chooser_cmd=/usr/local/bin/arento --screencast-picker\n");
 }
 
 bool ensurePortalWlrConfigured()
 {
     const QString dir = QDir::homePath() + "/.config/xdg-desktop-portal-wlr";
+    const QString cfgPath = dir + "/config";
+    if (QFileInfo::exists(cfgPath))
+        return true; // Never clobber an existing user-configured portal config
     QDir().mkpath(dir);
-    QSaveFile f(dir + "/config");
+    QSaveFile f(cfgPath);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Text))
         return false;
     f.write(generatePortalWlrConfig().toUtf8());
