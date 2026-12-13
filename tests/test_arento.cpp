@@ -1219,13 +1219,18 @@ int main(int argc, char *argv[])
 
         ARENTO_ASSERT(!SystemDepth::routeAppAudioStream(-1, "", false),
                       "Per-app audio routing rejects invalid stream index and empty target sink");
-        SystemDepth::setSpatialAudioMode(SystemDepth::SpatialAudioMode::Surround71);
-        SystemDepth::setAudioBalance(-25);
-        ARENTO_ASSERT(SystemDepth::spatialAudioMode() == SystemDepth::SpatialAudioMode::Surround71 &&
-                      SystemDepth::audioBalance() == -25 &&
-                      SystemDepth::buildChannelTestCommand("RearRight").contains("6"),
-                      "Spatial Audio (HRTF/7.1), L/R balance & per-channel speaker test work");
-        SystemDepth::setAudioBalance(0);
+        {
+            const QByteArray savedPath = qgetenv("PATH");
+            qputenv("PATH", QByteArray());
+            SystemDepth::setSpatialAudioMode(SystemDepth::SpatialAudioMode::Surround71);
+            SystemDepth::setAudioBalance(-25);
+            ARENTO_ASSERT(SystemDepth::spatialAudioMode() == SystemDepth::SpatialAudioMode::Surround71 &&
+                          SystemDepth::audioBalance() == -25 &&
+                          SystemDepth::buildChannelTestCommand("RearRight").contains("6"),
+                          "Spatial Audio (HRTF/7.1), L/R balance & per-channel speaker test work");
+            SystemDepth::setAudioBalance(0);
+            qputenv("PATH", savedPath);
+        }
 
         const QStringList codecs = SystemDepth::supportedBluetoothCodecs();
         SystemDepth::setPreferredBluetoothCodec("LDAC");
