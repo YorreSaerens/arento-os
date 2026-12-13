@@ -31,7 +31,10 @@ QString generateWinReGrubEntry(const QString &kernelPath, const QString &initrdP
 
 QStringList buildAtomicUpgradeCommand(const QString &imageRef)
 {
-    return {"pkexec", "bootc", "upgrade", "--apply", imageRef};
+    const QString ref = imageRef.trimmed();
+    if (ref.isEmpty())
+        return {"pkexec", "bootc", "upgrade", "--apply"};
+    return {"pkexec", "bootc", "switch", "--apply", ref};
 }
 
 bool isWithinActiveHours(int currentHour, int startHour, int endHour)
@@ -48,7 +51,10 @@ QStringList buildResticBackupCommand(const QString &repoUrl, const QString &sour
 
 QStringList buildFactoryResetVerifyCommand()
 {
-    return {"pkexec", "sh", "-c", "debsums -c | xargs -r dpkg -S | cut -d: -f1 | sort -u | xargs -r apt-get install --reinstall -y"};
+    return {"pkexec", "sh", "-c",
+            "pkgs=$(debsums -c 2>/dev/null | while IFS= read -r f; do dpkg -S -- \"$f\" 2>/dev/null; done "
+            "| grep -v '^diversion ' | cut -d: -f1 | tr ', ' '\\n' | sort -u); "
+            "[ -n \"$pkgs\" ] && DEBIAN_FRONTEND=noninteractive apt-get install --reinstall -y -- $pkgs"};
 }
 
 QByteArray exportCloudSettingsBundleJson(const QMap<QString, QString> &settingsMap)
