@@ -796,13 +796,31 @@ bool SnippingToolApp::saveSnipPng(const QPixmap &snip, const QString &path)
 void SnippingToolApp::toggleScreenRecording()
 {
     if (m_recProc) {
-        m_recProc->terminate();
-        m_recProc->waitForFinished(2000);
-        m_recProc->deleteLater();
+        QProcess *proc = m_recProc;
         m_recProc = nullptr;
+        proc->disconnect(this);
+        if (proc->state() == QProcess::Running) {
+            if (proc->program().contains("ffmpeg")) {
+                proc->write("q\n");
+                proc->closeWriteChannel();
+                if (!proc->waitForFinished(5000)) {
+                    proc->terminate();
+                    proc->waitForFinished(2000);
+                }
+            } else {
+                proc->terminate();
+                proc->waitForFinished(3000);
+            }
+        }
+        const bool ok = (proc->exitStatus() == QProcess::NormalExit && proc->exitCode() == 0 && QFileInfo(m_recPath).size() > 0);
+        proc->deleteLater();
         updateNewButton();
-        m_status->setText("Schermopname opgeslagen: " + m_recPath);
-        emit toastRequested("Knipprogramma", "Schermopname opgeslagen in Video's.");
+        if (ok) {
+            m_status->setText("Schermopname opgeslagen: " + m_recPath);
+            emit toastRequested("Knipprogramma", "Schermopname opgeslagen in Video's.");
+        } else {
+            m_status->setText("Schermopname afgebroken of mislukt.");
+        }
         return;
     }
     // A photo snip already handed to the shell must not be grabbed while the video runs
@@ -810,8 +828,12 @@ void SnippingToolApp::toggleScreenRecording()
         m_status->setText(QStringLiteral("Wacht tot het knipsel klaar is en start dan de video-opname."));
         return;
     }
-    if (QStandardPaths::findExecutable("ffmpeg").isEmpty()) {
-        m_status->setText("Installeer ffmpeg voor schermopnames.");
+    const bool isWayland = !qEnvironmentVariable("WAYLAND_DISPLAY").isEmpty();
+    const bool hasWfRec = !QStandardPaths::findExecutable("wf-recorder").isEmpty();
+    const bool hasFfmpeg = !QStandardPaths::findExecutable("ffmpeg").isEmpty();
+    if (!(isWayland && hasWfRec) && !hasFfmpeg) {
+        m_status->setText(isWayland ? "Installeer wf-recorder of ffmpeg voor schermopnames."
+                                    : "Installeer ffmpeg voor schermopnames.");
         return;
     }
     // A pending delayed photo snip must not open the selection overlay during the video
@@ -820,7 +842,33 @@ void SnippingToolApp::toggleScreenRecording()
     QDir().mkpath(vdir);
     m_recPath = QDir(vdir).filePath("Opname_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".mp4");
     m_recProc = new QProcess(this);
-    m_recProc->start("ffmpeg", {"-y", "-f", "x11grab", "-framerate", "30", "-i", ":0.0", "-pix_fmt", "yuv420p", m_recPath});
+    QProcess *proc = m_recProc;
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
+        if (err != QProcess::FailedToStart || m_recProc != proc) return;
+        m_recProc = nullptr;
+        proc->deleteLater();
+        updateNewButton();
+        m_status->setText("Schermopname kon niet worden gestart.");
+    });
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, proc](int code, QProcess::ExitStatus st) {
+        if (m_recProc != proc) return;
+        m_recProc = nullptr;
+        proc->deleteLater();
+        updateNewButton();
+        m_status->setText((st == QProcess::NormalExit && code == 0)
+            ? ("Schermopname opgeslagen: " + m_recPath)
+            : QString("Schermopname onverwacht gestopt (foutcode %1).").arg(code));
+    });
+    if (isWayland && hasWfRec) {
+        m_recProc->start("wf-recorder", {"-f", m_recPath});
+    } else {
+        const QString disp = qEnvironmentVariable("DISPLAY", ":0.0");
+        const QRect sg = QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry() : QRect(0, 0, 1920, 1080);
+        const QString sz = QString("%1x%2").arg(sg.width()).arg(sg.height());
+        m_recProc->start("ffmpeg", {"-y", "-f", "x11grab", "-video_size", sz, "-framerate", "30",
+                                    "-i", disp, "-pix_fmt", "yuv420p", "-movflags", "+faststart", m_recPath});
+    }
     updateNewButton();
     m_status->setText("Schermopname bezig...");
 }
