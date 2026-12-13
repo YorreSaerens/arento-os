@@ -205,6 +205,9 @@ EOF
 chmod 755 "${PKG_ROOT}/DEBIAN" "${PKG_ROOT}/DEBIAN/postinst" "${PKG_ROOT}/DEBIAN/postrm"
 
 echo "=== 3/3 Building .deb package ==="
+if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
+    find "${PKG_ROOT}" -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
+fi
 dpkg-deb --build --root-owner-group "${PKG_ROOT}" "${OUT_DEB}"
 ls -lh "${OUT_DEB}"
 echo "Done! Package ready at: ${OUT_DEB}"
