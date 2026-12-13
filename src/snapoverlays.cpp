@@ -484,7 +484,9 @@ void SnapAssistOverlay::present(const QRect &zoneRect, WinWindow::SnapZone targe
         auto *fx = new QGraphicsOpacityEffect(this);
         fx->setOpacity(0.0);
         setGraphicsEffect(fx);
-        auto *anim = new QPropertyAnimation(fx, "opacity", fx);
+        // Parent the animation to the overlay, not to the effect: the finished slot deletes
+        // the effect, which would otherwise destroy the animation while it still emits.
+        auto *anim = new QPropertyAnimation(fx, "opacity", this);
         anim->setDuration(ms);
         anim->setEasingCurve(QEasingCurve::OutCubic);
         anim->setStartValue(0.0);

@@ -166,11 +166,13 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
         if (event->type() == QEvent::Polish) {
-            // QMenu::popup()/exec() and sizeHint() polish the menu before its
+            // QMenu::popup()/exec(), QDialog::exec() and sizeHint() polish the widget before its
             // native window exists: the only moment window flags and
             // WA_TranslucentBackground (ARGB visual on X11) can still be set.
             if (auto *menu = qobject_cast<QMenu *>(watched))
                 FluentChrome::decorateMenu(menu, g_darkTheme);
+            else if (auto *dlg = qobject_cast<QDialog *>(watched))
+                FluentChrome::decorateDialog(dlg, g_darkTheme);
         } else if (event->type() == QEvent::Show) {
             if (auto *menu = qobject_cast<QMenu *>(watched)) {
                 // Safe this late: decorateMenu() never touches the flags of a
@@ -230,8 +232,9 @@ bool decorateDialog(QDialog *dlg, bool dark)
         return true;
 
     dlg->setProperty("_arento_fluent_decorated", true);
-    // Strip Openbox / WM server-side titlebar and install Arento Fluent titlebar
-    if (!(dlg->windowFlags() & Qt::FramelessWindowHint)) {
+    // Strip Openbox / WM server-side titlebar only before native window creation;
+    // calling setWindowFlags() on an already-created window hides the dialog mid-Show.
+    if (!dlg->testAttribute(Qt::WA_WState_Created) && !(dlg->windowFlags() & Qt::FramelessWindowHint)) {
         dlg->setWindowFlags(dlg->windowFlags() | Qt::FramelessWindowHint);
     }
 

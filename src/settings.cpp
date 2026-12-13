@@ -3540,7 +3540,7 @@ QWidget *SettingsApp::createAccessibilityPage()
     vl->addWidget(makeToggleRow("hdr", "Visuele effecten", "Animaties en vervagingseffecten in Arento OS",
         QSettings("Arento", "ArentoOS").value("ui/animations", true).toBool(), m_dark, page, [](bool on) { applyVisualEffects(on); }));
     vl->addWidget(makeToggleRow("scale", "Vergrootglas (Win + '+' / '-')", "Woorden en afbeeldingen op het scherm vergroten", false, m_dark, page, [this](bool on) {
-        static MagnifierOverlay *s_mag = nullptr;
+        static QPointer<MagnifierOverlay> s_mag;
         if (!s_mag) s_mag = new MagnifierOverlay(window());
         if (on && !s_mag->isVisible()) s_mag->toggleOpen();
         else if (!on && s_mag->isVisible()) s_mag->toggleOpen();
@@ -3557,18 +3557,20 @@ QWidget *SettingsApp::createAccessibilityPage()
 
     vl->addWidget(makeSectionLabel("Gehoor & Interactie", page));
     vl->addWidget(makeToggleRow("keyboard", "Schermtoetsenbord (Win + Ctrl + O)", "Virtueel toetsenbord voor touchscreens en 2-in-1 laptops", false, m_dark, page, [this](bool on) {
-        static OnScreenKeyboard *s_osk = nullptr;
+        static QPointer<OnScreenKeyboard> s_osk;
         if (!s_osk) s_osk = new OnScreenKeyboard(window());
-        if (on && !s_osk->isVisible()) s_osk->toggleOpen(QGuiApplication::primaryScreen()->geometry().size());
+        const QSize scrSz = QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry().size() : QSize(1280, 800);
+        if (on && !s_osk->isVisible()) s_osk->toggleOpen(scrSz);
         else if (!on && s_osk->isVisible()) s_osk->hide();
     }));
     vl->addWidget(makeToggleRow("sound", "Mono-audio", "Linker- en rechterkanaal samenvoegen",
         QSettings("Arento", "ArentoOS").value("accessibility/monoAudio", false).toBool(), m_dark, page, [](bool on) { setMonoAudio(on); }));
     vl->addWidget(makeToggleRow("captions", "Liveondertitels (Win + Ctrl + L)", "Spraak in realtime ondertitelen", false, m_dark, page, [this](bool on) {
-        static LiveCaptionsBar *s_cap = nullptr;
+        static QPointer<LiveCaptionsBar> s_cap;
         if (!s_cap) s_cap = new LiveCaptionsBar(window());
-        if (on && !s_cap->isVisible()) s_cap->toggleOpen(QGuiApplication::primaryScreen()->geometry().size());
-        else if (!on && s_cap->isVisible()) s_cap->hide();
+        const QSize scrSz = QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry().size() : QSize(1280, 800);
+        if (on && !s_cap->isVisible()) s_cap->toggleOpen(scrSz);
+        else if (!on && s_cap->isVisible()) s_cap->toggleOpen(scrSz);
     }));
     vl->addWidget(makeToggleRow("keyboard", "Plaktoetsen", "Toetscombinaties één voor één indrukken",
         x11StickyKeysEnabled(), m_dark, page, [](bool on) {
@@ -3651,30 +3653,32 @@ QWidget *SettingsApp::createPrivacyPage()
     auto *fwLbl = new QLabel("<b>Firewall (UFW)</b><br><span style='color:#71717a;font-size:11px;'>Status controleren...</span>", fwCard);
     auto *fwBtn = new QPushButton("Inschakelen", fwCard);
     fwBtn->setObjectName("secondaryBtn");
-    auto refreshUfw = [fwLbl, fwBtn]() {
+    QPointer<QLabel> safeFwLbl(fwLbl);
+    QPointer<QPushButton> safeFwBtn(fwBtn);
+    auto refreshUfw = [safeFwLbl, safeFwBtn]() {
+        if (!safeFwLbl || !safeFwBtn) return;
         QProcess p;
         p.start("ufw", {"status"});
         if (p.waitForFinished(1200) && p.exitCode() == 0) {
             const bool active = QString::fromUtf8(p.readAllStandardOutput()).toLower().contains("status: active");
-            fwLbl->setText(QString("<b>Firewall (UFW)</b><br><span style='color:%1;font-size:11px;'>%2</span>")
+            safeFwLbl->setText(QString("<b>Firewall (UFW)</b><br><span style='color:%1;font-size:11px;'>%2</span>")
                                .arg(active ? "#16a34a" : "#71717a", active ? "Actief" : "Uitgeschakeld"));
-            fwBtn->setText(active ? "Uitschakelen" : "Inschakelen");
-            fwBtn->setProperty("ufwActive", active);
+            safeFwBtn->setText(active ? "Uitschakelen" : "Inschakelen");
+            safeFwBtn->setProperty("ufwActive", active);
         } else {
-            fwLbl->setText("<b>Firewall (UFW)</b><br><span style='color:#71717a;font-size:11px;'>Beheerdersrechten vereist of niet geïnstalleerd</span>");
-            fwBtn->setText("Inschakelen");
-            fwBtn->setProperty("ufwActive", false);
+            safeFwLbl->setText("<b>Firewall (UFW)</b><br><span style='color:#71717a;font-size:11px;'>Beheerdersrechten vereist of niet geïnstalleerd</span>");
+            safeFwBtn->setText("Inschakelen");
+            safeFwBtn->setProperty("ufwActive", false);
         }
     };
     refreshUfw();
-    connect(fwBtn, &QPushButton::clicked, this, [this, fwBtn, refreshUfw] {
-        const bool active = fwBtn->property("ufwActive").toBool();
-        auto *proc = new QProcess(this);
-        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [proc, refreshUfw](int, QProcess::ExitStatus) {
+    connect(fwBtn, &QPushButton::clicked, fwCard, [fwCard, safeFwBtn, refreshUfw] {
+        if (!safeFwBtn) return;
+        const bool active = safeFwBtn->property("ufwActive").toBool();
+        AsyncProc::run("pkexec", {"ufw", active ? "disable" : "enable"}, fwCard,
+                       [refreshUfw](int, const QString &, const QString &) {
             refreshUfw();
-            proc->deleteLater();
         });
-        proc->start("pkexec", {"ufw", active ? "disable" : "enable"});
     });
     fwl->addWidget(fwLbl, 1);
     fwl->addWidget(fwBtn);

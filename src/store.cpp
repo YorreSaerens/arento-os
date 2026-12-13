@@ -908,14 +908,18 @@ void StoreAppV2::showSearchPage(const QString &query)
     fhBtn->setObjectName("secBtn");
     fhBtn->setFixedWidth(320);
     auto *fhResults = new QVBoxLayout();
-    connect(fhBtn, &QPushButton::clicked, this, [this, query, fhBtn, fhResults, flathubBox] {
-        fhBtn->setText("Zoeken op Flathub...");
-        fhBtn->setEnabled(false);
-        auto *proc = new QProcess(this);
-        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                [this, proc, fhBtn, fhResults, flathubBox](int, QProcess::ExitStatus) {
-            fhBtn->setText("Flathub-resultaten:");
-            const auto lines = QString::fromUtf8(proc->readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
+    QPointer<QPushButton> safeFhBtn(fhBtn);
+    QPointer<QVBoxLayout> safeFhResults(fhResults);
+    QPointer<QWidget> safeFlathubBox(flathubBox);
+    connect(fhBtn, &QPushButton::clicked, flathubBox, [this, query, safeFhBtn, safeFhResults, safeFlathubBox] {
+        if (!safeFhBtn || !safeFhResults || !safeFlathubBox) return;
+        safeFhBtn->setText("Zoeken op Flathub...");
+        safeFhBtn->setEnabled(false);
+        AsyncProc::run("flatpak", {"search", "--columns=name,description,application", "--", query}, safeFlathubBox,
+                       [this, safeFhBtn, safeFhResults, safeFlathubBox](int, const QString &out, const QString &) {
+            if (!safeFhBtn || !safeFhResults || !safeFlathubBox) return;
+            safeFhBtn->setText("Flathub-resultaten:");
+            const auto lines = out.split('\n', Qt::SkipEmptyParts);
             int shown = 0;
             for (const QString &ln : lines) {
                 if (shown >= 8) break;
@@ -925,8 +929,10 @@ void StoreAppV2::showSearchPage(const QString &query)
                 const QString desc = cols[1].trimmed();
                 const QString appId = cols[2].trimmed();
                 auto *row = new QHBoxLayout();
-                row->addWidget(new QLabel(QString("<b>%1</b> — <span style='color:#71717a;'>%2</span>").arg(name, desc.left(70)), flathubBox), 1);
-                auto *ib = new QPushButton("Installeren", flathubBox);
+                row->addWidget(new QLabel(QString("<b>%1</b> — <span style='color:#71717a;'>%2</span>")
+                                              .arg(name.toHtmlEscaped(), desc.left(70).toHtmlEscaped()),
+                                          safeFlathubBox), 1);
+                auto *ib = new QPushButton("Installeren", safeFlathubBox);
                 ib->setObjectName("primaryBtn");
                 connect(ib, &QPushButton::clicked, this, [this, name, desc, appId] {
                     StoreEntry remote;
@@ -937,14 +943,12 @@ void StoreAppV2::showSearchPage(const QString &query)
                     enqueueInstall(remote);
                 });
                 row->addWidget(ib);
-                fhResults->addLayout(row);
+                safeFhResults->addLayout(row);
                 ++shown;
             }
             if (shown == 0)
-                fhResults->addWidget(new QLabel("Geen extra pakketten gevonden op Flathub.", flathubBox));
-            proc->deleteLater();
+                safeFhResults->addWidget(new QLabel("Geen extra pakketten gevonden op Flathub.", safeFlathubBox));
         });
-        proc->start("flatpak", {"search", "--columns=name,description,application", query});
     });
     fl->addWidget(fhBtn);
     fl->addLayout(fhResults);
