@@ -54,14 +54,15 @@ QColor resolve(quint32 c, const QColor &fallback)
 }
 
 // Children that outlive their view are collected here so they never stay zombies
-void reapLater(pid_t pid)
+void reapLater(pid_t pid, int delayMs = 1500)
 {
     if (waitpid(pid, nullptr, WNOHANG) != 0)
         return;
-    QTimer::singleShot(1500, qApp, [pid] {
+    // Never block: a child stuck in uninterruptible I/O ignores even SIGKILL for a while
+    QTimer::singleShot(delayMs, qApp, [pid] {
         if (waitpid(pid, nullptr, WNOHANG) == 0) {
             kill(pid, SIGKILL);
-            waitpid(pid, nullptr, 0);
+            reapLater(pid, 500);
         }
     });
 }
@@ -144,7 +145,11 @@ bool TerminalView::start(const QStringList &command, const QString &dir)
         return false;
     if (pid == 0) {
         if (!cwd.isEmpty() && chdir(cwd.constData()) != 0) {
-            // keep the inherited directory
+            // Never run commands in another folder than the one that was asked for
+            static const char msg[] = "De map kan niet worden geopend.\r\n";
+            const ssize_t ignored = ::write(STDERR_FILENO, msg, sizeof msg - 1);
+            (void)ignored;
+            _exit(126);
         }
         // Ignored or blocked signals survive exec: a shell started that way ignores Ctrl+C
         for (int sig : {SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGTERM, SIGCHLD, SIGTSTP, SIGTTIN, SIGTTOU})
@@ -164,6 +169,13 @@ bool TerminalView::start(const QStringList &command, const QString &dir)
     m_writer = new QSocketNotifier(master, QSocketNotifier::Write, this);
     m_writer->setEnabled(false);
     connect(m_writer, &QSocketNotifier::activated, this, &TerminalView::flushWrites);
+    // A background job can keep the PTY open after the shell ended, so watch the process itself
+    if (!m_reaper) {
+        m_reaper = new QTimer(this);
+        m_reaper->setInterval(200);
+        connect(m_reaper, &QTimer::timeout, this, &TerminalView::checkChild);
+    }
+    m_reaper->start();
     return true;
 }
 
@@ -199,18 +211,13 @@ void TerminalView::checkChild()
         return;
     int status = 0;
     const pid_t r = waitpid(pid_t(m_pid), &status, WNOHANG);
-    if (r == 0) { // the terminal closed just before the process exited
-        if (!m_reaper) {
-            m_reaper = new QTimer(this);
-            m_reaper->setInterval(50);
-            connect(m_reaper, &QTimer::timeout, this, &TerminalView::checkChild);
-        }
-        m_reaper->start();
-        return;
-    }
+    if (r == 0)
+        return; // still running: m_reaper asks again
     if (m_reaper)
         m_reaper->stop();
     m_pid = -1;
+    readPty(); // what the process wrote just before it ended
+    closePty();
     const int code = r > 0 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     if (code != 0)
         processOutput(QStringLiteral("\r\n[Proces be\u00ebindigd met afsluitcode %1]\r\n").arg(code).toUtf8());
@@ -261,9 +268,14 @@ void TerminalView::processOutput(const QByteArray &data)
 {
     const bool atBottom = verticalScrollBar()->value() >= verticalScrollBar()->maximum();
     clearSelection();
+    const qint64 dropped = m_screen.droppedLines();
     m_screen.feed(data);
     send(m_screen.takeReply());
+    // Scrolled back with a full history: stay on the same line while old ones fall off
+    const int anchor = verticalScrollBar()->value() - int(m_screen.droppedLines() - dropped);
     updateScrollBar(atBottom);
+    if (!atBottom)
+        verticalScrollBar()->setValue(qMax(0, anchor));
     if (m_screen.title() != m_title) {
         m_title = m_screen.title();
         emit titleChanged(m_title);
@@ -400,7 +412,8 @@ void TerminalView::keyPressEvent(QKeyEvent *e)
     const int key = e->key();
     QScrollBar *bar = verticalScrollBar();
 
-    if (ctrl && key == Qt::Key_V) {
+    // Full-screen programs (vim: block selection) get Ctrl+V themselves; Ctrl+Shift+V always pastes
+    if (ctrl && key == Qt::Key_V && (shift || !m_screen.alternateScreen())) {
         paste(QApplication::clipboard()->text());
         return;
     }

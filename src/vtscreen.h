@@ -42,6 +42,7 @@ public:
 
     // Line 0 is the oldest scrollback line; scrollbackSize() is the first screen row
     int scrollbackSize() const { return int(m_scrollback.size()); }
+    qint64 droppedLines() const { return m_dropped; } // lines that fell off the history
     int lineCount() const { return scrollbackSize() + m_rows; }
     const VtLine &line(int index) const;
     QString lineText(int index) const; // trailing blanks removed
@@ -82,7 +83,11 @@ private:
     void moveTo(int x, int y);
     void saveCursor();
     void restoreCursor();
+    Cursor currentCursor() const;
+    void applyCursor(const Cursor &c);
     void switchScreen(bool alt);
+    void trimScrollback();
+    void repairWide(VtLine &cells) const;
 
     int m_cols = 80, m_rows = 24;
     QVector<Row> m_screen;
@@ -93,6 +98,8 @@ private:
     bool m_pendingWrap = false;
     VtCell m_pen;
     Cursor m_saved;
+    Cursor m_primaryCursor; // primary cursor while the alternate screen is shown
+    qint64 m_dropped = 0;
     bool m_alt = false;
     bool m_autoWrap = true;
     bool m_origin = false;

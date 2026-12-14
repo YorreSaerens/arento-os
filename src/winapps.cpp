@@ -3541,9 +3541,10 @@ void ArentoTerminalApp::addTerminalTab(const QString &profile, const QString &di
     if (root) // sudo asks for the password inside the terminal; the shell never handles it
         command = QStringList{QStringLiteral("sudo"), QStringLiteral("-s")};
     else if (profile == QLatin1String(kDistroProfile))
+        // Never fall back to a host shell under the container label
         command = QStringList{shell, QStringLiteral("-c"),
-                              QStringLiteral("if command -v distrobox >/dev/null 2>&1; then distrobox enter; "
-                                             "else echo 'Distrobox is niet geinstalleerd.'; fi; exec bash")};
+                              QStringLiteral("if command -v distrobox >/dev/null 2>&1; then exec distrobox enter; fi; "
+                                             "echo 'Distrobox is niet geinstalleerd.'; exit 127")};
     if (!view->start(command, dir))
         view->setToolTip("De shell kon niet worden gestart.");
 
@@ -3599,8 +3600,8 @@ void ArentoTerminalApp::closeHostWindow()
 {
     for (QWidget *p = parentWidget(); p; p = p->parentWidget()) {
         if (auto *win = qobject_cast<WinWindow *>(p)) {
-            if (win->tabCount() > 1)
-                return; // merged window: the other tabs stay
+            if (win->closeHostTab(this))
+                return; // merged window: only our tab goes, the other tabs stay
             if (win->isStandalone())
                 win->close();
             else

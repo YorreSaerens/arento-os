@@ -334,6 +334,7 @@ void VtScreen::csi(char32_t final)
         const int n = qMin(arg(0, 1), m_cols - m_x);
         cells.remove(m_x, n);
         cells.insert(cells.size(), n, blankCell());
+        repairWide(cells);
         m_pendingWrap = false;
         break;
     }
@@ -342,6 +343,7 @@ void VtScreen::csi(char32_t final)
         const int n = qMin(arg(0, 1), m_cols - m_x);
         cells.insert(m_x, n, blankCell());
         cells.resize(m_cols);
+        repairWide(cells);
         m_pendingWrap = false;
         break;
     }
@@ -464,11 +466,10 @@ void VtScreen::setMode(int mode, bool on)
     case 1048: on ? saveCursor() : restoreCursor(); break;
     case 1049:
         if (on && !m_alt) {
-            saveCursor();
             switchScreen(true);
         } else if (!on && m_alt) {
             switchScreen(false);
-            restoreCursor();
+            applyCursor(m_primaryCursor); // a DECSC inside the program does not move this one
         }
         break;
     case 2004: m_bracketedPaste = on; break;
@@ -481,6 +482,7 @@ void VtScreen::switchScreen(bool alt)
     if (alt == m_alt)
         return;
     if (alt) {
+        m_primaryCursor = currentCursor();
         m_primary = m_screen;
         m_screen = QVector<Row>(m_rows, blankRow());
     } else {
@@ -493,17 +495,27 @@ void VtScreen::switchScreen(bool alt)
     m_pendingWrap = false;
 }
 
+VtScreen::Cursor VtScreen::currentCursor() const
+{
+    return {m_x, m_y, m_pen, m_origin, m_graphics};
+}
+
+void VtScreen::applyCursor(const Cursor &c)
+{
+    m_pen = c.pen;
+    m_origin = c.origin;
+    m_graphics = c.graphics;
+    moveTo(c.x, c.y);
+}
+
 void VtScreen::saveCursor()
 {
-    m_saved = {m_x, m_y, m_pen, m_origin, m_graphics};
+    m_saved = currentCursor();
 }
 
 void VtScreen::restoreCursor()
 {
-    m_pen = m_saved.pen;
-    m_origin = m_saved.origin;
-    m_graphics = m_saved.graphics;
-    moveTo(m_saved.x, m_saved.y);
+    applyCursor(m_saved);
 }
 
 void VtScreen::moveTo(int x, int y)
@@ -528,6 +540,7 @@ void VtScreen::put(char32_t c)
     if (m_insert) {
         cells.insert(m_x, width, blankCell());
         cells.resize(m_cols);
+        repairWide(cells);
     }
     // Overwriting half of a wide character blanks the other half
     if ((cells[m_x].attrs & VtCell::WideTail) && m_x > 0)
@@ -578,8 +591,7 @@ void VtScreen::scrollUp(int count)
     for (int i = 0; i < count; ++i) {
         if (!m_alt && m_top == 0) {
             m_scrollback.push_back(m_screen.at(0));
-            if (int(m_scrollback.size()) > kScrollbackLimit)
-                m_scrollback.pop_front();
+            trimScrollback();
         }
         m_screen.removeAt(m_top);
         m_screen.insert(m_bottom, blankRow());
@@ -601,9 +613,34 @@ void VtScreen::eraseInRow(int y, int from, int to)
     from = qBound(0, from, m_cols);
     to = qBound(from, to, m_cols);
     std::fill(cells.begin() + from, cells.begin() + to, blankCell());
+    repairWide(cells);
     if (to == m_cols)
         m_screen[y].wrapped = false;
     m_pendingWrap = false;
+}
+
+void VtScreen::trimScrollback()
+{
+    while (int(m_scrollback.size()) > kScrollbackLimit) {
+        m_scrollback.pop_front();
+        ++m_dropped;
+    }
+}
+
+// A wide character is two cells: an edit that hit only one of them blanks the other too
+void VtScreen::repairWide(VtLine &cells) const
+{
+    for (int i = 0; i < cells.size(); ++i) {
+        VtCell &cell = cells[i];
+        const bool tail = cell.attrs & VtCell::WideTail;
+        const bool orphanTail = tail && (i == 0 || cellWidth(cells.at(i - 1).ch) != 2);
+        const bool orphanHead = !tail && cellWidth(cell.ch) == 2
+                                && (i + 1 >= cells.size() || !(cells.at(i + 1).attrs & VtCell::WideTail));
+        if (orphanTail || orphanHead) {
+            cell.ch = U' ';
+            cell.attrs &= ~VtCell::WideTail;
+        }
+    }
 }
 
 void VtScreen::resize(int columns, int rows)
@@ -641,15 +678,16 @@ void VtScreen::resize(int columns, int rows)
 
     int y = m_y;
     if (m_alt) {
-        int savedY = m_saved.y;
-        fit(m_primary, &savedY, true);
-        m_saved.y = savedY;
+        fit(m_primary, &m_primaryCursor.y, true);
         fit(m_screen, &y, false);
     } else {
         fit(m_screen, &y, true);
     }
-    while (int(m_scrollback.size()) > kScrollbackLimit)
-        m_scrollback.pop_front();
+    trimScrollback();
+    for (Row &r : m_screen)
+        repairWide(r.cells);
+    for (Row &r : m_primary)
+        repairWide(r.cells);
     m_cols = columns;
     m_rows = rows;
     m_top = 0;

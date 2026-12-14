@@ -155,6 +155,16 @@ int main(int argc, char *argv[])
 
     // 4. Headless UI instantiation smoke tests (verifies zero crashes / null derefs)
     {
+        VtScreen wide(10, 2);
+        wide.feed("\xe7\x95\x8c" "A\x1b[1;2H\x1b[X");
+        ARENTO_ASSERT(wide.lineText(0) == QStringLiteral("  A"),
+                      "erasing half of a wide character blanks the whole character");
+        VtScreen alt(10, 4);
+        alt.feed("\x1b[3;1H\x1b[?1049h\x1b[1;1H\x1b" "7\x1b[?1049l");
+        ARENTO_ASSERT(alt.cursorRow() == 2, "mode 1049 restores the primary cursor after a DECSC");
+    }
+
+    {
         OobeWizard oobe;
         ARENTO_ASSERT(oobe.width() >= 700, "OobeWizard instantiates cleanly");
 
