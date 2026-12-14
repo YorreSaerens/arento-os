@@ -2184,6 +2184,9 @@ ClockApp::ClockApp(QWidget *parent)
 
     connect(m_nav, &QListWidget::currentRowChanged, pages, &QStackedWidget::setCurrentIndex);
     m_nav->setCurrentRow(0);
+    // Start with the focus on the app itself, so no focus ring shows before Tab is used
+    setFocusPolicy(Qt::ClickFocus);
+    setFocus();
 
     hl->addWidget(m_nav);
     hl->addWidget(pages, 1);
