@@ -161,9 +161,9 @@ int main(int argc, char *argv[])
     // Internationalization (QTranslator loads /usr/share/arento/translations/arento_<locale>.qm if present)
     QTranslator translator;
     const QString lang = QSettings("Arento", "ArentoOS").value("i18n/locale", QLocale::system().name()).toString();
-    if (translator.load("arento_" + lang, "/usr/share/arento/translations")
-        || translator.load("arento_" + lang, "/usr/local/share/arento/translations")
-        || translator.load("arento_" + lang, QCoreApplication::applicationDirPath() + "/translations")) {
+    if (translator.load("arento_" + lang, QCoreApplication::applicationDirPath() + "/translations")
+        || translator.load("arento_" + lang, "/usr/share/arento/translations")
+        || translator.load("arento_" + lang, "/usr/local/share/arento/translations")) {
         app.installTranslator(&translator);
     }
 
