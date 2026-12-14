@@ -817,6 +817,19 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(tracked1to1 && committedDir == 1,
                       "GestureEngine tracks 4-finger 1:1 desktop swipe offset and commits desktop switch");
 
+        // A window closed or moved while the non-modal screencast picker was open
+        {
+            ScreenCastSource picked;
+            picked.kind = ScreenCastSource::Kind::InternalWindow;
+            picked.geometry = QRect(0, 0, 100, 100);
+            ARENTO_ASSERT(!revalidateShareSource(picked, nullptr), "Closed share source is rejected");
+            QWidget moved;
+            moved.setGeometry(30, 40, 320, 200);
+            ARENTO_ASSERT(revalidateShareSource(picked, &moved) &&
+                          picked.geometry == QRect(moved.mapToGlobal(QPoint(0, 0)), moved.size()),
+                          "Share source takes the window's current geometry");
+        }
+
         // Compositor screencast portal (xdg-desktop-portal-wlr) & red-border overlay
         ARENTO_ASSERT(ScreenCastPortal::ensurePortalWlrConfigured() &&
                       QFile::exists(QDir::homePath() + "/.config/xdg-desktop-portal-wlr/config"),

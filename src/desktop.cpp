@@ -1280,12 +1280,16 @@ void Desktop::openColorPicker()
         s_dlg->activateWindow();
         return;
     }
+    // s_dlg is only set once the (asynchronous) capture returns: guard the request itself
+    if (m_colorCapturePending)
+        return;
+    m_colorCapturePending = true;
     captureScreen([this](const QPixmap &pm, const QString &err) {
+        m_colorCapturePending = false;
         if (s_dlg) return;
-        if (pm.isNull() && !err.isEmpty()) {
+        // Without a capture the palette still works: report the error and open it anyway
+        if (pm.isNull() && !err.isEmpty())
             showToast("Kleurkiezer (Win+Shift+C)", err);
-            return;
-        }
         auto *dlg = new ColorPickerDialog(pm.toImage(), m_dark, nullptr);
         dlg->setWindowFlag(Qt::WindowStaysOnTopHint, true);
         dlg->setAttribute(Qt::WA_DeleteOnClose, true);
@@ -3077,7 +3081,10 @@ void Desktop::openScreenCastPicker()
         s_dlg->activateWindow();
         return;
     }
+    if (m_screenCastPending)
+        return;
     auto showPicker = [this](const QPixmap &waylandCap) {
+        m_screenCastPending = false;
         if (s_dlg) return;
         QList<ScreenCastSource> sources;
         int sIdx = 1;
@@ -3088,7 +3095,9 @@ void Desktop::openScreenCastPicker()
             sc.id = scr->name();
             sc.title = QString("Beeldscherm %1 (%2)").arg(sIdx++).arg(scr->name());
             sc.geometry = scr->geometry();
-            sc.thumbnail = DisplayBackend::isWayland() ? waylandCap : scr->grabWindow(0);
+            // captureScreen() only grabs the primary screen: other outputs get the placeholder
+            sc.thumbnail = !DisplayBackend::isWayland() ? scr->grabWindow(0)
+                         : scr == QGuiApplication::primaryScreen() ? waylandCap : QPixmap();
             sources << sc;
         }
         for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
@@ -3096,7 +3105,7 @@ void Desktop::openScreenCastPicker()
             wc.kind = ScreenCastSource::Kind::InternalWindow;
             wc.id = QString("win-%1").arg(it.key());
             wc.title = it.value()->title();
-            wc.geometry = it.value()->geometry();
+            wc.geometry = QRect(it.value()->mapToGlobal(QPoint(0, 0)), it.value()->size());
             wc.thumbnail = it.value()->grab();
             wc.internalWinId = it.key();
             sources << wc;
@@ -3120,7 +3129,13 @@ void Desktop::openScreenCastPicker()
         s_dlg = dlg;
         connect(dlg, &QDialog::accepted, this, [this, dlg] {
             if (dlg->hasSelection() && m_shareOverlay) {
-                m_shareOverlay->startSharing(dlg->selectedSource());
+                // The picker is not modal: the chosen window may have moved or closed since
+                ScreenCastSource src = dlg->selectedSource();
+                if (!revalidateShareSource(src, m_windows.value(src.internalWinId, nullptr))) {
+                    showToast("Schermdeling", "Het gekozen venster is gesloten.");
+                    return;
+                }
+                m_shareOverlay->startSharing(src);
                 raiseOverlays();
             }
         });
@@ -3129,6 +3144,7 @@ void Desktop::openScreenCastPicker()
         dlg->activateWindow();
     };
     if (DisplayBackend::isWayland()) {
+        m_screenCastPending = true;
         captureScreen([showPicker](const QPixmap &pm, const QString &) { showPicker(pm); });
     } else {
         showPicker(QPixmap());

@@ -9,6 +9,16 @@
 #include <QDir>
 #include <QSaveFile>
 
+bool revalidateShareSource(ScreenCastSource &src, const QWidget *window)
+{
+    if (src.kind != ScreenCastSource::Kind::InternalWindow)
+        return true;
+    if (!window)
+        return false;
+    src.geometry = QRect(window->mapToGlobal(QPoint(0, 0)), window->size());
+    return true;
+}
+
 ScreenCastPickerDialog::ScreenCastPickerDialog(const QList<ScreenCastSource> &sources, bool dark, QWidget *parent)
     : QDialog(parent)
 {
