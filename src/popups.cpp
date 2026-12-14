@@ -1,4 +1,5 @@
 #include "popups.h"
+#include "displaybackend.h"
 #include "fluentfont.h"
 #include "sysbackends.h"
 #include "icons.h"
@@ -17,6 +18,7 @@
 #include <QJsonObject>
 #include <QSignalBlocker>
 #include <QApplication>
+#include <QScreen>
 #include <QClipboard>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -140,6 +142,17 @@ void makeFloating(QWidget *w, QObject *owner, const Options &opts)
             if (guard) delete guard.data();
         });
     }
+    if (DisplayBackend::isWayland()) {
+        DisplayBackend::LayerSurfaceConfig cfg;
+        cfg.role = DisplayBackend::LayerRole::Overlay;
+        cfg.anchors = DisplayBackend::AnchorTop | DisplayBackend::AnchorLeft;
+        cfg.exclusiveZone = 0;
+        cfg.keyboard = opts.autoHide ? DisplayBackend::KeyboardInteractivity::OnDemand
+                                     : DisplayBackend::KeyboardInteractivity::None;
+        cfg.scope = QStringLiteral("arento-popup");
+        cfg.screen = QGuiApplication::primaryScreen();
+        DisplayBackend::configureLayerSurface(w, cfg);
+    }
     if (!wasVisible)
         w->hide();
 }
@@ -151,10 +164,27 @@ void present(QWidget *w)
     if (w->isWindow() && w->property("_arento_floating").toBool()) {
         // Make sure the window is never stuck at a transparent opacity.
         w->setWindowOpacity(1.0);
+        if (DisplayBackend::isWayland()) {
+            QScreen *scr = QGuiApplication::screenAt(w->geometry().center());
+            if (!scr) scr = QGuiApplication::primaryScreen();
+            const QPoint origin = scr ? scr->geometry().topLeft() : QPoint(0, 0);
+            const QPoint rel = w->pos() - origin;
+            DisplayBackend::LayerSurfaceConfig cfg;
+            cfg.role = DisplayBackend::LayerRole::Overlay;
+            cfg.anchors = DisplayBackend::AnchorTop | DisplayBackend::AnchorLeft;
+            cfg.exclusiveZone = 0;
+            cfg.keyboard = w->property("_arento_autohide").toBool()
+                               ? DisplayBackend::KeyboardInteractivity::OnDemand
+                               : DisplayBackend::KeyboardInteractivity::None;
+            cfg.scope = QStringLiteral("arento-popup");
+            cfg.screen = scr;
+            cfg.margins = QMargins(qMax(0, rel.x()), qMax(0, rel.y()), 0, 0);
+            DisplayBackend::configureLayerSurface(w, cfg);
+        }
     }
     w->show();
     w->raise();
-    if (w->isWindow())
+    if (w->isWindow() && !w->testAttribute(Qt::WA_ShowWithoutActivating))
         w->activateWindow();
 }
 

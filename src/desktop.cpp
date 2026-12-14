@@ -422,10 +422,21 @@ Desktop::Desktop(QWidget *parent)
     });
     m_desktopHud = new DesktopSwitchHud(this);
     m_gameBar = new GameBarOverlay(this);
-    if (DisplayBackend::isX11())
-        PopupHost::makeFloating(m_gameBar, this, PopupHost::Options{false, false});
     m_osd = new OsdPopup(this);
     m_osd->setDarkTheme(m_dark);
+    if (DisplayBackend::isX11() || DisplayBackend::isWayland()) {
+        PopupHost::makeFloating(m_gameBar, this, PopupHost::Options{false, false});
+        for (QWidget *ov : {static_cast<QWidget *>(m_toast), static_cast<QWidget *>(m_osd),
+                            static_cast<QWidget *>(m_desktopHud)}) {
+            if (!ov) continue;
+            PopupHost::makeFloating(ov, this, PopupHost::Options{false, true});
+            ov->setWindowFlag(Qt::WindowDoesNotAcceptFocus, true);
+            ov->setAttribute(Qt::WA_ShowWithoutActivating, true);
+        }
+        for (QWidget *ov : {static_cast<QWidget *>(m_snapBar), static_cast<QWidget *>(m_snapAssist)}) {
+            if (ov) PopupHost::makeFloating(ov, this, PopupHost::Options{false, true});
+        }
+    }
     m_magnifier = new MagnifierOverlay(this);
     m_osk = new OnScreenKeyboard(this);
     m_captions = new LiveCaptionsBar(this);
@@ -888,9 +899,9 @@ void Desktop::createTrayPopups()
     if (m_searchPopup)
         connect(m_searchPopup, &SearchPopup::openPathRequested, this, &Desktop::openExplorerAt);
 
-    // Real top-level always-on-top windows (above external apps, never transient
-    // for the DESKTOP-type window). See PopupHost in popups.h.
-    if (DisplayBackend::isX11()) {
+    // Real top-level always-on-top windows (above external apps on both X11 and Wayland,
+    // never transient for the DESKTOP-type / LayerBackground window). See PopupHost in popups.h.
+    if (DisplayBackend::isX11() || DisplayBackend::isWayland()) {
         // Start too: with Verkenner/Instellingen/... in their own process it would otherwise
         // open underneath every app window.
         for (QWidget *p : {static_cast<QWidget *>(m_startMenu),
@@ -1522,9 +1533,14 @@ void Desktop::showToast(const QString &title, const QString &message)
     m_toastTitle->setText(title);
     m_toastBody->setText(message);
     m_toast->adjustSize();
-    m_toast->move(width() - m_toast->width() - 16, height() - m_taskbar->height() - m_toast->height() - 14);
-    m_toast->show();
-    m_toast->raise();
+    const QPoint toastLocal(width() - m_toast->width() - 16, height() - m_taskbar->height() - m_toast->height() - 14);
+    m_toast->move(m_toast->isWindow() ? mapToGlobal(toastLocal) : toastLocal);
+    if (m_toast->isWindow())
+        PopupHost::present(m_toast);
+    else {
+        m_toast->show();
+        m_toast->raise();
+    }
     m_toastTimer->start();
 }
 
@@ -3750,9 +3766,19 @@ void Desktop::showAppPreview(const QString &appId, const QPoint &globalTopCenter
     const QPoint localCenter = mapFromGlobal(globalTopCenter);
     const int px = qBound(10, localCenter.x() - m_previewPopup->width() / 2, width() - m_previewPopup->width() - 10);
     const int py = height() - m_taskbar->height() - m_previewPopup->height() - 10;
-    m_previewPopup->move(px, py);
-    m_previewPopup->show();
-    m_previewPopup->raise();
+    if ((DisplayBackend::isX11() || DisplayBackend::isWayland()) && !m_previewPopup->property("_arento_floating").toBool()) {
+        PopupHost::makeFloating(m_previewPopup, this, PopupHost::Options{false, true});
+        m_previewPopup->setWindowFlag(Qt::WindowDoesNotAcceptFocus, true);
+        m_previewPopup->setAttribute(Qt::WA_ShowWithoutActivating, true);
+    }
+    const QPoint prevLocal(px, py);
+    m_previewPopup->move(m_previewPopup->isWindow() ? mapToGlobal(prevLocal) : prevLocal);
+    if (m_previewPopup->isWindow())
+        PopupHost::present(m_previewPopup);
+    else {
+        m_previewPopup->show();
+        m_previewPopup->raise();
+    }
 }
 
 void Desktop::beginAeroPeek(int targetWinId)
