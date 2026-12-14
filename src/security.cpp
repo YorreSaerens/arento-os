@@ -49,7 +49,7 @@ UacDialog::UacDialog(const QString &actionTitle, const QString &commandPreview, 
     auto *shield = new QLabel("\U0001F6E1", hdr);
     shield->setStyleSheet("font-size: 28px; background: transparent;");
     auto *ht = new QLabel(QString("<b style='font-size:15px;'>Wilt u toestaan dat deze app wijzigingen aanbrengt?</b><br>"
-                                  "<span style='font-size:12px; color:#e0f2fe;'>%1</span>").arg(actionTitle), hdr);
+                                  "<span style='font-size:12px; color:#e0f2fe;'>%1</span>").arg(actionTitle.toHtmlEscaped()), hdr);
     ht->setWordWrap(true);
     ht->setStyleSheet("background: transparent; color: white;");
     hl->addWidget(shield);
@@ -62,7 +62,7 @@ UacDialog::UacDialog(const QString &actionTitle, const QString &commandPreview, 
     bl->setContentsMargins(20, 16, 20, 18);
     bl->setSpacing(10);
 
-    auto *cmdLbl = new QLabel(QString("Opdracht: <code>%1</code>").arg(commandPreview), body);
+    auto *cmdLbl = new QLabel(QString("Opdracht: <code>%1</code>").arg(commandPreview.toHtmlEscaped()), body);
     cmdLbl->setWordWrap(true);
     cmdLbl->setStyleSheet("font-size: 11px; color: #52525b;");
     bl->addWidget(cmdLbl);
@@ -165,27 +165,41 @@ void scanPathWithClamAV(const QString &path, QWidget *parent)
     }
     QPointer<QWidget> safeParent(parent);
     QObject *ctx = parent ? static_cast<QObject *>(parent) : static_cast<QObject *>(qApp);
-    AsyncProc::run("clamscan", {"--no-summary", "-r", path}, ctx,
-                   [safeParent, path](int code, const QString &out, const QString &) {
-        if (code == 0)
+    AsyncProc::run("clamscan", {"--no-summary", "-r", "--", path}, ctx,
+                   [safeParent, path](int code, const QString &out, const QString &err) {
+        if (code == 0) {
             QMessageBox::information(safeParent, "Arento Beveiliging", QString("Geen bedreigingen gevonden in:\n%1").arg(path));
-        else
-            QMessageBox::warning(safeParent, "Arento Beveiliging — Bedreiging gedetecteerd!", out.isEmpty() ? "Scan waarschuwing." : out);
+        } else if (code == 1) {
+            QMessageBox::warning(safeParent, "Arento Beveiliging — Bedreiging gedetecteerd!", out.isEmpty() ? "Malware gedetecteerd." : out);
+        } else {
+            const QString msg = err.trimmed().isEmpty() ? out.trimmed() : err.trimmed();
+            QMessageBox::warning(safeParent, "Arento Beveiliging — Scanfout",
+                                 msg.isEmpty() ? QString("ClamAV-scan mislukt (foutcode %1; controleer of virusdatabases bijgewerkt zijn met freshclam).").arg(code) : msg);
+        }
     });
 }
 
-static QString hashPin(const QString &pin)
+static bool constantTimeEquals(const QByteArray &a, const QByteArray &b)
+{
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (int i = 0; i < a.size(); ++i)
+        diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    return diff == 0;
+}
+
+static QString hashPinLegacyV1(const QString &pin)
 {
     return QString::fromLatin1(
         QCryptographicHash::hash(("arento-pin-v1:" + pin).toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
-static QString hashPinSalted(const QString &pin, const QByteArray &salt)
+static QString hashPinIterated(const QString &pin, const QByteArray &salt, int rounds, const char *versionPrefix)
 {
     QByteArray cur = salt + ":arento-pin:" + pin.toUtf8();
-    for (int i = 0; i < 10000; ++i)
+    for (int i = 0; i < rounds; ++i)
         cur = QCryptographicHash::hash(cur, QCryptographicHash::Sha256);
-    return QString("v2:%1:%2").arg(QString::fromLatin1(salt.toHex()), QString::fromLatin1(cur.toHex()));
+    return QString("%1:%2:%3").arg(QLatin1String(versionPrefix), QString::fromLatin1(salt.toHex()), QString::fromLatin1(cur.toHex()));
 }
 
 bool hasPinConfigured()
@@ -198,7 +212,10 @@ void setPin(const QString &pin)
     QByteArray salt(16, Qt::Uninitialized);
     for (int i = 0; i < 16; ++i)
         salt[i] = static_cast<char>(QRandomGenerator::system()->generate() & 0xFF);
-    QSettings("Arento", "ArentoOS").setValue("security/pinHash", hashPinSalted(pin, salt));
+    QSettings cfg("Arento", "ArentoOS");
+    cfg.setValue("security/pinHash", hashPinIterated(pin, salt, 100000, "v3"));
+    cfg.sync();
+    QFile::setPermissions(cfg.fileName(), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 }
 
 void clearPin()
@@ -210,13 +227,21 @@ bool verifyPin(const QString &pin)
 {
     const QString saved = QSettings("Arento", "ArentoOS").value("security/pinHash").toString();
     if (saved.isEmpty()) return false;
-    if (saved.startsWith("v2:")) {
+    if (saved.startsWith("v3:") || saved.startsWith("v2:")) {
         const QStringList parts = saved.split(':');
         if (parts.size() != 3) return false;
+        const int rounds = saved.startsWith("v3:") ? 100000 : 10000;
+        const char *pfx = saved.startsWith("v3:") ? "v3" : "v2";
         const QByteArray salt = QByteArray::fromHex(parts[1].toLatin1());
-        return saved == hashPinSalted(pin, salt);
+        const bool ok = constantTimeEquals(saved.toUtf8(), hashPinIterated(pin, salt, rounds, pfx).toUtf8());
+        if (ok && saved.startsWith("v2:"))
+            setPin(pin); // Upgrade v2 (10k) to v3 (100k) on successful verification
+        return ok;
     }
-    return saved == hashPin(pin);
+    const bool ok = constantTimeEquals(saved.toUtf8(), hashPinLegacyV1(pin).toUtf8());
+    if (ok)
+        setPin(pin); // Upgrade legacy v1 hash to v3 on successful verification
+    return ok;
 }
 
 bool isMicrophoneInUse()
@@ -303,8 +328,10 @@ bool generateLuksRecoveryKey(const QString &luksDev, QWidget *parent)
             QDir::homePath() + "/arento-luks2-herstelsleutel.txt", "Tekstbestand (*.txt)");
         if (!p.isEmpty()) {
             QFile f(p);
-            if (f.open(QIODevice::WriteOnly | QIODevice::Text))
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+                f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
                 f.write(("Arento OS LUKS2 Herstelsleutel (" + luksDev + "):\n" + key + "\n").toUtf8());
+            }
         }
     }
     return true;

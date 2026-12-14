@@ -73,13 +73,31 @@ bool GestureEngine::processEvent(QEvent *event, const QSize &screenSize)
     if (!event)
         return false;
 
+    auto avgDeltaOf = [](const QList<QEventPoint> &pts) -> QPointF {
+        if (pts.isEmpty()) return {};
+        QPointF sum;
+        for (const auto &pt : pts) sum += (pt.position() - pt.pressPosition());
+        return sum / pts.size();
+    };
+
+    if (event->type() == QEvent::TouchCancel) {
+        if (m_touchActive) {
+            m_touchActive = false;
+            m_touchFingerCount = 0;
+            m_accumFourFingerX = 0.0;
+            emit desktopSwipeOffsetChanged(0.0);
+            emit desktopSwipeCommitted(0);
+        }
+        return false;
+    }
+
     if (event->type() == QEvent::TouchBegin) {
         auto *te = static_cast<QTouchEvent *>(event);
         const auto &pts = te->points();
         if (!pts.isEmpty()) {
             m_touchActive = true;
             m_touchFingerCount = pts.size();
-            m_touchStartPos = pts.first().position().toPoint();
+            m_touchStartPos = pts.first().pressPosition().toPoint();
             m_accumFourFingerX = 0.0;
         }
         return false;
@@ -90,7 +108,7 @@ bool GestureEngine::processEvent(QEvent *event, const QSize &screenSize)
         const auto &pts = te->points();
         m_touchFingerCount = qMax(m_touchFingerCount, int(pts.size()));
         if (m_touchFingerCount >= 4 && !pts.isEmpty()) {
-            const qreal dx = pts.first().position().x() - m_touchStartPos.x();
+            const qreal dx = avgDeltaOf(pts).x();
             feedFourFingerSwipe(dx, false, screenSize.width());
             return true;
         }
@@ -104,9 +122,10 @@ bool GestureEngine::processEvent(QEvent *event, const QSize &screenSize)
         if (pts.isEmpty())
             return false;
 
+        const QPointF delta = avgDeltaOf(pts);
         const QPoint endPos = pts.first().position().toPoint();
-        const qreal dx = endPos.x() - m_touchStartPos.x();
-        const qreal dy = endPos.y() - m_touchStartPos.y();
+        const qreal dx = delta.x();
+        const qreal dy = delta.y();
 
         if (m_touchFingerCount >= 4) {
             feedFourFingerSwipe(dx, true, screenSize.width());

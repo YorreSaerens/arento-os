@@ -3184,7 +3184,20 @@ QWidget *SettingsApp::createSignInOptionsSubpage()
     setPinBtn->setObjectName("actionBtn");
     auto *clrPinBtn = new QPushButton("Wissen", pinCard);
     clrPinBtn->setObjectName("secondaryBtn");
-    connect(setPinBtn, &QPushButton::clicked, this, [this, stLbl] {
+    auto verifyCurrentPin = [this](const QString &title) -> bool {
+        if (!Security::hasPinConfigured()) return true;
+        bool ok = false;
+        const QString curPin = QInputDialog::getText(this, title,
+            "Voer eerst je huidige pincode in ter bevestiging:", QLineEdit::Password, "", &ok);
+        if (!ok) return false;
+        if (!Security::verifyPin(curPin)) {
+            QMessageBox::warning(this, title, "Onjuiste huidige pincode.");
+            return false;
+        }
+        return true;
+    };
+    connect(setPinBtn, &QPushButton::clicked, this, [this, stLbl, verifyCurrentPin] {
+        if (!verifyCurrentPin("Pincode wijzigen")) return;
         bool ok = false;
         const QString pin = QInputDialog::getText(this, "Pincode instellen",
             "Kies een pincode (min. 4 tekens) voor het Arento-vergrendelingsscherm (Win + L).\n"
@@ -3201,7 +3214,8 @@ QWidget *SettingsApp::createSignInOptionsSubpage()
             stLbl->setText("<b>Pincode (Vergrendelingsscherm Win + L)</b><br><span style='color:#16a34a;font-size:11px;'>Pincode is ingesteld</span>");
         }
     });
-    connect(clrPinBtn, &QPushButton::clicked, this, [stLbl] {
+    connect(clrPinBtn, &QPushButton::clicked, this, [stLbl, verifyCurrentPin] {
+        if (!verifyCurrentPin("Pincode wissen")) return;
         Security::clearPin();
         QSettings("Arento", "ArentoOS").remove("security/pin");
         stLbl->setText("<b>Pincode (Vergrendelingsscherm Win + L)</b><br><span style='color:#71717a;font-size:11px;'>Geen pincode ingesteld</span>");
@@ -4091,11 +4105,16 @@ QWidget *SettingsApp::createStartupAppsSubpage()
             QString nm = fn;
             nm.chop(8);
             bool disabled = false;
-            QFile uf(usrDir.filePath(fn));
+            const QString effPath = QFile::exists(usrDir.filePath(fn)) ? usrDir.filePath(fn) : sysDir.filePath(fn);
+            QFile uf(effPath);
             if (uf.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                const QString c = QString::fromUtf8(uf.readAll());
-                if (c.contains("Hidden=true") || c.contains("X-GNOME-Autostart-enabled=false"))
-                    disabled = true;
+                bool inEntry = false;
+                for (const QString &ln : QString::fromUtf8(uf.readAll()).split('\n')) {
+                    const QString t = ln.trimmed();
+                    if (t.startsWith('[') && t.endsWith(']')) { inEntry = (t == QLatin1String("[Desktop Entry]")); continue; }
+                    if (inEntry && (t == QLatin1String("Hidden=true") || t == QLatin1String("X-GNOME-Autostart-enabled=false")))
+                        disabled = true;
+                }
             }
             vl->addWidget(makeToggleRow("power", nm, fn, !disabled, m_dark, page, [fn, nm](bool enable) {
                 const QString usrDirPath = QDir::homePath() + "/.config/autostart";
@@ -4108,14 +4127,26 @@ QWidget *SettingsApp::createStartupAppsSubpage()
                     lines = QString::fromUtf8(in.readAll()).split('\n');
                 else
                     lines << "[Desktop Entry]" << "Type=Application" << ("Name=" + nm);
+                bool inEntry = false;
                 bool foundHidden = false;
+                const QString hiddenLine = enable ? QStringLiteral("Hidden=false") : QStringLiteral("Hidden=true");
                 QStringList outLines;
                 for (const QString &ln : lines) {
-                    if (ln.startsWith("Hidden=")) { outLines << (enable ? "Hidden=false" : "Hidden=true"); foundHidden = true; }
-                    else if (ln.startsWith("X-GNOME-Autostart-enabled=")) outLines << (enable ? "X-GNOME-Autostart-enabled=true" : "X-GNOME-Autostart-enabled=false");
-                    else outLines << ln;
+                    const QString t = ln.trimmed();
+                    if (t.startsWith('[') && t.endsWith(']')) {
+                        if (inEntry && !foundHidden) { outLines << hiddenLine; foundHidden = true; }
+                        inEntry = (t == QLatin1String("[Desktop Entry]"));
+                        outLines << ln;
+                    } else if (inEntry && t.startsWith("Hidden=")) {
+                        outLines << hiddenLine;
+                        foundHidden = true;
+                    } else if (inEntry && t.startsWith("X-GNOME-Autostart-enabled=")) {
+                        outLines << (enable ? QStringLiteral("X-GNOME-Autostart-enabled=true") : QStringLiteral("X-GNOME-Autostart-enabled=false"));
+                    } else {
+                        outLines << ln;
+                    }
                 }
-                if (!foundHidden) outLines << (enable ? "Hidden=false" : "Hidden=true");
+                if (!foundHidden) outLines << hiddenLine;
                 QSaveFile out(target);
                 if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
                     out.write((outLines.join('\n') + '\n').toUtf8());

@@ -903,7 +903,7 @@ void StoreAppV2::showSearchPage(const QString &query)
     auto *vl = new QVBoxLayout(page);
     vl->setContentsMargins(24, 20, 24, 28);
     vl->setSpacing(14);
-    vl->addWidget(new QLabel(QString("<b style='font-size:18px;'>Resultaten voor \"%1\"</b>").arg(query), page));
+    vl->addWidget(new QLabel(QString("<b style='font-size:18px;'>Resultaten voor \"%1\"</b>").arg(query.toHtmlEscaped()), page));
 
     auto *grid = new QGridLayout();
     grid->setSpacing(12);
@@ -1213,13 +1213,25 @@ void StoreAppV2::installLocalPackage()
         }
         QFile::setPermissions(dst, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner
                                  | QFileDevice::ReadGroup | QFileDevice::ExeGroup);
-        // Auto-integrate into Start Menu (.desktop)
+        // Auto-integrate into Start Menu (.desktop) with Freedesktop Desktop Entry escaping
+        auto stripCtrl = [](QString s) {
+            s.remove(QRegularExpression(QStringLiteral("[\\r\\n\\x00]")));
+            return s;
+        };
+        auto escExecArg = [&](QString s) {
+            s = stripCtrl(s);
+            s.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('`', "\\`").replace('%', "%%");
+            return s;
+        };
         const QString deskDir = QDir::homePath() + "/.local/share/applications";
         QDir().mkpath(deskDir);
-        QFile df(QDir(deskDir).filePath(fi.completeBaseName() + ".desktop"));
+        QString safeDeskBase = stripCtrl(fi.completeBaseName());
+        safeDeskBase.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9._-]")), "_");
+        if (safeDeskBase.isEmpty()) safeDeskBase = QStringLiteral("arento-appimage");
+        QFile df(QDir(deskDir).filePath(safeDeskBase + ".desktop"));
         if (df.open(QIODevice::WriteOnly | QIODevice::Text)) {
             df.write(QString("[Desktop Entry]\nType=Application\nName=%1\nExec=\"%2\"\nTerminal=false\n")
-                         .arg(fi.completeBaseName(), dst).toUtf8());
+                         .arg(stripCtrl(fi.completeBaseName()), escExecArg(dst)).toUtf8());
         }
         QProcess::startDetached(dst, {});
         emit toastRequested("AppImage geïntegreerd", QString("%1 is toegevoegd aan ~/Applications en gestart.").arg(fi.fileName()));

@@ -1,4 +1,7 @@
 #include "hardwarepro.h"
+#include <QDBusConnection>
+#include <QDBusInterface>
+#include <QDBusReply>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
@@ -18,10 +21,11 @@ NvidiaMokPlan buildNvidiaMokInstallPlan(const QString &keyDir)
     NvidiaMokPlan p;
     const QString priv = keyDir + "/MOK.priv";
     const QString der = keyDir + "/MOK.der";
-    p.opensslKeyGenCmd = {"openssl", "req", "-new", "-x509", "-newkey", "rsa:2048",
-                          "-keyout", priv, "-outform", "DER", "-out", der,
-                          "-nodes", "-days", "36500", "-subj", "/CN=Arento OS NVIDIA MOK/"};
-    p.mokutilImportCmd = {"mokutil", "--import", der};
+    p.opensslKeyGenCmd = {"pkexec", "sh", "-c",
+                          "umask 077 && mkdir -p -- \"$1\" && openssl req -new -x509 -newkey rsa:2048 "
+                          "-keyout \"$2\" -outform DER -out \"$3\" -nodes -days 36500 -subj \"/CN=Arento OS NVIDIA MOK/\" && chmod 0600 -- \"$2\"",
+                          "arento-mok", keyDir, priv, der};
+    p.mokutilImportCmd = {"pkexec", "mokutil", "--import", der};
     p.aptInstallCmd = {"pkexec", "apt-get", "install", "-y", "nvidia-driver", "nvidia-dkms"};
     p.uefiMokSteps = {
         "1. Herstart de pc — het blauwe UEFI MOK Manager-scherm verschijnt automatisch.",
@@ -47,9 +51,10 @@ QMap<QString, QString> discreteGpuOffloadEnv(bool nvidiaPrime)
 void launchWithDedicatedGpu(const QString &program, const QStringList &args)
 {
     if (program.isEmpty()) return;
+    const bool hasNvidia = QFileInfo::exists("/dev/nvidiactl") || QFileInfo::exists("/proc/driver/nvidia/version");
     QProcess proc;
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    const auto vars = discreteGpuOffloadEnv(true);
+    const auto vars = discreteGpuOffloadEnv(hasNvidia);
     for (auto it = vars.cbegin(); it != vars.cend(); ++it)
         env.insert(it.key(), it.value());
     proc.setProcessEnvironment(env);
@@ -148,6 +153,19 @@ void setKeyboardBacklightPercent(int pct)
 {
     const int p = qBound(0, pct, 100);
     QSettings("Arento", "ArentoOS").setValue("hardware/kbdBacklightPct", p);
+    // Prefer UPower KbdBacklight D-Bus (works unprivileged without root sysfs write access)
+    auto bus = QDBusConnection::systemBus();
+    if (bus.isConnected()) {
+        QDBusInterface kbd("org.freedesktop.UPower", "/org/freedesktop/UPower/KbdBacklight",
+                           "org.freedesktop.UPower.KbdBacklight", bus);
+        if (kbd.isValid()) {
+            QDBusReply<int> maxRep = kbd.call("GetMaxBrightness");
+            if (maxRep.isValid() && maxRep.value() > 0) {
+                kbd.asyncCall("SetBrightness", qRound(maxRep.value() * p / 100.0));
+                return;
+            }
+        }
+    }
     const QString sysPath = findKeyboardBacklightPath();
     if (!sysPath.isEmpty()) {
         QFile maxF(sysPath + "/max_brightness");

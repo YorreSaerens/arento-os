@@ -67,16 +67,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Qt6 and X11 dev packages
+      - name: Install Qt6, X11 and Wayland dev packages
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake qt6-base-dev libx11-dev
+          sudo apt-get install -y build-essential cmake pkg-config qt6-base-dev qt6-base-private-dev libx11-dev libwayland-dev
 
-      - name: Build & test with AddressSanitizer + UBSan
+      - name: Build & test with AddressSanitizer + LeakSanitizer + UBSan
         env:
           QT_QPA_PLATFORM: offscreen
-          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/.lsan-suppressions.txt
           UBSAN_OPTIONS: print_stacktrace=1
         run: |
           cmake -S . -B build-san -DCMAKE_BUILD_TYPE=Debug \
