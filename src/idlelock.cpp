@@ -15,6 +15,7 @@
 #include <QScreen>
 #include <QLibrary>
 #include <QProcess>
+#include "asyncproc.h"
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
@@ -537,22 +538,44 @@ void IdleWatcher::setScreenOff(bool off)
     if (x->dpy) {
         QProcess::startDetached("xset", {"dpms", "force", off ? "off" : "on"});
     } else if (m_waylandMode) {
+        // m_blankedOutputs holds what still has to be switched back on; an entry only leaves
+        // the list once the command reports success, so tick() retries a failed restore.
         if (!QStandardPaths::findExecutable(QStringLiteral("wlopm")).isEmpty()) {
-            QProcess::startDetached(QStringLiteral("wlopm"),
-                                    {off ? QStringLiteral("--off") : QStringLiteral("--on"),
-                                     QStringLiteral("*")});
+            if (off) {
+                m_blankedOutputs = QStringList{QStringLiteral("*")};
+                QProcess::startDetached(QStringLiteral("wlopm"), {QStringLiteral("--off"), QStringLiteral("*")});
+            } else {
+                restoreOutput(QStringLiteral("wlopm"), {QStringLiteral("--on"), QStringLiteral("*")},
+                              QStringLiteral("*"));
+            }
         } else if (!QStandardPaths::findExecutable(QStringLiteral("wlr-randr")).isEmpty()) {
             QStringList outputs = m_blankedOutputs;
             for (QScreen *scr : QGuiApplication::screens()) {
                 if (scr && !scr->name().isEmpty() && !outputs.contains(scr->name()))
                     outputs << scr->name();
             }
-            m_blankedOutputs = off ? outputs : QStringList();
-            const QStringList args = wlrRandrPowerArgs(outputs, off);
-            if (!args.isEmpty())
-                QProcess::startDetached(QStringLiteral("wlr-randr"), args);
+            m_blankedOutputs = outputs;
+            if (off) {
+                const QStringList args = wlrRandrPowerArgs(outputs, true);
+                if (!args.isEmpty())
+                    QProcess::startDetached(QStringLiteral("wlr-randr"), args);
+            } else {
+                // One command per output: wlr-randr applies nothing when any name is unknown
+                for (const QString &name : std::as_const(outputs))
+                    restoreOutput(QStringLiteral("wlr-randr"), wlrRandrPowerArgs({name}, false), name);
+            }
         }
     }
+}
+
+void IdleWatcher::restoreOutput(const QString &program, const QStringList &args, const QString &name)
+{
+    AsyncProc::run(program, args, this, [this, name](int code, const QString &, const QString &err) {
+        // A disconnected output cannot be restored: forget it instead of retrying forever.
+        // Ignore a late answer when the screen has been blanked again in the meantime.
+        if (!m_screenIsOff && (code == 0 || err.contains(QLatin1String("unknown output"))))
+            m_blankedOutputs.removeAll(name);
+    }, 5000);
 }
 
 void IdleWatcher::tick()
@@ -577,7 +600,7 @@ void IdleWatcher::tick()
 
     if (d.screenOff && !m_screenIsOff)
         setScreenOff(true);
-    else if (!d.screenOff && m_screenIsOff) {
+    else if (!d.screenOff && (m_screenIsOff || !m_blankedOutputs.isEmpty())) {
         if (m_waylandMode)
             setScreenOff(false); // wlopm/wlr-randr outputs stay off until told otherwise
         else

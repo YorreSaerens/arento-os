@@ -98,6 +98,7 @@ private:
     void readSettings();
     void applyServerTimeouts();
     void setScreenOff(bool off);
+    void restoreOutput(const QString &program, const QStringList &args, const QString &name);
     void takeSleepDelayLock();
     void releaseSleepDelayLock();
     void resolveSession();
