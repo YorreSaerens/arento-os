@@ -147,10 +147,14 @@ void ScreenShareBorderOverlay::updateTargetGeometry(const QRect &rect)
 {
     if (!m_sharing || !rect.isValid())
         return;
-    setGeometry(rect);
+    // Sources carry global geometry; as a child widget the overlay is placed in its parent's coordinates
+    QRect local = rect;
+    if (!isWindow() && parentWidget())
+        local.moveTopLeft(parentWidget()->mapFromGlobal(rect.topLeft()));
+    setGeometry(local);
     if (m_banner) {
         m_banner->adjustSize();
-        m_banner->move(qMax(8, rect.center().x() - m_banner->width() / 2), qMax(6, rect.top() + 6));
+        m_banner->move(qMax(8, local.center().x() - m_banner->width() / 2), qMax(6, local.top() + 6));
         m_banner->raise();
     }
     update();

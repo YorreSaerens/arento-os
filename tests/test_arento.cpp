@@ -830,6 +830,18 @@ int main(int argc, char *argv[])
                           "Share source takes the window's current geometry");
         }
 
+        // Share sources are global; the overlay is a child of a Desktop that need not be at (0,0)
+        {
+            QWidget host;
+            host.setGeometry(200, 100, 800, 600);
+            ScreenShareBorderOverlay border(&host);
+            ScreenCastSource src;
+            src.geometry = QRect(host.mapToGlobal(QPoint(50, 60)), QSize(300, 200));
+            border.startSharing(src);
+            ARENTO_ASSERT(border.geometry() == QRect(50, 60, 300, 200),
+                          "Share border is placed in the parent's coordinates");
+        }
+
         // Compositor screencast portal (xdg-desktop-portal-wlr) & red-border overlay
         ARENTO_ASSERT(ScreenCastPortal::ensurePortalWlrConfigured() &&
                       QFile::exists(QDir::homePath() + "/.config/xdg-desktop-portal-wlr/config"),

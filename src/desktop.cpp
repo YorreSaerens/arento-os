@@ -1286,7 +1286,8 @@ void Desktop::openColorPicker()
     m_colorCapturePending = true;
     captureScreen([this](const QPixmap &pm, const QString &err) {
         m_colorCapturePending = false;
-        if (s_dlg) return;
+        // The screen may have been locked while the capture ran
+        if (s_dlg || (m_lockScreen && m_lockScreen->isEngaged())) return;
         // Without a capture the palette still works: report the error and open it anyway
         if (pm.isNull() && !err.isEmpty())
             showToast("Kleurkiezer (Win+Shift+C)", err);
@@ -1375,7 +1376,7 @@ void Desktop::captureScreen(const std::function<void(const QPixmap &, const QStr
                            pm.load(file);
                        tmpDir->remove();
                        done(pm, pm.isNull() ? QStringLiteral("Het scherm kon niet worden vastgelegd.") : QString());
-                   });
+                   }, 10000); // a grim that hangs must not leave a capture request pending forever
 }
 
 bool Desktop::takeScreenshot()
@@ -3085,7 +3086,8 @@ void Desktop::openScreenCastPicker()
         return;
     auto showPicker = [this](const QPixmap &waylandCap) {
         m_screenCastPending = false;
-        if (s_dlg) return;
+        // The screen may have been locked while the capture ran
+        if (s_dlg || (m_lockScreen && m_lockScreen->isEngaged())) return;
         QList<ScreenCastSource> sources;
         int sIdx = 1;
         for (QScreen *scr : QGuiApplication::screens()) {
