@@ -1,5 +1,4 @@
 #include "explorer.h"
-#include <cstdio>
 #include "appprocess.h"
 #include "contextmenu.h"
 #include "explorerextras.h"
@@ -3663,32 +3662,32 @@ void Explorer::renameSelected()
 
 void Explorer::deleteSelected()
 {
-    const QString curCanon = QFileInfo(m_currentPath).canonicalFilePath();
-    const QString trashCanon = QFileInfo(trashFilesDir()).canonicalFilePath();
-    const bool inTrash = (!curCanon.isEmpty() && curCanon == trashCanon)
-                         || (QDir::cleanPath(m_currentPath) == QDir::cleanPath(trashFilesDir()));
-    if (inTrash) {
-        const auto sel = selectedFileIndexes();
-        if (sel.isEmpty()) return;
-        QStringList paths;
-        for (const QModelIndex &i : sel) {
-            const QString p = m_model->filePath(i);
-            if (!p.isEmpty()) paths << p;
-        }
-        if (paths.isEmpty()) return;
+    // Decide by what is selected, not by the main pane's path: in split view (F3) the
+    // selection may live in the other pane.
+    const auto trashSel = selectedFileIndexes();
+    QStringList trashPaths;
+    for (const QModelIndex &i : trashSel) {
+        const QString p = m_model->filePath(i);
+        if (!p.isEmpty() && FileOps::isInsideDir(p, trashFilesDir())) trashPaths << p;
+    }
+    if (!trashSel.isEmpty() && trashPaths.size() == trashSel.size()) {
         if (QMessageBox::warning(this, "Definitief verwijderen",
-                QString("Weet je zeker dat je %1 item(s) definitief uit de Prullenbak wilt verwijderen?").arg(paths.size()),
+                QString("Weet je zeker dat je %1 item(s) definitief uit de Prullenbak wilt verwijderen?").arg(trashPaths.size()),
                 QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
             return;
         int removedCount = 0;
         int failedCount = 0;
-        for (const QString &p : paths) {
+        for (const QString &p : trashPaths) {
             const QFileInfo fi(p);
             const bool removed = (fi.isDir() && !fi.isSymLink())
                                      ? QDir(p).removeRecursively()
                                      : QFile::remove(p);
             if (removed) {
-                QFile::remove(QDir(trashInfoDir()).filePath(fi.fileName() + ".trashinfo"));
+                // Only top-level entries of Trash/files have metadata; a nested file must not
+                // take the .trashinfo of a same-named top-level item with it
+                if (QFileInfo(fi.absolutePath()).canonicalFilePath()
+                    == QFileInfo(trashFilesDir()).canonicalFilePath())
+                    QFile::remove(QDir(trashInfoDir()).filePath(fi.fileName() + ".trashinfo"));
                 ++removedCount;
             } else {
                 ++failedCount;
@@ -3980,6 +3979,7 @@ void Explorer::restoreFromTrash()
     const QString trashDir = QFileInfo(filesDir).path(); // .../Trash
     QList<QPair<QString, QString>> items;
     QHash<QString, QString> infoForSrc;
+    int rejectedCount = 0;
     for (const auto &i : sel) {
         const QString src = QDir::cleanPath(m_model->filePath(i));
         const QFileInfo sfi(src);
@@ -3992,7 +3992,7 @@ void Explorer::restoreFromTrash()
         if (f.open(QIODevice::ReadOnly))
             target = FileOps::trashInfoOriginalPath(QString::fromUtf8(f.readAll()), trashDir, &rejected);
         if (rejected) {
-            m_status->setText("Onveilig herstelpad geweigerd: item blijft in de Prullenbak");
+            ++rejectedCount;
             continue;
         }
         if (target.isEmpty())
@@ -4002,18 +4002,23 @@ void Explorer::restoreFromTrash()
         infoForSrc.insert(src, infoFile);
     }
     if (items.isEmpty()) {
-        m_status->setText("Selecteer items in de Prullenbak om terug te zetten");
+        m_status->setText(rejectedCount > 0
+            ? "Onveilig herstelpad geweigerd: item blijft in de Prullenbak"
+            : "Selecteer items in de Prullenbak om terug te zetten");
         return;
     }
     auto *dlg = new FileOpProgressDialog(items, true, m_dark, this);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     dlg->setOperationVerb("Terugzetten");
-    connect(dlg, &FileOpProgressDialog::operationFinished, this, [this, dlg, infoForSrc] {
+    connect(dlg, &FileOpProgressDialog::operationFinished, this, [this, dlg, infoForSrc, rejectedCount] {
         const FileOpResult res = dlg->result();
         for (const auto &pr : res.movedPairs)
             QFile::remove(infoForSrc.value(QDir::cleanPath(pr.first)));
         refreshView();
-        m_status->setText(QString("%1 item(s) teruggezet naar de oorspronkelijke locatie").arg(res.movedPairs.size()));
+        QString msg = QString("%1 item(s) teruggezet naar de oorspronkelijke locatie").arg(res.movedPairs.size());
+        if (rejectedCount > 0)
+            msg += QString(", %1 geweigerd wegens een onveilig herstelpad").arg(rejectedCount);
+        m_status->setText(msg);
     });
     dlg->start();
 }
@@ -4362,32 +4367,6 @@ void Explorer::undoLastAction()
         return;
     }
     const UndoEntry u = m_undoStack.takeLast();
-    auto movePathSafe = [](const QString &from, const QString &to) -> bool {
-        if (QFileInfo::exists(to) || QFileInfo(to).isSymLink())
-            return false; // Never silently clobber an existing file/symlink on Undo/Redo
-        if (std::rename(QFile::encodeName(from).constData(), QFile::encodeName(to).constData()) == 0)
-            return true;
-        if (QFile::rename(from, to))
-            return true;
-        const QFileInfo fi(from);
-        if (fi.isSymLink()) {
-            if (QFile::link(fi.symLinkTarget(), to)) {
-                if (QFile::remove(from))
-                    return true;
-                QFile::remove(to);
-            }
-            return false;
-        }
-        if (fi.isFile()) {
-            if (QFile::copy(from, to)) {
-                if (QFile::remove(from))
-                    return true;
-                QFile::remove(to);
-            }
-        }
-        return false;
-    };
-
     int undone = 0;
     QList<QPair<QString, QString>> undonePairs;
     QList<QPair<QString, QString>> remainingPairs;
@@ -4408,7 +4387,7 @@ void Explorer::undoLastAction()
             }
         } else if (!newPath.isEmpty() && (QFileInfo::exists(newPath) || QFileInfo(newPath).isSymLink())) {
             QDir().mkpath(QFileInfo(origPath).absolutePath());
-            if (movePathSafe(newPath, origPath)) {
+            if (FileOps::movePathNoClobber(newPath, origPath)) {
                 if (u.kind == UndoEntry::Trash)
                     QFile::remove(QDir(trashInfoDir()).filePath(QFileInfo(newPath).fileName() + ".trashinfo"));
                 ok = true;
@@ -4441,31 +4420,6 @@ void Explorer::redoLastAction()
         m_status->setText("Niets om opnieuw uit te voeren");
         return;
     }
-    auto movePathSafe = [](const QString &from, const QString &to) -> bool {
-        if (QFileInfo::exists(to) || QFileInfo(to).isSymLink())
-            return false; // Never silently clobber an existing file/symlink on Undo/Redo
-        if (std::rename(QFile::encodeName(from).constData(), QFile::encodeName(to).constData()) == 0)
-            return true;
-        if (QFile::rename(from, to))
-            return true;
-        const QFileInfo fi(from);
-        if (fi.isSymLink()) {
-            if (QFile::link(fi.symLinkTarget(), to)) {
-                if (QFile::remove(from))
-                    return true;
-                QFile::remove(to);
-            }
-            return false;
-        }
-        if (fi.isFile()) {
-            if (QFile::copy(from, to)) {
-                if (QFile::remove(from))
-                    return true;
-                QFile::remove(to);
-            }
-        }
-        return false;
-    };
     UndoEntry u = m_redoStack.takeLast();
     int redone = 0;
     QList<QPair<QString, QString>> updatedPairs;
@@ -4489,7 +4443,7 @@ void Explorer::redoLastAction()
             }
         } else if (!origPath.isEmpty() && (QFileInfo::exists(origPath) || QFileInfo(origPath).isSymLink())) {
             QDir().mkpath(QFileInfo(newPath).absolutePath());
-            if (movePathSafe(origPath, newPath)) {
+            if (FileOps::movePathNoClobber(origPath, newPath)) {
                 updatedPairs.append(pr);
                 ok = true;
             }

@@ -1075,6 +1075,36 @@ int main(int argc, char *argv[])
                           FileOps::trashInfoOriginalPath("[Trash Info]\nPath=foto%201.jpg\n", "/media/usb/.Trash-1000") == "/media/usb/foto 1.jpg" &&
                           FileOps::trashInfoOriginalPath("[Other]\nPath=/x\n", "/t").isEmpty(),
                           "FileOps::trashInfoOriginalPath follows the freedesktop Trash spec (Path=, percent-encoding, relative)");
+            bool rejected = false;
+            ARENTO_ASSERT(FileOps::trashInfoOriginalPath("[Trash Info]\nPath=../../x\n", "/media/usb/.Trash-1000", &rejected).isEmpty() &&
+                          rejected &&
+                          FileOps::trashInfoOriginalPath("[Other]\nPath=/x\n", "/t", &rejected).isEmpty() && !rejected,
+                          "FileOps::trashInfoOriginalPath reports a traversal path apart from missing metadata");
+            {
+                // Explorer Undo/Redo move primitive + permanent-delete scope
+                QTemporaryDir mv;
+                auto put = [](const QString &path, const QByteArray &data) {
+                    QFile f(path);
+                    if (f.open(QIODevice::WriteOnly)) f.write(data);
+                };
+                put(mv.filePath("A.txt"), "nieuw");
+                put(mv.filePath("bezet.txt"), "bewaar");
+                ARENTO_ASSERT(!FileOps::movePathNoClobber(mv.filePath("A.txt"), mv.filePath("bezet.txt")) &&
+                              QFileInfo(mv.filePath("A.txt")).size() == 5 && QFileInfo(mv.filePath("bezet.txt")).size() == 6,
+                              "FileOps::movePathNoClobber never overwrites an existing destination");
+                ARENTO_ASSERT(FileOps::movePathNoClobber(mv.filePath("A.txt"), mv.filePath("a.txt")) &&
+                              QFileInfo::exists(mv.filePath("a.txt")),
+                              "FileOps::movePathNoClobber performs a case-only rename");
+                put(mv.filePath("A.txt"), "ander");
+                ARENTO_ASSERT(!FileOps::movePathNoClobber(mv.filePath("a.txt"), mv.filePath("A.txt")) &&
+                              QFileInfo::exists(mv.filePath("a.txt")),
+                              "FileOps::movePathNoClobber keeps two files that differ only in case");
+                QDir().mkpath(mv.filePath("prullenbak/map"));
+                ARENTO_ASSERT(FileOps::isInsideDir(mv.filePath("prullenbak/x"), mv.filePath("prullenbak")) &&
+                              FileOps::isInsideDir(mv.filePath("prullenbak/map/x"), mv.filePath("prullenbak")) &&
+                              !FileOps::isInsideDir(mv.filePath("bezet.txt"), mv.filePath("prullenbak")),
+                              "FileOps::isInsideDir limits permanent delete to items inside the Trash");
+            }
             ARENTO_ASSERT(FileOps::formatRemainingTime(65).contains("1 minuut") && FileOps::formatRemainingTime(-1) == "Berekenen...",
                           "FileOps::formatRemainingTime renders Dutch remaining-time labels");
 

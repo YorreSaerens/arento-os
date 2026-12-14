@@ -24,6 +24,7 @@
 #include <QRegularExpression>
 #include <QLocale>
 #include <QUrl>
+#include <cstdio>
 
 class SpeedSparkline : public QWidget
 {
@@ -157,6 +158,49 @@ Qt::DropAction dropActionForModifiers(Qt::KeyboardModifiers mods)
     if (mods & Qt::ShiftModifier)
         return Qt::MoveAction;
     return Qt::CopyAction;
+}
+
+bool isInsideDir(const QString &path, const QString &dir)
+{
+    const QString dirCanon = QFileInfo(dir).canonicalFilePath();
+    const QString parent = QFileInfo(QFileInfo(path).absolutePath()).canonicalFilePath();
+    if (dirCanon.isEmpty() || parent.isEmpty())
+        return false;
+    return parent == dirCanon || parent.startsWith(dirCanon + QLatin1Char('/'));
+}
+
+bool movePathNoClobber(const QString &from, const QString &to)
+{
+    const QFileInfo dst(to);
+    if (dst.exists() || dst.isSymLink()) {
+        // A case-only rename on a case-insensitive volume finds its own entry at `to`; the
+        // directory then does not list that spelling. QFile::rename handles that case.
+        const bool caseOnly = from != to && from.compare(to, Qt::CaseInsensitive) == 0
+            && !dst.dir().entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)
+                    .contains(dst.fileName());
+        return caseOnly && QFile::rename(from, to);
+    }
+    if (std::rename(QFile::encodeName(from).constData(), QFile::encodeName(to).constData()) == 0)
+        return true;
+    if (QFile::rename(from, to))
+        return true;
+    const QFileInfo fi(from);
+    if (fi.isSymLink()) {
+        if (QFile::link(fi.symLinkTarget(), to)) {
+            if (QFile::remove(from))
+                return true;
+            QFile::remove(to);
+        }
+        return false;
+    }
+    if (fi.isFile()) {
+        if (QFile::copy(from, to)) {
+            if (QFile::remove(from))
+                return true;
+            QFile::remove(to);
+        }
+    }
+    return false;
 }
 
 QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &trashDir, bool *rejected)
