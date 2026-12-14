@@ -149,6 +149,11 @@ int main(int argc, char *argv[])
     Accessibility::setSystemLanguage("Nederlands (België)");
     ARENTO_ASSERT(Accessibility::currentSystemLanguage() == "Nederlands (België)",
                   "Accessibility::setSystemLanguage persists locale");
+    const QStringList trDirs = Accessibility::translationSearchDirs("/usr/local/bin");
+    ARENTO_ASSERT(trDirs.value(0) == "/usr/local/bin/translations" &&
+                  trDirs.value(1) == "/usr/local/share/arento/translations" &&
+                  trDirs.indexOf("/usr/share/arento/translations") > 1,
+                  "Accessibility::translationSearchDirs prefers the binary's prefix over /usr/share");
 
     // 4. Headless UI instantiation smoke tests (verifies zero crashes / null derefs)
     {

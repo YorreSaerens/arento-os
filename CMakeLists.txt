@@ -3,6 +3,8 @@ project(ArentoOS VERSION 0.20.1 LANGUAGES CXX)
 
 # Single source of truth for the Arento OS version (Settings, `arento version`, D-Bus notifications)
 add_compile_definitions(ARENTO_VERSION="${PROJECT_VERSION}")
+# Extra translation lookup location for builds configured with a custom prefix
+add_compile_definitions(ARENTO_INSTALL_PREFIX="${CMAKE_INSTALL_PREFIX}")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

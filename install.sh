@@ -68,9 +68,9 @@ sudo install -d -m 755 /usr/local/bin /usr/local/share/arento /usr/share/xsessio
     /usr/share/polkit-1/actions /usr/lib/systemd/user
 sudo install -m 755 build/arento /usr/local/bin/arento
 if [ -d build/translations ]; then
-    sudo install -d -m 755 /usr/share/arento/translations
+    sudo install -d -m 755 /usr/local/share/arento/translations
     for qm in build/translations/*.qm; do
-        [ -f "$qm" ] && sudo install -m 644 "$qm" "/usr/share/arento/translations/$(basename "$qm")"
+        [ -f "$qm" ] && sudo install -m 644 "$qm" "/usr/local/share/arento/translations/$(basename "$qm")"
     done
 fi
 sudo install -m 755 session/arento-session /usr/local/bin/arento-session

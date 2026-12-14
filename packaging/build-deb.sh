@@ -73,9 +73,9 @@ install -d -m 755 "${PKG_ROOT}/DEBIAN" \
 
 install -m 755 "${BUILD_DIR}/arento" "${PKG_ROOT}/usr/local/bin/arento"
 if [ -d "${BUILD_DIR}/translations" ]; then
-    install -d -m 755 "${PKG_ROOT}/usr/share/arento/translations"
+    install -d -m 755 "${PKG_ROOT}/usr/local/share/arento/translations"
     for qm in "${BUILD_DIR}/translations"/*.qm; do
-        [ -f "$qm" ] && install -m 644 "$qm" "${PKG_ROOT}/usr/share/arento/translations/$(basename "$qm")"
+        [ -f "$qm" ] && install -m 644 "$qm" "${PKG_ROOT}/usr/local/share/arento/translations/$(basename "$qm")"
     done
 fi
 install -m 755 "${REPO_DIR}/session/arento-session" "${PKG_ROOT}/usr/local/bin/arento-session"

@@ -11,6 +11,7 @@
 #include <QStandardPaths>
 #include <QDir>
 #include <iostream>
+#include "accessibility.h"
 #include "desktop.h"
 #include "explorer.h"
 #include "settings.h"
@@ -158,13 +159,14 @@ int main(int argc, char *argv[])
     QIcon::setThemeName("Adwaita");
     QIcon::setFallbackThemeName("hicolor");
 
-    // Internationalization (QTranslator loads /usr/share/arento/translations/arento_<locale>.qm if present)
+    // Internationalization: load arento_<locale>.qm if present
     QTranslator translator;
     const QString lang = QSettings("Arento", "ArentoOS").value("i18n/locale", QLocale::system().name()).toString();
-    if (translator.load("arento_" + lang, QCoreApplication::applicationDirPath() + "/translations")
-        || translator.load("arento_" + lang, "/usr/share/arento/translations")
-        || translator.load("arento_" + lang, "/usr/local/share/arento/translations")) {
-        app.installTranslator(&translator);
+    for (const QString &dir : Accessibility::translationSearchDirs(QCoreApplication::applicationDirPath())) {
+        if (translator.load("arento_" + lang, dir)) {
+            app.installTranslator(&translator);
+            break;
+        }
     }
 
     const bool darkInit = QSettings("Arento", "ArentoOS").value("theme/dark", false).toBool();
