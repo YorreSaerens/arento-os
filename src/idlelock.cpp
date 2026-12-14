@@ -12,6 +12,7 @@
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QGuiApplication>
+#include <QScreen>
 #include <QLibrary>
 #include <QProcess>
 #include <QSettings>
@@ -346,8 +347,11 @@ qint64 IdleWatcher::serverIdleMs() const
     }
     if (m_xprintidle)
         return m_xprintidleMs;
-    if (m_waylandMode)
+    if (m_waylandMode) {
+        if (m_waylandSessionIdleMs >= 0)
+            return m_waylandSessionIdleMs;
         return qMax<qint64>(0, monotonicMs() - m_lastActivityMs);
+    }
     return -1;
 }
 
@@ -492,6 +496,28 @@ void IdleWatcher::pollXprintidle()
         m_xprintidle->start("xprintidle", {});
 }
 
+void IdleWatcher::pollWaylandIdle()
+{
+    if (!m_waylandMode)
+        return;
+    // Prefer compositor-wide idle time via D-Bus (org.gnome.Mutter.IdleMonitor / wlroots bridge)
+    QDBusConnection sess = QDBusConnection::sessionBus();
+    if (sess.isConnected()) {
+        QDBusMessage msg = QDBusMessage::createMethodCall(
+            QStringLiteral("org.gnome.Mutter.IdleMonitor"),
+            QStringLiteral("/org/gnome/Mutter/IdleMonitor/Core"),
+            QStringLiteral("org.gnome.Mutter.IdleMonitor"),
+            QStringLiteral("GetIdletime"));
+        auto *w = new QDBusPendingCallWatcher(sess.asyncCall(msg, 1000), this);
+        connect(w, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *call) {
+            QDBusPendingReply<qulonglong> reply = *call;
+            if (!reply.isError())
+                m_waylandSessionIdleMs = static_cast<qint64>(reply.value());
+            call->deleteLater();
+        });
+    }
+}
+
 void IdleWatcher::setScreenOff(bool off)
 {
     m_screenIsOff = off;
@@ -503,9 +529,14 @@ void IdleWatcher::setScreenOff(bool off)
                                     {off ? QStringLiteral("--off") : QStringLiteral("--on"),
                                      QStringLiteral("*")});
         } else if (!QStandardPaths::findExecutable(QStringLiteral("wlr-randr")).isEmpty()) {
-            QProcess::startDetached(QStringLiteral("wlr-randr"),
-                                    {QStringLiteral("--output"), QStringLiteral("*"),
-                                     off ? QStringLiteral("--off") : QStringLiteral("--on")});
+            QStringList args;
+            for (QScreen *scr : QGuiApplication::screens()) {
+                if (scr && !scr->name().isEmpty())
+                    args << QStringLiteral("--output") << scr->name()
+                         << (off ? QStringLiteral("--off") : QStringLiteral("--on"));
+            }
+            if (!args.isEmpty())
+                QProcess::startDetached(QStringLiteral("wlr-randr"), args);
         }
     }
 }
@@ -514,6 +545,7 @@ void IdleWatcher::tick()
 {
     readSettings();
     pollLogindIdleInhibit();
+    pollWaylandIdle();
     pollXprintidle();
 
     if (m_waylandMode) {

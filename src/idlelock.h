@@ -99,6 +99,7 @@ private:
     void releaseSleepDelayLock();
     void resolveSession();
     void pollLogindIdleInhibit();
+    void pollWaylandIdle();
     void pollXprintidle();
     qint64 serverIdleMs() const;
     bool activeWindowFullscreen() const;
@@ -119,6 +120,7 @@ private:
     bool m_lockFired = false;
     bool m_logindIdleInhibited = false;
     bool m_waylandMode = false;
+    qint64 m_waylandSessionIdleMs = -1;
     QPoint m_lastCursorPos;
     QString m_sessionPath;
     QDBusUnixFileDescriptor m_sleepFd;
