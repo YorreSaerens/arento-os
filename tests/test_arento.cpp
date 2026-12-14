@@ -2620,6 +2620,9 @@ int main(int argc, char *argv[])
                           == QStringList({"--output", "eDP-1", "--on"}) &&
                       IdleWatcher::wlrRandrPowerArgs({}, false).isEmpty(),
                       "IdleWatcher passes explicit output names to wlr-randr");
+        ARENTO_ASSERT(IdleWatcher::wlrRandrPowerArgs({"HDMI-A-1"}, false, {{"HDMI-A-1", QPoint(1920, 0)}})
+                      == QStringList({"--output", "HDMI-A-1", "--on", "--pos", "1920,0"}),
+                      "restoring an output puts it back at its old position");
     }
 
     {

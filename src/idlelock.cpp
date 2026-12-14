@@ -212,13 +212,19 @@ IdleWatcher::Decision IdleWatcher::evaluate(qint64 idleMs, int screenOffMinutes,
     return d;
 }
 
-QStringList IdleWatcher::wlrRandrPowerArgs(const QStringList &outputs, bool off)
+QStringList IdleWatcher::wlrRandrPowerArgs(const QStringList &outputs, bool off,
+                                           const QHash<QString, QPoint> &positions)
 {
     QStringList args;
     for (const QString &name : outputs) {
         if (!name.isEmpty())
             args << QStringLiteral("--output") << name
                  << (off ? QStringLiteral("--off") : QStringLiteral("--on"));
+        // Without --pos a re-enabled output lands on 0,0, on top of the primary one
+        if (!name.isEmpty() && !off && positions.contains(name)) {
+            const QPoint p = positions.value(name);
+            args << QStringLiteral("--pos") << QStringLiteral("%1,%2").arg(p.x()).arg(p.y());
+        }
     }
     return args;
 }
@@ -553,6 +559,8 @@ void IdleWatcher::setScreenOff(bool off)
             for (QScreen *scr : QGuiApplication::screens()) {
                 if (scr && !scr->name().isEmpty() && !outputs.contains(scr->name()))
                     outputs << scr->name();
+                if (off && scr && !scr->name().isEmpty())
+                    m_outputPositions.insert(scr->name(), scr->geometry().topLeft());
             }
             m_blankedOutputs = outputs;
             if (off) {
@@ -562,7 +570,7 @@ void IdleWatcher::setScreenOff(bool off)
             } else {
                 // One command per output: wlr-randr applies nothing when any name is unknown
                 for (const QString &name : std::as_const(outputs))
-                    restoreOutput(QStringLiteral("wlr-randr"), wlrRandrPowerArgs({name}, false), name);
+                    restoreOutput(QStringLiteral("wlr-randr"), wlrRandrPowerArgs({name}, false, m_outputPositions), name);
             }
         }
     }

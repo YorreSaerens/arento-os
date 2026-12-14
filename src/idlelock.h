@@ -69,7 +69,8 @@ public:
     static Decision evaluate(qint64 idleMs, int screenOffMinutes, int lockAfterMinutes,
                              bool inhibited, bool locked);
     // wlr-randr takes no wildcard: one "--output NAME --on/--off" group per output.
-    static QStringList wlrRandrPowerArgs(const QStringList &outputs, bool off);
+    static QStringList wlrRandrPowerArgs(const QStringList &outputs, bool off,
+                                         const QHash<QString, QPoint> &positions = {});
 
     void setLocked(bool locked);
     bool isLocked() const { return m_locked; }
@@ -127,6 +128,7 @@ private:
     qint64 m_waylandSessionIdleMs = -1;
     // Outputs disabled through wlr-randr; they leave QGuiApplication::screens().
     QStringList m_blankedOutputs;
+    QHash<QString, QPoint> m_outputPositions; // as they were before blanking
     QPoint m_lastCursorPos;
     QString m_sessionPath;
     QDBusUnixFileDescriptor m_sleepFd;
