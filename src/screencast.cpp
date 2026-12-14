@@ -92,7 +92,8 @@ ScreenCastPickerDialog::ScreenCastPickerDialog(const QList<ScreenCastSource> &so
 }
 
 ScreenShareBorderOverlay::ScreenShareBorderOverlay(QWidget *parent)
-    : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus)
+    : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
+                          | Qt::WindowDoesNotAcceptFocus | Qt::WindowTransparentForInput)
 {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setAttribute(Qt::WA_TranslucentBackground, true);
