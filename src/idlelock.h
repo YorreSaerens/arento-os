@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QPoint>
 #include <QString>
+#include <QStringList>
 #include <QDBusContext>
 #include <QDBusUnixFileDescriptor>
 
@@ -67,6 +68,8 @@ public:
     // Pure policy, unit tested: what should happen at this idle time.
     static Decision evaluate(qint64 idleMs, int screenOffMinutes, int lockAfterMinutes,
                              bool inhibited, bool locked);
+    // wlr-randr takes no wildcard: one "--output NAME --on/--off" group per output.
+    static QStringList wlrRandrPowerArgs(const QStringList &outputs, bool off);
 
     void setLocked(bool locked);
     bool isLocked() const { return m_locked; }
@@ -121,6 +124,8 @@ private:
     bool m_logindIdleInhibited = false;
     bool m_waylandMode = false;
     qint64 m_waylandSessionIdleMs = -1;
+    // Outputs disabled through wlr-randr; they leave QGuiApplication::screens().
+    QStringList m_blankedOutputs;
     QPoint m_lastCursorPos;
     QString m_sessionPath;
     QDBusUnixFileDescriptor m_sleepFd;

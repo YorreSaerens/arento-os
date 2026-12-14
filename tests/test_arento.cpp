@@ -2614,6 +2614,12 @@ int main(int argc, char *argv[])
                       !never.screenOff && !never.lock && lockedBlank.screenOff && !lockedBlank.lock &&
                       !noSource.screenOff && !noSource.lock,
                       "IdleWatcher blanks after 10 min, locks after 15 min and respects inhibitors");
+        ARENTO_ASSERT(IdleWatcher::wlrRandrPowerArgs({"eDP-1", "", "HDMI-A-1"}, true)
+                          == QStringList({"--output", "eDP-1", "--off", "--output", "HDMI-A-1", "--off"}) &&
+                      IdleWatcher::wlrRandrPowerArgs({"eDP-1"}, false)
+                          == QStringList({"--output", "eDP-1", "--on"}) &&
+                      IdleWatcher::wlrRandrPowerArgs({}, false).isEmpty(),
+                      "IdleWatcher passes explicit output names to wlr-randr");
     }
 
     {
