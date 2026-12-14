@@ -556,11 +556,15 @@ void IdleWatcher::setScreenOff(bool off)
             }
         } else if (!QStandardPaths::findExecutable(QStringLiteral("wlr-randr")).isEmpty()) {
             QStringList outputs = m_blankedOutputs;
-            for (QScreen *scr : QGuiApplication::screens()) {
-                if (scr && !scr->name().isEmpty() && !outputs.contains(scr->name()))
-                    outputs << scr->name();
-                if (off && scr && !scr->name().isEmpty())
+            // Switching on only retries what is still off: an output that is back may have moved
+            if (off) {
+                for (QScreen *scr : QGuiApplication::screens()) {
+                    if (!scr || scr->name().isEmpty())
+                        continue;
+                    if (!outputs.contains(scr->name()))
+                        outputs << scr->name();
                     m_outputPositions.insert(scr->name(), scr->geometry().topLeft());
+                }
             }
             m_blankedOutputs = outputs;
             if (off) {
