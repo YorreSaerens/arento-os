@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Yorre Saerens
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "qualityguard.h"
+#include "appindex.h"
+#include "fileops.h"
+#include "gamingpro.h"
+#include "proapps3.h"
 #include "gaming.h"
 #include "proapps2.h"
 #include "storepro.h"
@@ -108,6 +112,11 @@ int fuzzAllParsers(const QByteArray &rawInput)
     bool mathOk = false;
     (void)ProApps2::ProMathParser::evaluate(text.left(64), 1.5, &mathOk);
     (void)EventViewerApp::parseJournalJsonLines(text);
+    (void)FileOps::trashInfoOriginalPath(text, QStringLiteral("/tmp/Trash"));
+    (void)ProApps3::parseSmartctlOutput(text);
+    (void)GamingPro::parseGeProtonReleasesJson(rawInput);
+    (void)AppIndex::parseDesktopActions(text);
+    (void)Gaming::parseSteamManifest(text);
     return rawInput.size();
 }
 

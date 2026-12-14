@@ -98,6 +98,10 @@ add_library(arento_core STATIC
     src/dbusnotify.h
     src/winapps.cpp
     src/winapps.h
+    src/vtscreen.cpp
+    src/vtscreen.h
+    src/terminalview.cpp
+    src/terminalview.h
     src/gaming.cpp
     src/gaming.h
     src/hardware.cpp
@@ -161,7 +165,7 @@ qt_add_resources(arento_core "arento_fonts"
         assets/fonts/selawkb.ttf
         assets/fonts/FluentSystemIcons-Regular.ttf
 )
-target_link_libraries(arento_core PUBLIC Qt6::Widgets Qt6::DBus Qt6::OpenGL Qt6::PrintSupport X11::X11)
+target_link_libraries(arento_core PUBLIC Qt6::Widgets Qt6::DBus Qt6::OpenGL Qt6::PrintSupport X11::X11 util)
 if(WAYLAND_CLIENT_FOUND AND TARGET Qt6::GuiPrivate)
     # ext-idle-notify-v1 (idle lock), and layer shell when LayerShellQt is absent
     target_include_directories(arento_core PUBLIC ${WAYLAND_CLIENT_INCLUDE_DIRS})
