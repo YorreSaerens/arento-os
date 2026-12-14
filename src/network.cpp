@@ -592,17 +592,20 @@ QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
         }
         const bool isRdp = (protoCombo->currentIndex() == 0);
         if (isRdp) {
-            if (!runCmd("which", {"xfreerdp"}).isEmpty()) {
+            const QString freerdpBin = !QStandardPaths::findExecutable("xfreerdp3").isEmpty()
+                                           ? QStringLiteral("xfreerdp3")
+                                           : QStandardPaths::findExecutable("xfreerdp");
+            if (!freerdpBin.isEmpty()) {
                 QStringList args = {"/v:" + host, "/dynamic-resolution", "+clipboard"};
                 if (!userEdit->text().trimmed().isEmpty())
                     args << ("/u:" + userEdit->text().trimmed());
-                QProcess::startDetached("xfreerdp", args);
+                QProcess::startDetached(freerdpBin, args);
                 clientStatus->setText("<span style='color:#16a34a;'>✓ RDP-sessie gestart naar " + host + ".</span>");
             } else if (!runCmd("which", {"remmina"}).isEmpty()) {
                 QProcess::startDetached("remmina", {"-c", "rdp://" + host});
                 clientStatus->setText("<span style='color:#16a34a;'>✓ Remmina RDP gestart naar " + host + ".</span>");
             } else {
-                clientStatus->setText("Installeer 'freerdp2-x11' of 'remmina' via Arento Store / terminal.");
+                clientStatus->setText("Installeer 'freerdp3-x11' (of 'freerdp2-x11' / 'remmina') via Arento Store / terminal.");
             }
         } else {
             if (!runCmd("which", {"remmina"}).isEmpty()) {

@@ -78,7 +78,7 @@ EOF
     arento_pkg_names "${ARENTO_DEPENDS[@]}"
     arento_pkg_names "${ARENTO_RECOMMENDS[@]}"
     # Suggests shipped on the live ISO
-    printf '%s\n' wine winetricks mangohud vulkan-tools kdeconnect x11vnc freerdp2-x11 orca
+    printf '%s\n' wine winetricks mangohud vulkan-tools kdeconnect x11vnc freerdp3-x11 orca
 } >> config/package-lists/arento.list.chroot
 
 # Include Arento binary, wallpaper, session and LightDM defaults

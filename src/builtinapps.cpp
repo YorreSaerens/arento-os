@@ -725,14 +725,17 @@ void RdpClientApp::connectCurrent()
         m_status->setText("Vul eerst een computeradres of IP in.");
         return;
     }
-    if (!QStandardPaths::findExecutable("xfreerdp").isEmpty()) {
-        QProcess::startDetached("xfreerdp", buildFreerdpArgs(p));
+    const QString freerdpBin = !QStandardPaths::findExecutable("xfreerdp3").isEmpty()
+                                   ? QStringLiteral("xfreerdp3")
+                                   : QStandardPaths::findExecutable("xfreerdp");
+    if (!freerdpBin.isEmpty()) {
+        QProcess::startDetached(freerdpBin, buildFreerdpArgs(p));
         m_status->setText("RDP-sessie gestart met " + p.host);
     } else if (!QStandardPaths::findExecutable("rdesktop").isEmpty()) {
         QProcess::startDetached("rdesktop", {QString("%1:%2").arg(p.host).arg(p.port)});
         m_status->setText("RDP-sessie gestart (rdesktop) met " + p.host);
     } else {
-        m_status->setText("xfreerdp is niet geïnstalleerd (installeer freerdp2-x11).");
+        m_status->setText("xfreerdp3/xfreerdp is niet geïnstalleerd (installeer freerdp3-x11).");
     }
 }
 
