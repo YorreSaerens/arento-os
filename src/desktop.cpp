@@ -1191,7 +1191,10 @@ void Desktop::lockScreen()
 
 void Desktop::openRunDialog()
 {
-    FluentRunDialog dlg(m_dark, this);
+    // Parentless top-level dialog: under Openbox a modal dialog transient for
+    // _NET_WM_WINDOW_TYPE_DESKTOP is stacked behind the desktop window.
+    FluentRunDialog dlg(m_dark, nullptr);
+    dlg.setWindowFlag(Qt::WindowStaysOnTopHint, true);
     if (dlg.exec() != QDialog::Accepted)
         return;
     const QString cmd = dlg.command();
@@ -1271,12 +1274,30 @@ void Desktop::showClipboardHistory()
 
 void Desktop::openColorPicker()
 {
-    auto *scr = QGuiApplication::primaryScreen();
-    const QPixmap pm = scr ? scr->grabWindow(0) : QPixmap();
-    ColorPickerDialog dlg(pm.toImage(), m_dark, this);
-    if (dlg.exec() == QDialog::Accepted && !dlg.pickedHex().isEmpty()) {
-        showToast("Kleurkiezer (Win+Shift+C)", QString("%1 gekopieerd naar klembord.").arg(dlg.pickedHex()));
+    static QPointer<ColorPickerDialog> s_dlg;
+    if (s_dlg) {
+        s_dlg->raise();
+        s_dlg->activateWindow();
+        return;
     }
+    captureScreen([this](const QPixmap &pm, const QString &err) {
+        if (s_dlg) return;
+        if (pm.isNull() && !err.isEmpty()) {
+            showToast("Kleurkiezer (Win+Shift+C)", err);
+            return;
+        }
+        auto *dlg = new ColorPickerDialog(pm.toImage(), m_dark, nullptr);
+        dlg->setWindowFlag(Qt::WindowStaysOnTopHint, true);
+        dlg->setAttribute(Qt::WA_DeleteOnClose, true);
+        s_dlg = dlg;
+        connect(dlg, &QDialog::accepted, this, [this, dlg] {
+            if (!dlg->pickedHex().isEmpty())
+                showToast("Kleurkiezer (Win+Shift+C)", QString("%1 gekopieerd naar klembord.").arg(dlg->pickedHex()));
+        });
+        dlg->show();
+        dlg->raise();
+        dlg->activateWindow();
+    });
 }
 
 void Desktop::toggleAlwaysOnTop()
@@ -3015,7 +3036,7 @@ void Desktop::mergeWindowAsTab(int winId)
         return;
     }
     bool ok = false;
-    const QString picked = QInputDialog::getItem(this, "Samenvoegen als tabblad",
+    const QString picked = QInputDialog::getItem(nullptr, "Samenvoegen als tabblad",
         "Kies welk venster als tabblad moet worden toegevoegd:", choices, 0, false, &ok);
     if (!ok || !host || !m_windows.contains(winId)) return;
     const int idx = choices.indexOf(picked);
@@ -3050,45 +3071,67 @@ void Desktop::mergeWindowAsTab(int winId)
 
 void Desktop::openScreenCastPicker()
 {
-    QList<ScreenCastSource> sources;
-    int sIdx = 1;
-    for (QScreen *scr : QGuiApplication::screens()) {
-        if (!scr) continue;
-        ScreenCastSource sc;
-        sc.kind = ScreenCastSource::Kind::Screen;
-        sc.id = scr->name();
-        sc.title = QString("Beeldscherm %1 (%2)").arg(sIdx++).arg(scr->name());
-        sc.geometry = scr->geometry();
-        sc.thumbnail = scr->grabWindow(0);
-        sources << sc;
+    static QPointer<ScreenCastPickerDialog> s_dlg;
+    if (s_dlg) {
+        s_dlg->raise();
+        s_dlg->activateWindow();
+        return;
     }
-    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
-        ScreenCastSource wc;
-        wc.kind = ScreenCastSource::Kind::InternalWindow;
-        wc.id = QString("win-%1").arg(it.key());
-        wc.title = it.value()->title();
-        wc.geometry = it.value()->geometry();
-        wc.thumbnail = it.value()->grab();
-        wc.internalWinId = it.key();
-        sources << wc;
-    }
-    if (m_x11) {
-        for (const auto &ew : m_x11->windows()) {
-            if (ew.minimized) continue;
-            ScreenCastSource ec;
-            ec.kind = ScreenCastSource::Kind::ExternalWindow;
-            ec.id = QString("x11-%1").arg(ew.xid);
-            ec.title = ew.title;
-            ec.geometry = ew.geometry;
-            ec.thumbnail = m_x11->captureWindowThumbnail(ew.xid, QSize(170, 88));
-            ec.externalXid = ew.xid;
-            sources << ec;
+    auto showPicker = [this](const QPixmap &waylandCap) {
+        if (s_dlg) return;
+        QList<ScreenCastSource> sources;
+        int sIdx = 1;
+        for (QScreen *scr : QGuiApplication::screens()) {
+            if (!scr) continue;
+            ScreenCastSource sc;
+            sc.kind = ScreenCastSource::Kind::Screen;
+            sc.id = scr->name();
+            sc.title = QString("Beeldscherm %1 (%2)").arg(sIdx++).arg(scr->name());
+            sc.geometry = scr->geometry();
+            sc.thumbnail = DisplayBackend::isWayland() ? waylandCap : scr->grabWindow(0);
+            sources << sc;
         }
-    }
-    ScreenCastPickerDialog dlg(sources, m_dark, this);
-    if (dlg.exec() == QDialog::Accepted && dlg.hasSelection() && m_shareOverlay) {
-        m_shareOverlay->startSharing(dlg.selectedSource());
-        raiseOverlays();
+        for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+            ScreenCastSource wc;
+            wc.kind = ScreenCastSource::Kind::InternalWindow;
+            wc.id = QString("win-%1").arg(it.key());
+            wc.title = it.value()->title();
+            wc.geometry = it.value()->geometry();
+            wc.thumbnail = it.value()->grab();
+            wc.internalWinId = it.key();
+            sources << wc;
+        }
+        if (m_x11) {
+            for (const auto &ew : m_x11->windows()) {
+                if (ew.minimized) continue;
+                ScreenCastSource ec;
+                ec.kind = ScreenCastSource::Kind::ExternalWindow;
+                ec.id = QString("x11-%1").arg(ew.xid);
+                ec.title = ew.title;
+                ec.geometry = ew.geometry;
+                ec.thumbnail = m_x11->captureWindowThumbnail(ew.xid, QSize(170, 88));
+                ec.externalXid = ew.xid;
+                sources << ec;
+            }
+        }
+        auto *dlg = new ScreenCastPickerDialog(sources, m_dark, nullptr);
+        dlg->setWindowFlag(Qt::WindowStaysOnTopHint, true);
+        dlg->setAttribute(Qt::WA_DeleteOnClose, true);
+        s_dlg = dlg;
+        connect(dlg, &QDialog::accepted, this, [this, dlg] {
+            if (dlg->hasSelection() && m_shareOverlay) {
+                m_shareOverlay->startSharing(dlg->selectedSource());
+                raiseOverlays();
+            }
+        });
+        dlg->show();
+        dlg->raise();
+        dlg->activateWindow();
+    };
+    if (DisplayBackend::isWayland()) {
+        captureScreen([showPicker](const QPixmap &pm, const QString &) { showPicker(pm); });
+    } else {
+        showPicker(QPixmap());
     }
 }
 
@@ -3186,7 +3229,7 @@ void Desktop::rebuildVirtualDesktopBar()
             });
             m.addAction("Achtergrond kiezen...", this, [this, i] {
                 closeTaskView();
-                const QString wp = QFileDialog::getOpenFileName(this, "Achtergrond voor bureaublad kiezen",
+                const QString wp = QFileDialog::getOpenFileName(nullptr, "Achtergrond voor bureaublad kiezen",
                     QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
                     "Afbeeldingen (*.png *.jpg *.jpeg *.webp)");
                 if (!wp.isEmpty()) setWallpaperForDesktop(i, wp);
@@ -3272,7 +3315,7 @@ void Desktop::rebuildVirtualDesktopBar()
             m.addAction("Bureaublad hernoemen...", this, [this, i, deskName] {
                 closeTaskView();
                 bool ok = false;
-                const QString renamed = QInputDialog::getText(this, "Bureaublad hernoemen",
+                const QString renamed = QInputDialog::getText(nullptr, "Bureaublad hernoemen",
                     "Nieuwe naam voor dit bureaublad:", QLineEdit::Normal, deskName, &ok);
                 if (ok && !renamed.trimmed().isEmpty()) {
                     QSettings("Arento", "ArentoOS").setValue(QString("desktops/name_%1").arg(i), renamed.trimmed());
@@ -3282,7 +3325,7 @@ void Desktop::rebuildVirtualDesktopBar()
             });
             m.addAction("Eigen achtergrond kiezen voor dit bureaublad...", this, [this, i] {
                 closeTaskView();
-                const QString wp = QFileDialog::getOpenFileName(this, "Achtergrond voor bureaublad kiezen",
+                const QString wp = QFileDialog::getOpenFileName(nullptr, "Achtergrond voor bureaublad kiezen",
                     QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
                     "Afbeeldingen (*.png *.jpg *.jpeg *.webp)");
                 if (!wp.isEmpty()) setWallpaperForDesktop(i, wp);
