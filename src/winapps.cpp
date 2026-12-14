@@ -1,4 +1,5 @@
 #include "winapps.h"
+#include "terminalview.h"
 #include <QTemporaryDir>
 #include <csignal>
 #include "icons.h"
@@ -3389,6 +3390,7 @@ void DiskManagerApp::setDarkTheme(bool dark)
 // ============================================================================
 namespace {
 const char kRootProfile[] = "Root shell (sudo)";
+const char kDistroProfile[] = "Distrobox (container)";
 
 // Windows Terminal draws its tabs in the title bar; the selected tab takes the
 // terminal background in dark mode.
@@ -3418,31 +3420,6 @@ QString terminalTabStripStyle(bool dark, bool inTitleBar)
                "QToolButton#wtProfileBtn::menu-indicator { image: none; width: 0px; }")
         .arg(stripBg, text, dim, selected, hover, press)
         + fluentMenuStyle(dark);
-}
-
-// Cascadia Mono when installed, otherwise the system monospace (e.g. DejaVu Sans Mono) at 11 pt
-QFont terminalFont()
-{
-    const QStringList families = QFontDatabase::families();
-    for (const QString &name : {QStringLiteral("Cascadia Mono"), QStringLiteral("Cascadia Code"), QStringLiteral("DejaVu Sans Mono")}) {
-        if (families.contains(name)) {
-            QFont f(name, 11);
-            f.setStyleHint(QFont::Monospace);
-            return f;
-        }
-    }
-    QFont f = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    f.setPointSize(11);
-    return f;
-}
-
-QString terminalPrompt(const QString &dir, bool root)
-{
-    // Campbell scheme: bright blue path, bright red for the root shell
-    return QStringLiteral("<b style='color:%1;'>%2 %3</b>")
-        .arg(root ? QStringLiteral("#e74856") : QStringLiteral("#3b78ff"),
-             QFileInfo(dir).fileName().toHtmlEscaped(),
-             root ? QStringLiteral("#") : QStringLiteral("$"));
 }
 } // namespace
 
@@ -3495,8 +3472,7 @@ ArentoTerminalApp::ArentoTerminalApp(const QString &startDir, QWidget *parent)
     QAction *aBash = profiles->addAction(termIcon, "Bash");
     QAction *aRoot = profiles->addAction(termIcon, QString::fromLatin1(kRootProfile));
     profiles->addSeparator();
-    QAction *aDistro = profiles->addAction("Distrobox (container)");
-    QAction *aExt = profiles->addAction("Volledige X11-terminal");
+    QAction *aDistro = profiles->addAction(termIcon, QString::fromLatin1(kDistroProfile));
     profileBtn->setMenu(profiles);
     tl->addWidget(m_tabBar.data(), 0, Qt::AlignBottom);
     tl->addWidget(newTabBtn, 0, Qt::AlignVCenter);
@@ -3511,12 +3487,7 @@ ArentoTerminalApp::ArentoTerminalApp(const QString &startDir, QWidget *parent)
     connect(newTabBtn, &QToolButton::clicked, this, [this] { addProfileTab(QStringLiteral("Bash")); });
     connect(aBash, &QAction::triggered, this, [this] { addProfileTab(QStringLiteral("Bash")); });
     connect(aRoot, &QAction::triggered, this, [this] { addProfileTab(QString::fromLatin1(kRootProfile)); });
-    connect(aDistro, &QAction::triggered, this, [] {
-        QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c", "if command -v distrobox >/dev/null 2>&1; then distrobox enter || distrobox list; else echo 'Installeer distrobox (WSL-equivalent): sudo apt install distrobox'; fi; read -p 'Druk op Enter...'"});
-    });
-    connect(aExt, &QAction::triggered, this, [this] {
-        QProcess::startDetached("x-terminal-emulator", {"--working-directory", m_startDir});
-    });
+    connect(aDistro, &QAction::triggered, this, [this] { addProfileTab(QString::fromLatin1(kDistroProfile)); });
     auto *newSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), this);
     connect(newSc, &QShortcut::activated, newTabBtn, &QToolButton::click);
     // Ctrl+Shift+W closes the active tab (closeTerminalTab keeps the last one open)
@@ -3531,8 +3502,8 @@ ArentoTerminalApp::ArentoTerminalApp(const QString &startDir, QWidget *parent)
             return;
         if (auto *page = m_tabBar->tabData(idx).value<QWidget *>()) {
             m_pages->setCurrentWidget(page);
-            if (auto *in = page->findChild<QLineEdit *>())
-                in->setFocus();
+            if (auto *view = page->findChild<TerminalView *>())
+                view->setFocus();
         }
     });
 
@@ -3553,113 +3524,51 @@ void ArentoTerminalApp::addProfileTab(const QString &profile)
 void ArentoTerminalApp::addTerminalTab(const QString &profile, const QString &dir)
 {
     const bool root = profile == QLatin1String(kRootProfile);
-    const QFont mono = terminalFont();
     auto *w = new QWidget(m_pages);
     w->setObjectName("wtPage");
     auto *vl = new QVBoxLayout(w);
     vl->setContentsMargins(0, 0, 0, 0);
     vl->setSpacing(0);
 
-    auto *out = new QPlainTextEdit(w);
-    out->setObjectName("wtOutput");
-    out->setReadOnly(true);
-    out->setFont(mono);
-    out->appendPlainText(QString("Arento Terminal [%1] — %2\nTyp een commando en druk op Enter (bv. ls, uname -a, free -h).\n").arg(profile, dir));
+    auto *view = new TerminalView(w);
+    view->setObjectName("wtTerminal");
+    view->setAccessibleName(profile);
+    w->setFocusProxy(view);
+    vl->addWidget(view, 1);
 
-    auto cwd = std::make_shared<QString>(dir);
-    auto *inRow = new QWidget(w);
-    inRow->setObjectName("wtInputRow");
-    auto *ihl = new QHBoxLayout(inRow);
-    ihl->setContentsMargins(10, 4, 10, 8);
-    auto *prompt = new QLabel(terminalPrompt(*cwd, root), inRow);
-    prompt->setFont(mono);
-    auto *cmdIn = new QLineEdit(inRow);
-    cmdIn->setObjectName("wtInput");
-    cmdIn->setFont(mono);
-    ihl->addWidget(prompt);
-    ihl->addWidget(cmdIn, 1);
+    const QString shell = QStringLiteral("/bin/bash");
+    QStringList command{shell};
+    if (root) // sudo asks for the password inside the terminal; the shell never handles it
+        command = QStringList{QStringLiteral("sudo"), QStringLiteral("-s")};
+    else if (profile == QLatin1String(kDistroProfile))
+        // Never fall back to a host shell under the container label
+        command = QStringList{shell, QStringLiteral("-c"),
+                              QStringLiteral("if command -v distrobox >/dev/null 2>&1; then exec distrobox enter; fi; "
+                                             "echo 'Distrobox is niet geinstalleerd.'; exit 127")};
+    if (!view->start(command, dir))
+        view->setToolTip("De shell kon niet worden gestart.");
 
-    connect(cmdIn, &QLineEdit::returnPressed, w, [out, cmdIn, prompt, cwd, root] {
-        const QString cmd = cmdIn->text().trimmed();
-        cmdIn->clear();
-        if (cmd.isEmpty()) return;
-        out->appendPlainText(QString("%1 %2").arg(root ? QStringLiteral("#") : QStringLiteral("$"), cmd));
-        if (cmd == "clear") { out->clear(); return; }
-        if (cmd.startsWith("cd ")) {
-            QDir d(*cwd);
-            if (d.cd(cmd.mid(3).trimmed())) {
-                *cwd = d.canonicalPath();
-                prompt->setText(terminalPrompt(*cwd, root));
-            } else {
-                out->appendPlainText("cd: map niet gevonden");
-            }
+    // Like Windows Terminal: a clean exit closes the tab, anything else stays readable
+    connect(view, &TerminalView::finished, this, [this, w](int code) {
+        if (!m_tabBar || code != 0)
             return;
-        }
-        auto readOutput = [](QProcess *p) {
-            QString txt = QString::fromUtf8(p->readAllStandardOutput());
-            txt.remove(QRegularExpression("\x1B\\[[0-9;]*[mK]"));
-            return txt.trimmed();
-        };
-        auto *proc = new QProcess(out);
-        proc->setWorkingDirectory(*cwd);
-        proc->setProcessChannelMode(QProcess::MergedChannels);
-        if (!root) {
-            QObject::connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), out, [out, proc, readOutput] {
-                const QString txt = readOutput(proc);
-                if (!txt.isEmpty()) out->appendPlainText(txt);
-                proc->deleteLater();
-            });
-            proc->start("/bin/bash", {"-c", cmd});
-            return;
-        }
-        // Root: first non-interactively, so an existing sudo policy (NOPASSWD or cached
-        // credentials) works without a prompt. When sudo needs a password, authenticate
-        // via polkit (pkexec shows its own password dialog) or, without pkexec, run the
-        // command in a terminal window with the normal sudo prompt. The shell never asks
-        // for, stores or types the password itself.
-        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        env.insert("LC_ALL", "C"); // English sudo messages for the check below
-        proc->setProcessEnvironment(env);
-        const QString dir = *cwd;
-        QObject::connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), out,
-                         [out, proc, readOutput, dir, cmd](int code, QProcess::ExitStatus status) {
-            const QString txt = readOutput(proc);
-            proc->deleteLater();
-            const bool needsAuth = status == QProcess::NormalExit && code == 1
-                                   && (txt.contains(QLatin1String("password is required"))
-                                       || txt.contains(QLatin1String("terminal is required")));
-            if (!needsAuth) {
-                if (!txt.isEmpty()) out->appendPlainText(txt);
+        for (int i = 0; i < m_tabBar->count(); ++i) {
+            if (m_tabBar->tabData(i).value<QWidget *>() == w) {
+                if (m_tabBar->count() > 1)
+                    closeTerminalTab(i);
+                else // later: closing the window destroys the view that is still emitting
+                    QTimer::singleShot(0, this, &ArentoTerminalApp::closeHostWindow);
                 return;
             }
-            // $1 = working directory, $2 = command (passed as arguments, not spliced into the script)
-            const QString script = QStringLiteral("cd -- \"$1\" || exit 1; eval \"$2\"");
-            if (!QStandardPaths::findExecutable("pkexec").isEmpty()) {
-                out->appendPlainText("sudo vraagt een wachtwoord: bevestig in het verificatievenster.");
-                auto *auth = new QProcess(out);
-                auth->setProcessChannelMode(QProcess::MergedChannels);
-                QObject::connect(auth, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), out,
-                                 [out, auth, readOutput](int authCode, QProcess::ExitStatus) {
-                    const QString res = readOutput(auth);
-                    if (!res.isEmpty()) out->appendPlainText(res);
-                    if (authCode == 126 || authCode == 127)
-                        out->appendPlainText("Verificatie geannuleerd of geweigerd.");
-                    auth->deleteLater();
-                });
-                auth->start("pkexec", {"/bin/bash", "-c", script, "arento-root", dir, cmd});
-                return;
-            }
-            const QString termScript = script + QStringLiteral("; read -r -p 'Druk op Enter om te sluiten...' _");
-            if (QProcess::startDetached("x-terminal-emulator", {"-e", "sudo", "/bin/bash", "-c", termScript, "arento-root", dir, cmd}))
-                out->appendPlainText("sudo vraagt een wachtwoord: het commando draait in een terminalvenster met de sudo-prompt.");
-            else
-                out->appendPlainText(txt + "\nInstalleer pkexec (polkit) of een terminalemulator om als root te verifiëren.");
-        });
-        proc->start("sudo", {"-n", "/bin/bash", "-c", cmd});
+        }
+    });
+    connect(view, &TerminalView::titleChanged, this, [this, w](const QString &title) {
+        for (int i = 0; m_tabBar && i < m_tabBar->count(); ++i) {
+            if (m_tabBar->tabData(i).value<QWidget *>() == w)
+                m_tabBar->setTabToolTip(i, title);
+        }
     });
 
-    vl->addWidget(out, 1);
-    vl->addWidget(inRow);
     m_pages->addWidget(w);
     if (!m_tabBar) {
         m_pages->setCurrentWidget(w);
@@ -3684,7 +3593,24 @@ void ArentoTerminalApp::addTerminalTab(const QString &profile, const QString &di
     });
     m_tabBar->setCurrentIndex(idx);
     m_pages->setCurrentWidget(w);
-    cmdIn->setFocus();
+    view->setFocus();
+}
+
+void ArentoTerminalApp::closeHostWindow()
+{
+    for (QWidget *p = parentWidget(); p; p = p->parentWidget()) {
+        if (auto *win = qobject_cast<WinWindow *>(p)) {
+            if (win->closeHostTab(this))
+                return; // merged window: only our tab goes, the other tabs stay
+            if (win->isStandalone())
+                win->close();
+            else
+                emit win->closeRequested(win->id());
+            return;
+        }
+    }
+    if (isWindow())
+        close();
 }
 
 void ArentoTerminalApp::closeTerminalTab(int index)
@@ -3755,11 +3681,7 @@ void ArentoTerminalApp::setDarkTheme(bool dark)
     // The terminal body stays Campbell (#0c0c0c / #cccccc) in both themes, like Windows Terminal
     setStyleSheet(QStringLiteral(
         "ArentoTerminalApp { background: #0c0c0c; }"
-        "QStackedWidget#wtPages, QWidget#wtPage, QWidget#wtInputRow { background: #0c0c0c; }"
-        "QPlainTextEdit#wtOutput { background: #0c0c0c; color: #cccccc; border: none; padding: 8px 10px;"
-        " selection-background-color: #ffffff; selection-color: #0c0c0c; }"
-        "QLineEdit#wtInput { background: transparent; color: #f2f2f2; border: none;"
-        " selection-background-color: #ffffff; selection-color: #0c0c0c; }"
+        "QStackedWidget#wtPages, QWidget#wtPage { background: #0c0c0c; }"
         "QLabel { background: transparent; }"));
     if (m_tabStrip) {
         m_tabStrip->setStyleSheet(terminalTabStripStyle(dark, m_tabStripEmbedded));

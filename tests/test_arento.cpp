@@ -42,6 +42,9 @@
 #include "appprocess.h"
 #include "gestures.h"
 #include "screencast.h"
+#include "terminalview.h"
+#include <QDeadlineTimer>
+#include <csignal>
 #include "popups.h"
 #include "startmenu.h"
 #include "explorer.h"
@@ -151,6 +154,16 @@ int main(int argc, char *argv[])
                   "Accessibility::setSystemLanguage persists locale");
 
     // 4. Headless UI instantiation smoke tests (verifies zero crashes / null derefs)
+    {
+        VtScreen wide(10, 2);
+        wide.feed("\xe7\x95\x8c" "A\x1b[1;2H\x1b[X");
+        ARENTO_ASSERT(wide.lineText(0) == QStringLiteral("  A"),
+                      "erasing half of a wide character blanks the whole character");
+        VtScreen alt(10, 4);
+        alt.feed("\x1b[3;1H\x1b[?1049h\x1b[1;1H\x1b" "7\x1b[?1049l");
+        ARENTO_ASSERT(alt.cursorRow() == 2, "mode 1049 restores the primary cursor after a DECSC");
+    }
+
     {
         OobeWizard oobe;
         ARENTO_ASSERT(oobe.width() >= 700, "OobeWizard instantiates cleanly");
@@ -816,6 +829,74 @@ int main(int argc, char *argv[])
         const int committedDir = ge.feedFourFingerSwipe(-300.0, true, 1000);
         ARENTO_ASSERT(tracked1to1 && committedDir == 1,
                       "GestureEngine tracks 4-finger 1:1 desktop swipe offset and commits desktop switch");
+
+        // Terminal: VT parser (colours, cursor, wrapping, alternate screen, reports)
+        {
+            VtScreen vt(10, 3);
+            vt.feed("\x1b[1;31mab\x1b[0mc\r\nd\xc3");
+            vt.feed("\xa9");
+            ARENTO_ASSERT(vt.lineText(0) == "abc" && vt.lineText(1) == QString::fromUtf8("d\xc3\xa9")
+                              && vt.line(0).at(0).fg == (VtCell::kIndexed | 1u)
+                              && (vt.line(0).at(0).attrs & VtCell::Bold) && vt.line(0).at(2).fg == 0,
+                          "VtScreen: SGR colours and UTF-8 split across reads");
+            vt.feed("\x1b[2J\x1b[H0123456789AB");
+            ARENTO_ASSERT(vt.screenText() == "0123456789\nAB" && vt.lineWrapped(vt.scrollbackSize())
+                              && vt.cursorColumn() == 2 && vt.cursorRow() == 1,
+                          "VtScreen: long lines wrap after the last column");
+            vt.feed("\x1b[3;1Hz\r\n\r\n");
+            ARENTO_ASSERT(vt.scrollbackSize() == 2 && vt.lineText(0) == "0123456789",
+                          "VtScreen: lines that leave the top go to the scrollback");
+            vt.feed("\x1b[?1049h\x1b[Hvim\x1b[?1049l");
+            ARENTO_ASSERT(!vt.alternateScreen() && !vt.screenText().contains("vim") && vt.screenText().contains("z"),
+                          "VtScreen: the alternate screen leaves the shell output intact");
+            vt.takeReply();
+            vt.feed("\x1b[2;4H\x1b[6n\x1b]0;titel\x07\x1b[?2004h\x1b[?1h");
+            ARENTO_ASSERT(vt.takeReply() == "\x1b[2;4R" && vt.title() == "titel" && vt.bracketedPaste()
+                              && vt.applicationCursorKeys(),
+                          "VtScreen: cursor report, window title and input modes");
+            vt.resize(20, 5);
+            ARENTO_ASSERT(vt.columns() == 20 && vt.rows() == 5 && vt.screenText().contains("0123456789"),
+                          "VtScreen: growing brings the history back");
+        }
+        ARENTO_ASSERT(TerminalView::keySequence(Qt::Key_C, Qt::ControlModifier, QString(), false) == "\x03"
+                          && TerminalView::keySequence(Qt::Key_Up, Qt::NoModifier, QString(), true) == "\x1bOA"
+                          && TerminalView::keySequence(Qt::Key_Left, Qt::ControlModifier, QString(), false) == "\x1b[1;5D"
+                          && TerminalView::keySequence(Qt::Key_B, Qt::AltModifier, "b", false) == "\x1b" "b"
+                          && TerminalView::keySequence(Qt::Key_Delete, Qt::NoModifier, QString(), false) == "\x1b[3~",
+                      "TerminalView sends xterm key sequences");
+        {
+            // A real pseudo terminal: the program sees a TTY of the view's size and reads what is typed
+            TerminalView view;
+            int exitCode = -2;
+            QObject::connect(&view, &TerminalView::finished, [&exitCode](int code) { exitCode = code; });
+            const bool started = view.start({"/bin/sh", "-c", "test -t 0 && stty size && read x && echo got-$x"},
+                                            QDir::tempPath());
+            view.send("typed\r");
+            QDeadlineTimer deadline(10000);
+            while (exitCode == -2 && !deadline.hasExpired())
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+            const QString expectedSize = QString("%1 %2").arg(view.screen().rows()).arg(view.screen().columns());
+            ARENTO_ASSERT(started && exitCode == 0 && view.screen().screenText().contains("got-typed")
+                              && view.screen().screenText().contains(expectedSize),
+                          "TerminalView runs a program on a PTY");
+        }
+
+        {
+            // Ctrl+C must reach the program even when the shell itself was started ignoring SIGINT
+            const auto previous = std::signal(SIGINT, SIG_IGN);
+            TerminalView view;
+            int exitCode = -2;
+            QObject::connect(&view, &TerminalView::finished, [&exitCode](int code) { exitCode = code; });
+            view.start({"/bin/sh", "-c", "echo ready; exec sleep 30"}, QDir::tempPath());
+            std::signal(SIGINT, previous);
+            QDeadlineTimer deadline(8000);
+            while (!view.screen().screenText().contains("ready") && !deadline.hasExpired())
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+            view.send("\x03");
+            while (exitCode == -2 && !deadline.hasExpired())
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+            ARENTO_ASSERT(exitCode != -2, "TerminalView: Ctrl+C interrupts the running program");
+        }
 
         // Compositor screencast portal (xdg-desktop-portal-wlr) & red-border overlay
         ARENTO_ASSERT(ScreenCastPortal::ensurePortalWlrConfigured() &&
