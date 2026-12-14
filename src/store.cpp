@@ -1,4 +1,5 @@
 #include "store.h"
+#include "storepro.h"
 #include <memory>
 #include "icons.h"
 #include "asyncproc.h"
@@ -447,8 +448,7 @@ void StoreAppV2::installEntry(const StoreEntry &e, QProgressBar *bar, QLabel *st
             }
             proc->deleteLater();
         });
-        static const QRegularExpression validFlatpakRe(QStringLiteral("^[A-Za-z0-9_][A-Za-z0-9_.\\-]{1,127}$"));
-        if (!validFlatpakRe.match(e.flatpakId).hasMatch()) {
+        if (!StorePro::isValidFlatpakId(e.flatpakId)) {
             bar->hide();
             actionBtn->setEnabled(true);
             statusLbl->setText("Ongeldige Flatpak-ID.");
@@ -1207,8 +1207,7 @@ void StoreAppV2::processQueueNext()
             emit toastRequested("Arento Store", QString("%1 is geïnstalleerd!").arg(cur.name));
         processQueueNext();
     });
-    static const QRegularExpression validFlatpakRe(QStringLiteral("^[A-Za-z0-9_][A-Za-z0-9_.\\-]{1,127}$"));
-    if (!validFlatpakRe.match(cur.flatpakId).hasMatch()) {
+    if (!StorePro::isValidFlatpakId(cur.flatpakId)) {
         proc->deleteLater();
         processQueueNext();
         return;

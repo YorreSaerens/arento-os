@@ -264,11 +264,24 @@ bool setUserProfileIcon(const QString &userObjPath, const QString &iconPath)
     return rep.type() != QDBusMessage::ErrorMessage;
 }
 
+bool isValidHostName(const QString &name)
+{
+    if (name.size() > 64) return false; // Linux HOST_NAME_MAX
+    static const QRegularExpression hostRe(QStringLiteral(
+        "\\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\z"));
+    return hostRe.match(name).hasMatch();
+}
+
+bool isValidUserName(const QString &name)
+{
+    static const QRegularExpression userRe(QStringLiteral("\\A[a-z_][a-z0-9_-]{0,31}\\z"));
+    return userRe.match(name).hasMatch();
+}
+
 bool createSystemUser(const QString &userName, const QString &realName, bool isAdmin, QWidget *parent)
 {
     const QString cleanUser = userName.trimmed();
-    static const QRegularExpression validUserRe(QStringLiteral("^[a-z_][a-z0-9_-]{0,31}$"));
-    if (!validUserRe.match(cleanUser).hasMatch()) return false;
+    if (!isValidUserName(cleanUser)) return false;
     QString cleanReal = realName.isEmpty() ? cleanUser : realName;
     cleanReal.remove(QRegularExpression(QStringLiteral("[:\\r\\n\\x00]")));
     QStringList args = {"-m", "-s", "/bin/bash", "-c", cleanReal};

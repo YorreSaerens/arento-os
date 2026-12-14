@@ -54,6 +54,10 @@ struct SystemUser {
 
 QList<SystemUser> listAccountsServiceUsers();
 bool setUserProfileIcon(const QString &userObjPath, const QString &iconPath);
+// Single label or FQDN, at most 64 characters (Linux HOST_NAME_MAX)
+bool isValidHostName(const QString &name);
+// Account name shape accepted by createSystemUser()
+bool isValidUserName(const QString &name);
 bool createSystemUser(const QString &userName, const QString &realName, bool isAdmin, QWidget *parent = nullptr);
 
 // ============================================================================
