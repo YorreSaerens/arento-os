@@ -1,6 +1,7 @@
 #include "hardware.h"
 #include "fluentfont.h"
 #include "acrylic.h"
+#include "popups.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QScrollArea>
@@ -199,7 +200,8 @@ void OsdPopup::showLevel(const QString &iconText, const QString &label, int perc
     m_bar->show();
     m_val->setText(QString::number(qBound(0, percent, 100)));
     m_val->show();
-    move((desktopSize.width() - width()) / 2, desktopSize.height() - 122);
+    move(PopupHost::desktopOrigin(this) + QPoint((desktopSize.width() - width()) / 2, desktopSize.height() - 122));
+    PopupHost::syncPlacement(this);
     show();
     raise();
     m_hideTimer->start();
@@ -212,7 +214,8 @@ void OsdPopup::showState(const QString &iconText, const QString &label, const QS
     m_label->show();
     m_bar->hide();
     m_val->hide();
-    move((desktopSize.width() - width()) / 2, desktopSize.height() - 122);
+    move(PopupHost::desktopOrigin(this) + QPoint((desktopSize.width() - width()) / 2, desktopSize.height() - 122));
+    PopupHost::syncPlacement(this);
     show();
     raise();
     m_hideTimer->start();

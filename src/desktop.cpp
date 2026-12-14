@@ -426,16 +426,13 @@ Desktop::Desktop(QWidget *parent)
     m_osd->setDarkTheme(m_dark);
     if (DisplayBackend::isX11() || DisplayBackend::isWayland()) {
         PopupHost::makeFloating(m_gameBar, this, PopupHost::Options{false, false});
+        // Passive overlays never take the keyboard; Snap Assist is driven with it
         for (QWidget *ov : {static_cast<QWidget *>(m_toast), static_cast<QWidget *>(m_osd),
-                            static_cast<QWidget *>(m_desktopHud)}) {
-            if (!ov) continue;
-            PopupHost::makeFloating(ov, this, PopupHost::Options{false, true});
-            ov->setWindowFlag(Qt::WindowDoesNotAcceptFocus, true);
-            ov->setAttribute(Qt::WA_ShowWithoutActivating, true);
+                            static_cast<QWidget *>(m_desktopHud), static_cast<QWidget *>(m_snapBar)}) {
+            if (ov) PopupHost::makeFloating(ov, this, PopupHost::Options{false, true, false});
         }
-        for (QWidget *ov : {static_cast<QWidget *>(m_snapBar), static_cast<QWidget *>(m_snapAssist)}) {
-            if (ov) PopupHost::makeFloating(ov, this, PopupHost::Options{false, true});
-        }
+        if (m_snapAssist)
+            PopupHost::makeFloating(m_snapAssist, this, PopupHost::Options{false, true});
     }
     m_magnifier = new MagnifierOverlay(this);
     m_osk = new OnScreenKeyboard(this);
@@ -1184,6 +1181,10 @@ void Desktop::lockScreen()
 {
     if (!m_lockScreen) return;
     hidePopups();
+    if (m_toast) {
+        m_toastTimer->stop();
+        m_toast->hide();
+    }
     // The security screen (Ctrl+Alt+Del) and the shutdown dialog hold a keyboard grab:
     // close them first, otherwise the password cannot be typed on the lock screen.
     if (m_securityScreen && m_securityScreen->isVisible())
@@ -1527,6 +1528,8 @@ void Desktop::openSnippingTool(const QPixmap &initialSnip, const QString &snipFi
 void Desktop::showToast(const QString &title, const QString &message)
 {
     if (!m_toast) return;
+    // Notification contents must never appear on top of the lock screen
+    if (m_lockScreen && m_lockScreen->isEngaged()) return;
     QSettings cfg("Arento", "ArentoOS");
     if (!cfg.value("notifications/enabled", true).toBool() || cfg.value("notifications/dnd", false).toBool())
         return;
@@ -3767,9 +3770,7 @@ void Desktop::showAppPreview(const QString &appId, const QPoint &globalTopCenter
     const int px = qBound(10, localCenter.x() - m_previewPopup->width() / 2, width() - m_previewPopup->width() - 10);
     const int py = height() - m_taskbar->height() - m_previewPopup->height() - 10;
     if ((DisplayBackend::isX11() || DisplayBackend::isWayland()) && !m_previewPopup->property("_arento_floating").toBool()) {
-        PopupHost::makeFloating(m_previewPopup, this, PopupHost::Options{false, true});
-        m_previewPopup->setWindowFlag(Qt::WindowDoesNotAcceptFocus, true);
-        m_previewPopup->setAttribute(Qt::WA_ShowWithoutActivating, true);
+        PopupHost::makeFloating(m_previewPopup, this, PopupHost::Options{false, true, false});
     }
     const QPoint prevLocal(px, py);
     m_previewPopup->move(m_previewPopup->isWindow() ? mapToGlobal(prevLocal) : prevLocal);

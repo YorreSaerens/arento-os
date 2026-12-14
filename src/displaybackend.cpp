@@ -232,6 +232,31 @@ struct WlrLayerClient {
         return true;
     }
 
+    bool setPlacement(QWidget *w, const QMargins &margins)
+    {
+        auto *ls = surfaces.value(w, nullptr);
+        if (!ls || !display) return false;
+        const uint32_t ver = wl_proxy_get_version(reinterpret_cast<wl_proxy *>(ls));
+        // Opcode 0: set_size(width, height)
+        wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 0, nullptr, ver, 0,
+                               static_cast<uint32_t>(qMax(0, w->width())),
+                               static_cast<uint32_t>(qMax(0, w->height())));
+        // Opcode 3: set_margin(top, right, bottom, left)
+        wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 3, nullptr, ver, 0,
+                               static_cast<int32_t>(margins.top()),
+                               static_cast<int32_t>(margins.right()),
+                               static_cast<int32_t>(margins.bottom()),
+                               static_cast<int32_t>(margins.left()));
+        if (auto *pni = QGuiApplication::platformNativeInterface()) {
+            if (auto *qw = w->windowHandle()) {
+                if (auto *wlSurf = static_cast<wl_surface *>(pni->nativeResourceForWindow("surface", qw)))
+                    wl_surface_commit(wlSurf);
+            }
+        }
+        wl_display_flush(display);
+        return true;
+    }
+
     bool setExclusiveZone(QWidget *w, int px)
     {
         auto *ls = surfaces.value(w, nullptr);
@@ -747,6 +772,26 @@ bool updateExclusiveZone(QWidget *w, int exclusiveZone)
         return applyX11DockStrut(w, cfg);
     }
 
+    return false;
+}
+
+bool updateLayerGeometry(QWidget *w, const QMargins &margins)
+{
+    if (!w || !isWayland())
+        return false;
+#if defined(ARENTO_HAS_LAYERSHELLQT)
+    if (QWindow *qw = w->windowHandle()) {
+        if (auto *lsw = LayerShellQt::Window::get(qw)) {
+            lsw->setMargins(margins);
+            w->update(); // applied with the next surface commit
+            return true;
+        }
+    }
+#elif defined(ARENTO_HAS_WLR_LAYER_SHELL)
+    return WlrLayerClient::instance().setPlacement(w, margins);
+#else
+    Q_UNUSED(margins);
+#endif
     return false;
 }
 

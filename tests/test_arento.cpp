@@ -260,6 +260,22 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(micaLight.isValid() && micaDark.isValid() && micaLight.lightness() > micaDark.lightness(),
                       "Acrylic::micaTint computes valid light & dark tints");
 
+        {
+            QWidget owner;
+            auto *passive = new QWidget;
+            PopupHost::makeFloating(passive, &owner, PopupHost::Options{false, true, false});
+            auto *interactive = new QWidget;
+            PopupHost::makeFloating(interactive, &owner, PopupHost::Options{false, false});
+            ARENTO_ASSERT(passive->windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus) &&
+                          passive->testAttribute(Qt::WA_ShowWithoutActivating),
+                          "Passive overlay never takes keyboard focus");
+            ARENTO_ASSERT(!interactive->windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus),
+                          "Popup without auto-hide still accepts keyboard focus");
+            QWidget child(&owner);
+            ARENTO_ASSERT(PopupHost::desktopOrigin(&child) == QPoint(),
+                          "Child overlays keep desktop-local coordinates");
+        }
+
         SnapBarOverlay sb;
         sb.showInteractive(1280);
         ARENTO_ASSERT(sb.isVisible(), "SnapBarOverlay opens in interactive Win+Z mode");

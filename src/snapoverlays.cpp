@@ -1,5 +1,6 @@
 #include "snapoverlays.h"
 #include "acrylic.h"
+#include "popups.h"
 #include "taskview.h"
 #include "theme.h"
 #include <QPainter>
@@ -251,17 +252,19 @@ void SnapBarOverlay::showAnimated(int desktopWidth)
     m_visibleState = true;
     if (m_revealAnim)
         m_revealAnim->stop();
-    const int targetX = (desktopWidth - width()) / 2;
-    const QPoint endPos(targetX, 10);
+    const QPoint origin = PopupHost::desktopOrigin(this);
+    const int targetX = origin.x() + (desktopWidth - width()) / 2;
+    const QPoint endPos(targetX, origin.y() + 10);
     if (isVisible()) {
         // A fade-out was running: fade back in from where it is, no second slide
         move(endPos);
+        PopupHost::syncPlacement(this);
         raise();
         m_revealAnim = animateReveal(this, m_reveal, 1.0);
         return;
     }
     const bool animate = overlayAnimationMs() > 0;
-    const QPoint startPos = animate ? QPoint(targetX, -height() / 2) : endPos;
+    const QPoint startPos = animate ? QPoint(targetX, origin.y() - height() / 2) : endPos;
     move(startPos);
     show();
     raise();
@@ -272,6 +275,7 @@ void SnapBarOverlay::showAnimated(int desktopWidth)
         anim->setEasingCurve(QEasingCurve::OutCubic);
         anim->setStartValue(startPos);
         anim->setEndValue(endPos);
+        connect(anim, &QVariantAnimation::valueChanged, this, [this] { PopupHost::syncPlacement(this); });
         anim->start(QAbstractAnimation::DeleteWhenStopped);
     }
     m_revealAnim = animateReveal(this, 0.0, 1.0);
@@ -298,7 +302,8 @@ WinWindow::SnapZone SnapBarOverlay::hitTest(const QPoint &desktopPos)
     WinWindow::SnapZone found = WinWindow::SnapNone;
     int group = -1;
     if (isVisible() && m_visibleState) {
-        const QPoint local = mapFromParent(desktopPos);
+        // As a floating top-level, "parent" coordinates are global ones
+        const QPoint local = mapFromParent(desktopPos + PopupHost::desktopOrigin(this));
         for (const auto &t : m_tiles) {
             if (t.rect.adjusted(-2, -2, 2, 2).contains(local)) {
                 found = t.zone;
@@ -324,13 +329,13 @@ void SnapBarOverlay::showInteractive(int desktopWidth)
 
 void SnapBarOverlay::mouseMoveEvent(QMouseEvent *e)
 {
-    hitTest(mapToParent(e->pos()));
+    hitTest(mapToParent(e->pos()) - PopupHost::desktopOrigin(this));
 }
 
 void SnapBarOverlay::mousePressEvent(QMouseEvent *e)
 {
     if (e->button() == Qt::LeftButton) {
-        const WinWindow::SnapZone z = hitTest(mapToParent(e->pos()));
+        const WinWindow::SnapZone z = hitTest(mapToParent(e->pos()) - PopupHost::desktopOrigin(this));
         setAttribute(Qt::WA_TransparentForMouseEvents, true);
         hideAnimated();
         if (z != WinWindow::SnapNone)
@@ -401,7 +406,8 @@ void SnapAssistOverlay::present(const QRect &zoneRect, WinWindow::SnapZone targe
                                 const QList<SnapAssistCandidate> &candidates)
 {
     m_targetZone = targetZone;
-    setGeometry(zoneRect.adjusted(8, 8, -8, -8));
+    setGeometry(zoneRect.adjusted(8, 8, -8, -8).translated(PopupHost::desktopOrigin(this)));
+    PopupHost::syncPlacement(this);
 
     // Old cards may be the sender of the click that led here: delete them later
     for (QWidget *child : findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
@@ -580,7 +586,8 @@ void DesktopSwitchHud::showDesktopIndex(int current, int total, const QSize &des
 {
     m_current = current;
     m_total = qMax(1, total);
-    move((desktopSize.width() - width()) / 2, desktopSize.height() - 122);
+    move(PopupHost::desktopOrigin(this) + QPoint((desktopSize.width() - width()) / 2, desktopSize.height() - 122));
+    PopupHost::syncPlacement(this);
     update();
     show();
     raise();
