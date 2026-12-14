@@ -21,6 +21,11 @@ public:
     void openPage(const QString &page);
     QStringList breadcrumb() const; // titles of the page path shown, e.g. Systeem > Beeldscherm
     QWidget *takeHeaderBar();
+    // Shell start: re-create the mono remap sink when "Mono-audio" was left on
+    static void restoreMonoAudio();
+    // mpv.conf hwdec= in the global section only; [profile] sections are left alone
+    static QString mpvConfWithHwdec(const QString &conf, bool on);
+    static bool mpvConfHwdec(const QString &conf);
 
 signals:
     void backgroundColorChanged(const QString &hexColor);

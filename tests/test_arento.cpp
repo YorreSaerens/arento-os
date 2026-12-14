@@ -7,6 +7,9 @@
 #include <QDir>
 #include <QImage>
 #include <iostream>
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 
 #include "security.h"
 #include "network.h"
@@ -329,6 +332,23 @@ int main(int argc, char *argv[])
         const QString rcOut = GlobalHotkeyManager::stripOpenboxKeybinds(rcIn, {"A-Tab", "A-S-Tab", "A-F4"}, &obChanged);
         ARENTO_ASSERT(obChanged && !rcOut.contains("A-Tab") && !rcOut.contains("A-F4") && rcOut.contains("W-d"),
                       "Openbox rc.xml patch removes only Alt+Tab/Alt+F4 keybinds");
+        const QString chain = QStringLiteral("<keyboard>\n  <keybind key=\"A-Tab\">\n    <keybind key=\"x\">"
+                                             "<action name=\"NextWindow\"/></keybind>\n  </keybind>\n"
+                                             "  <keybind key=\"W-d\"/>\n</keyboard>\n");
+        ARENTO_ASSERT(GlobalHotkeyManager::stripOpenboxKeybinds(chain, {"A-Tab"}) ==
+                          QStringLiteral("<keyboard>\n  <keybind key=\"W-d\"/>\n</keyboard>\n"),
+                      "Openbox rc.xml patch removes a nested key chain as a whole");
+
+        const QString mpv = QStringLiteral("vo=gpu\nhwdec=no\n\n[film]\nhwdec=vaapi\n");
+        const QString mpvOn = SettingsApp::mpvConfWithHwdec(mpv, true);
+        ARENTO_ASSERT(mpvOn == QStringLiteral("vo=gpu\nhwdec=auto-safe\n\n[film]\nhwdec=vaapi\n") &&
+                          SettingsApp::mpvConfHwdec(mpvOn) && !SettingsApp::mpvConfHwdec(mpv),
+                      "mpv hwdec is set in the global section and profiles keep theirs");
+
+        QString mathTitle, mathAnswer;
+        ARENTO_ASSERT(AppIndex::evaluateInstantAnswer(QStringLiteral("25\u00D748"), mathTitle, mathAnswer) &&
+                          mathAnswer == "1200",
+                      "Search calculator accepts the multiplication sign");
 
         // 8. Phase 4 AppIndex, FileIndex & System Actions unit tests
         const auto sysActs = AppIndex::matchSystemActions("donker");
@@ -1197,6 +1217,36 @@ int main(int argc, char *argv[])
             const FileOpResult sk = skipCopy.runOperation();
             ARENTO_ASSERT(sk.skippedCount == 1 && sk.processedCount == 0 && QFileInfo(srcDir + "/sub/a.txt").size() == 1,
                           "FileOpProgressDialog 'Overslaan' leaves the existing file untouched");
+
+#ifdef Q_OS_UNIX
+            // A relative link stays relative in the copy, and a merge only records what moved
+            const QString from = opsDir.filePath("van"), to = opsDir.filePath("naar");
+            QDir().mkpath(from + "/map");
+            QDir().mkpath(to + "/map");
+            writeFile(from + "/map/nieuw.txt", "n");
+            writeFile(to + "/map/bestaand.txt", "b");
+            ARENTO_ASSERT(::symlink("nieuw.txt", QFile::encodeName(from + "/map/link").constData()) == 0,
+                          "test fixture: relative symlink");
+            QFile::setPermissions(to + "/map", QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+            const auto mapPerms = QFile::permissions(to + "/map");
+            FileOpProgressDialog copyLink(QStringList{from + "/map"}, to, false, false);
+            copyLink.runOperation();
+            char linkText[64] = {0};
+            const auto linkLen = ::readlink(QFile::encodeName(to + "/map/link").constData(), linkText, sizeof(linkText) - 1);
+            ARENTO_ASSERT(linkLen > 0 && QByteArray(linkText) == "nieuw.txt",
+                          "Copying keeps the relative target of a symbolic link");
+            ARENTO_ASSERT(QFile::permissions(to + "/map") == mapPerms,
+                          "Merging into an existing folder keeps that folder's permissions");
+            QFile::remove(to + "/map/link");
+            QFile::remove(to + "/map/nieuw.txt");
+            FileOpProgressDialog mergeMove(QStringList{from + "/map"}, to, true, false);
+            const FileOpResult mm = mergeMove.runOperation();
+            bool onlyMoved = mm.movedPairs.size() == 2;
+            for (const auto &pr : mm.movedPairs)
+                onlyMoved = onlyMoved && pr.second != to + "/map";
+            ARENTO_ASSERT(onlyMoved && !QFileInfo::exists(from + "/map") && QFileInfo::exists(to + "/map/bestaand.txt"),
+                          "A folder merge records the moved files, not the destination folder");
+#endif
         }
 
         ExplorerExtras::FileTagStore::addTag("/tmp/demo.pdf", "Rood");

@@ -85,6 +85,7 @@ signals:
 
 private:
     bool processItem(const QString &src, QString &dst);
+    bool transferItem(const QString &src, const QString &dst, bool mergeIntoExistingDir);
     bool copyFile(const QString &src, const QString &dst);
     FileOps::ConflictChoice askConflict(const QString &src, const QString &dst);
     void scan(const QString &path, qint64 &bytes, int &files) const;

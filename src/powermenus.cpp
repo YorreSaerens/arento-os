@@ -16,6 +16,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QToolButton>
+#include <QAbstractButton>
 #include <QVBoxLayout>
 
 // ---------------------------------------------------------------- Win+X
@@ -378,13 +379,18 @@ void SecurityScreen::choose(const QString &action)
     emit actionRequested(action);
 }
 
-void SecurityScreen::moveFocus(int delta)
+void SecurityScreen::moveFocus(int delta, bool withCorners)
 {
     QList<QWidget *> order;
     for (auto *b : m_buttons)
         order << b;
     order << m_cancel;
-    int idx = focusedIndex();
+    // Tab also reaches the corner buttons (network is disabled: status only)
+    if (withCorners && m_access)
+        order << m_access;
+    if (withCorners && m_power)
+        order << m_power;
+    int idx = int(order.indexOf(focusWidget()));
     idx = idx < 0 ? 0 : (idx + delta + order.size()) % order.size();
     order.at(idx)->setFocus(Qt::TabFocusReason);
 }
@@ -398,16 +404,22 @@ void SecurityScreen::keyPressEvent(QKeyEvent *e)
         return;
     case Qt::Key_Up:
     case Qt::Key_Backtab:
-        moveFocus(-1);
+        moveFocus(-1, e->key() == Qt::Key_Backtab);
         return;
     case Qt::Key_Down:
     case Qt::Key_Tab:
-        moveFocus(+1);
+        moveFocus(+1, e->key() == Qt::Key_Tab);
         return;
     case Qt::Key_Return:
     case Qt::Key_Enter:
     case Qt::Key_Space:
-        if (auto *b = qobject_cast<QPushButton *>(focusWidget())) {
+        if (m_power && focusWidget() == m_power) {
+            m_power->showMenu();
+            if (isVisible())
+                grabKeyboard(); // the menu popup had the keyboard meanwhile
+            return;
+        }
+        if (auto *b = qobject_cast<QAbstractButton *>(focusWidget())) {
             b->click();
             return;
         }

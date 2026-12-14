@@ -249,6 +249,33 @@ QString trashInfoDir()
 {
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash/info";
 }
+
+// The home Prullenbak, also before Trash/files exists (fresh profile)
+bool isTrashFolder(const QString &dir)
+{
+    if (QDir::cleanPath(dir) == QDir::cleanPath(trashFilesDir()))
+        return true;
+    const QString canon = QFileInfo(trashFilesDir()).canonicalFilePath();
+    return !canon.isEmpty() && QFileInfo(dir).canonicalFilePath() == canon;
+}
+
+// Put files on the system clipboard so other apps / file managers / Explorer windows can paste
+void publishClipboard(const QStringList &paths, bool cut)
+{
+    QList<QUrl> urls;
+    QByteArray gnome = cut ? "cut" : "copy";
+    for (const QString &p : paths) {
+        const QUrl u = QUrl::fromLocalFile(p);
+        urls << u;
+        gnome += '\n' + u.toEncoded();
+    }
+    auto *mime = new QMimeData;
+    mime->setUrls(urls);
+    mime->setText(paths.join('\n'));
+    mime->setData("x-special/gnome-copied-files", gnome);
+    mime->setData("application/x-kde-cutselection", cut ? "1" : "0");
+    QApplication::clipboard()->setMimeData(mime);
+}
 } // namespace
 
 
@@ -2783,6 +2810,9 @@ void Explorer::updateButtons()
 
 void Explorer::setViewMode(int mode)
 {
+    // The grouped tree has no view modes of its own: picking one ends the grouping
+    if (m_groupByMode != GroupByMode::None && !isVirtualUri(m_currentPath))
+        m_groupByMode = GroupByMode::None;
     m_viewMode = mode;
     syncViewToggles();
     if (mode == 3) {
@@ -3399,26 +3429,14 @@ void Explorer::copySelected(bool cut)
     if (m_clipPaths.isEmpty())
         return;
 
-    // Publish on the system clipboard so other apps / file managers / Explorer windows can paste
-    QList<QUrl> urls;
-    QByteArray gnome = cut ? "cut" : "copy";
-    for (const QString &p : m_clipPaths) {
-        const QUrl u = QUrl::fromLocalFile(p);
-        urls << u;
-        gnome += '\n' + u.toEncoded();
-    }
-    auto *mime = new QMimeData;
-    mime->setUrls(urls);
-    mime->setText(m_clipPaths.join('\n'));
-    mime->setData("x-special/gnome-copied-files", gnome);
-    mime->setData("application/x-kde-cutselection", cut ? "1" : "0");
-    QApplication::clipboard()->setMimeData(mime);
+    publishClipboard(m_clipPaths, cut);
     m_status->setText(QString("%1 item(s) %2").arg(m_clipPaths.size()).arg(cut ? "geknipt" : "gekopieerd"));
 }
 
 QStringList Explorer::clipboardFilePaths(bool *cut) const
 {
-    if (cut) *cut = m_clipCut;
+    // Only what the clipboard holds now: after copying text elsewhere an old cut must not move
+    if (cut) *cut = false;
     const QMimeData *md = QApplication::clipboard()->mimeData();
     if (md && md->hasUrls()) {
         QStringList paths;
@@ -3426,7 +3444,6 @@ QStringList Explorer::clipboardFilePaths(bool *cut) const
             if (u.isLocalFile()) paths << QDir::cleanPath(u.toLocalFile());
         if (!paths.isEmpty()) {
             if (cut) {
-                *cut = false;
                 if (md->hasFormat("x-special/gnome-copied-files"))
                     *cut = md->data("x-special/gnome-copied-files").startsWith("cut");
                 else if (md->hasFormat("application/x-kde-cutselection"))
@@ -3435,17 +3452,20 @@ QStringList Explorer::clipboardFilePaths(bool *cut) const
             return paths;
         }
     }
-    return m_clipPaths;
+    return {};
 }
 
 FileOpProgressDialog *Explorer::runFileOperation(const QStringList &sources, const QString &destDir, bool move)
 {
-    if (sources.isEmpty() || destDir.isEmpty() || isVirtualUri(destDir) || !QFileInfo(destDir).isDir())
+    if (sources.isEmpty() || destDir.isEmpty() || isVirtualUri(destDir))
         return nullptr;
 
-    // Dropping / pasting onto the Prullenbak = move to trash (with .trashinfo)
-    const QString trashCanon = QFileInfo(trashFilesDir()).canonicalFilePath();
-    if (!trashCanon.isEmpty() && QFileInfo(destDir).canonicalFilePath() == trashCanon) {
+    // Dropping / moving onto the Prullenbak = move to trash (with .trashinfo); a copy never does
+    if (isTrashFolder(destDir)) {
+        if (!move) {
+            m_status->setText("Kopiëren naar de Prullenbak kan niet; gebruik Verwijderen of Verplaatsen");
+            return nullptr;
+        }
         UndoEntry u;
         u.kind = UndoEntry::Trash;
         for (const QString &p : sources) {
@@ -3461,6 +3481,8 @@ FileOpProgressDialog *Explorer::runFileOperation(const QStringList &sources, con
         m_status->setText(QString("%1 item(s) naar de Prullenbak verplaatst").arg(u.pairs.size()));
         return nullptr;
     }
+    if (!QFileInfo(destDir).isDir())
+        return nullptr;
 
     auto *dlg = new FileOpProgressDialog(sources, destDir, move, m_dark, this);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
@@ -3547,7 +3569,10 @@ QString Explorer::dropTargetDir(QObject *viewport, const QPoint &pos) const
         auto *it = m_places->itemAt(pos);
         if (!it) return QString();
         const QString p = it->data(Qt::UserRole).toString();
-        return (!p.isEmpty() && !isVirtualUri(p) && QFileInfo(p).isDir()) ? p : QString();
+        if (p.isEmpty() || isVirtualUri(p))
+            return QString();
+        // The Prullenbak entry accepts its first drop before Trash/files exists
+        return (isTrashFolder(p) || QFileInfo(p).isDir()) ? p : QString();
     }
     QAbstractItemView *view = nullptr;
     if (viewport == m_view->viewport()) view = m_view;
@@ -3574,13 +3599,27 @@ bool Explorer::handleFileDropEvent(QObject *viewport, QEvent *event)
         for (const QUrl &u : md->urls())
             if (u.isLocalFile()) paths << QDir::cleanPath(u.toLocalFile());
     }
+    // Some sources only offer plain text: accept it when every line is an existing absolute path
+    if (paths.isEmpty() && md && md->hasText() && !md->hasUrls()) {
+        for (const QString &raw : md->text().split('\n', Qt::SkipEmptyParts)) {
+            const QString line = raw.trimmed();
+            if (line.isEmpty())
+                continue;
+            if (!QDir::isAbsolutePath(line) || !QFileInfo::exists(line)) {
+                paths.clear();
+                break;
+            }
+            paths << QDir::cleanPath(line);
+        }
+    }
     if (paths.isEmpty()) {
         de->ignore();
         return true;
     }
 
     const QString target = QDir::cleanPath(dropTargetDir(viewport, de->position().toPoint()));
-    bool allowed = !target.isEmpty() && target != "." && QFileInfo(target).isDir();
+    const bool toTrash = !target.isEmpty() && target != "." && isTrashFolder(target);
+    bool allowed = !target.isEmpty() && target != "." && (toTrash || QFileInfo(target).isDir());
     if (allowed) {
         bool allInTarget = true;
         for (const QString &p : paths) {
@@ -3594,6 +3633,8 @@ bool Explorer::handleFileDropEvent(QObject *viewport, QEvent *event)
     if (!(de->possibleActions() & act))
         act = (de->possibleActions() & Qt::CopyAction) ? Qt::CopyAction
             : (de->possibleActions() & Qt::MoveAction) ? Qt::MoveAction : Qt::IgnoreAction;
+    if (toTrash) // a drop on the Prullenbak deletes, whatever the modifiers say
+        act = (de->possibleActions() & Qt::MoveAction) ? Qt::MoveAction : Qt::IgnoreAction;
     if (act == Qt::IgnoreAction) allowed = false;
 
     if (event->type() == QEvent::DragEnter) {
@@ -3610,6 +3651,10 @@ bool Explorer::handleFileDropEvent(QObject *viewport, QEvent *event)
     de->accept();
     if (event->type() == QEvent::Drop) {
         const bool move = (act == Qt::MoveAction);
+        // An external source may delete its files as soon as it is told "moved", which is before
+        // the deferred transfer runs: report a copy and do the move here
+        if (move && !de->source())
+            de->setDropAction(Qt::CopyAction);
         // Defer: the drag source may still be inside QDrag::exec()
         QTimer::singleShot(0, this, [this, paths, target, move] { runFileOperation(paths, target, move); });
     }
@@ -3643,10 +3688,24 @@ void Explorer::pasteClipboardInto(const QString &dir)
     if (paths.isEmpty()) return;
     auto *dlg = runFileOperation(paths, dir, cut);
     if (dlg && cut) {
-        connect(dlg, &FileOpProgressDialog::operationFinished, this, [this] {
-            // A cut can only be pasted once (Windows behaviour)
-            m_clipPaths.clear();
-            QApplication::clipboard()->clear();
+        connect(dlg, &FileOpProgressDialog::operationFinished, this, [this, paths] {
+            // A cut can only be pasted once (Windows behaviour), but what was not moved
+            // (skipped, cancelled, failed) stays cut
+            QStringList left;
+            for (const QString &p : paths) {
+                if (QFileInfo::exists(p) || QFileInfo(p).isSymLink())
+                    left << p;
+            }
+            if (left.size() == paths.size())
+                return;
+            bool stillCut = false;
+            if (clipboardFilePaths(&stillCut) != paths || !stillCut)
+                return; // something newer was copied meanwhile
+            m_clipPaths = left;
+            if (left.isEmpty())
+                QApplication::clipboard()->clear();
+            else
+                publishClipboard(left, true);
         });
     }
 }
@@ -3971,6 +4030,17 @@ void Explorer::restoreFromTrash()
             QFile::remove(infoForSrc.value(QDir::cleanPath(pr.first)));
         refreshView();
         m_status->setText(QString("%1 item(s) teruggezet naar de oorspronkelijke locatie").arg(res.movedPairs.size()));
+    });
+    // A folder merged into an existing one moves file by file, and failures must be visible
+    connect(dlg, &FileOpProgressDialog::operationFinished, this, [this, dlg, infoForSrc] {
+        for (auto it = infoForSrc.cbegin(); it != infoForSrc.cend(); ++it) {
+            const QFileInfo left(it.key());
+            if (!left.exists() && !left.isSymLink())
+                QFile::remove(it.value());
+        }
+        const QStringList errors = dlg->result().errors;
+        if (!errors.isEmpty())
+            QMessageBox::warning(this, "Terugzetten", errors.mid(0, 8).join('\n'));
     });
     dlg->start();
 }

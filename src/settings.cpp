@@ -19,6 +19,7 @@
 #include "soundeffects.h"
 #include "theme.h"
 #include "asyncproc.h"
+#include <QSignalBlocker>
 #include <QApplication>
 #include "icons.h"
 #include "gaming.h"
@@ -414,7 +415,8 @@ void startUpdateStatusCheck(QLabel *lbl)
             .arg(st->apt < 0 ? QString("n.v.t.") : QString::number(st->apt),
                  st->flatpak < 0 ? QString("n.v.t.") : QString::number(st->flatpak)));
     };
-    AsyncProc::run("apt", {"list", "--upgradable"}, lbl, [st, finish](int code, const QString &out, const QString &) {
+    // C locale: apt translates the "[upgradable from: ...]" marker counted below
+    AsyncProc::run("env", {"LC_ALL=C", "apt", "list", "--upgradable"}, lbl, [st, finish](int code, const QString &out, const QString &) {
         if (code == 0) {
             int cnt = 0;
             for (const QString &line : out.split('\n', Qt::SkipEmptyParts))
@@ -449,16 +451,22 @@ void applyVisualEffects(bool on)
         QProcess::startDetached("/bin/sh", {"-c", "pgrep -x picom >/dev/null || exit 0; pkill -x picom; sleep 0.5; exec picom " + picomArgs().join(' ')});
 }
 
+// Loads the remap sink (no-op when it is already there) and makes it the default
+QString monoAudioLoadScript()
+{
+    return QStringLiteral(
+        "pactl list short modules | grep -q 'sink_name=arento_mono' && exit 0; "
+        "m=$(pactl get-default-sink); [ -n \"$m\" ] || exit 1; "
+        "pactl load-module module-remap-sink sink_name=arento_mono master=\"$m\" channels=1 channel_map=mono "
+        "sink_properties=device.description=Arento-Mono-audio && pactl set-default-sink arento_mono");
+}
+
 // Mono audio: PulseAudio/PipeWire remap-sink with 1 channel on top of the current default sink
 void setMonoAudio(bool on)
 {
     QSettings("Arento", "ArentoOS").setValue("accessibility/monoAudio", on);
     if (on) {
-        QProcess::startDetached("/bin/sh", {"-c",
-            "pactl list short modules | grep -q 'sink_name=arento_mono' && exit 0; "
-            "m=$(pactl get-default-sink); [ -n \"$m\" ] || exit 1; "
-            "pactl load-module module-remap-sink sink_name=arento_mono master=\"$m\" channels=1 channel_map=mono "
-            "sink_properties=device.description=Arento-Mono-audio && pactl set-default-sink arento_mono"});
+        QProcess::startDetached("/bin/sh", {"-c", monoAudioLoadScript()});
     } else {
         QProcess::startDetached("/bin/sh", {"-c",
             "for id in $(pactl list short modules | awk '/sink_name=arento_mono/ {print $1}'); do pactl unload-module \"$id\"; done"});
@@ -486,35 +494,29 @@ bool mpvHwdecEnabled()
     QFile f(mpvConfPath());
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
         return false;
-    bool on = false;
-    for (const QString &raw : QString::fromUtf8(f.readAll()).split('\n')) {
-        const QString line = raw.trimmed();
-        if (line.startsWith("hwdec="))
-            on = line.mid(6).trimmed() != "no";
-    }
-    return on;
+    return SettingsApp::mpvConfHwdec(QString::fromUtf8(f.readAll()));
 }
 
-void setMpvHwdec(bool on)
+// False when mpv.conf could not be read or written; an unreadable file is never overwritten
+bool setMpvHwdec(bool on)
 {
-    QStringList lines;
+    QString conf;
     QFile in(mpvConfPath());
-    if (in.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        for (const QString &raw : QString::fromUtf8(in.readAll()).split('\n'))
-            if (!raw.trimmed().startsWith("hwdec="))
-                lines << raw;
+    if (in.exists()) {
+        if (!in.open(QIODevice::ReadOnly | QIODevice::Text))
+            return false;
+        conf = QString::fromUtf8(in.readAll());
         in.close();
     }
-    while (!lines.isEmpty() && lines.last().trimmed().isEmpty())
-        lines.removeLast();
-    lines << QString("hwdec=%1").arg(on ? "auto-safe" : "no") << QString();
     QDir().mkpath(QFileInfo(mpvConfPath()).absolutePath());
     QSaveFile out(mpvConfPath());
-    if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        out.write(lines.join('\n').toUtf8());
-        out.commit();
-    }
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Text))
+        return false;
+    out.write(SettingsApp::mpvConfWithHwdec(conf, on).toUtf8());
+    if (!out.commit())
+        return false;
     QSettings("Arento", "ArentoOS").setValue("video/hwDecode", on);
+    return true;
 }
 
 // Firefox as default web browser (xdg-settings); remembers the previous browser to restore it
@@ -526,13 +528,16 @@ QString firefoxDesktopId()
     return {};
 }
 
-QString currentDefaultBrowser()
+// Show the real state on a makeToggleRow() without running its change handler
+void setToggleSilently(QWidget *row, bool on)
 {
-    QProcess p;
-    p.start("xdg-settings", {"get", "default-web-browser"});
-    if (!p.waitForFinished(1500) || p.exitCode() != 0)
-        return {};
-    return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+    if (auto *sw = row->findChild<QAbstractButton *>()) {
+        const QSignalBlocker block(sw);
+        sw->setChecked(on);
+        sw->update();
+    }
+    if (auto *st = row->findChild<QLabel *>("cardSub"))
+        st->setText(on ? "Aan" : "Uit");
 }
 
 QWidget *makeComboRow(const QString &iconKey, const QString &title, const QString &sub,
@@ -660,6 +665,50 @@ void polishWinCombos(QWidget *root)
     }
 }
 } // namespace
+
+void SettingsApp::restoreMonoAudio()
+{
+    if (!QSettings("Arento", "ArentoOS").value("accessibility/monoAudio", false).toBool())
+        return;
+    // The audio server may still be starting right after sign-in: wait for it, then apply
+    QProcess::startDetached("/bin/sh", {"-c",
+        "for i in $(seq 1 30); do pactl get-default-sink >/dev/null 2>&1 && break; sleep 1; done; "
+        + monoAudioLoadScript()});
+}
+
+QString SettingsApp::mpvConfWithHwdec(const QString &conf, bool on)
+{
+    QStringList lines;
+    int insertAt = -1; // before the first [profile] header
+    for (const QString &raw : conf.split('\n')) {
+        const QString line = raw.trimmed();
+        if (insertAt < 0 && line.startsWith('['))
+            insertAt = int(lines.size());
+        if (insertAt < 0 && line.startsWith("hwdec="))
+            continue;
+        lines << raw;
+    }
+    int at = insertAt < 0 ? int(lines.size()) : insertAt;
+    while (at > 0 && lines.at(at - 1).trimmed().isEmpty())
+        --at;
+    lines.insert(at, QString("hwdec=%1").arg(on ? "auto-safe" : "no"));
+    while (!lines.isEmpty() && lines.last().trimmed().isEmpty())
+        lines.removeLast();
+    return lines.join('\n') + '\n';
+}
+
+bool SettingsApp::mpvConfHwdec(const QString &conf)
+{
+    bool on = false;
+    for (const QString &raw : conf.split('\n')) {
+        const QString line = raw.trimmed();
+        if (line.startsWith('['))
+            break;
+        if (line.startsWith("hwdec="))
+            on = line.mid(6).trimmed() != "no";
+    }
+    return on;
+}
 
 SettingsApp::SettingsApp(QWidget *parent)
     : QWidget(parent)
@@ -2922,21 +2971,42 @@ QWidget *SettingsApp::createAppsPage()
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
         const QString ffId = firefoxDesktopId();
+        auto rowRef = std::make_shared<QPointer<QWidget>>();
         auto *ffRow = makeToggleRow("globe", "Firefox Browser", "Webkoppelingen openen (standaardbrowser via xdg-settings)",
-            !ffId.isEmpty() && currentDefaultBrowser() == ffId, m_dark, sub, [ffId](bool on) {
-                QSettings cfg("Arento", "ArentoOS");
+            false, m_dark, sub, [ffId, rowRef](bool on) {
                 if (on) {
-                    const QString prev = currentDefaultBrowser();
-                    if (!prev.isEmpty() && prev != ffId) cfg.setValue("apps/previousWebBrowser", prev);
-                    QProcess::startDetached("xdg-settings", {"set", "default-web-browser", ffId});
-                } else {
-                    const QString prev = cfg.value("apps/previousWebBrowser").toString();
-                    if (!prev.isEmpty())
-                        QProcess::startDetached("xdg-settings", {"set", "default-web-browser", prev});
+                    // qApp as context: the change must happen even if the page is left meanwhile
+                    AsyncProc::run("xdg-settings", {"get", "default-web-browser"}, qApp,
+                                   [ffId](int code, const QString &prev, const QString &) {
+                        if (code == 0 && !prev.isEmpty() && prev != ffId)
+                            QSettings("Arento", "ArentoOS").setValue("apps/previousWebBrowser", prev);
+                        QProcess::startDetached("xdg-settings", {"set", "default-web-browser", ffId});
+                    }, 5000);
+                    return;
+                }
+                const QString prev = QSettings("Arento", "ArentoOS").value("apps/previousWebBrowser").toString();
+                if (!prev.isEmpty()) {
+                    QProcess::startDetached("xdg-settings", {"set", "default-web-browser", prev});
+                } else if (*rowRef) {
+                    // Nothing to go back to: Firefox stays the default, so say so
+                    setToggleSilently(*rowRef, true);
+                    QMessageBox::information(rowRef->data(), "Standaardbrowser",
+                        "Firefox blijft de standaardbrowser. Kies eerst een andere browser via Standaard-apps.");
                 }
             });
-        if (ffId.isEmpty())
+        *rowRef = ffRow;
+        if (ffId.isEmpty()) {
             disableToggleRow(ffRow, "Firefox is niet geïnstalleerd (geen firefox.desktop gevonden).");
+        } else {
+            if (auto *sw = ffRow->findChild<QAbstractButton *>())
+                sw->setEnabled(false); // until the current default is known
+            AsyncProc::run("xdg-settings", {"get", "default-web-browser"}, ffRow,
+                           [ffRow, ffId](int code, const QString &current, const QString &) {
+                setToggleSilently(ffRow, code == 0 && current == ffId);
+                if (auto *sw = ffRow->findChild<QAbstractButton *>())
+                    sw->setEnabled(true);
+            }, 5000);
+        }
         sl->addWidget(ffRow);
         sl->addWidget(disableToggleRow(makeToggleRow("apps", "Arento Store", "Pakketkoppelingen openen", false, m_dark, sub),
             "Nog niet beschikbaar: Arento Store kan nog niet als handler voor pakketkoppelingen (appstream:/apt:) worden geregistreerd."));
@@ -2947,8 +3017,17 @@ QWidget *SettingsApp::createAppsPage()
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
-        sl->addWidget(makeToggleRow("video", "Video automatisch optimaliseren", "Hardware-videodecodering gebruiken indien beschikbaar (mpv: hwdec=auto-safe)",
-            mpvHwdecEnabled(), m_dark, sub, [](bool on) { setMpvHwdec(on); }));
+        auto rowRef = std::make_shared<QPointer<QWidget>>();
+        auto *hwRow = makeToggleRow("video", "Video automatisch optimaliseren", "Hardware-videodecodering gebruiken indien beschikbaar (mpv: hwdec=auto-safe)",
+            mpvHwdecEnabled(), m_dark, sub, [rowRef](bool on) {
+                if (setMpvHwdec(on) || !*rowRef)
+                    return;
+                setToggleSilently(*rowRef, !on);
+                QMessageBox::warning(rowRef->data(), "Video afspelen",
+                    "mpv.conf kon niet worden gelezen of opgeslagen; de instelling is niet gewijzigd.");
+            });
+        *rowRef = hwRow;
+        sl->addWidget(hwRow);
         sl->addStretch();
         pushSubpage("Video afspelen", sub);
     }));

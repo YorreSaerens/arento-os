@@ -755,6 +755,8 @@ Desktop::Desktop(QWidget *parent)
 
     // Reserve the taskbar area in the WM work area once the native Desktop window exists
     QTimer::singleShot(0, this, &Desktop::applyTaskbarStrut);
+    // The mono-audio sink lives in the audio server only: re-create it after sign-in
+    SettingsApp::restoreMonoAudio();
 
     // Auto-launch First-Boot OOBE Wizard on freshly installed ISO systems
     if (!QSettings("Arento", "ArentoOS").value("oobe/completed", true).toBool()) {
@@ -2335,7 +2337,11 @@ void Desktop::bringBuiltinWindowToFront(int id)
     // Built-in windows live inside the Desktop (bottom-most) X11 window. To make them really come to
     // the front, give the Desktop keyboard focus and minimize external windows that would cover it.
     if (m_x11 && DisplayBackend::isX11()) {
-        const QRect globalRect(mapToGlobal(target->pos()), target->size());
+        // While restoring, the window is still a small rectangle near the taskbar: use where it ends up
+        QRect geom = target->property("arentoRestoreTarget").toRect();
+        if (!geom.isValid())
+            geom = target->geometry();
+        const QRect globalRect(mapToGlobal(geom.topLeft()), geom.size());
         for (const auto &ew : m_x11->windows()) {
             if (!ew.minimized && ew.geometry.isValid() && ew.geometry.intersects(globalRect))
                 m_x11->minimizeWindow(ew.xid);
@@ -2364,8 +2370,23 @@ void Desktop::closeActiveWindow()
     // External app active -> graceful _NET_CLOSE_WINDOW via the WM (same as Openbox's own Alt+F4)
     if (m_x11) {
         const unsigned long ax = m_x11->activeWindowXid();
+        bool listed = false;
         for (const auto &ew : m_x11->windows()) {
-            if (ew.xid == ax && !ew.minimized) {
+            if (ew.xid != ax)
+                continue;
+            listed = true;
+            if (!ew.minimized) {
+                m_x11->closeWindow(ax);
+                return;
+            }
+        }
+        // Transient dialogs have no taskbar entry: when the shell itself is not focused, the
+        // active window still is the target, never a built-in window behind it
+        if (!listed && ax != 0 && !QApplication::activeWindow()) {
+            bool ours = ax == static_cast<unsigned long>(winId());
+            for (QWidget *w : QApplication::topLevelWidgets())
+                ours = ours || (w->internalWinId() != 0 && static_cast<unsigned long>(w->internalWinId()) == ax);
+            if (!ours) {
                 m_x11->closeWindow(ax);
                 return;
             }
@@ -2411,6 +2432,9 @@ bool Desktop::desktopHasFocus() const
 
 void Desktop::showWinXMenu()
 {
+    // A secondary taskbar's Start button opens the menu on its own screen
+    auto *from = qobject_cast<Taskbar *>(sender());
+    Taskbar *bar = from ? from : m_taskbar;
     hidePopups();
     if (m_startMenu && m_startMenu->isVisible())
         m_startMenu->hide();
@@ -2418,9 +2442,12 @@ void Desktop::showWinXMenu()
         QTimer::singleShot(0, this, [this, a] { runWinXAction(a); });
     });
     menu->setAttribute(Qt::WA_DeleteOnClose);
-    QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen();
+    const QRect button = bar->startButtonGlobalRect();
+    QScreen *scr = QGuiApplication::screenAt(button.center());
+    if (!scr)
+        scr = screen() ? screen() : QGuiApplication::primaryScreen();
     const QRect avail = scr ? scr->geometry() : geometry();
-    menu->popup(WinXMenu::popupPosition(m_taskbar->startButtonGlobalRect(), menu->sizeHint(), avail));
+    menu->popup(WinXMenu::popupPosition(button, menu->sizeHint(), avail));
     // While Win is still held our hotkey grab owns the keyboard; take it over once it is free
     for (int ms : {120, 350, 800}) {
         QTimer::singleShot(ms, menu, [menu] {
@@ -2517,17 +2544,20 @@ void Desktop::performPowerAction(const QString &a)
 void Desktop::minimizeAllWindows()
 {
     hidePopups();
-    m_winMInternal.clear();
-    m_winMExternal.clear();
+    // Keep what an earlier Win+M recorded: a second press must not forget those windows
+    QList<int> shown;
     for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
         if (it.value()->isVisible())
-            m_winMInternal << it.key();
+            shown << it.key();
     }
-    for (int id : std::as_const(m_winMInternal))
+    for (int id : std::as_const(shown)) {
+        if (!m_winMInternal.contains(id))
+            m_winMInternal << id;
         minimizeWindow(id);
+    }
     if (m_x11) {
         for (const auto &ew : m_x11->windows()) {
-            if (!ew.minimized)
+            if (!ew.minimized && !m_winMExternal.contains(ew.xid))
                 m_winMExternal << ew.xid;
         }
         m_x11->minimizeAll();
@@ -2546,11 +2576,17 @@ void Desktop::restoreMinimizedAll()
             }
         }
     }
-    for (int id : std::as_const(m_winMInternal)) {
-        if (m_windows.contains(id) && !m_windows.value(id)->isVisible())
+    QList<int> elsewhere; // windows of another virtual desktop stay minimized there
+    const QList<int> recorded = m_winMInternal;
+    for (int id : recorded) {
+        if (!m_windows.contains(id) || m_windows.value(id)->isVisible())
+            continue;
+        if (m_windowDesktop.value(id, m_currentDesktop) != m_currentDesktop && !m_stickyAllDesktops.contains(id))
+            elsewhere << id;
+        else
             activateWindow(id);
     }
-    m_winMInternal.clear();
+    m_winMInternal = elsewhere;
     m_winMExternal.clear();
 }
 
@@ -2577,15 +2613,7 @@ void Desktop::minimizeOtherWindows()
 
 void Desktop::minimizeOrRestoreActive()
 {
-    if (auto *win = m_windows.value(m_activeWindowId, nullptr)) {
-        if (win->isVisible()) {
-            if (win->isMaximizedState())
-                win->toggleMaximize();
-            else
-                minimizeWindow(m_activeWindowId);
-            return;
-        }
-    }
+    // The externally focused window wins: m_activeWindowId still names the last built-in one
     if (m_x11 && m_x11->activeWindowXid() != 0) {
         const unsigned long ax = m_x11->activeWindowXid();
         for (const auto &ew : m_x11->windows()) {
@@ -2593,6 +2621,14 @@ void Desktop::minimizeOrRestoreActive()
                 m_x11->minimizeWindow(ax);
                 return;
             }
+        }
+    }
+    if (auto *win = m_windows.value(m_activeWindowId, nullptr)) {
+        if (win->isVisible()) {
+            if (win->isMaximizedState())
+                win->toggleMaximize();
+            else
+                minimizeWindow(m_activeWindowId);
         }
     }
 }
@@ -3414,6 +3450,11 @@ void Desktop::stepAltTab(int direction)
         connect(m_altTabPoll, &QTimer::timeout, this, [this] {
             if (!(QGuiApplication::queryKeyboardModifiers() & Qt::AltModifier)) {
                 commitAltTab();
+                return;
+            }
+            // Escape reaches an externally focused app, not our event filter
+            if (m_globalHotkeys && m_globalHotkeys->escapeIsDown()) {
+                cancelAltTab();
                 return;
             }
             if (++m_altTabTicks % 25 == 0) {
@@ -4376,7 +4417,9 @@ bool Desktop::eventFilter(QObject *watched, QEvent *event)
         const bool isMeta = ke->key() == Qt::Key_Meta || ke->key() == Qt::Key_Super_L || ke->key() == Qt::Key_Super_R;
         if (event->type() == QEvent::KeyPress) {
             if (isMeta) {
-                if (!ke->isAutoRepeat()) metaTapArmed = true;
+                // Shift/Ctrl/Alt held first is not a bare Win tap
+                if (!ke->isAutoRepeat())
+                    metaTapArmed = !(ke->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier));
             } else {
                 metaTapArmed = false;
             }

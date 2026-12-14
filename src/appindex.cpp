@@ -595,7 +595,7 @@ struct InstantMathParser {
 
 bool instantMath(const QString &q, QString &out)
 {
-    static const QRegularExpression reOp("[+\\-*/xX^:\\x00D7\\x00F7]");
+    static const QRegularExpression reOp("[+\\-*/xX^:\\x{00D7}\\x{00F7}]");
     static const QRegularExpression reDigit("\\d");
     static const QRegularExpression reOnlyNumber("^\\s*-?\\d+(?:[.,]\\d+)?\\s*$");
     if (!q.contains(reOp) || !q.contains(reDigit) || reOnlyNumber.match(q).hasMatch())
@@ -619,7 +619,7 @@ bool instantMath(const QString &q, QString &out)
 
 bool instantUnits(const QString &q, QString &title, QString &out)
 {
-    static const QRegularExpression re("^\\s*(-?\\d+(?:[.,]\\d+)?)\\s*([a-zA-Z\\x00B0]+)\\s+(?:in|to|naar)\\s+([a-zA-Z\\x00B0]+)\\s*$",
+    static const QRegularExpression re("^\\s*(-?\\d+(?:[.,]\\d+)?)\\s*([a-zA-Z\\x{00B0}]+)\\s+(?:in|to|naar)\\s+([a-zA-Z\\x{00B0}]+)\\s*$",
                                        QRegularExpression::CaseInsensitiveOption);
     const auto m = re.match(q);
     if (!m.hasMatch()) return false;

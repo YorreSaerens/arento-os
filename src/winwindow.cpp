@@ -812,6 +812,7 @@ void WinWindow::animateRestoreFrom(const QRect &taskbarRect)
         ? QRect(taskbarRect.center().x() - 60, taskbarRect.top() - 10, 120, 40)
         : QRect(finalGeom.center().x() - 60, finalGeom.bottom(), 120, 40);
     const quint64 seq = ++m_animSeq;
+    setProperty("arentoRestoreTarget", finalGeom); // read while the animation runs
 
     auto *grp = new QParallelAnimationGroup(this);
     auto *oAnim = makeFadeAnimation(this, grp, 0.0);

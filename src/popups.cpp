@@ -77,16 +77,17 @@ protected:
             // Ignore the activation flapping right after presenting and
             // deactivations caused by our own QMenu popups.
             const qint64 shownAt = w->property("_arento_shown_ms").toLongLong();
-            if (QDateTime::currentMSecsSinceEpoch() - shownAt < 400)
+            const qint64 age = QDateTime::currentMSecsSinceEpoch() - shownAt;
+            if (age < 400) {
+                // Look again after the grace period: focus may really have gone elsewhere
+                QTimer::singleShot(int(400 - age) + 20, w, [w, shownAt] {
+                    if (w->isVisible() && !w->isActiveWindow()
+                        && w->property("_arento_shown_ms").toLongLong() == shownAt)
+                        autoHide(w);
+                });
                 return false;
-            if (QApplication::activePopupWidget())
-                return false;
-            if (QWidget *aw = QApplication::activeWindow()) {
-                if (aw != w && w->isAncestorOf(aw))
-                    return false;
             }
-            w->setProperty("_arento_autohide_ms", QDateTime::currentMSecsSinceEpoch());
-            closeWidget(w);
+            autoHide(w);
         } else if (e->type() == QEvent::KeyPress) {
             auto *ke = static_cast<QKeyEvent *>(e);
             if (ke->key() == Qt::Key_Escape && ke->modifiers() == Qt::NoModifier && w->isVisible()) {
@@ -98,6 +99,18 @@ protected:
     }
 
 private:
+    static void autoHide(QWidget *w)
+    {
+        if (QApplication::activePopupWidget())
+            return;
+        if (QWidget *aw = QApplication::activeWindow()) {
+            if (aw != w && w->isAncestorOf(aw))
+                return;
+        }
+        w->setProperty("_arento_autohide_ms", QDateTime::currentMSecsSinceEpoch());
+        closeWidget(w);
+    }
+
     static void closeWidget(QWidget *w)
     {
         if (auto *dlg = qobject_cast<QDialog *>(w))
@@ -174,8 +187,12 @@ bool consumeRecentAutoHide(QWidget *w)
 // ============================================================================
 namespace SystemVolume {
 
+// The backend that last answered: pactl can be installed without a reachable PulseAudio server
+static Tool s_working = Tool::None;
+
 Tool availableTool()
 {
+    if (s_working != Tool::None) return s_working;
     if (!QStandardPaths::findExecutable("pactl").isEmpty()) return Tool::Pactl;
     if (!QStandardPaths::findExecutable("wpctl").isEmpty()) return Tool::Wpctl;
     return Tool::None;
@@ -196,19 +213,36 @@ int parseVolumeOutput(const QString &out)
     return -1;
 }
 
-void query(QObject *context, std::function<void(int)> onDone)
+static void queryWith(Tool t, QObject *context, std::function<void(int)> onDone)
 {
-    const Tool t = availableTool();
-    if (t == Tool::None) {
-        if (onDone) onDone(-1);
-        return;
-    }
     const QString prog = (t == Tool::Pactl) ? "pactl" : "wpctl";
     const QStringList args = (t == Tool::Pactl)
         ? QStringList{"get-sink-volume", "@DEFAULT_SINK@"}
         : QStringList{"get-volume", "@DEFAULT_AUDIO_SINK@"};
     AsyncProc::run(prog, args, context, [onDone](int code, const QString &out, const QString &) {
         if (onDone) onDone(code == 0 ? parseVolumeOutput(out) : -1);
+    });
+}
+
+void query(QObject *context, std::function<void(int)> onDone)
+{
+    const Tool first = availableTool();
+    if (first == Tool::None) {
+        if (onDone) onDone(-1);
+        return;
+    }
+    queryWith(first, context, [context, first, onDone](int pct) {
+        const Tool other = first == Tool::Pactl ? Tool::Wpctl : Tool::Pactl;
+        const QString otherProg = other == Tool::Pactl ? "pactl" : "wpctl";
+        if (pct >= 0 || QStandardPaths::findExecutable(otherProg).isEmpty()) {
+            if (pct >= 0) s_working = first;
+            if (onDone) onDone(pct);
+            return;
+        }
+        queryWith(other, context, [other, onDone](int second) {
+            if (second >= 0) s_working = other; // set() then uses the same backend
+            if (onDone) onDone(second);
+        });
     });
 }
 
