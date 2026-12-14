@@ -3524,7 +3524,10 @@ QWidget *SettingsApp::createGamingPage()
         }));
 
     vl->addWidget(makeSectionLabel("Gaming-stack & Hardware", page));
-    vl->addWidget(makeInfoCard("Grafische kaart (GPU)", st.gpuName, page));
+    auto *gpuCard = makeInfoCard("Grafische kaart (GPU)", st.gpuName, page);
+    vl->addWidget(gpuCard);
+    if (auto *gpuVal = gpuCard->findChild<QLabel *>("cardVal"))
+        Gaming::queryGpuName(gpuVal, [gpuVal](const QString &gpu) { gpuVal->setText(gpu); });
     vl->addWidget(makeInfoCard("Windows .exe / .msi compatibiliteit",
         QString("Compatibiliteitslaag: %1  •  Vulkan: %2  •  Spelmodus: %3  •  Prestatieoverlay: %4")
             .arg(st.hasWine ? "Gereed" : "Niet geïnstalleerd",

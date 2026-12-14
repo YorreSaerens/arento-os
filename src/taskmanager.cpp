@@ -790,6 +790,25 @@ void readNetBytes(quint64 &rx, quint64 &tx)
 }
 } // namespace
 
+struct TaskManager::Sample {
+    int cpuPct = 0;
+    int ramPct = 0;
+    int gpuPct = -1;
+    double usedGb = 0, totGb = 0, cachedGb = 0, commitGb = 0, commitLimitGb = 0;
+    bool perDisk = false;
+    double diskKbPerSec = 0.0, diskPct = 0.0;
+    double rxKbps = 0.0, txKbps = 0.0, netPct = 0.0;
+    QList<ProcInfo> procs;
+    QHash<int, quint64> ticks;
+    QHash<int, quint64> io;
+};
+
+TaskManager::~TaskManager()
+{
+    if (m_scanThread)
+        m_scanThread->wait();
+}
+
 TaskManager::TaskManager(QWidget *parent)
     : QWidget(parent)
     , m_search(new QLineEdit(this))
@@ -848,7 +867,7 @@ TaskManager::TaskManager(QWidget *parent)
         }
         selectPage(7);
     });
-    connect(m_search, &QLineEdit::textChanged, this, &TaskManager::refresh);
+    connect(m_search, &QLineEdit::textChanged, this, &TaskManager::showProcesses);
 
     auto *refreshKey = new QAction(this);
     refreshKey->setShortcut(QKeySequence(Qt::Key_F5));
@@ -865,7 +884,10 @@ TaskManager::TaskManager(QWidget *parent)
     setDarkTheme(false);
 
     const QSettings cfg("Arento", "ArentoOS");
-    connect(m_timer, &QTimer::timeout, this, &TaskManager::refresh);
+    connect(m_timer, &QTimer::timeout, this, [this] {
+        if (!m_scanThread) // a tick during a slow scan is skipped, not queued
+            refresh();
+    });
     applyUpdateSpeed(cfg.value("taskmgr/updateSpeed", 1).toInt());
     m_nav->setCurrentRow(qBound(0, cfg.value("taskmgr/startPage", 0).toInt(), 6));
     refresh();
@@ -1914,6 +1936,10 @@ QString TaskManager::readGpuTelemetry()
 
 void TaskManager::refresh()
 {
+    if (m_scanThread) {
+        m_scanPending = true;
+        return;
+    }
     double secs = m_intervalMs > 0 ? m_intervalMs / 1000.0 : 1.5;
     if (m_sampleClock.isValid())
         secs = qMax(0.05, double(m_sampleClock.restart()) / 1000.0);
@@ -2010,37 +2036,65 @@ void TaskManager::refresh()
     m_sampleTimes << m_monoClock.elapsed();
     if (m_sampleTimes.size() > 60) m_sampleTimes.removeFirst();
 
-    QHash<int, quint64> newTicks;
-    QHash<int, quint64> newIo;
-    const auto allProcs = readProcesses(m_prevProcTicks, totalDelta, newTicks, readX11WindowPids(),
-                                        m_prevProcIo, newIo, secs);
-    m_prevProcTicks = newTicks;
-    m_prevProcIo = newIo;
+    auto sample = std::make_shared<Sample>();
+    sample->cpuPct = cpuPct;
+    sample->ramPct = ramPct;
+    sample->gpuPct = gpuPct;
+    sample->usedGb = usedGb;
+    sample->totGb = totGb;
+    sample->cachedGb = cachedGb;
+    sample->commitGb = commitGb;
+    sample->commitLimitGb = commitLimitGb;
+    sample->perDisk = perDisk;
+    sample->diskKbPerSec = diskKbPerSec;
+    sample->diskPct = diskPct;
+    sample->rxKbps = rxKbps;
+    sample->txKbps = txKbps;
+    sample->netPct = netPct;
 
-    const QString filter = m_search->text().trimmed().toLower();
-    QList<ProcInfo> appProcs, bgProcs, shellProcs;
-    int totalThreads = 0;
-    for (const auto &p : allProcs) {
-        totalThreads += p.threads;
-        if (!filter.isEmpty() && !p.name.toLower().contains(filter) && !QString::number(p.pid).contains(filter)
-            && !p.windowTitle.toLower().contains(filter) && !p.displayName.toLower().contains(filter))
-            continue;
-        if (p.category == CatApp) appProcs << p;
-        else if (p.category == CatShell) shellProcs << p;
-        else bgProcs << p;
+    // Only plain data goes to the worker; X11 is read here, on the GUI thread
+    const auto scan = [sample, totalDelta, secs, guiPids = readX11WindowPids(),
+                       prevTicks = m_prevProcTicks, prevIo = m_prevProcIo] {
+        sample->procs = readProcesses(prevTicks, totalDelta, sample->ticks, guiPids, prevIo, sample->io, secs);
+    };
+    if (!m_sample) {
+        scan();
+        applySample(sample);
+        return;
     }
-
-    // Open built-in Arento windows (they all live inside the shell process).
-    struct BuiltinWin { QPointer<WinWindow> win; QString title; QString appId; };
-    QList<BuiltinWin> builtinWins;
-    if (QWidget *top = window()) {
-        for (WinWindow *w : top->findChildren<WinWindow *>()) {
-            const QString t = w->title();
-            if (!filter.isEmpty() && !t.toLower().contains(filter))
-                continue;
-            builtinWins.append({w, t, w->property("arentoAppId").toString()});
+    m_scanThread = QThread::create(scan);
+    m_scanThread->setParent(this);
+    connect(m_scanThread, &QThread::finished, this, [this, sample] {
+        m_scanThread->deleteLater();
+        m_scanThread = nullptr;
+        applySample(sample);
+        if (m_scanPending) {
+            m_scanPending = false;
+            refresh();
         }
-    }
+    });
+    m_scanThread->start();
+}
+
+void TaskManager::applySample(const std::shared_ptr<Sample> &sample)
+{
+    m_sample = sample;
+    ++m_sampleCount;
+    m_prevProcTicks = sample->ticks;
+    m_prevProcIo = sample->io;
+
+    const int cpuPct = sample->cpuPct;
+    const int ramPct = sample->ramPct;
+    const int gpuPct = sample->gpuPct;
+    const double usedGb = sample->usedGb, totGb = sample->totGb, cachedGb = sample->cachedGb;
+    const double commitGb = sample->commitGb, commitLimitGb = sample->commitLimitGb;
+    const bool perDisk = sample->perDisk;
+    const double diskKbPerSec = sample->diskKbPerSec, diskPct = sample->diskPct;
+    const double rxKbps = sample->rxKbps, txKbps = sample->txKbps;
+    const QList<ProcInfo> &allProcs = sample->procs;
+    int totalThreads = 0;
+    for (const auto &p : allProcs)
+        totalThreads += p.threads;
 
     // Prestaties: resource list
     const double mhz = readCpuMhz();
@@ -2168,6 +2222,43 @@ void TaskManager::refresh()
         }
         m_perfFoot->setText(foot);
         m_perfFoot->setVisible(!foot.isEmpty());
+    }
+
+    showProcesses();
+}
+
+// Fills the Processen tree and the Details table from the last sample, filtered by the search box
+void TaskManager::showProcesses()
+{
+    if (!m_sample)
+        return;
+    const int cpuPct = m_sample->cpuPct;
+    const int ramPct = m_sample->ramPct;
+    const double totGb = m_sample->totGb;
+    const double diskPct = m_sample->diskPct;
+    const double netPct = m_sample->netPct;
+
+    const QString filter = m_search->text().trimmed().toLower();
+    QList<ProcInfo> appProcs, bgProcs, shellProcs;
+    for (const auto &p : std::as_const(m_sample->procs)) {
+        if (!filter.isEmpty() && !p.name.toLower().contains(filter) && !QString::number(p.pid).contains(filter)
+            && !p.windowTitle.toLower().contains(filter) && !p.displayName.toLower().contains(filter))
+            continue;
+        if (p.category == CatApp) appProcs << p;
+        else if (p.category == CatShell) shellProcs << p;
+        else bgProcs << p;
+    }
+
+    // Open built-in Arento windows (they all live inside the shell process).
+    struct BuiltinWin { QPointer<WinWindow> win; QString title; QString appId; };
+    QList<BuiltinWin> builtinWins;
+    if (QWidget *top = window()) {
+        for (WinWindow *w : top->findChildren<WinWindow *>()) {
+            const QString t = w->title();
+            if (!filter.isEmpty() && !t.toLower().contains(filter))
+                continue;
+            builtinWins.append({w, t, w->property("arentoAppId").toString()});
+        }
     }
 
     // Processen: grouped tree (Apps / Achtergrondprocessen / Arento-processen) with heat-map cells
@@ -2523,10 +2614,11 @@ static QHash<int, QString> readX11WindowPids()
 
     XErrorHandler prev = XSetErrorHandler(tmIgnoreX11Errors);
     const Window root = DefaultRootWindow(dpy);
-    const Atom clientList = XInternAtom(dpy, "_NET_CLIENT_LIST", False);
-    const Atom wmPid = XInternAtom(dpy, "_NET_WM_PID", False);
-    const Atom netWmName = XInternAtom(dpy, "_NET_WM_NAME", False);
-    const Atom utf8 = XInternAtom(dpy, "UTF8_STRING", False);
+    // Atoms never change: one round trip each, once
+    static const Atom clientList = XInternAtom(dpy, "_NET_CLIENT_LIST", False);
+    static const Atom wmPid = XInternAtom(dpy, "_NET_WM_PID", False);
+    static const Atom netWmName = XInternAtom(dpy, "_NET_WM_NAME", False);
+    static const Atom utf8 = XInternAtom(dpy, "UTF8_STRING", False);
 
     Atom type = 0;
     int fmt = 0;
@@ -2553,7 +2645,7 @@ static QHash<int, QString> readX11WindowPids()
     }
     if (data)
         XFree(data);
-    XSync(dpy, False);
+    // Every request above waits for its reply, so its errors have arrived: no XSync needed
     XSetErrorHandler(prev);
     return out;
 }

@@ -1,4 +1,5 @@
 #include "gaming.h"
+#include "asyncproc.h"
 #include "acrylic.h"
 #include "popups.h"
 #include <QGuiApplication>
@@ -250,6 +251,14 @@ bool launchWithHybridGpu(const QString &program, const QStringList &args)
     return p.startDetached();
 }
 
+namespace {
+QString &cachedGpuName()
+{
+    static QString name; // GUI thread only
+    return name;
+}
+} // namespace
+
 StackStatus probeGamingStack()
 {
     StackStatus st;
@@ -282,19 +291,57 @@ StackStatus probeGamingStack()
         if (st.hasProton) break;
     }
 
-    QProcess p;
-    p.start("lspci", {});
-    if (p.waitForFinished(1000)) {
-        for (const QString &ln : QString::fromUtf8(p.readAllStandardOutput()).split('\n')) {
-            if (ln.contains("VGA", Qt::CaseInsensitive) || ln.contains("3D controller", Qt::CaseInsensitive)) {
-                st.gpuName = ln.section(':', 2).trimmed();
-                break;
-            }
-        }
-    }
-    if (st.gpuName.isEmpty())
-        st.gpuName = "Standaard grafische adapter";
+    st.gpuName = cachedGpuName().isEmpty() ? QStringLiteral("Standaard grafische adapter") : cachedGpuName();
     return st;
+}
+
+QString gpuNameFromLspci(const QString &lspciOutput)
+{
+    for (const QString &ln : lspciOutput.split('\n')) {
+        if (ln.contains("VGA", Qt::CaseInsensitive) || ln.contains("3D controller", Qt::CaseInsensitive))
+            return ln.section(':', 2).trimmed();
+    }
+    return QString();
+}
+
+void queryGpuName(QObject *context, std::function<void(const QString &)> onName)
+{
+    if (!cachedGpuName().isEmpty()) {
+        onName(cachedGpuName());
+        return;
+    }
+    AsyncProc::run("lspci", {}, context, [onName](int code, const QString &out, const QString &) {
+        const QString name = code == 0 ? gpuNameFromLspci(out) : QString();
+        if (name.isEmpty())
+            return; // keep the generic name
+        cachedGpuName() = name;
+        onName(name);
+    }, 5000);
+}
+
+void stopRecorderAsync(QProcess *proc, int graceMs, std::function<void()> onDone)
+{
+    if (proc->state() == QProcess::NotRunning) {
+        onDone();
+        return;
+    }
+    QObject::connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), proc,
+                     [onDone](int, QProcess::ExitStatus) { onDone(); });
+    if (proc->program().contains("wf-recorder") && proc->processId() > 0) {
+        ::kill(static_cast<pid_t>(proc->processId()), SIGINT);
+    } else {
+        proc->write("q\n");
+        proc->closeWriteChannel();
+    }
+    // Timers are children of proc: they vanish with it
+    QTimer::singleShot(graceMs, proc, [proc] {
+        if (proc->state() != QProcess::NotRunning)
+            proc->terminate();
+    });
+    QTimer::singleShot(2 * graceMs, proc, [proc] {
+        if (proc->state() != QProcess::NotRunning)
+            proc->kill();
+    });
 }
 
 QPair<QString, QString> parseSteamManifest(const QString &acfText)
@@ -537,6 +584,14 @@ GameBarOverlay::~GameBarOverlay()
     };
     stopGracefully(m_recProc);
     stopGracefully(m_replayProc);
+    // Recorders still finishing an earlier asynchronous stop have already been asked to quit
+    for (QProcess *p : findChildren<QProcess *>()) {
+        p->disconnect(); // no callbacks into the closing overlay
+        if (p->state() != QProcess::NotRunning && !p->waitForFinished(1500)) {
+            p->terminate();
+            p->waitForFinished(500);
+        }
+    }
 }
 
 void GameBarOverlay::setDarkTheme(bool dark)
@@ -600,37 +655,18 @@ void GameBarOverlay::toggleRecording()
         QProcess *proc = m_recProc;
         m_recProc = nullptr;
         proc->disconnect(this);
-        if (proc->state() == QProcess::Running) {
-            if (proc->program().contains("ffmpeg")) {
-                proc->write("q\n");
-                proc->closeWriteChannel();
-                if (!proc->waitForFinished(5000)) {
-                    proc->terminate();
-                    proc->waitForFinished(2000);
-                }
-            } else {
-                const qint64 pid = proc->processId();
-                if (pid > 0)
-                    ::kill(static_cast<pid_t>(pid), SIGINT);
-                else
-                    proc->terminate();
-                if (!proc->waitForFinished(3000)) {
-                    proc->terminate();
-                    proc->waitForFinished(2000);
-                }
-            }
-        }
-        const bool stillRunning = (proc->state() != QProcess::NotRunning);
-        const bool ok = !stillRunning && proc->exitStatus() == QProcess::NormalExit
-                        && proc->exitCode() == 0 && QFileInfo(m_recPath).size() > 0;
-        if (stillRunning)
-            connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), proc, &QObject::deleteLater);
-        else
+        m_recBtn->setText("\u23F3  Opname afronden...");
+        m_recBtn->setEnabled(false);
+        const int graceMs = proc->program().contains("ffmpeg") ? 5000 : 3000;
+        Gaming::stopRecorderAsync(proc, graceMs, [this, proc, path = m_recPath] {
+            const bool ok = proc->exitStatus() == QProcess::NormalExit && proc->exitCode() == 0
+                            && QFileInfo(path).size() > 0;
             proc->deleteLater();
-        m_recBtn->setText("\u23FA  Gameplay opnemen (MP4)");
-        emit toastRequested("Arento Game Bar", ok ? "Gameplay-opname opgeslagen in Video's."
-                                                  : (stillRunning ? "Gameplay-opname wordt afgerond..."
-                                                                  : "Gameplay-opname afgebroken of mislukt."));
+            m_recBtn->setEnabled(true);
+            m_recBtn->setText("\u23FA  Gameplay opnemen (MP4)");
+            emit toastRequested("Arento Game Bar", ok ? "Gameplay-opname opgeslagen in Video's."
+                                                      : "Gameplay-opname afgebroken of mislukt.");
+        });
         return;
     }
     const bool isWayland = !qEnvironmentVariable("WAYLAND_DISPLAY").isEmpty();
@@ -688,15 +724,8 @@ void GameBarOverlay::toggleReplayBuffer()
     if (m_replayProc) {
         QProcess *proc = m_replayProc;
         m_replayProc = nullptr;
-        if (proc->state() == QProcess::Running) {
-            proc->write("q\n");
-            proc->closeWriteChannel();
-            if (!proc->waitForFinished(3000)) {
-                proc->terminate();
-                proc->waitForFinished(1000);
-            }
-        }
-        proc->deleteLater();
+        m_replayStopping = proc;
+        Gaming::stopRecorderAsync(proc, 3000, [proc] { proc->deleteLater(); });
         m_replayBtn->setText("\u21BA  Replay Buffer (30s): UIT");
         emit toastRequested("Arento Game Bar", "30s Replay Buffer gestopt.");
         return;
@@ -704,6 +733,10 @@ void GameBarOverlay::toggleReplayBuffer()
     if (QStandardPaths::findExecutable("ffmpeg").isEmpty()) {
         emit toastRequested("Arento Game Bar", "Installeer ffmpeg voor de Replay Buffer.");
         return;
+    }
+    if (m_replayStopping) {
+        // The previous buffer writes into the same segment files
+        m_replayStopping->kill();
     }
     const QString runtimeBase = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
     const QString ringDir = (runtimeBase.isEmpty()
@@ -737,7 +770,9 @@ void GameBarOverlay::saveReplayClip()
     QDir rdir(ringDir);
     QFileInfoList segs = rdir.entryInfoList({"seg_*.mp4"}, QDir::Files | QDir::NoSymLinks, QDir::Time | QDir::Reversed);
     // Exclude the newest (currently open/actively written) segment while the replay buffer is running
-    if (m_replayProc && m_replayProc->state() == QProcess::Running && !segs.isEmpty())
+    const bool writing = (m_replayProc && m_replayProc->state() == QProcess::Running)
+                         || (m_replayStopping && m_replayStopping->state() != QProcess::NotRunning);
+    if (writing && !segs.isEmpty())
         segs.removeLast();
     if (segs.isEmpty()) {
         emit toastRequested("Arento Game Bar", "Geen voltooide replay-segmenten gevonden.");
