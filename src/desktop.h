@@ -192,6 +192,7 @@ private:
     QRect taskbarIconRect(const QString &appId) const;
     void minimizeWindow(int id);
     void closeWindow(int id);
+    void forgetVirtualDesktopState(int winId);
     void onTaskbarWindowClicked(int id);
     void raiseOverlays();
     void applyGlobalTheme(bool dark);

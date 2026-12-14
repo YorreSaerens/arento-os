@@ -1893,6 +1893,8 @@ void Desktop::setBackgroundColor(const QString &hexColor)
 {
     m_bgColor = hexColor;
     m_wallpaper = QPixmap();
+    // A color choice also replaces the default picture, so a desktop switch keeps the color
+    m_defaultWallpaper = QPixmap();
     Acrylic::updateBackdrop(m_wallpaper, QColor(m_bgColor), size());
     update();
     m_taskbar->update();
@@ -2659,12 +2661,22 @@ void Desktop::minimizeWindow(int id)
     }
 }
 
+void Desktop::forgetVirtualDesktopState(int winId)
+{
+    if (auto anim = m_vdeskAnims.take(winId))
+        anim->stop();
+    m_vdeskTargetPos.remove(winId);
+    m_vdeskMinimized.remove(winId);
+    m_showDesktopHidden.remove(winId);
+}
+
 void Desktop::closeWindow(int id)
 {
     if (auto *win = m_windows.take(id)) {
         m_windowAppIds.remove(id);
         m_windowDesktop.remove(id);
         m_stickyAllDesktops.remove(id);
+        forgetVirtualDesktopState(id);
         if (m_snapGroups.contains(id)) {
             const int partner = m_snapGroups.take(id);
             m_snapGroups.remove(partner);
@@ -3035,6 +3047,7 @@ void Desktop::mergeWindowAsTab(int winId)
         m_windowAppIds.remove(otherId);
         m_windowDesktop.remove(otherId);
         m_stickyAllDesktops.remove(otherId);
+        forgetVirtualDesktopState(otherId);
         m_pinnedOnTop.remove(otherId);
         if (m_snapGroups.contains(otherId)) {
             const int partner = m_snapGroups.take(otherId);
@@ -3329,12 +3342,15 @@ void Desktop::switchVirtualDesktop(int desktopIndex)
     const int prevDesktop = m_currentDesktop;
     const int dir = (nextIdx > prevDesktop) ? 1 : -1;
 
-    // Exit Show Desktop cleanly before switching so hidden windows aren't misclassified as minimized
+    // Exit Show Desktop before switching: restore what it hid, so those windows
+    // aren't recorded as minimized and external windows come back too
     if (m_showDesktopActive) {
         if (m_x11)
             m_x11->setShowingDesktop(false);
-        for (int wid : std::as_const(m_showDesktopHidden))
-            m_vdeskMinimized.remove(wid);
+        for (int wid : std::as_const(m_showDesktopHidden)) {
+            if (auto *w = m_windows.value(wid, nullptr))
+                w->show();
+        }
         m_showDesktopActive = false;
         m_showDesktopHidden.clear();
     }
@@ -3401,8 +3417,9 @@ void Desktop::switchVirtualDesktop(int desktopIndex)
                 anim->setStartValue(QPoint(target.x() + dir * 70, target.y()));
                 anim->setEndValue(target);
                 m_vdeskAnims[wid] = anim;
-                connect(anim, &QObject::destroyed, this, [this, wid, anim] {
-                    if (m_vdeskAnims.value(wid) == anim) {
+                connect(anim, &QObject::destroyed, this, [this, wid] {
+                    // QPointer is already cleared here; a live replacement animation stays
+                    if (m_vdeskAnims.contains(wid) && !m_vdeskAnims.value(wid)) {
                         m_vdeskAnims.remove(wid);
                         m_vdeskTargetPos.remove(wid);
                     }
