@@ -761,6 +761,25 @@ QPair<QRect, QRect> SnapDividerHandle::computeSplitRects(const QRect &workArea, 
     return {leftRect, rightRect};
 }
 
+bool SnapDividerHandle::pairIsFrontmost(const QList<SnapStackWindow> &topToBottom, int splitX)
+{
+    // Room for window borders and size increments of the two clients
+    constexpr int kSlack = 24;
+    if (topToBottom.size() < 2)
+        return false;
+    int sides = 0;
+    for (int i = 0; i < 2; ++i) {
+        const SnapStackWindow &w = topToBottom.at(i);
+        if (w.side == 0)
+            return false;
+        const int edge = w.side < 0 ? w.geometry.x() + w.geometry.width() : w.geometry.x();
+        if (qAbs(edge - splitX) > kSlack)
+            return false;
+        sides |= w.side < 0 ? 1 : 2;
+    }
+    return sides == 3;
+}
+
 void SnapDividerHandle::attachToSplit(const QRect &workArea, double initialRatio)
 {
     m_workArea = workArea;
@@ -781,13 +800,19 @@ void SnapDividerHandle::repositionHandle()
 {
     if (!m_workArea.isValid()) return;
     const int splitX = m_workArea.x() + qRound(m_workArea.width() * m_ratio);
-    setGeometry(splitX - 4, m_workArea.y(), 8, m_workArea.height());
+    // A floating handle is positioned in global coordinates
+    setGeometry(QRect(splitX - 4, m_workArea.y(), 8, m_workArea.height())
+                    .translated(PopupHost::desktopOrigin(this)));
+    PopupHost::syncPlacement(this);
 }
 
 void SnapDividerHandle::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
+    // Floating without a compositor: nothing shows through, so paint the whole strip
+    if (isWindow() && !testAttribute(Qt::WA_TranslucentBackground))
+        p.fillRect(rect(), m_dark ? QColor(39, 39, 42) : QColor(212, 212, 216));
     if (m_hovered || m_dragging) {
         p.fillRect(rect(), m_dark ? QColor(20, 20, 24, 210) : QColor(235, 238, 244, 210));
         p.setPen(Qt::NoPen);
@@ -824,7 +849,7 @@ void SnapDividerHandle::mousePressEvent(QMouseEvent *e)
 void SnapDividerHandle::mouseMoveEvent(QMouseEvent *e)
 {
     if (m_dragging && m_workArea.width() > 0) {
-        const QPoint parentPos = mapToParent(e->pos());
+        const QPoint parentPos = mapToParent(e->pos()) - PopupHost::desktopOrigin(this);
         const double nextRatio = qBound(0.25, double(parentPos.x() - m_workArea.x()) / double(m_workArea.width()), 0.75);
         if (qAbs(nextRatio - m_ratio) > 0.002) {
             m_ratio = nextRatio;

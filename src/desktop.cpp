@@ -453,10 +453,21 @@ Desktop::Desktop(QWidget *parent)
     m_snapDivider = new SnapDividerHandle(this);
     m_snapDivider->setDarkTheme(m_dark);
     connect(m_snapDivider, &SnapDividerHandle::splitRatioChanged, this, &Desktop::applySnapSplitRatio);
+    if (DisplayBackend::isX11()) {
+        // Snapped external apps are above the desktop window, so their handle has to float.
+        // Wayland has no window tracker, hence no external snap pairs.
+        m_floatingSnapDivider = new SnapDividerHandle(this);
+        m_floatingSnapDivider->setDarkTheme(m_dark);
+        PopupHost::makeFloating(m_floatingSnapDivider, this,
+                                PopupHost::Options{m_x11->compositorActive(), false, false});
+        connect(m_floatingSnapDivider, &SnapDividerHandle::splitRatioChanged,
+                this, &Desktop::applySnapSplitRatio);
+    }
 
     m_extHoverTimer = new QTimer(this);
     m_extHoverTimer->setInterval(180);
     connect(m_extHoverTimer, &QTimer::timeout, this, &Desktop::pollExternalMaximizeHover);
+    connect(m_extHoverTimer, &QTimer::timeout, this, &Desktop::updateFloatingSnapDivider);
     m_extHoverTimer->start();
 
     // Touchpad & Touchscreen Gesture Engine (4-finger 1:1 desktop swipe, 3-finger & edge swipes)
@@ -527,7 +538,7 @@ Desktop::Desktop(QWidget *parent)
                 m_snapPair.rightWinId = chosenIsRight ? winId : m_activeWindowId;
                 m_snapPair.ratio = (zone == WinWindow::SnapRightOneThird) ? 0.6667
                                  : (zone == WinWindow::SnapLeftTwoThirds) ? 0.6667 : 0.5;
-                m_snapDivider->attachToSplit(workArea, m_snapPair.ratio);
+                attachSnapDivider(workArea);
             }
         } else if (m_lastSnappedExtXid != 0) {
             const bool chosenIsRight = (zone == WinWindow::SnapRight || zone == WinWindow::SnapRightOneThird);
@@ -537,7 +548,7 @@ Desktop::Desktop(QWidget *parent)
                 if (chosenIsLeft) { m_snapPair.leftWinId = winId; m_snapPair.rightExtXid = m_lastSnappedExtXid; }
                 else { m_snapPair.leftExtXid = m_lastSnappedExtXid; m_snapPair.rightWinId = winId; }
                 m_snapPair.ratio = (zone == WinWindow::SnapRightOneThird || zone == WinWindow::SnapLeftTwoThirds) ? 0.6667 : 0.5;
-                m_snapDivider->attachToSplit(workArea, m_snapPair.ratio);
+                attachSnapDivider(workArea);
             }
         }
         activateWindow(winId);
@@ -562,7 +573,7 @@ Desktop::Desktop(QWidget *parent)
                 else { m_snapPair.leftWinId = m_activeWindowId; m_snapPair.rightExtXid = xid; }
             }
             m_snapPair.ratio = initRatio;
-            m_snapDivider->attachToSplit(workArea, m_snapPair.ratio);
+            attachSnapDivider(workArea);
         }
     });
 
@@ -929,6 +940,7 @@ void Desktop::applyGlobalTheme(bool dark)
     if (m_snapAssist) m_snapAssist->setDarkTheme(dark);
     if (m_extSnapFlyout) m_extSnapFlyout->setDarkTheme(dark);
     if (m_snapDivider) m_snapDivider->setDarkTheme(dark);
+    if (m_floatingSnapDivider) m_floatingSnapDivider->setDarkTheme(dark);
     if (m_desktopHud) m_desktopHud->setDarkTheme(dark);
     if (m_osd) m_osd->setDarkTheme(dark);
     syncExternalThemes(dark);
@@ -2687,7 +2699,7 @@ void Desktop::closeWindow(int id)
         }
         if (m_snapPair.leftWinId == id || m_snapPair.rightWinId == id) {
             m_snapPair = {};
-            if (m_snapDivider) m_snapDivider->detach();
+            detachSnapDivider();
         }
         m_aeroShakenIds.removeAll(id);
         m_taskbar->removeWindow(id);
@@ -3052,7 +3064,7 @@ void Desktop::mergeWindowAsTab(int winId)
         }
         if (m_snapPair.leftWinId == otherId || m_snapPair.rightWinId == otherId) {
             m_snapPair = {};
-            if (m_snapDivider) m_snapDivider->detach();
+            detachSnapDivider();
         }
         m_aeroShakenIds.removeAll(otherId);
         m_focusHistory.removeAll(QString("i:%1").arg(otherId));
@@ -4168,6 +4180,90 @@ void Desktop::pollExternalMaximizeHover()
     }
     m_extHoverTicks = 0;
     m_extHoverCandidateXid = 0;
+}
+
+void Desktop::attachSnapDivider(const QRect &workArea)
+{
+    const bool external = m_snapPair.leftExtXid != 0 || m_snapPair.rightExtXid != 0;
+    if (external && m_floatingSnapDivider) {
+        m_snapDivider->detach();
+        m_floatingSnapDivider->attachToSplit(workArea, m_snapPair.ratio);
+        // The tracker has not seen the new geometry yet: the timer shows it once the pair is there
+        m_floatingSnapDivider->hide();
+    } else {
+        if (m_floatingSnapDivider)
+            m_floatingSnapDivider->detach();
+        m_snapDivider->attachToSplit(workArea, m_snapPair.ratio);
+    }
+}
+
+void Desktop::detachSnapDivider()
+{
+    if (m_snapDivider)
+        m_snapDivider->detach();
+    if (m_floatingSnapDivider)
+        m_floatingSnapDivider->detach();
+}
+
+void Desktop::updateFloatingSnapDivider()
+{
+    SnapDividerHandle *handle = m_floatingSnapDivider;
+    if (!handle || !m_x11 || handle->isDragging())
+        return;
+
+    const unsigned long leftXid = m_snapPair.leftExtXid, rightXid = m_snapPair.rightExtXid;
+    bool show = (leftXid != 0 || rightXid != 0)
+                && !(m_lockScreen && m_lockScreen->isEngaged())
+                && !(m_taskView && m_taskView->isVisible())
+                && !(m_altTabOverlay && m_altTabOverlay->isVisible())
+                && !(m_securityScreen && m_securityScreen->isVisible());
+    if (show) {
+        const QPoint origin = mapToGlobal(QPoint(0, 0));
+        const QRect workArea(0, 0, width(), height() - m_taskbar->height());
+        QList<SnapStackWindow> stack;
+        // External windows are all above the desktop window and thus above every WinWindow
+        const QList<ExternalWindow> external = m_x11->windows();
+        const QList<unsigned long> order = m_x11->stackingOrder();
+        for (int i = order.size() - 1; i >= 0; --i) {
+            for (const ExternalWindow &ew : external) {
+                const QRect local = ew.geometry.translated(-origin);
+                if (ew.xid != order.at(i) || ew.minimized || !local.intersects(workArea))
+                    continue;
+                stack.append({local, ew.xid == leftXid ? -1 : ew.xid == rightXid ? 1 : 0});
+            }
+        }
+        const QObjectList kids = children(); // bottom to top
+        for (int i = kids.size() - 1; i >= 0; --i) {
+            auto *w = qobject_cast<WinWindow *>(kids.at(i));
+            if (!w || w->isWindow() || !w->isVisible())
+                continue;
+            const int id = m_windows.key(w, -1);
+            const int side = id == -1 ? 0 : id == m_snapPair.leftWinId ? -1 : id == m_snapPair.rightWinId ? 1 : 0;
+            stack.append({w->geometry(), side});
+        }
+        const int splitX = workArea.x() + qRound(workArea.width() * m_snapPair.ratio);
+        show = SnapDividerHandle::pairIsFrontmost(stack, splitX);
+    }
+    if (show) {
+        // Never across the shell's own floating popups and dialogs
+        const auto tops = QApplication::topLevelWidgets();
+        for (QWidget *top : tops) {
+            if (top != handle && top != window() && top->isVisible()
+                && !top->testAttribute(Qt::WA_TransparentForMouseEvents)
+                && top->geometry().intersects(handle->geometry())) {
+                show = false;
+                break;
+            }
+        }
+    }
+    if (show == handle->isVisible())
+        return;
+    if (show) {
+        handle->show();
+        handle->raise();
+    } else {
+        handle->hide();
+    }
 }
 
 void Desktop::applySnapSplitRatio(double ratio)

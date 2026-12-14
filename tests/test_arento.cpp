@@ -750,6 +750,16 @@ int main(int argc, char *argv[])
         divider.attachToSplit(QRect(0, 0, 1280, 720), 0.60);
         ARENTO_ASSERT(divider.isVisible() && qAbs(divider.splitRatio() - 0.60) < 0.001,
                       "SnapDividerHandle attaches to shared vertical edge of Snap Group");
+        {
+            const SnapStackWindow left{QRect(0, 0, 600, 700), -1}, right{QRect(600, 0, 400, 700), 1};
+            const SnapStackWindow other{QRect(300, 100, 500, 400), 0}, moved{QRect(100, 0, 300, 700), -1};
+            ARENTO_ASSERT(SnapDividerHandle::pairIsFrontmost({right, left, other}, 600)
+                              && !SnapDividerHandle::pairIsFrontmost({other, left, right}, 600)
+                              && !SnapDividerHandle::pairIsFrontmost({left, other, right}, 600)
+                              && !SnapDividerHandle::pairIsFrontmost({moved, right}, 600)
+                              && !SnapDividerHandle::pairIsFrontmost({left}, 600),
+                          "Floating snap divider only shows when the snapped pair is front-most");
+        }
         divider.detach();
 
         const auto scalePlan = DisplayBackend::computeFractionalScalePlan(1.5);

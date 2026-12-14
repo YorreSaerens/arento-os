@@ -52,6 +52,8 @@ public:
     QList<ExternalWindow> windows() const { return m_lastWindows; }
     // True when xid is a tracked (taskbar-eligible) external client window
     bool isTrackedWindow(unsigned long xid) const;
+    // Client windows from bottom to top (_NET_CLIENT_LIST_STACKING); empty when unknown
+    QList<unsigned long> stackingOrder() const;
 
 signals:
     void windowsChanged(const QList<ExternalWindow> &windows, unsigned long activeXid);

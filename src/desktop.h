@@ -200,6 +200,11 @@ private:
     void onExternalWindowSnapped(unsigned long xid, int zoneInt);
     void pollExternalMaximizeHover();
     void applySnapSplitRatio(double ratio);
+    // Shows the handle that fits m_snapPair: a child of the desktop for two Arento windows,
+    // a floating one when an external window is part of the pair
+    void attachSnapDivider(const QRect &workArea);
+    void detachSnapDivider();
+    void updateFloatingSnapDivider();
     void onWindowDragMoved(int id, const QPoint &desktopPos);
     void onWindowDragFinished(int id, const QPoint &desktopPos, bool *handled);
     void onAeroShake(int id);
@@ -265,6 +270,7 @@ private:
     SnapAssistOverlay *m_snapAssist = nullptr;
     ExternalSnapFlyout *m_extSnapFlyout = nullptr;
     SnapDividerHandle *m_snapDivider = nullptr;
+    SnapDividerHandle *m_floatingSnapDivider = nullptr; // X11 only, above external app windows
     QTimer *m_extHoverTimer = nullptr;
     unsigned long m_extHoverCandidateXid = 0;
     int m_extHoverTicks = 0;

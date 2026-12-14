@@ -369,6 +369,27 @@ void X11WindowTracker::minimizeWindow(unsigned long xid)
     XFlush(d->display);
 }
 
+QList<unsigned long> X11WindowTracker::stackingOrder() const
+{
+    QList<unsigned long> order;
+    if (!d->display)
+        return order;
+    ScopedX11ErrorGuard guard(d->display);
+    Atom actualType = None;
+    int actualFormat = 0;
+    unsigned long nitems = 0, bytesAfter = 0;
+    unsigned char *prop = nullptr;
+    if (XGetWindowProperty(d->display, d->root, XInternAtom(d->display, "_NET_CLIENT_LIST_STACKING", False),
+                           0, 256, False, XA_WINDOW, &actualType, &actualFormat, &nitems, &bytesAfter,
+                           &prop) == Success && prop) {
+        const auto *wins = reinterpret_cast<const Window *>(prop);
+        for (unsigned long i = 0; i < nitems; ++i)
+            order << static_cast<unsigned long>(wins[i]);
+        XFree(prop);
+    }
+    return order;
+}
+
 bool X11WindowTracker::isTrackedWindow(unsigned long xid) const
 {
     if (xid == 0)
