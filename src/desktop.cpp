@@ -765,6 +765,14 @@ Desktop::Desktop(QWidget *parent)
 
 Desktop::~Desktop()
 {
+    // The slide animations belong to the windows, which outlive our members: their destroyed
+    // handler must not reach the maps any more
+    for (auto *w : std::as_const(m_windows)) {
+        if (!w) continue;
+        const auto anims = w->findChildren<QPropertyAnimation *>();
+        for (auto *anim : anims)
+            anim->disconnect(this);
+    }
     for (Taskbar *tb : m_secondaryTaskbars) {
         if (tb && !tb->parent())
             delete tb;
