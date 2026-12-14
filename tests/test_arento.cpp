@@ -4620,6 +4620,84 @@ int main(int argc, char *argv[])
         baQs.hide();
     }
 
+    // ---- #231: Explorer keeps slow work off the GUI thread ----
+    {
+        auto waitUntil = [](const std::function<bool()> &done) {
+            QElapsedTimer t;
+            t.start();
+            while (!done() && t.elapsed() < 10000)
+                QApplication::processEvents(QEventLoop::AllEvents, 20);
+            return done();
+        };
+        const auto zipPlan = Explorer::extractPlan("/a/b.zip", "/a/b");
+        const auto szPlan = Explorer::extractPlan("/a/b.7z", "/a/b");
+        ARENTO_ASSERT(zipPlan.first == "unzip" && zipPlan.second.contains("-P") &&
+                      szPlan.first == "7z" && szPlan.second.contains("-p"),
+                      "Verkenner: uitpakken vraagt nooit interactief om een wachtwoord");
+
+        // A tool that reads stdin (a password prompt) gets end-of-file instead of hanging
+        int jobResult = -1;
+        Explorer::startArchiveJob("sh", {"-c", "cat >/dev/null"}, QString(), "test",
+                                  [&jobResult](bool ok, bool) { jobResult = ok ? 1 : 0; });
+        const bool jobWasAsync = jobResult == -1;
+        ARENTO_ASSERT(jobWasAsync && waitUntil([&] { return jobResult != -1; }) && jobResult == 1,
+                      "Verkenner: archieftaak loopt asynchroon en zonder open invoer");
+
+        bool jobCancelled = false;
+        QElapsedTimer jobTimer;
+        jobTimer.start();
+        Explorer::startArchiveJob("sh", {"-c", "exec sleep 30"}, QString(), "test",
+                                  [&jobCancelled](bool ok, bool cancelled) { jobCancelled = !ok && cancelled; });
+        QDialog *progress = nullptr;
+        waitUntil([&] {
+            for (QWidget *w : QApplication::topLevelWidgets())
+                if (w->objectName() == "archiveProgress" && w->isVisible())
+                    progress = qobject_cast<QDialog *>(w);
+            return progress != nullptr;
+        });
+        if (auto *cancelBtn = progress ? progress->findChild<QPushButton *>("archiveCancel") : nullptr)
+            cancelBtn->click();
+        ARENTO_ASSERT(waitUntil([&] { return jobCancelled; }) && jobTimer.elapsed() < 10000,
+                      "Verkenner: archieftaak toont voortgang en is te annuleren");
+
+        QTemporaryDir slowTmp;
+        {
+            QFile f(slowTmp.path() + "/abc.txt");
+            if (f.open(QIODevice::WriteOnly)) f.write("abc");
+        }
+        QImage picture(40, 30, QImage::Format_RGB32);
+        picture.fill(Qt::red);
+        picture.save(slowTmp.path() + "/rood.png");
+        ARENTO_ASSERT(ExplorerExtras::sha256OfFile(slowTmp.path() + "/abc.txt") ==
+                          "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                      "ExplorerExtras::sha256OfFile hashes a file");
+        std::atomic_bool stop{true};
+        ARENTO_ASSERT(ExplorerExtras::sha256OfFile(slowTmp.path() + "/abc.txt", &stop).isEmpty(),
+                      "ExplorerExtras::sha256OfFile can be cancelled");
+
+        DiskTreemapDialog treemap(slowTmp.path(), false);
+        ARENTO_ASSERT(treemap.isScanning() && waitUntil([&] { return !treemap.isScanning(); }),
+                      "DiskTreemapDialog scans in the background");
+
+        Explorer slowEx(slowTmp.path());
+        slowEx.show();
+        if (auto *detPane = slowEx.findChild<QWidget *>("detailsPane")) detPane->setVisible(true);
+        slowEx.toggleSplitView();
+        QTreeView *split = nullptr;
+        for (QTreeView *tv : slowEx.findChildren<QTreeView *>())
+            if (tv->objectName() != "detailsView" && !qobject_cast<QTreeWidget *>(tv) && tv->model())
+                split = tv;
+        auto *model = split ? qobject_cast<QFileSystemModel *>(split->model()) : nullptr;
+        if (split && model)
+            split->selectionModel()->select(model->index(slowTmp.path() + "/rood.png"),
+                                            QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        slowEx.setSplitPaneActive(true);
+        auto *detMeta = slowEx.findChild<QLabel *>("detMeta");
+        const bool metaWasPending = detMeta && !detMeta->text().contains("Afmetingen");
+        ARENTO_ASSERT(metaWasPending && waitUntil([&] { return detMeta->text().contains("Afmetingen: 40"); }),
+                      "Verkenner: detailpaneel vult de metadata asynchroon aan");
+    }
+
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
     return 0;
 }

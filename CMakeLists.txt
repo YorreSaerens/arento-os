@@ -117,6 +117,7 @@ add_library(arento_core STATIC
     src/powertoys.cpp
     src/powertoys.h
     src/asyncproc.h
+    src/asynctask.h
     src/globalhotkeys.cpp
     src/globalhotkeys.h
     src/snihost.cpp

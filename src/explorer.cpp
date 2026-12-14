@@ -72,6 +72,9 @@
 #include <QCheckBox>
 #include <QPushButton>
 #include "asyncproc.h"
+#include "asynctask.h"
+#include <QImageIOHandler>
+#include <QSet>
 #include <QCache>
 #include <QMutex>
 #include <QMutexLocker>
@@ -2154,6 +2157,7 @@ void Explorer::rebuildThisPcPage()
 
 void Explorer::applyNameFilters()
 {
+    ++*m_searchGeneration; // a running content search must not overwrite the new filter
     if (m_groupByMode != GroupByMode::None && !isVirtualUri(m_currentPath)) {
         rebuildGroupedView();
         return;
@@ -2822,10 +2826,63 @@ void Explorer::toggleDetailsPane()
     updateDetailsPane();
 }
 
+namespace {
+// Slow parts of the details pane, collected on a worker thread
+struct DetailsProbe {
+    QImage preview;
+    QString extraMeta;
+};
+
+DetailsProbe probeDetails(const QString &path)
+{
+    DetailsProbe out;
+    const QFileInfo fi(path);
+    const QString ext = fi.suffix().toLower();
+    static const QStringList imgExts = {"png", "jpg", "jpeg", "webp", "bmp", "gif"};
+
+    if (!fi.isDir() && imgExts.contains(ext)) {
+        QImageReader r(path);
+        r.setAutoTransform(true);
+        const QSize origSz = r.size();
+        if (origSz.isValid()) {
+            // Decode at preview size only; the scaled size applies before the EXIF rotation
+            QSize box(236, 176);
+            if (r.transformation() & QImageIOHandler::TransformationRotate90)
+                box.transpose();
+            if (origSz.width() > box.width() || origSz.height() > box.height())
+                r.setScaledSize(origSz.scaled(box, Qt::KeepAspectRatio).expandedTo(QSize(1, 1)));
+        }
+        out.preview = r.read();
+        if (!out.preview.isNull() && origSz.isValid())
+            out.extraMeta = QString("\nAfmetingen: %1 × %2 px").arg(origSz.width()).arg(origSz.height());
+    } else if (!fi.isDir() && ext == "pdf" && !QStandardPaths::findExecutable("pdftoppm").isEmpty()) {
+        QTemporaryDir tmpDir;
+        if (tmpDir.isValid()) {
+            const QString tmpBase = tmpDir.filePath("pdf_prev");
+            QProcess proc;
+            proc.start("pdftoppm", {"-png", "-f", "1", "-l", "1", "-singlefile", "-scale-to", "236", path, tmpBase});
+            if (proc.waitForFinished(2500))
+                out.preview.load(tmpBase + ".png");
+        }
+    } else if (fi.isDir()) {
+        const int cnt = QDir(path).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size();
+        out.extraMeta = QString("\nInhoud: %1 item(s)").arg(cnt);
+    }
+
+    const auto rich = ExplorerExtras::probeRichMetadata(path);
+    if (!rich.exifSummary.isEmpty()) out.extraMeta += "\nEXIF: " + rich.exifSummary;
+    if (!rich.audioSummary.isEmpty()) out.extraMeta += "\nAudio: " + rich.audioSummary;
+    if (!rich.videoSummary.isEmpty()) out.extraMeta += "\nVideo: " + rich.videoSummary;
+    if (!rich.shareStatus.isEmpty()) out.extraMeta += "\nDeelstatus: " + rich.shareStatus;
+    return out;
+}
+} // namespace
+
 void Explorer::updateDetailsPane()
 {
     if (!m_detailsPane->isVisible())
         return;
+    const int generation = ++*m_detailsGeneration;
     m_detTextPreview->hide();
     const auto sel = selectedFileIndexes();
     if (sel.isEmpty()) {
@@ -2845,22 +2902,17 @@ void Explorer::updateDetailsPane()
     m_detTitle->setText(fi.fileName());
 
     QString extraMeta;
-    static const QStringList imgExts = {"png", "jpg", "jpeg", "webp", "bmp", "gif"};
     static const QStringList txtExts = {"txt", "md", "json", "xml", "yml", "yaml", "ini", "conf", "sh", "py", "cpp", "h", "c", "js", "ts", "css", "html", "log", "csv"};
 
-    if (!fi.isDir() && imgExts.contains(ext)) {
-        QImageReader r(fi.absoluteFilePath());
-        r.setAutoTransform(true);
-        const QSize origSz = r.size();
-        const QImage img = r.read();
-        if (!img.isNull()) {
-            m_detIcon->setPixmap(QPixmap::fromImage(img).scaled(236, 176, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-            if (origSz.isValid())
-                extraMeta = QString("\nAfmetingen: %1 \u00D7 %2 px").arg(origSz.width()).arg(origSz.height());
-        } else {
-            m_detIcon->setPixmap(sharedIconProvider()->icon(fi).pixmap(64, 64));
-        }
-    } else if (!fi.isDir() && txtExts.contains(ext) && fi.size() < 2 * 1024 * 1024) {
+    // Generic icon first; images and PDFs get their preview when the worker is done. Not the
+    // icon provider for images: it would decode the whole file right here.
+    static const QStringList imgExts = {"png", "jpg", "jpeg", "webp", "bmp", "gif"};
+    if (!fi.isDir() && imgExts.contains(ext))
+        m_detIcon->setPixmap(WinIcons::fileDoc(64).pixmap(64, 64));
+    else
+        m_detIcon->setPixmap(sharedIconProvider()->icon(fi).pixmap(64, 64));
+
+    if (!fi.isDir() && txtExts.contains(ext) && fi.size() < 2 * 1024 * 1024) {
         m_detIcon->setPixmap(sharedIconProvider()->icon(fi).pixmap(48, 48));
         QFile f(fi.absoluteFilePath());
         if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -2869,37 +2921,36 @@ void Explorer::updateDetailsPane()
             m_detTextPreview->show();
             extraMeta = QString("\nRegels (voorbeeld): %1").arg(raw.count('\n') + 1);
         }
-    } else if (!fi.isDir() && ext == "pdf" && !QStandardPaths::findExecutable("pdftoppm").isEmpty()) {
-        QTemporaryDir tmpDir;
-        const QString tmpBase = tmpDir.isValid() ? tmpDir.filePath("pdf_prev") : QString();
-        QProcess proc;
-        if (!tmpBase.isEmpty())
-            proc.start("pdftoppm", {"-png", "-f", "1", "-l", "1", "-singlefile", "-scale-to", "236", fi.absoluteFilePath(), tmpBase});
-        if (!tmpBase.isEmpty() && proc.waitForFinished(2500) && QFile::exists(tmpBase + ".png")) {
-            QPixmap pm(tmpBase + ".png");
-            m_detIcon->setPixmap(pm.scaled(236, 176, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        } else {
-            m_detIcon->setPixmap(sharedIconProvider()->icon(fi).pixmap(64, 64));
-        }
-    } else {
-        m_detIcon->setPixmap(sharedIconProvider()->icon(fi).pixmap(64, 64));
-        if (fi.isDir()) {
-            const int cnt = QDir(fi.absoluteFilePath()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size();
-            extraMeta = QString("\nInhoud: %1 item(s)").arg(cnt);
-        }
     }
 
-    const auto rich = ExplorerExtras::probeRichMetadata(fi.absoluteFilePath());
-    if (!rich.exifSummary.isEmpty()) extraMeta += "\nEXIF: " + rich.exifSummary;
-    if (!rich.audioSummary.isEmpty()) extraMeta += "\nAudio: " + rich.audioSummary;
-    if (!rich.videoSummary.isEmpty()) extraMeta += "\nVideo: " + rich.videoSummary;
-    if (!rich.shareStatus.isEmpty()) extraMeta += "\nDeelstatus: " + rich.shareStatus;
-    const QStringList tags = ExplorerExtras::FileTagStore::tagsForFile(fi.absoluteFilePath());
-    if (!tags.isEmpty()) extraMeta += "\nTags: " + tags.join(", ");
+    const QString path = fi.absoluteFilePath();
+    setDetailsText(path, extraMeta);
+
+    // exiftool, ffprobe, pdftoppm, image decoding and directory listings run off the GUI thread
+    AsyncTask::run(this,
+        [path, generation, latest = m_detailsGeneration] {
+            return latest->load() == generation ? probeDetails(path) : DetailsProbe();
+        },
+        [this, path, extraMeta, generation](const DetailsProbe &probe) {
+            if (generation != m_detailsGeneration->load())
+                return; // another item was selected meanwhile
+            if (!probe.preview.isNull())
+                m_detIcon->setPixmap(QPixmap::fromImage(probe.preview)
+                                         .scaled(236, 176, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            setDetailsText(path, extraMeta + probe.extraMeta);
+        });
+}
+
+void Explorer::setDetailsText(const QString &path, const QString &extraMeta)
+{
+    const QFileInfo fi(path);
+    QString meta = extraMeta;
+    const QStringList tags = ExplorerExtras::FileTagStore::tagsForFile(path);
+    if (!tags.isEmpty()) meta += "\nTags: " + tags.join(", ");
 
     const QString sz = fi.isDir() ? "Bestandsmap" : formatSize(fi.size());
     m_detMeta->setText(QString("Type: %1%2\nGewijzigd: %3\nPad: %4")
-        .arg(sz, extraMeta, fi.lastModified().toString("dd-MM-yyyy HH:mm"), fi.absolutePath()));
+        .arg(sz, meta, fi.lastModified().toString("dd-MM-yyyy HH:mm"), fi.absolutePath()));
 }
 
 void Explorer::updateStatus()
@@ -2962,12 +3013,14 @@ void Explorer::openItem(const QModelIndex &index)
     else if (imgExts.contains(ext) && QSettings("Arento", "ArentoOS").value("apps/photosOpensImages", true).toBool())
         emit openImageRequested(path);
     else if (docExts.contains(ext)) {
-        QProcess chk;
-        chk.start("flatpak", {"info", "org.onlyoffice.desktopeditors"});
-        if (chk.waitForFinished(800) && chk.exitCode() == 0)
-            QProcess::startDetached("flatpak", {"run", "org.onlyoffice.desktopeditors", path});
-        else
-            QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+        // Context qApp: the document still opens when this window is closed meanwhile
+        AsyncProc::run("flatpak", {"info", "org.onlyoffice.desktopeditors"}, qApp,
+                       [path](int code, const QString &, const QString &) {
+            if (code == 0)
+                QProcess::startDetached("flatpak", {"run", "org.onlyoffice.desktopeditors", path});
+            else
+                QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+        }, 3000);
     } else
         QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 }
@@ -3803,13 +3856,19 @@ void Explorer::showProperties()
     hashLbl->setStyleSheet("font-family:monospace; font-size:11px; color:#52525b;");
     auto *hashBtn = new QPushButton("SHA-256 controlegetal berekenen", tDet);
     hashBtn->setEnabled(!fi.isDir());
-    connect(hashBtn, &QPushButton::clicked, &dlg, [path, hashLbl] {
-        QFile f(path);
-        if (f.open(QIODevice::ReadOnly)) {
-            QCryptographicHash h(QCryptographicHash::Sha256);
-            h.addData(&f);
-            hashLbl->setText("SHA-256: " + QString::fromLatin1(h.result().toHex()));
-        }
+    // Hashed on a worker thread; closing the dialog cancels it
+    auto cancelHash = std::make_shared<std::atomic_bool>(false);
+    connect(&dlg, &QDialog::finished, &dlg, [cancelHash] { cancelHash->store(true); });
+    connect(hashBtn, &QPushButton::clicked, &dlg, [path, hashLbl, hashBtn, cancelHash] {
+        hashBtn->setEnabled(false);
+        hashLbl->setText("SHA-256: bezig met berekenen...");
+        AsyncTask::run(hashLbl,
+            [path, cancelHash] { return ExplorerExtras::sha256OfFile(path, cancelHash.get()); },
+            [hashLbl, hashBtn](const QByteArray &hex) {
+                hashBtn->setEnabled(true);
+                hashLbl->setText(hex.isEmpty() ? QString("SHA-256: bestand kon niet worden gelezen")
+                                               : "SHA-256: " + QString::fromLatin1(hex));
+            });
     });
     dl->addWidget(hashBtn, 0, Qt::AlignLeft);
     dl->addWidget(hashLbl);
@@ -3849,27 +3908,102 @@ void Explorer::extractArchive(const QString &path)
         outDir = QDir(fi.absolutePath()).filePath(QString("%1_%2").arg(fi.completeBaseName()).arg(suffix++));
     QDir().mkpath(outDir);
 
-    const QString lower = path.toLower();
-    QProcess proc;
-    if (lower.endsWith(".zip"))
-        proc.start("unzip", {"-n", path, "-d", outDir});
-    else if (lower.endsWith(".7z"))
-        proc.start("7z", {"x", "-y", "-o" + outDir, path});
-    else if (lower.endsWith(".rar")) {
-        if (!QStandardPaths::findExecutable("unrar").isEmpty())
-            proc.start("unrar", {"x", "-o-", path, outDir + "/"});
+    const auto plan = extractPlan(path, outDir);
+    m_status->setText("Uitpakken naar " + outDir + "...");
+    const QPointer<Explorer> self(this);
+    startArchiveJob(plan.first, plan.second, QString(), "Uitpakken: " + fi.fileName(),
+                    [self, outDir](bool ok, bool cancelled) {
+        // Only succeeds when nothing was extracted (e.g. a password-protected archive)
+        const bool removed = !ok && QDir().rmdir(outDir);
+        if (!self) return;
+        self->refreshView();
+        if (ok)
+            self->m_status->setText("Uitgepakt naar " + outDir);
+        else if (cancelled)
+            self->m_status->setText(removed ? QString("Uitpakken geannuleerd")
+                                            : "Uitpakken geannuleerd; deels uitgepakte bestanden staan in " + outDir);
         else
-            proc.start("7z", {"x", "-y", "-o" + outDir, path});
-    } else
-        proc.start("tar", {"-xf", path, "-C", outDir});
+            self->m_status->setText("Uitpakken mislukt (wachtwoord nodig, archief beschadigd of unzip/tar/7z ontbreekt)");
+    });
+}
 
-    const bool finished = proc.waitForFinished(30000);
-    const bool ok = finished && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
-    refreshView();
-    if (ok)
-        m_status->setText("Uitgepakt naar " + outDir);
-    else
-        m_status->setText("Uitpakken mislukt (controleer of unzip/tar/7z geïnstalleerd is)");
+QPair<QString, QStringList> Explorer::extractPlan(const QString &archive, const QString &outDir)
+{
+    // The password switches keep the tools from prompting: an encrypted archive fails at once
+    const QString lower = archive.toLower();
+    if (lower.endsWith(".zip"))
+        return {"unzip", {"-n", "-P", "", archive, "-d", outDir}};
+    const QPair<QString, QStringList> sevenZip{"7z", {"x", "-y", "-p", "-o" + outDir, archive}};
+    if (lower.endsWith(".7z"))
+        return sevenZip;
+    if (lower.endsWith(".rar")) {
+        if (!QStandardPaths::findExecutable("unrar").isEmpty())
+            return {"unrar", {"x", "-o-", "-p-", archive, outDir + "/"}};
+        return sevenZip;
+    }
+    return {"tar", {"-xf", archive, "-C", outDir}};
+}
+
+void Explorer::startArchiveJob(const QString &program, const QStringList &args, const QString &workDir,
+                               const QString &title, std::function<void(bool ok, bool cancelled)> onDone)
+{
+    // Parented to the application, not to an Explorer: closing the window does not abort the job
+    auto *proc = new QProcess(qApp);
+    if (!workDir.isEmpty())
+        proc->setWorkingDirectory(workDir);
+    proc->setStandardInputFile(QProcess::nullDevice()); // nobody can answer a prompt
+    proc->setStandardOutputFile(QProcess::nullDevice());
+    proc->setStandardErrorFile(QProcess::nullDevice());
+
+    auto *dlg = new QDialog;
+    dlg->setObjectName("archiveProgress");
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowTitle(title);
+    dlg->setMinimumWidth(360);
+    auto *vl = new QVBoxLayout(dlg);
+    auto *label = new QLabel(title, dlg);
+    label->setTextFormat(Qt::PlainText);
+    label->setWordWrap(true);
+    vl->addWidget(label);
+    auto *bar = new QProgressBar(dlg);
+    bar->setRange(0, 0); // the tools report no usable progress
+    bar->setTextVisible(false);
+    vl->addWidget(bar);
+    auto *cancelBtn = new QPushButton("Annuleren", dlg);
+    cancelBtn->setObjectName("archiveCancel");
+    vl->addWidget(cancelBtn, 0, Qt::AlignRight);
+    connect(cancelBtn, &QPushButton::clicked, dlg, &QDialog::reject);
+
+    auto cancelled = std::make_shared<bool>(false);
+    connect(dlg, &QDialog::rejected, proc, [proc, cancelled] {
+        *cancelled = true;
+        // SIGTERM first: zip then removes its temporary file
+        proc->terminate();
+        QTimer::singleShot(3000, proc, &QProcess::kill);
+    });
+
+    const QPointer<QDialog> guard(dlg);
+    auto done = std::make_shared<bool>(false);
+    auto finish = [proc, guard, cancelled, done, onDone](bool ok) {
+        if (*done) return;
+        *done = true;
+        proc->deleteLater();
+        if (guard) {
+            guard->hide();
+            guard->deleteLater();
+        }
+        if (onDone) onDone(ok, !ok && *cancelled);
+    };
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), proc,
+            [finish](int code, QProcess::ExitStatus st) { finish(st == QProcess::NormalExit && code == 0); });
+    connect(proc, &QProcess::errorOccurred, proc, [proc, finish](QProcess::ProcessError) {
+        if (proc->state() == QProcess::NotRunning)
+            finish(false);
+    });
+
+    // Quick jobs finish without flashing a window
+    QTimer::singleShot(400, dlg, [dlg, done] { if (!*done) dlg->show(); });
+    proc->start(program, args);
 }
 
 void Explorer::compressSelected()
@@ -3882,12 +4016,25 @@ void Explorer::compressSelected()
     const auto plan = compressPlan(paths);
     if (plan.first.isEmpty()) return;
     const QString zipName = plan.second.at(1);
-    QProcess proc;
-    proc.setWorkingDirectory(plan.first);
-    proc.start("zip", plan.second);
-    const bool ok = proc.waitForFinished(10000) && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
-    refreshView();
-    m_status->setText(ok ? "Gecomprimeerd naar " + zipName : "Comprimeren naar " + zipName + " is mislukt");
+    // Two zip runs writing the same archive would overwrite each other
+    static QSet<QString> busy;
+    const QString target = QDir(plan.first).absoluteFilePath(zipName);
+    if (busy.contains(target)) {
+        m_status->setText("Comprimeren naar " + zipName + " is al bezig");
+        return;
+    }
+    busy.insert(target);
+    m_status->setText("Comprimeren naar " + zipName + "...");
+    const QPointer<Explorer> self(this);
+    startArchiveJob("zip", plan.second, plan.first, "Comprimeren naar " + zipName,
+                    [self, zipName, target](bool ok, bool cancelled) {
+        busy.remove(target);
+        if (!self) return;
+        self->refreshView();
+        self->m_status->setText(ok ? "Gecomprimeerd naar " + zipName
+                                   : cancelled ? "Comprimeren naar " + zipName + " is geannuleerd"
+                                               : "Comprimeren naar " + zipName + " is mislukt");
+    });
 }
 
 QPair<QString, QStringList> Explorer::compressPlan(const QStringList &paths)
@@ -3977,6 +4124,7 @@ void Explorer::restoreFromTrash()
 
 void Explorer::rebuildGalleryPage()
 {
+    const int generation = ++*m_galleryGeneration;
     auto *container = new QWidget(m_galleryPage);
     const QString bg = m_dark ? "#191919" : "#ffffff";
     const QString cardBg = m_dark ? "#252528" : "#f8f9fb";
@@ -4058,12 +4206,20 @@ void Explorer::rebuildGalleryPage()
                 auto *pic = new QLabel(btn);
                 pic->setAlignment(Qt::AlignCenter);
                 pic->setAttribute(Qt::WA_TransparentForMouseEvents);
-                QImageReader r(fi.absoluteFilePath());
-                r.setAutoTransform(true);
-                r.setScaledSize(QSize(148, 96));
-                const QImage img = r.read();
-                if (!img.isNull())
-                    pic->setPixmap(QPixmap::fromImage(img));
+                // Decoded in the background, below the priority of the details pane
+                AsyncTask::run(pic,
+                    [file = fi.absoluteFilePath(), generation, latest = m_galleryGeneration] {
+                        if (latest->load() != generation)
+                            return QImage();
+                        QImageReader r(file);
+                        r.setAutoTransform(true);
+                        r.setScaledSize(QSize(148, 96));
+                        return r.read();
+                    },
+                    [pic](const QImage &img) {
+                        if (!img.isNull())
+                            pic->setPixmap(QPixmap::fromImage(img));
+                    }, -1);
                 auto *nm = new QLabel(fi.fileName(), btn);
                 nm->setStyleSheet(QString("font-size: 10px; color: %1; background: transparent;").arg(muted));
                 nm->setAlignment(Qt::AlignCenter);
@@ -4177,32 +4333,33 @@ void Explorer::rebuildNetworkPage()
 
 void Explorer::mountIsoFile(const QString &path)
 {
-    QProcess p;
-    p.start("udisksctl", {"loop-setup", "-f", path});
-    if (!p.waitForFinished(8000) || p.exitCode() != 0) {
-        m_status->setText("ISO koppelen mislukt (controleer of udisks2 actief is)");
-        return;
-    }
-    const QString out = QString::fromUtf8(p.readAllStandardOutput());
-    const QRegularExpression re("(/dev/loop\\d+)");
-    const auto m = re.match(out);
-    if (m.hasMatch()) {
-        const QString loopDev = m.captured(1);
-        QProcess mp;
-        mp.start("udisksctl", {"mount", "-b", loopDev});
-        if (mp.waitForFinished(8000) && mp.exitCode() == 0) {
-            const QString mout = QString::fromUtf8(mp.readAllStandardOutput());
+    m_status->setText("ISO koppelen...");
+    // Generous deadlines: udisks may wait for a polkit password
+    AsyncProc::run("udisksctl", {"loop-setup", "-f", path}, this,
+                   [this](int code, const QString &out, const QString &) {
+        if (code != 0) {
+            m_status->setText("ISO koppelen mislukt (controleer of udisks2 actief is)");
+            return;
+        }
+        const QRegularExpression re("(/dev/loop\\d+)");
+        const auto m = re.match(out);
+        if (!m.hasMatch()) {
+            m_status->setText("ISO loop-apparaat aangemaakt");
+            return;
+        }
+        AsyncProc::run("udisksctl", {"mount", "-b", m.captured(1)}, this,
+                       [this](int mountCode, const QString &mout, const QString &) {
             const int atIdx = mout.indexOf(" at ");
-            if (atIdx != -1) {
-                const QString mnt = mout.mid(atIdx + 4).trimmed().remove(QRegularExpression("\\.$"));
-                rebuildPlaces();
-                addTab(mnt);
-                m_status->setText("ISO gekoppeld op " + mnt);
+            if (mountCode != 0 || atIdx == -1) {
+                m_status->setText("ISO loop-apparaat aangemaakt");
                 return;
             }
-        }
-    }
-    m_status->setText("ISO loop-apparaat aangemaakt");
+            const QString mnt = mout.mid(atIdx + 4).trimmed().remove(QRegularExpression("\\.$"));
+            rebuildPlaces();
+            addTab(mnt);
+            m_status->setText("ISO gekoppeld op " + mnt);
+        }, 60000);
+    }, 60000);
 }
 
 void Explorer::showOpenWithDialog(const QString &path)
@@ -4251,13 +4408,11 @@ void Explorer::showOpenWithDialog(const QString &path)
     const QString cmd = list->currentItem()->data(Qt::UserRole).toString();
     const QString deskId = list->currentItem()->data(Qt::UserRole + 1).toString();
     if (alwaysChk->isChecked() && !deskId.isEmpty()) {
-        QProcess mimeP;
-        mimeP.start("xdg-mime", {"query", "filetype", path});
-        if (mimeP.waitForFinished(1000)) {
-            const QString mime = QString::fromUtf8(mimeP.readAllStandardOutput()).trimmed();
-            if (!mime.isEmpty())
+        AsyncProc::run("xdg-mime", {"query", "filetype", path}, qApp,
+                       [deskId](int code, const QString &mime, const QString &) {
+            if (code == 0 && !mime.isEmpty())
                 QProcess::startDetached("xdg-mime", {"default", deskId, mime});
-        }
+        }, 5000);
     }
 
     if (cmd == "__photos__") {
@@ -4289,27 +4444,32 @@ void Explorer::togglePinFolder(const QString &path)
 
 void Explorer::ejectExternalDrive(const QString &mountPoint)
 {
-    QProcess fp;
-    fp.start("findmnt", {"-n", "-o", "SOURCE", mountPoint});
-    QString dev;
-    if (fp.waitForFinished(1500))
-        dev = QString::fromUtf8(fp.readAllStandardOutput()).trimmed();
-    if (dev.isEmpty()) {
-        m_status->setText("Kon schijfapparaat niet bepalen voor " + mountPoint);
-        return;
-    }
-    if (m_currentPath.startsWith(mountPoint))
-        navigate(kThisPcUri);
+    m_status->setText("Apparaat uitwerpen: " + mountPoint + "...");
+    AsyncProc::run("findmnt", {"-n", "-o", "SOURCE", mountPoint}, this,
+                   [this, mountPoint](int, const QString &dev, const QString &) {
+        if (dev.isEmpty()) {
+            m_status->setText("Kon schijfapparaat niet bepalen voor " + mountPoint);
+            return;
+        }
+        if (m_currentPath.startsWith(mountPoint))
+            navigate(kThisPcUri);
 
-    QProcess um;
-    um.start("udisksctl", {"unmount", "-b", dev});
-    if (um.waitForFinished(5000) && um.exitCode() == 0) {
-        QProcess::startDetached("udisksctl", {"power-off", "-b", dev});
-        rebuildPlaces();
-        m_status->setText("Apparaat veilig verwijderd: " + mountPoint);
-    } else {
-        m_status->setText("Kon schijf niet uitwerpen (mogelijk nog in gebruik)");
-    }
+        // Context qApp: flushing a slow USB stick must not be aborted by closing the window.
+        // Long deadline for the same reason.
+        const QPointer<Explorer> self(this);
+        AsyncProc::run("udisksctl", {"unmount", "-b", dev}, qApp,
+                       [self, dev, mountPoint](int code, const QString &, const QString &) {
+            if (code == 0)
+                QProcess::startDetached("udisksctl", {"power-off", "-b", dev});
+            if (!self) return;
+            if (code == 0) {
+                self->rebuildPlaces();
+                self->m_status->setText("Apparaat veilig verwijderd: " + mountPoint);
+            } else {
+                self->m_status->setText("Kon schijf niet uitwerpen (mogelijk nog in gebruik)");
+            }
+        }, 300000);
+    }, 5000);
 }
 
 void Explorer::undoLastAction()
@@ -4378,26 +4538,38 @@ void Explorer::runContentSearch()
     if (isVirtualUri(m_currentPath) || m_searchQuery.isEmpty())
         return;
     const QString needle = m_searchQuery;
-    QStringList matchedNames;
-    QDirIterator it(m_currentPath, QDir::Files);
-    int scanned = 0;
-    while (it.hasNext() && scanned < 250) {
-        it.next();
-        const QFileInfo fi = it.fileInfo();
-        if (fi.size() > 2 * 1024 * 1024) continue;
-        ++scanned;
-        QFile f(fi.absoluteFilePath());
-        if (f.open(QIODevice::ReadOnly)) {
-            const QByteArray data = f.read(128 * 1024);
-            if (QString::fromUtf8(data).contains(needle, Qt::CaseInsensitive))
-                matchedNames << fi.fileName();
-        }
-    }
-    if (matchedNames.isEmpty()) {
-        m_model->setNameFilters({"__no_match__"});
-        m_status->setText(QString("Geen bestandsinhoud gevonden voor '%1'").arg(needle));
-    } else {
-        m_model->setNameFilters(matchedNames);
-        m_status->setText(QString("Inhoudszoekopdracht: %1 bestand(en) bevatten '%2'").arg(matchedNames.size()).arg(needle));
-    }
+    const QString dir = m_currentPath;
+    const int generation = ++*m_searchGeneration;
+    m_status->setText(QString("Zoeken in bestandsinhoud naar '%1'...").arg(needle));
+    AsyncTask::run(this,
+        [needle, dir, generation, latest = m_searchGeneration] {
+            QStringList matchedNames;
+            QDirIterator it(dir, QDir::Files);
+            int scanned = 0;
+            while (it.hasNext() && scanned < 250 && latest->load() == generation) {
+                it.next();
+                const QFileInfo fi = it.fileInfo();
+                if (fi.size() > 2 * 1024 * 1024) continue;
+                ++scanned;
+                QFile f(fi.absoluteFilePath());
+                if (f.open(QIODevice::ReadOnly)) {
+                    const QByteArray data = f.read(128 * 1024);
+                    if (QString::fromUtf8(data).contains(needle, Qt::CaseInsensitive))
+                        matchedNames << fi.fileName();
+                }
+            }
+            return matchedNames;
+        },
+        [this, needle, dir, generation](const QStringList &matchedNames) {
+            // Dropped when the folder, the search term or a filter changed meanwhile
+            if (generation != m_searchGeneration->load() || dir != m_currentPath || needle != m_searchQuery)
+                return;
+            if (matchedNames.isEmpty()) {
+                m_model->setNameFilters({"__no_match__"});
+                m_status->setText(QString("Geen bestandsinhoud gevonden voor '%1'").arg(needle));
+            } else {
+                m_model->setNameFilters(matchedNames);
+                m_status->setText(QString("Inhoudszoekopdracht: %1 bestand(en) bevatten '%2'").arg(matchedNames.size()).arg(needle));
+            }
+        });
 }
