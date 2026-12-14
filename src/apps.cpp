@@ -2186,6 +2186,7 @@ ClockApp::ClockApp(QWidget *parent)
     m_nav->setCurrentRow(0);
     // Start with the focus on the app itself, so no focus ring shows before Tab is used
     setFocusPolicy(Qt::ClickFocus);
+    setProperty("arentoFocusSelf", true); // WinWindow would otherwise focus the navigation
     setFocus();
 
     hl->addWidget(m_nav);

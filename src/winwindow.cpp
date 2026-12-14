@@ -1185,6 +1185,9 @@ void WinWindow::focusContent()
     QWidget *scope = m_content;
     if (m_tabContainer && m_tabContainer->currentWidget())
         scope = m_tabContainer->currentWidget();
+    // An app may ask to hold the focus itself, so that no control shows a focus ring on opening
+    if (!target && scope && scope->property("arentoFocusSelf").toBool())
+        target = scope;
     if (!target && scope) {
         const auto kids = scope->findChildren<QWidget *>();
         // 1. Prefer an editable text input (Notepad editor, search/address boxes, terminal input)
