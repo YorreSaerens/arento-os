@@ -1783,6 +1783,7 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(HardwarePro::loadTouchpadConfig().disableWhenMouseConnected &&
                       HardwarePro::mapFnKeyToOsd("mic_mute", true).label.contains("gedempt") &&
                       HardwarePro::generateLogindPowerConfig(pwrCfg).contains("HandleLidSwitch=hibernate") &&
+                      !HardwarePro::generateLogindPowerConfig(pwrCfg).contains("HandlePowerKeyLongPress") &&
                       HardwarePro::keyboardBacklightPercent() == 75,
                       "Touchpad libinput, Fn-key OSD, AC/Battery lid/power logind config & keyboard backlight work");
         const auto fwList = HardwarePro::parseFwupdUpdatesJson("{\"Devices\":[{\"DeviceId\":\"nvme0\",\"Name\":\"Samsung 990\",\"Version\":\"1.0\",\"Releases\":[{\"Version\":\"2.0\",\"Description\":\"Stability fix\"}]}]}");
@@ -1795,7 +1796,9 @@ int main(int argc, char *argv[])
                       HardwarePro::buildEgpuSafeEjectCommand("0000:08:00.0; touch /tmp/pwn").isEmpty() &&
                       HardwarePro::buildEgpuSafeEjectCommand("../../etc/passwd").isEmpty() &&
                       jobs.size() == 1 && HardwarePro::buildSaneScanCommand("pdf", 300, "/tmp/s.pdf").contains("scanimage") &&
-                      HardwarePro::buildColordAssignIccCommand("disp0", "/tmp/srgb.icc").join(' ').contains("colormgr"),
+                      HardwarePro::buildColordAssignIccCommand("disp0", "/tmp/srgb.icc").join(' ').contains("colormgr") &&
+                      HardwarePro::buildColordAssignIccCommand("disp0", "/tmp/srgb.icc").join(' ').contains("--filter=profile-id --value-only") &&
+                      HardwarePro::buildColordAssignIccCommand("disp0", "/tmp/srgb.icc").join(' ').contains("find-profile-by-filename"),
                       "fwupd JSON UI, Stylus pressure curve, Tablet Mode rotation, Thunderbolt/eGPU, CUPS/SANE & colord ICC work");
 
         // 35. Sections 10 & 11: Power & Thermals + Security, Privacy & Identity

@@ -1,6 +1,5 @@
 #include "network.h"
 #include "sysbackends.h"
-#include "sysbackends.h"
 #include <QRandomGenerator>
 #include <QTemporaryDir>
 #include "security.h"
@@ -476,7 +475,9 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
     auto refreshVpns = [vpnList]() {
         vpnList->clear();
         const QString active = runCmd("nmcli", {"-t", "-f", "NAME", "con", "show", "--active"});
-        const QStringList activeSet = active.split('\n', Qt::SkipEmptyParts);
+        QStringList activeSet;
+        for (const QString &ln : active.split('\n', Qt::SkipEmptyParts))
+            activeSet << SysBackends::splitNmcliTerse(ln).value(0);
         const QString out = runCmd("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"});
         for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
             const QStringList p = SysBackends::splitNmcliTerse(ln);

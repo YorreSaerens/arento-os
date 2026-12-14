@@ -134,10 +134,10 @@ static QString logindActionStr(PowerAction a)
 
 QString generateLogindPowerConfig(const PowerButtonLidConfig &cfg)
 {
-    return QString("[Login]\nHandleLidSwitch=%1\nHandleLidSwitchExternalPower=%2\n"
-                   "HandlePowerKey=%3\nHandlePowerKeyLongPress=%4\n")
-        .arg(logindActionStr(cfg.lidBattery), logindActionStr(cfg.lidAc),
-             logindActionStr(cfg.powerButtonAc), logindActionStr(cfg.powerButtonBattery));
+    // logind has no power-source-specific power key setting, so powerButtonBattery is not written here
+    // (HandlePowerKeyLongPress is about press duration and would also apply on AC).
+    return QString("[Login]\nHandleLidSwitch=%1\nHandleLidSwitchExternalPower=%2\nHandlePowerKey=%3\n")
+        .arg(logindActionStr(cfg.lidBattery), logindActionStr(cfg.lidAc), logindActionStr(cfg.powerButtonAc));
 }
 
 // 6. Keyboard Backlight Slider
@@ -309,8 +309,14 @@ QStringList buildSaneScanCommand(const QString &format, int dpi, const QString &
 // 13. Color Calibration & colord ICC Manager
 QStringList buildColordAssignIccCommand(const QString &deviceId, const QString &iccPath)
 {
+    // --filter/--value-only print the bare ID (the field label is translated). An already imported
+    // profile is reused, because importing the same file again fails.
     return {"sh", "-c",
-            "pid=$(colormgr import-profile \"$2\" | awk '/Profile ID:/{print $3; exit}'); "
+            "dest=\"${XDG_DATA_HOME:-$HOME/.local/share}/icc/${2##*/}\"; pid=; "
+            "if cmp -s -- \"$2\" \"$dest\"; then "
+            "pid=$(colormgr find-profile-by-filename --filter=profile-id --value-only \"$dest\") || pid=; fi; "
+            "[ -n \"$pid\" ] || pid=$(colormgr find-profile-by-filename --filter=profile-id --value-only \"$2\") || pid=; "
+            "[ -n \"$pid\" ] || pid=$(colormgr import-profile --filter=profile-id --value-only \"$2\") || exit 1; "
             "[ -n \"$pid\" ] && colormgr device-add-profile \"$1\" \"$pid\"",
             "--", deviceId, iccPath};
 }

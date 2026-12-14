@@ -3931,7 +3931,8 @@ QWidget *SettingsApp::createPrintersSubpage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(8);
 
-    const QString out = runQuickCmd("lpstat", {"-p"});
+    // C locale: the "printer " header prefix checked below is translated otherwise
+    const QString out = runQuickCmd("env", {"LC_ALL=C", "lpstat", "-p"});
     if (out.isEmpty()) {
         vl->addWidget(makeInfoCard("Printers", "Geen printers geconfigureerd (CUPS driverless IPP gereed)", page));
     } else {
