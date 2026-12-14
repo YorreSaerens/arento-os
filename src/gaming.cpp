@@ -1,6 +1,7 @@
 #include "gaming.h"
 #include "acrylic.h"
 #include "popups.h"
+#include <QGuiApplication>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
