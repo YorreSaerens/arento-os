@@ -20,7 +20,9 @@ struct BluetoothDevice {
     int batteryPct = -1; // -1 if Battery1 interface absent
 };
 
-QList<BluetoothDevice> listBluezDevices();
+QList<BluetoothDevice> listBluezDevices(); // blocks up to 1.2 s; prefer the async variant
+// ctx must not be null; cb is not called once ctx is gone
+void listBluezDevicesAsync(QObject *ctx, std::function<void(const QList<BluetoothDevice> &)> cb);
 bool bluezPairWithPinConfirm(const BluetoothDevice &dev, QWidget *parent = nullptr);
 bool bluezConnect(const QString &objectPath, bool connect);
 bool bluezSetPowered(bool on);

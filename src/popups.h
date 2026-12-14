@@ -1,4 +1,5 @@
 #pragma once
+#include "sysbackends.h"
 #include <QWidget>
 #include <QHash>
 #include <functional>
@@ -90,6 +91,11 @@ private:
     void refreshVpnList();
     void refreshSoundMixer();
     void refreshMediaControls();
+    void showMediaInfo(const QString &title, const QString &artist);
+    void fillBluetoothList(const QList<SysBackends::BluetoothDevice> &devs);
+    void fillVpnList(const QString &nmcliOutput);
+    void fillSinkList(QWidget *box, const QString &pactlOutput);
+    void fillStreamList(QWidget *box, const QString &pactlOutput);
     void setNightLight(bool on);
     // Windows 11 tile pages: 3x2 tiles per page, page dots on the right
     void showTilePage(int index);
@@ -116,6 +122,7 @@ private:
     QLabel *m_mediaTitle = nullptr;
     QLabel *m_mediaSub = nullptr;
     QString m_activeMediaService;
+    int m_mediaGeneration = 0; // drops D-Bus replies of a superseded refresh
     bool m_dark = false;
     // True while the tile pages are rebuilt: focus events from dying tiles are ignored
     bool m_rebuildingTiles = false;

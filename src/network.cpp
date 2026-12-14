@@ -1,4 +1,5 @@
 #include "network.h"
+#include "asyncproc.h"
 #include "sysbackends.h"
 #include <QRandomGenerator>
 #include <QTemporaryDir>
@@ -73,18 +74,19 @@ QString localIpAddress()
     return ips.isEmpty() ? QString("127.0.0.1") : ips.first();
 }
 
-bool togglePrimaryVpn(bool enable)
+void togglePrimaryVpn(bool enable, QObject *context)
 {
-    const QString out = runCmd("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"});
-    const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
-    for (const QString &ln : lines) {
-        const QStringList parts = ln.split(':');
-        if (parts.size() >= 2 && (parts[1] == "vpn" || parts[1] == "wireguard")) {
-            QProcess::startDetached("nmcli", {"con", enable ? "up" : "down", parts[0]});
-            return true;
+    AsyncProc::run("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"}, context,
+                   [enable](int, const QString &out, const QString &) {
+        const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
+        for (const QString &ln : lines) {
+            const QStringList parts = ln.split(':');
+            if (parts.size() >= 2 && (parts[1] == "vpn" || parts[1] == "wireguard")) {
+                QProcess::startDetached("nmcli", {"con", enable ? "up" : "down", parts[0]});
+                return;
+            }
         }
-    }
-    return false;
+    }, 5000);
 }
 
 // Generates a QR code pixmap: uses qrencode if installed, otherwise draws a clean

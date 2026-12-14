@@ -4617,6 +4617,74 @@ int main(int argc, char *argv[])
         SysBackends::setWifiScanResultForTests(nullptr);
         ARENTO_ASSERT(baWifiScanDone, "Snelle instellingen: Wi-Fi-scan is voltooid voor de hoogtecontrole");
         ARENTO_ASSERT(baWifiFits, "Snelle instellingen: Wi-Fi-pagina groeit mee met de zes gescande netwerken");
+
+        // #230: the VPN and mixer pages must not wait for nmcli/pactl on the GUI thread.
+        // Slow fake tools stand in for hanging ones.
+        {
+            QTemporaryDir fakeBin;
+            auto writeTool = [&fakeBin](const QString &name, const QByteArray &body) {
+                QFile f(fakeBin.filePath(name));
+                if (!f.open(QIODevice::WriteOnly)) return;
+                f.write("#!/bin/sh\n" + body);
+                f.close();
+                f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+            };
+            writeTool("nmcli", "sleep 1\necho 'TestVpn:vpn:no'\n");
+            writeTool("pactl", "sleep 1\n"
+                               "if [ \"$2\" = short ]; then printf '0\\ttest_sink\\tx\\n'; "
+                               "else printf 'Sink Input #7\\n\\tapplication.name = \"TestApp\"\\n'; fi\n");
+            const QByteArray savedPath = qgetenv("PATH");
+            qputenv("PATH", fakeBin.path().toUtf8() + ":" + savedPath);
+            auto findButton = [&baQs](const QString &text) {
+                for (QPushButton *b : baQs.findChildren<QPushButton *>())
+                    if (b->text().contains(text)) return true;
+                return false;
+            };
+            auto findLabel = [&baQs](const QString &text) {
+                for (QLabel *l : baQs.findChildren<QLabel *>())
+                    if (l->text().contains(text)) return true;
+                return false;
+            };
+            auto waitUntil = [](const std::function<bool()> &done) {
+                QElapsedTimer t;
+                t.start();
+                while (!done() && t.elapsed() < 8000)
+                    QApplication::processEvents(QEventLoop::AllEvents, 50);
+                return done();
+            };
+
+            QPushButton *vpnArrow = nullptr;
+            for (QPushButton *t : baQs.findChildren<QPushButton *>("qsTile")) {
+                if (t->property("tileId").toString() == QLatin1String("vpn") && t->parentWidget())
+                    vpnArrow = t->parentWidget()->findChild<QPushButton *>("qsArrow");
+            }
+            QElapsedTimer clickTimer;
+            clickTimer.start();
+            if (vpnArrow) vpnArrow->click();
+            auto *mixer = baQs.findChild<QPushButton *>("qsMixer");
+            if (mixer) mixer->click();
+            const bool clicksReturnedAtOnce = vpnArrow && mixer && clickTimer.elapsed() < 900;
+            const bool listsFilled = waitUntil([&] {
+                return findButton("TestVpn") && findButton("test_sink") && findLabel("TestApp");
+            });
+            qputenv("PATH", savedPath);
+            ARENTO_ASSERT(clicksReturnedAtOnce, "Snelle instellingen: VPN- en mixerpagina openen zonder te wachten op nmcli/pactl");
+            ARENTO_ASSERT(listsFilled, "Snelle instellingen: VPN- en mixerlijsten worden asynchroon gevuld");
+            baQs.resetToMain();
+        }
+
+        bool btAnswered = false;
+        SysBackends::listBluezDevicesAsync(&baQs, [&btAnswered](const QList<SysBackends::BluetoothDevice> &) {
+            btAnswered = true;
+        });
+        const bool btWasAsync = !btAnswered;
+        {
+            QElapsedTimer t;
+            t.start();
+            while (!btAnswered && t.elapsed() < 5000)
+                QApplication::processEvents(QEventLoop::AllEvents, 50);
+        }
+        ARENTO_ASSERT(btWasAsync && btAnswered, "SysBackends::listBluezDevicesAsync answers from the event loop");
         baQs.hide();
     }
 

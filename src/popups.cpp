@@ -53,8 +53,11 @@
 #include <QWheelEvent>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
-#include <QDBusInterface>
-#include <QDBusReply>
+#include <QDBusArgument>
+#include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#include <QDBusVariant>
 #include <functional>
 #include <cmath>
 
@@ -769,35 +772,64 @@ void QuickSettingsPopup::refreshMediaControls()
 {
     if (!m_mediaCard || !m_mediaTitle || !m_mediaSub)
         return;
-    m_activeMediaService.clear();
-    auto bus = QDBusConnection::sessionBus();
-    if (bus.isConnected() && bus.interface()) {
-        const QStringList services = bus.interface()->registeredServiceNames().value();
-        for (const QString &svc : services) {
-            if (svc.startsWith("org.mpris.MediaPlayer2.")) {
-                m_activeMediaService = svc;
-                break;
+    // All D-Bus traffic is asynchronous: a hanging MPRIS player must never freeze the shell
+    const int generation = ++m_mediaGeneration;
+    const QDBusMessage list = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
+        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("ListNames"));
+    auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(list, 2000), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, generation](QDBusPendingCallWatcher *call) {
+        call->deleteLater();
+        if (generation != m_mediaGeneration)
+            return; // a newer refresh is under way
+        const QDBusPendingReply<QStringList> names = *call;
+        QString service;
+        if (!names.isError()) {
+            for (const QString &svc : names.value()) {
+                if (svc.startsWith("org.mpris.MediaPlayer2.")) {
+                    service = svc;
+                    break;
+                }
             }
         }
-    }
-    if (m_activeMediaService.isEmpty()) {
-        m_mediaCard->hide();
-        fitHeightToPage();
-        return;
-    }
-    QDBusInterface props(m_activeMediaService, "/org/mpris/MediaPlayer2",
-                         "org.freedesktop.DBus.Properties", bus);
-    QDBusReply<QVariant> metaRep = props.call("Get", "org.mpris.MediaPlayer2.Player", "Metadata");
-    QString title = m_activeMediaService.section('.', 3);
-    QString artist = "Actieve mediaspeler";
-    if (metaRep.isValid()) {
-        const QVariantMap map = qdbus_cast<QVariantMap>(metaRep.value());
-        if (!map.value("xesam:title").toString().isEmpty())
-            title = map.value("xesam:title").toString();
-        const QStringList artists = map.value("xesam:artist").toStringList();
-        if (!artists.isEmpty())
-            artist = artists.join(", ");
-    }
+        if (service.isEmpty()) {
+            m_activeMediaService.clear();
+            m_mediaCard->hide();
+            fitHeightToPage();
+            return;
+        }
+        // Show the card at once (player name) and fill in the track when the player answers
+        if (service != m_activeMediaService || m_mediaCard->isHidden()) {
+            m_activeMediaService = service;
+            showMediaInfo(service.section('.', 3), "Actieve mediaspeler");
+        }
+        QDBusMessage get = QDBusMessage::createMethodCall(
+            service, QStringLiteral("/org/mpris/MediaPlayer2"),
+            QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"));
+        get << QStringLiteral("org.mpris.MediaPlayer2.Player") << QStringLiteral("Metadata");
+        auto *meta = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(get, 2000), this);
+        connect(meta, &QDBusPendingCallWatcher::finished, this, [this, generation, service](QDBusPendingCallWatcher *reply) {
+            reply->deleteLater();
+            if (generation != m_mediaGeneration)
+                return;
+            const QDBusPendingReply<QDBusVariant> value = *reply;
+            if (value.isError())
+                return;
+            QString title = service.section('.', 3);
+            QString artist = "Actieve mediaspeler";
+            const QVariantMap map = qdbus_cast<QVariantMap>(value.value().variant());
+            if (!map.value("xesam:title").toString().isEmpty())
+                title = map.value("xesam:title").toString();
+            const QStringList artists = map.value("xesam:artist").toStringList();
+            if (!artists.isEmpty())
+                artist = artists.join(", ");
+            showMediaInfo(title, artist);
+        });
+    });
+}
+
+void QuickSettingsPopup::showMediaInfo(const QString &title, const QString &artist)
+{
     m_mediaTitle->setText("<b>" + title.left(34).toHtmlEscaped() + "</b>");
     m_mediaSub->setTextFormat(Qt::PlainText);
     m_mediaSub->setText(artist.left(38));
@@ -841,9 +873,10 @@ QWidget *QuickSettingsPopup::buildMainPage()
                          "QPushButton:hover { background: rgba(128,128,128,35); }");
         connect(b, &QPushButton::clicked, this, [this, method] {
             if (m_activeMediaService.isEmpty()) return;
-            QDBusInterface player(m_activeMediaService, "/org/mpris/MediaPlayer2",
-                                  "org.mpris.MediaPlayer2.Player", QDBusConnection::sessionBus());
-            player.asyncCall(method);
+            // No QDBusInterface here: its constructor introspects the player synchronously
+            QDBusConnection::sessionBus().asyncCall(QDBusMessage::createMethodCall(
+                m_activeMediaService, QStringLiteral("/org/mpris/MediaPlayer2"),
+                QStringLiteral("org.mpris.MediaPlayer2.Player"), method));
             QTimer::singleShot(250, this, &QuickSettingsPopup::refreshMediaControls);
         });
         return b;
@@ -1012,6 +1045,25 @@ static void showListRowsNow(QWidget *box)
     l->activate();
 }
 
+// Removes every row of a list layout
+static void clearRows(QLayout *l)
+{
+    while (QLayoutItem *it = l->takeAt(0)) {
+        if (it->widget()) it->widget()->deleteLater();
+        delete it;
+    }
+}
+
+// Placeholder while a list is loading; a filled list stays visible until the new result arrives
+static void showLoadingRow(QWidget *box, const QString &text)
+{
+    if (!box->layout() || box->layout()->count() > 0)
+        return;
+    auto *loading = new QLabel(text, box);
+    loading->setStyleSheet("color: #71717a; font-size: 12px; padding: 6px;");
+    box->layout()->addWidget(loading);
+}
+
 void QuickSettingsPopup::refreshWifiList()
 {
     if (!m_wifiListBox)
@@ -1070,13 +1122,18 @@ void QuickSettingsPopup::refreshBluetoothList()
 {
     if (!m_btListBox)
         return;
-    auto *vl = qobject_cast<QVBoxLayout *>(m_btListBox->layout());
-    while (QLayoutItem *it = vl->takeAt(0)) {
-        if (it->widget()) it->widget()->deleteLater();
-        delete it;
-    }
+    showLoadingRow(m_btListBox, "Bluetooth-apparaten zoeken...");
+    SysBackends::listBluezDevicesAsync(this, [this](const QList<SysBackends::BluetoothDevice> &devs) {
+        fillBluetoothList(devs);
+    });
+}
 
-    const auto devs = SysBackends::listBluezDevices();
+void QuickSettingsPopup::fillBluetoothList(const QList<SysBackends::BluetoothDevice> &devs)
+{
+    auto *vl = qobject_cast<QVBoxLayout *>(m_btListBox->layout());
+    if (!vl)
+        return;
+    clearRows(vl);
     int count = 0;
     for (const auto &d : devs) {
         const QString bat = d.batteryPct >= 0 ? QString("  •  %1%").arg(d.batteryPct) : "";
@@ -1308,77 +1365,88 @@ void QuickSettingsPopup::refreshSoundMixer()
     if (!m_soundMixerBox) return;
     auto *ml = qobject_cast<QVBoxLayout *>(m_soundMixerBox->layout());
     if (!ml) return;
-    while (QLayoutItem *it = ml->takeAt(0)) {
-        if (it->widget()) it->widget()->deleteLater();
-        delete it;
-    }
+    clearRows(ml);
 
-    ml->addWidget(new QLabel("<b>Uitvoerapparaat</b>", m_soundMixerBox));
-    QProcess sp;
-    sp.start("pactl", {"list", "short", "sinks"});
+    auto addSection = [this, ml](const QString &heading) {
+        ml->addWidget(new QLabel(heading, m_soundMixerBox));
+        auto *box = new QWidget(m_soundMixerBox);
+        auto *bl = new QVBoxLayout(box);
+        bl->setContentsMargins(0, 0, 0, 0);
+        bl->setSpacing(8);
+        showLoadingRow(box, "Geluidsapparaten laden...");
+        ml->addWidget(box);
+        return box;
+    };
+    // The callbacks only hold a QPointer: a later refresh deletes these boxes
+    const QPointer<QWidget> sinkBox = addSection("<b>Uitvoerapparaat</b>");
+    ml->addSpacing(6);
+    const QPointer<QWidget> streamBox = addSection("<b>Volumemixer per app</b>");
+
+    AsyncProc::run("pactl", {"list", "short", "sinks"}, this,
+                   [this, sinkBox](int, const QString &out, const QString &) {
+        if (sinkBox) fillSinkList(sinkBox, out);
+    }, 3000);
+    AsyncProc::run("pactl", {"list", "sink-inputs"}, this,
+                   [this, streamBox](int, const QString &out, const QString &) {
+        if (streamBox) fillStreamList(streamBox, out);
+    }, 3000);
+}
+
+void QuickSettingsPopup::fillSinkList(QWidget *box, const QString &pactlOutput)
+{
+    auto *bl = qobject_cast<QVBoxLayout *>(box->layout());
+    if (!bl) return;
+    clearRows(bl);
     QStringList sinks;
-    if (sp.waitForFinished(800)) {
-        for (const QString &ln : QString::fromUtf8(sp.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts)) {
-            const QString name = ln.section('\t', 1, 1).trimmed();
-            if (!name.isEmpty()) sinks << name;
-        }
+    for (const QString &ln : pactlOutput.split('\n', Qt::SkipEmptyParts)) {
+        const QString name = ln.section('\t', 1, 1).trimmed();
+        if (!name.isEmpty()) sinks << name;
     }
     if (sinks.isEmpty()) sinks << "Standaard geluidsapparaat (PulseAudio / PipeWire)";
     for (const QString &sink : sinks) {
-        auto *b = new QPushButton(sink, m_soundMixerBox);
+        auto *b = new QPushButton(sink, box);
+        b->setObjectName("qsSink");
         b->setStyleSheet("QPushButton { background: rgba(128,128,128,22); border: 1px solid rgba(128,128,128,45); border-left: 3px solid #0067c0; border-radius: 6px; padding: 8px 10px; text-align: left; font-size: 11px; }"
                          "QPushButton:hover { background: rgba(0,103,192,35); }");
         connect(b, &QPushButton::clicked, this, [sink] {
             QProcess::startDetached("pactl", {"set-default-sink", sink});
         });
-        ml->addWidget(b);
+        bl->addWidget(b);
     }
+}
 
-    ml->addSpacing(6);
-    ml->addWidget(new QLabel("<b>Volumemixer per app</b>", m_soundMixerBox));
-    QProcess inp;
-    inp.start("pactl", {"list", "sink-inputs"});
-    int streamCount = 0;
-    if (inp.waitForFinished(900)) {
-        const QString out = QString::fromUtf8(inp.readAllStandardOutput());
-        const QStringList blocks = out.split("Sink Input #", Qt::SkipEmptyParts);
-        for (const QString &blk : blocks) {
-            const QString idxStr = blk.section('\n', 0, 0).trimmed();
-            bool ok = false;
-            const int idx = idxStr.toInt(&ok);
-            if (!ok) continue;
-            QString appName = QString("App #%1").arg(idx);
-            const QRegularExpression appRe("application\\.name\\s*=\\s*\"([^\"]+)\"");
-            const auto am = appRe.match(blk);
-            if (am.hasMatch()) appName = am.captured(1);
-            int curVol = 100;
-            const QRegularExpression volRe("(\\d+)%");
-            const auto vm = volRe.match(blk);
-            if (vm.hasMatch()) curVol = qBound(0, vm.captured(1).toInt(), 150);
+void QuickSettingsPopup::fillStreamList(QWidget *box, const QString &pactlOutput)
+{
+    auto *bl = qobject_cast<QVBoxLayout *>(box->layout());
+    if (!bl) return;
+    clearRows(bl);
+    const auto streams = SysBackends::parseSinkInputs(pactlOutput);
+    for (const SysBackends::AppAudioStream &stream : streams) {
+        const int idx = stream.index;
+        const QString appName = stream.appName;
+        const int curVol = qBound(0, stream.volumePct, 150);
 
-            auto *row = new QWidget(m_soundMixerBox);
-            auto *rvl = new QVBoxLayout(row);
-            rvl->setContentsMargins(4, 2, 4, 2);
-            rvl->setSpacing(2);
-            auto *lbl = new QLabel(QString("%1 — %2%").arg(appName).arg(curVol), row);
-            lbl->setStyleSheet("font-size: 11px;");
-            auto *sl = new QSlider(Qt::Horizontal, row);
-            sl->setRange(0, 120);
-            sl->setValue(qMin(120, curVol));
-            connect(sl, &QSlider::valueChanged, this, [idx, appName, lbl](int v) {
-                lbl->setText(QString("%1 — %2%").arg(appName).arg(v));
-                QProcess::startDetached("pactl", {"set-sink-input-volume", QString::number(idx), QString("%1%").arg(v)});
-            });
-            rvl->addWidget(lbl);
-            rvl->addWidget(sl);
-            ml->addWidget(row);
-            ++streamCount;
-        }
+        auto *row = new QWidget(box);
+        auto *rvl = new QVBoxLayout(row);
+        rvl->setContentsMargins(4, 2, 4, 2);
+        rvl->setSpacing(2);
+        auto *lbl = new QLabel(QString("%1 — %2%").arg(appName).arg(curVol), row);
+        lbl->setStyleSheet("font-size: 11px;");
+        auto *sl = new QSlider(Qt::Horizontal, row);
+        sl->setRange(0, 120);
+        sl->setValue(qMin(120, curVol));
+        connect(sl, &QSlider::valueChanged, this, [idx, appName, lbl](int v) {
+            lbl->setText(QString("%1 — %2%").arg(appName).arg(v));
+            SysBackends::setAppStreamVolume(idx, v);
+        });
+        rvl->addWidget(lbl);
+        rvl->addWidget(sl);
+        bl->addWidget(row);
     }
-    if (streamCount == 0) {
-        auto *none = new QLabel("Geen actieve audio-apps op dit moment.", m_soundMixerBox);
+    if (streams.isEmpty()) {
+        auto *none = new QLabel("Geen actieve audio-apps op dit moment.", box);
         none->setStyleSheet("color: #71717a; font-size: 11px;");
-        ml->addWidget(none);
+        bl->addWidget(none);
     }
 }
 
@@ -1505,7 +1573,7 @@ void QuickSettingsPopup::rebuildScrollableTiles()
             onToggle = [this](bool on) { emit liveCaptionsToggled(on); };
         } else if (id == "vpn") {
             iconFn = WinIcons::network; caption = "VPN"; subPage = 6;
-            onToggle = [](bool on) { Network::togglePrimaryVpn(on); };
+            onToggle = [this](bool on) { Network::togglePrimaryVpn(on, this); };
         } else if (id == "share") {
             iconFn = WinIcons::share; caption = "Scherm delen";
             onToggle = [this](bool) { emit screenShareRequested(); };
@@ -1588,30 +1656,32 @@ QWidget *QuickSettingsPopup::buildVpnSubpage()
 void QuickSettingsPopup::refreshVpnList()
 {
     if (!m_vpnListBox) return;
+    showLoadingRow(m_vpnListBox, "VPN-profielen laden...");
+    AsyncProc::run("nmcli", {"-t", "-f", "NAME,TYPE,ACTIVE", "con", "show"}, this,
+                   [this](int code, const QString &out, const QString &) {
+        fillVpnList(code == 0 ? out : QString());
+    }, 5000);
+}
+
+void QuickSettingsPopup::fillVpnList(const QString &nmcliOutput)
+{
     auto *vl = qobject_cast<QVBoxLayout *>(m_vpnListBox->layout());
     if (!vl) return;
-    while (QLayoutItem *it = vl->takeAt(0)) {
-        if (it->widget()) it->widget()->deleteLater();
-        delete it;
-    }
-    QProcess p;
-    p.start("nmcli", {"-t", "-f", "NAME,TYPE,ACTIVE", "con", "show"});
+    clearRows(vl);
     int found = 0;
-    if (p.waitForFinished(1200)) {
-        for (const QString &ln : QString::fromUtf8(p.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts)) {
-            const QStringList parts = ln.split(':');
-            if (parts.size() >= 3 && (parts[1].contains("vpn") || parts[1].contains("wireguard"))) {
-                const QString name = parts[0];
-                const bool active = (parts[2] == "yes");
-                auto *b = new QPushButton(QString("%1  •  %2").arg(name, active ? "Verbonden" : "Verbinden"), m_vpnListBox);
-                b->setObjectName("qsLink");
-                connect(b, &QPushButton::clicked, this, [this, name, active] {
-                    QProcess::startDetached("nmcli", {"con", active ? "down" : "up", name});
-                    QTimer::singleShot(500, this, &QuickSettingsPopup::refreshVpnList);
-                });
-                vl->addWidget(b);
-                ++found;
-            }
+    for (const QString &ln : nmcliOutput.split('\n', Qt::SkipEmptyParts)) {
+        const QStringList parts = ln.split(':');
+        if (parts.size() >= 3 && (parts[1].contains("vpn") || parts[1].contains("wireguard"))) {
+            const QString name = parts[0];
+            const bool active = (parts[2] == "yes");
+            auto *b = new QPushButton(QString("%1  •  %2").arg(name, active ? "Verbonden" : "Verbinden"), m_vpnListBox);
+            b->setObjectName("qsLink");
+            connect(b, &QPushButton::clicked, this, [this, name, active] {
+                QProcess::startDetached("nmcli", {"con", active ? "down" : "up", name});
+                QTimer::singleShot(500, this, &QuickSettingsPopup::refreshVpnList);
+            });
+            vl->addWidget(b);
+            ++found;
         }
     }
     if (found == 0) {

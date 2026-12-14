@@ -9,6 +9,7 @@
 #include <QDBusMessage>
 #include <QDBusPendingCall>
 #include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QDBusReply>
 #include <QDBusArgument>
 #include <QDBusObjectPath>
@@ -32,19 +33,16 @@ namespace SysBackends {
 using InterfaceMap = QMap<QString, QVariantMap>;
 using ManagedObjectsMap = QMap<QDBusObjectPath, InterfaceMap>;
 
-QList<BluetoothDevice> listBluezDevices()
+static QDBusMessage bluezObjectsCall()
+{
+    return QDBusMessage::createMethodCall(
+        "org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
+}
+
+// Devices from the GetManagedObjects reply (a{oa{sa{sv}}})
+static QList<BluetoothDevice> parseBluezObjects(const QDBusArgument &arg)
 {
     QList<BluetoothDevice> out;
-    QDBusConnection bus = QDBusConnection::systemBus();
-    if (!bus.isConnected()) return out;
-
-    QDBusMessage call = QDBusMessage::createMethodCall(
-        "org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
-    QDBusMessage reply = bus.call(call, QDBus::Block, 1200);
-    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty())
-        return out;
-
-    const QDBusArgument arg = reply.arguments().first().value<QDBusArgument>();
     arg.beginMap();
     while (!arg.atEnd()) {
         arg.beginMapEntry();
@@ -80,6 +78,40 @@ QList<BluetoothDevice> listBluezDevices()
     }
     arg.endMap();
     return out;
+}
+
+QList<BluetoothDevice> listBluezDevices()
+{
+    QDBusConnection bus = QDBusConnection::systemBus();
+    if (!bus.isConnected()) return {};
+
+    const QDBusMessage reply = bus.call(bluezObjectsCall(), QDBus::Block, 1200);
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty())
+        return {};
+    return parseBluezObjects(reply.arguments().first().value<QDBusArgument>());
+}
+
+void listBluezDevicesAsync(QObject *ctx, std::function<void(const QList<BluetoothDevice> &)> cb)
+{
+    QDBusConnection bus = QDBusConnection::systemBus();
+    if (!bus.isConnected()) {
+        QTimer::singleShot(0, ctx, [cb] {
+            if (cb) cb({});
+        });
+        return;
+    }
+    auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(bluezObjectsCall(), 1200), ctx);
+    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, ctx, [cb](QDBusPendingCallWatcher *call) {
+        call->deleteLater();
+        const QDBusPendingReply<> reply = *call;
+        QList<BluetoothDevice> devs;
+        if (!reply.isError()) {
+            const QVariant first = reply.argumentAt(0);
+            if (first.userType() == qMetaTypeId<QDBusArgument>())
+                devs = parseBluezObjects(first.value<QDBusArgument>());
+        }
+        if (cb) cb(devs);
+    });
 }
 
 bool bluezPairWithPinConfirm(const BluetoothDevice &dev, QWidget *parent)
@@ -120,9 +152,11 @@ bool bluezPairWithPinConfirm(const BluetoothDevice &dev, QWidget *parent)
 
 bool bluezConnect(const QString &objectPath, bool connect)
 {
-    QDBusInterface iface("org.bluez", objectPath, "org.bluez.Device1", QDBusConnection::systemBus());
-    if (!iface.isValid()) return false;
-    iface.asyncCall(connect ? "Connect" : "Disconnect");
+    // No QDBusInterface: its constructor introspects the device synchronously
+    auto bus = QDBusConnection::systemBus();
+    if (!bus.isConnected()) return false;
+    bus.asyncCall(QDBusMessage::createMethodCall("org.bluez", objectPath, "org.bluez.Device1",
+                                                 connect ? "Connect" : "Disconnect"));
     return true;
 }
 
