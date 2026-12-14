@@ -1095,10 +1095,13 @@ int main(int argc, char *argv[])
                 ARENTO_ASSERT(FileOps::movePathNoClobber(mv.filePath("A.txt"), mv.filePath("a.txt")) &&
                               QFileInfo::exists(mv.filePath("a.txt")),
                               "FileOps::movePathNoClobber performs a case-only rename");
-                put(mv.filePath("A.txt"), "ander");
-                ARENTO_ASSERT(!FileOps::movePathNoClobber(mv.filePath("a.txt"), mv.filePath("A.txt")) &&
-                              QFileInfo::exists(mv.filePath("a.txt")),
-                              "FileOps::movePathNoClobber keeps two files that differ only in case");
+                // Two files that differ only in case exist on case-sensitive volumes alone
+                if (!QFileInfo::exists(mv.filePath("A.txt"))) {
+                    put(mv.filePath("A.txt"), "ander");
+                    ARENTO_ASSERT(!FileOps::movePathNoClobber(mv.filePath("a.txt"), mv.filePath("A.txt")) &&
+                                  QFileInfo::exists(mv.filePath("a.txt")),
+                                  "FileOps::movePathNoClobber keeps two files that differ only in case");
+                }
                 QDir().mkpath(mv.filePath("prullenbak/map"));
                 ARENTO_ASSERT(FileOps::isInsideDir(mv.filePath("prullenbak/x"), mv.filePath("prullenbak")) &&
                               FileOps::isInsideDir(mv.filePath("prullenbak/map/x"), mv.filePath("prullenbak")) &&
