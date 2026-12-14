@@ -44,6 +44,8 @@
 #include "screencast.h"
 #include "terminalview.h"
 #include <QDeadlineTimer>
+#include <QDialog>
+#include <QPointer>
 #include <csignal>
 #include "popups.h"
 #include "startmenu.h"
@@ -900,6 +902,25 @@ int main(int argc, char *argv[])
             while (exitCode == -2 && !deadline.hasExpired())
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
             ARENTO_ASSERT(exitCode != -2, "TerminalView: Ctrl+C interrupts the running program");
+        }
+
+        {
+            // RDP clients ask for the password on their terminal: it must be answerable in the window
+            QPointer<QDialog> ok = Network::startRdpTerminal(
+                {"/bin/sh", "-c", "test -t 0 && read pw && test \"$pw\" = geheim"}, "pc");
+            QPointer<QDialog> failed = Network::startRdpTerminal({"/bin/sh", "-c", "exit 3"}, "pc");
+            ARENTO_ASSERT(ok && failed, "startRdpTerminal starts the client on a PTY");
+            auto *okView = ok->findChild<TerminalView *>();
+            auto *failedView = failed->findChild<TerminalView *>();
+            okView->send("geheim\r");
+            QDeadlineTimer deadline(10000);
+            while (((ok && ok->isVisible()) || failedView->isRunning()) && !deadline.hasExpired())
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+            ARENTO_ASSERT(!ok || (!ok->isVisible() && !okView->isRunning()),
+                          "RDP window closes after a clean exit");
+            ARENTO_ASSERT(failed && failed->isVisible(), "RDP window stays open when the client fails");
+            delete ok.data();
+            delete failed.data();
         }
 
         // Compositor screencast portal (xdg-desktop-portal-wlr) & red-border overlay

@@ -1,5 +1,6 @@
 #include "builtinapps.h"
 #include "asyncproc.h"
+#include "network.h"
 #include "security.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -729,8 +730,10 @@ void RdpClientApp::connectCurrent()
                                    ? QStringLiteral("xfreerdp3")
                                    : QStandardPaths::findExecutable("xfreerdp");
     if (!freerdpBin.isEmpty()) {
-        QProcess::startDetached(freerdpBin, buildFreerdpArgs(p));
-        m_status->setText("RDP-sessie gestart met " + p.host);
+        if (Network::startRdpTerminal(QStringList{freerdpBin} + buildFreerdpArgs(p), p.host))
+            m_status->setText("RDP-client geopend voor " + p.host + ". Meld aan in het sessievenster.");
+        else
+            m_status->setText("De RDP-client kon niet worden gestart.");
     } else if (!QStandardPaths::findExecutable("rdesktop").isEmpty()) {
         QProcess::startDetached("rdesktop", {QString("%1:%2").arg(p.host).arg(p.port)});
         m_status->setText("RDP-sessie gestart (rdesktop) met " + p.host);
