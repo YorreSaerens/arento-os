@@ -538,7 +538,8 @@ void GameBarOverlay::toggleVisible(const QSize &desktopSize)
         hide();
         return;
     }
-    move((desktopSize.width() - width()) / 2, 56);
+    // Floating (Wayland) overlays are placed in screen coordinates
+    move(PopupHost::desktopOrigin(this) + QPoint((desktopSize.width() - width()) / 2, 56));
     refreshLiveStats();
     m_timer->start(1500);
     show();

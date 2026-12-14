@@ -91,6 +91,7 @@ struct WlrLayerClient {
     bool hasFractionalScaleV1 = false;
     bool hasColorManagementV1 = false;
     QHash<QWidget *, zwlr_layer_surface_v1 *> surfaces;
+    QHash<QWidget *, QPair<wl_surface *, wl_output *>> boundTo;
 
     static WlrLayerClient &instance()
     {
@@ -180,6 +181,15 @@ struct WlrLayerClient {
             wlOut = static_cast<wl_output *>(pni->nativeResourceForScreen("output", scr));
 
         zwlr_layer_surface_v1 *ls = surfaces.value(w, nullptr);
+        // A layer surface belongs to the wl_surface and output it was created with: hiding a
+        // widget replaces the former, and the latter cannot be changed afterwards
+        if (ls && boundTo.value(w) != qMakePair(wlSurf, wlOut)) {
+            wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 7, nullptr,
+                                   wl_proxy_get_version(reinterpret_cast<wl_proxy *>(ls)),
+                                   WL_MARSHAL_FLAG_DESTROY);
+            surfaces.remove(w);
+            ls = nullptr;
+        }
         if (!ls) {
             const QByteArray ns = cfg.scope.toUtf8();
             ls = reinterpret_cast<zwlr_layer_surface_v1 *>(wl_proxy_marshal_flags(
@@ -192,6 +202,7 @@ struct WlrLayerClient {
                                   reinterpret_cast<void (**)(void)>(const_cast<zwlr_layer_surface_v1_listener *>(&lsListener)),
                                   w);
             surfaces.insert(w, ls);
+            boundTo.insert(w, qMakePair(wlSurf, wlOut));
             QObject::connect(w, &QObject::destroyed, [w]() {
                 if (auto *old = WlrLayerClient::instance().surfaces.take(w)) {
                     wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(old), 7, nullptr,

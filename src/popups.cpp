@@ -221,6 +221,10 @@ void present(QWidget *w)
         w->setWindowOpacity(1.0);
         if (DisplayBackend::isWayland()) {
             QScreen *scr = placementScreen(w);
+            // A layer surface cannot change outputs: unmap it first so show() creates one there
+            if (w->isVisible() && w->property("_arento_output").toString() != (scr ? scr->name() : QString()))
+                w->hide();
+            w->setProperty("_arento_output", scr ? scr->name() : QString());
             DisplayBackend::LayerSurfaceConfig cfg = popupLayerConfig(w, scr);
             cfg.margins = popupLayerMargins(w, scr);
             DisplayBackend::configureLayerSurface(w, cfg);
