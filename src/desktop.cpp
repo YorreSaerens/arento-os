@@ -3066,7 +3066,8 @@ void Desktop::openScreenCastPicker()
         wc.kind = ScreenCastSource::Kind::InternalWindow;
         wc.id = QString("win-%1").arg(it.key());
         wc.title = it.value()->title();
-        wc.geometry = it.value()->geometry();
+        // The share overlay is a top-level window: it needs screen coordinates
+        wc.geometry = QRect(it.value()->mapToGlobal(QPoint(0, 0)), it.value()->size());
         wc.thumbnail = it.value()->grab();
         wc.internalWinId = it.key();
         sources << wc;

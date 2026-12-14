@@ -828,6 +828,9 @@ int main(int argc, char *argv[])
                       "ScreenShareBorderOverlay draws crimson-red border tracking shared window geometry");
         shareOv.stopSharing();
         ARENTO_ASSERT(!shareOv.isSharing(), "ScreenShareBorderOverlay stops cleanly");
+        ARENTO_ASSERT(ScreenCastPortal::layerMarginsFor(QRect(2020, 50, 800, 600), QRect(1920, 0, 1920, 1080))
+                          == QMargins(100, 50, 0, 0),
+                      "Share overlay layer margins are relative to the target's output");
 
         // 24. Taskbar & Systray Micro-Interactions, Expanded Calendar/CalDAV & 24H2 Scrollable Quick Settings tests
         Taskbar microTb;

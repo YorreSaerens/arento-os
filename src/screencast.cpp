@@ -8,6 +8,9 @@
 #include <QScrollArea>
 #include <QPainter>
 #include <QDir>
+#include <QGuiApplication>
+#include <QScreen>
+#include <QWindow>
 #include <QSaveFile>
 
 ScreenCastPickerDialog::ScreenCastPickerDialog(const QList<ScreenCastSource> &sources, bool dark, QWidget *parent)
@@ -125,6 +128,40 @@ ScreenShareBorderOverlay::ScreenShareBorderOverlay(QWidget *parent)
     m_banner->hide();
 }
 
+namespace {
+// Wayland clients cannot position toplevels themselves: place the window as a layer surface on
+// the output holding the target. Without layer shell it falls back to a child of the desktop.
+void placeOnWayland(QWidget *w, const QRect &global, bool clickThrough)
+{
+    QScreen *scr = QGuiApplication::screenAt(global.center());
+    if (!scr) scr = QGuiApplication::primaryScreen();
+    if (!scr) return;
+    const bool wasVisible = w->isVisible();
+    w->hide();
+    w->resize(global.size());
+
+    DisplayBackend::LayerSurfaceConfig cfg;
+    cfg.role = DisplayBackend::LayerRole::Overlay;
+    cfg.anchors = DisplayBackend::AnchorTop | DisplayBackend::AnchorLeft;
+    cfg.exclusiveZone = -1; // margins are relative to the output, not to the work area
+    cfg.keyboard = DisplayBackend::KeyboardInteractivity::None;
+    cfg.scope = QStringLiteral("arento-screenshare");
+    cfg.screen = scr;
+    cfg.margins = ScreenCastPortal::layerMarginsFor(global, scr->geometry());
+
+    if (DisplayBackend::configureLayerSurface(w, cfg)) {
+        // configureLayerSurface() resets the window flags, so restore click-through
+        if (clickThrough && w->windowHandle())
+            w->windowHandle()->setFlag(Qt::WindowTransparentForInput, true);
+    } else if (w->parentWidget()) {
+        w->setWindowFlags(Qt::Widget);
+        w->move(w->parentWidget()->mapFromGlobal(global.topLeft()));
+    }
+    if (wasVisible)
+        w->show();
+}
+} // namespace
+
 void ScreenShareBorderOverlay::startSharing(const ScreenCastSource &src)
 {
     m_source = src;
@@ -142,10 +179,22 @@ void ScreenShareBorderOverlay::updateTargetGeometry(const QRect &rect)
 {
     if (!m_sharing || !rect.isValid())
         return;
-    setGeometry(rect);
+    const bool wayland = DisplayBackend::isWayland();
+    if (wayland)
+        placeOnWayland(this, rect, true);
+    else
+        setGeometry(rect);
     if (m_banner) {
         m_banner->adjustSize();
-        m_banner->move(qMax(8, rect.center().x() - m_banner->width() / 2), qMax(6, rect.top() + 6));
+        // Clamp to the target's own screen: global coordinates need not start at (0, 0)
+        QScreen *scr = QGuiApplication::screenAt(rect.center());
+        const QPoint origin = scr ? scr->geometry().topLeft() : QPoint(0, 0);
+        const QPoint pos(qMax(origin.x() + 8, rect.center().x() - m_banner->width() / 2),
+                         qMax(origin.y() + 6, rect.top() + 6));
+        if (wayland)
+            placeOnWayland(m_banner, QRect(pos, m_banner->size()), false);
+        else
+            m_banner->move(pos);
         m_banner->raise();
     }
     update();
@@ -172,6 +221,12 @@ void ScreenShareBorderOverlay::paintEvent(QPaintEvent *)
 }
 
 namespace ScreenCastPortal {
+
+QMargins layerMarginsFor(const QRect &global, const QRect &screenGeom)
+{
+    const QPoint rel = global.topLeft() - screenGeom.topLeft();
+    return QMargins(rel.x(), rel.y(), 0, 0);
+}
 
 QString generatePortalWlrConfig()
 {
