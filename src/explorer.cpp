@@ -4363,6 +4363,8 @@ void Explorer::undoLastAction()
     }
     const UndoEntry u = m_undoStack.takeLast();
     auto movePathSafe = [](const QString &from, const QString &to) -> bool {
+        if (QFileInfo::exists(to) || QFileInfo(to).isSymLink())
+            return false; // Never silently clobber an existing file/symlink on Undo/Redo
         if (std::rename(QFile::encodeName(from).constData(), QFile::encodeName(to).constData()) == 0)
             return true;
         if (QFile::rename(from, to))
@@ -4440,6 +4442,8 @@ void Explorer::redoLastAction()
         return;
     }
     auto movePathSafe = [](const QString &from, const QString &to) -> bool {
+        if (QFileInfo::exists(to) || QFileInfo(to).isSymLink())
+            return false; // Never silently clobber an existing file/symlink on Undo/Redo
         if (std::rename(QFile::encodeName(from).constData(), QFile::encodeName(to).constData()) == 0)
             return true;
         if (QFile::rename(from, to))
