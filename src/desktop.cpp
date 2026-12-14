@@ -201,6 +201,7 @@ Desktop::Desktop(QWidget *parent)
                 break;
         }
     }
+    m_defaultWallpaper = m_wallpaper;
 
     m_iconArea->setAttribute(Qt::WA_TranslucentBackground);
     rebuildDesktopIcons();
@@ -2961,8 +2962,11 @@ void Desktop::setWallpaperForDesktop(int desktopIndex, const QString &imagePath)
         return;
     m_desktopWallpapers.insert(desktopIndex, imagePath);
     QSettings("Arento", "ArentoOS").setValue(QString("desktops/wallpaper_%1").arg(desktopIndex), imagePath);
-    if (desktopIndex == m_currentDesktop)
+    if (desktopIndex == m_currentDesktop) {
+        m_switchingDesktopWallpaper = true;
         setWallpaper(imagePath);
+        m_switchingDesktopWallpaper = false;
+    }
 }
 
 void Desktop::moveWindowToDesktop(int winId, int targetDesktop)
@@ -2994,7 +2998,10 @@ void Desktop::toggleWindowOnAllDesktops(int winId)
     else m_stickyAllDesktops.remove(winId);
     if (auto *w = m_windows.value(winId, nullptr)) {
         w->setOnAllDesktops(nowSticky);
-        if (nowSticky) w->show();
+        if (nowSticky) {
+            m_vdeskMinimized.remove(winId);
+            w->show();
+        }
     }
     showToast("Virtuele bureaubladen", nowSticky
         ? "Venster wordt nu op alle bureaubladen weergegeven."
@@ -3312,11 +3319,25 @@ void Desktop::rebuildVirtualDesktopBar()
 void Desktop::switchVirtualDesktop(int desktopIndex)
 {
     const int nextIdx = qBound(0, desktopIndex, m_desktopCount - 1);
-    if (nextIdx == m_currentDesktop)
+    if (nextIdx == m_currentDesktop) {
+        closeTaskView();
+        if (m_vdeskBar)
+            m_vdeskBar->hide();
         return;
+    }
 
     const int prevDesktop = m_currentDesktop;
     const int dir = (nextIdx > prevDesktop) ? 1 : -1;
+
+    // Exit Show Desktop cleanly before switching so hidden windows aren't misclassified as minimized
+    if (m_showDesktopActive) {
+        if (m_x11)
+            m_x11->setShowingDesktop(false);
+        for (int wid : std::as_const(m_showDesktopHidden))
+            m_vdeskMinimized.remove(wid);
+        m_showDesktopActive = false;
+        m_showDesktopHidden.clear();
+    }
 
     // Record which windows on the leaving desktop were already minimized (hidden)
     // and cancel any in-flight slide animations so target positions never drift.
@@ -3328,7 +3349,7 @@ void Desktop::switchVirtualDesktop(int desktopIndex)
             anim->stop();
             anim->deleteLater();
             if (m_vdeskTargetPos.contains(wid))
-                w->move(m_vdeskTargetPos.value(wid));
+                w->move(m_vdeskTargetPos.take(wid));
         }
         const bool wasOnPrev = (m_windowDesktop.value(wid, 0) == prevDesktop);
         if (wasOnPrev && !m_stickyAllDesktops.contains(wid)) {
@@ -3340,8 +3361,6 @@ void Desktop::switchVirtualDesktop(int desktopIndex)
     }
 
     m_currentDesktop = nextIdx;
-    m_showDesktopActive = false;
-    m_showDesktopHidden.clear();
 
     // Load per-desktop custom wallpaper if configured, or restore default wallpaper
     QString wp = m_desktopWallpapers.value(m_currentDesktop);
@@ -3382,9 +3401,11 @@ void Desktop::switchVirtualDesktop(int desktopIndex)
                 anim->setStartValue(QPoint(target.x() + dir * 70, target.y()));
                 anim->setEndValue(target);
                 m_vdeskAnims[wid] = anim;
-                connect(anim, &QObject::destroyed, this, [this, wid] {
-                    m_vdeskAnims.remove(wid);
-                    m_vdeskTargetPos.remove(wid);
+                connect(anim, &QObject::destroyed, this, [this, wid, anim] {
+                    if (m_vdeskAnims.value(wid) == anim) {
+                        m_vdeskAnims.remove(wid);
+                        m_vdeskTargetPos.remove(wid);
+                    }
                 });
                 anim->start(QAbstractAnimation::DeleteWhenStopped);
             } else {
@@ -3402,6 +3423,8 @@ void Desktop::switchVirtualDesktop(int desktopIndex)
         if (!activeOnThis || m_vdeskMinimized.contains(m_activeWindowId)) {
             m_activeWindowId = -1;
             m_taskbar->setActiveWindow(-1);
+            for (auto *tb : m_secondaryTaskbars)
+                tb->setActiveWindow(-1);
         }
     }
 
