@@ -1487,7 +1487,7 @@ int main(int argc, char *argv[])
                           "Rekenmachine: Windows 11-indeling met display, decimale komma, geheugenrij en accent-=-toets");
 
             // Rekenmachine arithmetic: percent per operator, exact-zero 1/x, division by
-            // zero as an error (not in the history), error text never used as a number, xʸ in Standaard
+            // zero as an error (not in the history), error text never used as a number
             CalculatorAppV2 calcArith;
             QLabel *caDisp = calcArith.findChild<QLabel *>("calcDisp");
             QListWidget *caHist = calcArith.findChild<QListWidget *>("calcHistoryList");
@@ -1508,7 +1508,7 @@ int main(int argc, char *argv[])
                 }
                 return caDisp->text();
             };
-            QString caMul, caAdd, caInv, caInvEq, caAfterErr, caDiv0, caDiv, caTiny, caPow, caHuge;
+            QString caMul, caAdd, caInv, caInvEq, caAfterErr, caDiv0, caDiv, caTiny, caHuge;
             int caHistAfterInvEq = -1, caHistAfterDiv0 = -1, caHistAfterDiv = -1;
             if (caKeysFound) {
                 caMul = caPress("2 0 0 × 1 0 % =");
@@ -1523,7 +1523,6 @@ int main(int argc, char *argv[])
                 caDiv = caPress("C 7 ÷ 2 =");
                 caHistAfterDiv = caHist->count() - before;
                 caTiny = caPress("C 0 , 0 0 0 0 0 0 0 0 0 0 0 0 1 1/x");
-                caPow = caPress("C 2 xʸ 3 =");
                 caPress("C 2");
                 for (int z = 0; z < 308; ++z)
                     caPress("0");
@@ -1537,8 +1536,8 @@ int main(int argc, char *argv[])
                           "Rekenmachine: fouttekst na 1/x van 0 telt niet als 0 en een nieuw cijfer herstart de invoer");
             ARENTO_ASSERT(caDiv0 == caDivZeroMsg && caHistAfterDiv0 == 0 && caDiv == QLatin1String("3,5") && caHistAfterDiv == 1,
                           "Rekenmachine: delen door nul is een fout zonder geschiedenisregel; 7 ÷ 2 wel");
-            ARENTO_ASSERT(caTiny == QLatin1String("1e+13") && caPow == QLatin1String("8"),
-                          "Rekenmachine: 1/x van een kleine waarde werkt en xʸ staat in Standaard");
+            ARENTO_ASSERT(caTiny == QLatin1String("1e+13"),
+                          "Rekenmachine: 1/x van een kleine waarde werkt");
             ARENTO_ASSERT(caHuge == QLatin1String("2") + QString(307, QLatin1Char('0')),
                           "Rekenmachine: Backspace corrigeert ook een invoer die te groot is voor een getal");
 

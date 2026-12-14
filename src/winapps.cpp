@@ -2407,12 +2407,7 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
         grid->addWidget(b, r, c, 1, colSpan);
     };
 
-    int rowOff = 0;
-    if (!scientific) {
-        // Standaard keeps a power key (xʸ) above the Windows 11 grid
-        addBtn(QStringLiteral("xʸ"), 0, 0, QStringLiteral("calcOp"), 4);
-        rowOff = 1;
-    }
+    int rowOff = 0; // Standaard is the plain Windows 11 grid; xʸ lives in Wetenschappelijk
     if (scientific) {
         const QStringList sci0 = {"sin", "cos", "tan", "π"};
         const QStringList sci1 = {"log", "ln", "xʸ", "10ˣ"};
