@@ -3932,7 +3932,9 @@ void Desktop::toggleShowDesktop()
     }
 
     if (anyVisible || !m_showDesktopActive) {
-        m_showDesktopHidden.clear();
+        // Hiding again within one session keeps what was hidden before, so it all comes back
+        if (!m_showDesktopActive)
+            m_showDesktopHidden.clear();
         for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
             if (it.value() && isOnCurrentDesktop(it.key()) && it.value()->isVisible()) {
                 m_showDesktopHidden.insert(it.key());
