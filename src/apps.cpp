@@ -3190,7 +3190,7 @@ LockScreen::LockScreen(QWidget *parent)
     m_errLbl->setObjectName("lockErrorText");
     m_errLbl->setAlignment(Qt::AlignCenter);
     m_errLbl->setWordWrap(true);
-    m_errLbl->setFixedWidth(320);
+    m_errLbl->setFixedWidth(440); // the standard message fits on one line, as in Windows
     m_errLbl->setStyleSheet(lockTextStyle(15, 400));
     m_errOk = new QPushButton("OK", m_errorPanel);
     m_errOk->setObjectName("lockErrorOk");
@@ -3839,14 +3839,19 @@ void LockScreen::rejectAttempt(const QString &message)
     m_passEdit->hide();
     m_optionsLink->hide();
     m_optionsRow->hide();
-    m_errLbl->setText(message);
+    // A wrapped label inside a centred layout only gets one line of height unless told otherwise
+    auto showError = [this](const QString &text) {
+        m_errLbl->setText(text);
+        m_errLbl->setMinimumHeight(m_errLbl->heightForWidth(m_errLbl->width()));
+    };
+    showError(message);
     m_errorPanel->show();
     // Slow down guessing: after 3 failures wait 2 s, 4 s, ... up to 30 s.
     if (m_failedAttempts >= 3) {
         const int waitMs = qMin(30000, 2000 * (m_failedAttempts - 2));
         m_passEdit->setEnabled(false);
         m_errOk->setEnabled(false);
-        m_errLbl->setText(message + QString(" Wacht %1 seconden.").arg(waitMs / 1000));
+        showError(message + QString(" Wacht %1 seconden.").arg(waitMs / 1000));
         QTimer::singleShot(waitMs, this, [this] {
             m_passEdit->setEnabled(true);
             m_errOk->setEnabled(true);
