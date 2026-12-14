@@ -735,7 +735,7 @@ void RdpClientApp::connectCurrent()
         QProcess::startDetached("rdesktop", {QString("%1:%2").arg(p.host).arg(p.port)});
         m_status->setText("RDP-sessie gestart (rdesktop) met " + p.host);
     } else {
-        m_status->setText("xfreerdp3/xfreerdp is niet geïnstalleerd (installeer freerdp3-x11).");
+        m_status->setText("xfreerdp3/xfreerdp is niet geïnstalleerd (installeer freerdp3-x11, of freerdp2-x11 op Debian 12).");
     }
 }
 

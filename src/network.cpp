@@ -16,6 +16,7 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QPainter>
 #include <QPixmap>
 #include <QFileInfo>
@@ -30,6 +31,15 @@ static QString runCmd(const QString &prog, const QStringList &args, int timeoutM
     p.start(prog, args);
     if (!p.waitForFinished(timeoutMs)) return {};
     return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+}
+
+QString pickRdpClient(const std::function<bool(const QString &)> &isInstalled)
+{
+    for (const char *name : {"xfreerdp", "remmina", "xfreerdp3"}) {
+        if (isInstalled(QLatin1String(name)))
+            return QLatin1String(name);
+    }
+    return {};
 }
 
 static QString cardStyle(bool dark)
@@ -592,18 +602,18 @@ QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
         }
         const bool isRdp = (protoCombo->currentIndex() == 0);
         if (isRdp) {
-            const QString freerdpBin = !QStandardPaths::findExecutable("xfreerdp3").isEmpty()
-                                           ? QStringLiteral("xfreerdp3")
-                                           : QStandardPaths::findExecutable("xfreerdp");
-            if (!freerdpBin.isEmpty()) {
+            const QString client = pickRdpClient([](const QString &name) {
+                return !QStandardPaths::findExecutable(name).isEmpty();
+            });
+            if (client == "remmina") {
+                QProcess::startDetached("remmina", {"-c", "rdp://" + host});
+                clientStatus->setText("<span style='color:#16a34a;'>✓ Remmina RDP gestart naar " + host + ".</span>");
+            } else if (!client.isEmpty()) {
                 QStringList args = {"/v:" + host, "/dynamic-resolution", "+clipboard"};
                 if (!userEdit->text().trimmed().isEmpty())
                     args << ("/u:" + userEdit->text().trimmed());
-                QProcess::startDetached(freerdpBin, args);
-                clientStatus->setText("<span style='color:#16a34a;'>✓ RDP-sessie gestart naar " + host + ".</span>");
-            } else if (!runCmd("which", {"remmina"}).isEmpty()) {
-                QProcess::startDetached("remmina", {"-c", "rdp://" + host});
-                clientStatus->setText("<span style='color:#16a34a;'>✓ Remmina RDP gestart naar " + host + ".</span>");
+                QProcess::startDetached(client, args);
+                clientStatus->setText("<span style='color:#16a34a;'>✓ RDP-client gestart naar " + host + ".</span>");
             } else {
                 clientStatus->setText("Installeer 'freerdp3-x11' (of 'freerdp2-x11' / 'remmina') via Arento Store / terminal.");
             }

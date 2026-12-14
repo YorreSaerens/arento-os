@@ -144,6 +144,10 @@ int main(int argc, char *argv[])
     // 2. Network helpers
     const QString ip = Network::localIpAddress();
     ARENTO_ASSERT(!ip.isEmpty(), "Network::localIpAddress returns non-empty IP");
+    ARENTO_ASSERT(Network::pickRdpClient([](const QString &n) { return n != "xfreerdp"; }) == "remmina" &&
+                  Network::pickRdpClient([](const QString &n) { return n == "xfreerdp3"; }) == "xfreerdp3" &&
+                  Network::pickRdpClient([](const QString &) { return false; }).isEmpty(),
+                  "Network::pickRdpClient prefers Remmina over xfreerdp3 and finds the Trixie binary");
 
     // 3. Accessibility & i18n
     Accessibility::setSystemLanguage("Nederlands (België)");
