@@ -1,6 +1,5 @@
 #include "idlelock.h"
 
-#include <QCursor>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
@@ -10,7 +9,6 @@
 #include <QDBusServiceWatcher>
 #include <QDBusVariant>
 #include <QElapsedTimer>
-#include <QEvent>
 #include <QGuiApplication>
 #include <QScreen>
 #include <QLibrary>
@@ -21,13 +19,13 @@
 #include <QTimer>
 #include <QtGlobal>
 
+#include "waylandidle.h"
+
 #include <unistd.h>
 
-// X11 last: its macros (None, Bool, Status, KeyPress, KeyRelease, ...) clash with Qt headers.
+// X11 last: its macros (None, Bool, Status, ...) clash with Qt headers.
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
-#undef KeyPress
-#undef KeyRelease
 
 namespace {
 
@@ -241,9 +239,10 @@ IdleWatcher::IdleWatcher(QObject *parent)
         x->dpy = XOpenDisplay(nullptr);
     else if (platform.contains(QLatin1String("wayland"), Qt::CaseInsensitive)) {
         m_waylandMode = true;
-        m_lastCursorPos = QCursor::pos();
-        if (qGuiApp)
-            qGuiApp->installEventFilter(this);
+        m_waylandIdle = new WaylandIdleNotifier(this);
+        connect(m_waylandIdle, &WaylandIdleNotifier::resumed, this, &IdleWatcher::simulateActivity);
+        if (!m_waylandIdle->isAvailable())
+            qWarning("Arento: compositor lacks ext-idle-notify-v1; idle lock needs another session-wide idle source");
     }
     if (x->dpy) {
         x->root = DefaultRootWindow(x->dpy);
@@ -301,34 +300,11 @@ IdleWatcher::IdleWatcher(QObject *parent)
 
 IdleWatcher::~IdleWatcher()
 {
-    if (m_waylandMode && qGuiApp)
-        qGuiApp->removeEventFilter(this);
     if (x->info)
         XFree(x->info);
     if (x->dpy)
         XCloseDisplay(x->dpy);
     delete x;
-}
-
-bool IdleWatcher::eventFilter(QObject *watched, QEvent *event)
-{
-    if (m_waylandMode && event) {
-        switch (event->type()) {
-        case QEvent::MouseMove:
-        case QEvent::MouseButtonPress:
-        case QEvent::MouseButtonRelease:
-        case QEvent::KeyPress:
-        case QEvent::KeyRelease:
-        case QEvent::Wheel:
-        case QEvent::TouchBegin:
-        case QEvent::TouchUpdate:
-            simulateActivity();
-            break;
-        default:
-            break;
-        }
-    }
-    return QObject::eventFilter(watched, event);
 }
 
 void IdleWatcher::readSettings()
@@ -366,9 +342,9 @@ qint64 IdleWatcher::serverIdleMs() const
     if (m_xprintidle)
         return m_xprintidleMs;
     if (m_waylandMode) {
-        if (m_waylandSessionIdleMs >= 0)
-            return m_waylandSessionIdleMs;
-        return qMax<qint64>(0, monotonicMs() - m_lastActivityMs);
+        // Only session-wide sources: our own Qt events say nothing about typing in other apps,
+        // so without one the idle time is unknown and nothing locks automatically.
+        return m_waylandIdle->isAvailable() ? m_waylandIdle->idleMs() : m_waylandSessionIdleMs;
     }
     return -1;
 }
@@ -516,9 +492,9 @@ void IdleWatcher::pollXprintidle()
 
 void IdleWatcher::pollWaylandIdle()
 {
-    if (!m_waylandMode)
+    if (!m_waylandMode || m_waylandIdle->isAvailable())
         return;
-    // Prefer compositor-wide idle time via D-Bus (org.gnome.Mutter.IdleMonitor / wlroots bridge)
+    // Compositors without ext-idle-notify-v1: idle time via D-Bus (org.gnome.Mutter.IdleMonitor)
     QDBusConnection sess = QDBusConnection::sessionBus();
     if (!sess.isConnected()) {
         m_waylandSessionIdleMs = -1; // never keep a stale value
@@ -531,7 +507,7 @@ void IdleWatcher::pollWaylandIdle()
         auto *w = new QDBusPendingCallWatcher(sess.asyncCall(msg, 1000), this);
         connect(w, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *call) {
             QDBusPendingReply<qulonglong> reply = *call;
-            // On failure fall back to the local activity clock instead of a stale value.
+            // On failure the idle time is unknown; never keep a stale value.
             m_waylandSessionIdleMs = reply.isError() ? -1 : static_cast<qint64>(reply.value());
             call->deleteLater();
         });
@@ -596,14 +572,6 @@ void IdleWatcher::tick()
     pollLogindIdleInhibit();
     pollWaylandIdle();
     pollXprintidle();
-
-    if (m_waylandMode) {
-        const QPoint cur = QCursor::pos();
-        if (cur != m_lastCursorPos) {
-            m_lastCursorPos = cur;
-            m_lastActivityMs = monotonicMs();
-        }
-    }
 
     const qint64 idle = idleMs();
     if (idle < 0)

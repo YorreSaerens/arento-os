@@ -70,6 +70,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include "idlelock.h"
+#include "waylandidle.h"
 #include <QKeyEvent>
 #include <QShortcut>
 #include <QEventLoop>
@@ -2623,6 +2624,14 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(IdleWatcher::wlrRandrPowerArgs({"HDMI-A-1"}, false, {{"HDMI-A-1", QPoint(1920, 0)}})
                       == QStringList({"--output", "HDMI-A-1", "--on", "--pos", "1920,0"}),
                       "restoring an output puts it back at its old position");
+        IdleNotifyState notify;
+        const bool active = notify.idleMs(5000) == 0;
+        notify.idled(10000);
+        const bool idled = notify.idleMs(10000) == IdleNotifyState::kTimeoutMs && notify.idleMs(70000) == 61000;
+        notify.resumed();
+        ARENTO_ASSERT(active && idled && notify.idleMs(80000) == 0 && !WaylandIdleNotifier().isAvailable()
+                          && WaylandIdleNotifier().idleMs() == -1,
+                      "ext-idle-notify events give the session-wide idle time");
     }
 
     {

@@ -8,6 +8,7 @@
 #include <QDBusContext>
 #include <QDBusUnixFileDescriptor>
 
+class WaylandIdleNotifier;
 class QTimer;
 class QProcess;
 class QDBusServiceWatcher;
@@ -81,9 +82,6 @@ public:
     int screenOffMinutes() const { return m_screenOffMin; }
     int lockAfterMinutes() const { return m_lockMin; }
 
-protected:
-    bool eventFilter(QObject *watched, QEvent *event) override;
-
 signals:
     void lockRequested();
     void unlockRequested();
@@ -125,11 +123,11 @@ private:
     bool m_lockFired = false;
     bool m_logindIdleInhibited = false;
     bool m_waylandMode = false;
+    WaylandIdleNotifier *m_waylandIdle = nullptr; // set in Wayland mode only
     qint64 m_waylandSessionIdleMs = -1;
     // Outputs disabled through wlr-randr; they leave QGuiApplication::screens().
     QStringList m_blankedOutputs;
     QHash<QString, QPoint> m_outputPositions; // as they were before blanking
-    QPoint m_lastCursorPos;
     QString m_sessionPath;
     QDBusUnixFileDescriptor m_sleepFd;
 };
