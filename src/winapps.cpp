@@ -1480,6 +1480,15 @@ void NotepadAppV2::syncPageOrder()
         focus->setFocus();
 }
 
+void NotepadAppV2::closeEvent(QCloseEvent *e)
+{
+    if (!closeTabs(true)) {
+        e->ignore();
+        return;
+    }
+    QWidget::closeEvent(e);
+}
+
 bool NotepadAppV2::closeTabs(bool onlyModified)
 {
     // Back to front so the indices still to visit stay valid (closing the last tab appends a new one)

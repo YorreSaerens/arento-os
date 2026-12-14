@@ -88,6 +88,7 @@ public:
     bool isPictureInPicture() const { return m_pipMode; }
     void addTabbedContent(const QString &tabTitle, QWidget *otherContent);
     int tabCount() const;
+    bool canCloseAllContent();
     void setOnAllDesktops(bool sticky) { m_onAllDesktops = sticky; }
     bool isOnAllDesktops() const { return m_onAllDesktops; }
 

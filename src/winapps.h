@@ -132,6 +132,7 @@ public:
 
 protected:
     void showEvent(QShowEvent *e) override;
+    void closeEvent(QCloseEvent *e) override;
     bool event(QEvent *e) override;
 
 private:

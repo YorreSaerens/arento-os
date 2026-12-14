@@ -1182,19 +1182,27 @@ void WinWindow::changeEvent(QEvent *e)
     }
 }
 
-void WinWindow::closeEvent(QCloseEvent *e)
+bool WinWindow::canCloseAllContent()
 {
-    // Give every app tab (or single content widget) a chance to refuse (e.g. unsaved changes)
     if (m_tabContainer) {
         for (int i = m_tabContainer->count() - 1; i >= 0; --i) {
             QWidget *tab = m_tabContainer->widget(i);
             if (tab && !tab->close()) {
                 m_tabContainer->setCurrentIndex(i);
-                e->ignore();
-                return;
+                return false;
             }
         }
-    } else if (m_standalone && m_content && !m_content->close()) {
+        return true;
+    }
+    if (m_content && !m_content->close())
+        return false;
+    return true;
+}
+
+void WinWindow::closeEvent(QCloseEvent *e)
+{
+    // Give every app tab (or single content widget) a chance to refuse (e.g. unsaved changes)
+    if (!canCloseAllContent()) {
         e->ignore();
         return;
     }

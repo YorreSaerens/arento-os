@@ -2658,6 +2658,9 @@ void Desktop::minimizeWindow(int id)
 
 void Desktop::closeWindow(int id)
 {
+    WinWindow *candidate = m_windows.value(id, nullptr);
+    if (!candidate || !candidate->canCloseAllContent())
+        return;
     if (auto *win = m_windows.take(id)) {
         m_windowAppIds.remove(id);
         m_windowDesktop.remove(id);
