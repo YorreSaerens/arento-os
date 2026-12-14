@@ -295,6 +295,7 @@ protected:
 private:
     void addTerminalTab(const QString &profile, const QString &dir);
     void closeTerminalTab(int index);
+    void closeHostWindow();
     void embedTabStripInTitleBar();
     void restoreTabStrip();
 
