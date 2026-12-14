@@ -40,6 +40,8 @@ struct AppStreamComponent {
     bool editorsChoice = false;
 };
 
+// Only direct children of <component> fill the fields; Dutch texts win over untranslated ones.
+// Returns an empty list for a malformed or truncated document.
 QList<AppStreamComponent> parseAppStreamXml(const QByteArray &xmlData);
 QList<AppStreamComponent> filterByCategory(const QList<AppStreamComponent> &all, const QString &category);
 
@@ -76,6 +78,12 @@ bool isAppBlockedForChild(const QString &oarsIntensity, int childAge);
 
 // 7. PWA (Web-App) Installer
 QString generatePwaDesktopEntry(const QString &appName, const QString &url, const QString &iconPath, const QString &browserCmd = "chromium");
+
+// 9. Flatpak sandbox permissions ([Context] of the app metadata and of `flatpak override --show`)
+using FlatpakContext = QMap<QString, QStringList>; // key -> tokens, "!name" revokes
+FlatpakContext parseFlatpakContext(const QString &ini);
+// Tokens ("home", "home:ro", "network") granted for one of `names` after applying the layers in order
+QStringList flatpakGrants(const QList<FlatpakContext> &layers, const QString &key, const QStringList &names);
 
 // 8. Arento Flatpak Remote + Open-Source Developer Sponsor Link
 QStringList buildArentoFlatpakRemoteAddCommand();

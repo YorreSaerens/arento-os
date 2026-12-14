@@ -2,6 +2,7 @@
 #include <QWidget>
 #include <QStringList>
 #include <QSet>
+#include <functional>
 
 class QLineEdit;
 class QStackedWidget;
@@ -10,6 +11,7 @@ class QPushButton;
 class QLabel;
 class QProgressBar;
 class QProcess;
+class QCheckBox;
 
 struct StoreEntry {
     QString id;
@@ -40,7 +42,8 @@ signals:
     void toastRequested(const QString &title, const QString &message);
 
 private:
-    void refreshInstalledCache();
+    void refreshInstalledCache(std::function<void()> then = {});
+    void loadPermissionsAsync(const QString &flatpakId, const QList<QCheckBox *> &boxes);
     bool isInstalled(const StoreEntry &e) const;
     void launchEntry(const StoreEntry &e);
     void installEntry(const StoreEntry &e, QProgressBar *bar, QLabel *statusLbl, QPushButton *actionBtn);
@@ -74,5 +77,10 @@ private:
     QProgressBar *m_queueBar = nullptr;
     QList<StoreEntry> m_queue;
     bool m_queueRunning = false;
+    QString m_runningId; // queue entry being installed right now
+    // What the scroll area shows, so it can be rebuilt when the installed list arrives
+    std::function<void()> m_reshow;
+    QString m_detailId; // empty on list pages
+    bool m_detailInstalled = false;
     bool m_dark = false;
 };

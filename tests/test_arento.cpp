@@ -1840,6 +1840,28 @@ int main(int argc, char *argv[])
                       StorePro::buildArentoFlatpakRemoteAddCommand().contains("arento-os"),
                       "ODRS reviews, APT status-fd, OARS parental control, PWA installer & Arento Flatpak remote work");
 
+        // Issue #223: nested ids, translations, broken XML, multi-arch status lines, junk reviews
+        const auto nested = StorePro::parseAppStreamXml(
+            "<components><component><id>org.a.App</id><name>App</name><name xml:lang='de'>Anwendung</name>"
+            "<name xml:lang='nl'>Toepassing</name><summary>Sum <em>markup</em></summary><developer><name>Dev</name></developer>"
+            "<provides><id>lib.so</id></provides><replaces><id>org.a.Old</id></replaces></component></components>");
+        ARENTO_ASSERT(nested.size() == 1 && nested.first().id == "org.a.App" && nested.first().name == "Toepassing" &&
+                      nested.first().summary == "Sum markup",
+                      "AppStream parser keeps the component id and prefers Dutch over other translations");
+        ARENTO_ASSERT(StorePro::parseAppStreamXml("<components><component><id>a</id></component><component>").isEmpty(),
+                      "AppStream parser rejects a truncated document");
+        ARENTO_ASSERT(StorePro::parseAptStatusFdPercent("pmstatus:libvulkan1:i386:42.50:Unpacking") == 43 &&
+                      StorePro::parseAptStatusFdPercent("pmstatus:vlc:abc") == -1 &&
+                      StorePro::parseOdrsReviewsJson("[1,\"x\",null,{\"rating\":40}]").size() == 1,
+                      "APT status-fd handles multi-arch packages and ODRS skips non-object entries");
+        const auto meta = StorePro::parseFlatpakContext("[Context]\nshared=ipc;\nfilesystems=~:ro;xdg-download;\ndevices=all;\n");
+        const auto user = StorePro::parseFlatpakContext("[Context]\nshared=network;\ndevices=!all;\n[Environment]\nfilesystems=host;\n");
+        ARENTO_ASSERT(StorePro::flatpakGrants({meta, user}, "filesystems", {"home", "host"}) == QStringList{"home:ro"} &&
+                      StorePro::flatpakGrants({meta}, "shared", {"network"}).isEmpty() &&
+                      StorePro::flatpakGrants({meta, user}, "shared", {"network"}) == QStringList{"network"} &&
+                      StorePro::flatpakGrants({meta, user}, "devices", {"dri", "all"}).isEmpty(),
+                      "Flatpak permissions combine app metadata with overrides");
+
         // 33. Pillar C: Gaming Pro (Gamescope, GE-Proton, Launch Profiles, 1% Lows, Controller Hub, 8 Launchers, Prefixes, Anti-Cheat, .exe Icons)
         const auto geRels = GamingPro::parseGeProtonReleasesJson(
             "[{\"tag_name\":\"GE-Proton9-20\",\"assets\":[{\"browser_download_url\":\"https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton9-20/GE-Proton9-20.tar.gz\",\"size\":400000000}]}]");
