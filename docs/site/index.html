@@ -408,7 +408,7 @@
         <div class="row-item">
           <span class="r-num">03</span>
           <h4>Beveiliging &amp; 100% Lokale AI</h4>
-          <p>Polkit/UAC, 10.000-rondes gesalte PIN, LUKS2 + TPM2 herstelsleutels via systemd-cryptenroll, offline updates (pk-offline-update) en lokale Arento AI via Ollama.</p>
+          <p>Polkit/UAC, 100.000-rondes gesalte PIN, FIDO2/YubiKey, LUKS2 + TPM2 herstelsleutels via systemd-cryptenroll, offline updates (pk-offline-update) en lokale Arento AI via Ollama.</p>
         </div>
         <div class="row-item">
           <span class="r-num">04</span>
@@ -423,9 +423,9 @@
   <section class="chapter" id="download">
     <div class="dl-panel reveal">
       <div>
-        <h2>Begin vandaag op Debian 12 of 13.</h2>
-        <p>Volledig gratis onder GNU GPLv3. Getest met 18 geautomatiseerde CTest-suites, AddressSanitizer en 0 waarschuwingen onder -Werror.</p>
-        <a class="btn-solid" href="https://github.com/YorreSaerens/arento-os/releases/latest">Download v0.10.2 (.deb) &rarr;</a>
+        <h2>Begin vandaag op Debian 12 of 13 (Trixie).</h2>
+        <p>Volledig gratis onder GNU GPLv3. Getest met AddressSanitizer, LeakSanitizer, UBSan, CodeQL en 0 waarschuwingen onder -Werror. Beschikbaar als .deb-pakket én Live ISO.</p>
+        <a class="btn-solid" href="https://github.com/YorreSaerens/arento-os/releases/latest">Download nieuwste release (.deb &amp; Live ISO) &rarr;</a>
       </div>
       <div class="cmd-box">
         <div class="cmd-bar">
@@ -437,8 +437,10 @@
           </div>
           <button class="cmd-copy" id="copyCmd">Kopieer</button>
         </div>
-        <pre id="cmdPre">wget https://github.com/YorreSaerens/arento-os/releases/latest/download/arento-os_0.10.2_amd64.deb
-sudo apt install ./arento-os_0.10.2_amd64.deb</pre>
+        <pre id="cmdPre"># Download en installeer nieuwste .deb vanaf GitHub Releases (geen gh vereist)
+DEB_URL=$(curl -fsSL https://api.github.com/repos/YorreSaerens/arento-os/releases/latest \
+  | grep -oE 'https://[^"]+_amd64\.deb' | head -n1)
+curl -fL "$DEB_URL" -o arento-os-latest_amd64.deb &amp;&amp; sudo apt install ./arento-os-latest_amd64.deb</pre>
       </div>
     </div>
   </section>
@@ -500,8 +502,8 @@ sudo apt install ./arento-os_0.10.2_amd64.deb</pre>
 
     // 4. Command Tabs & Copy
     const cmds = {
-      deb: `wget https://github.com/YorreSaerens/arento-os/releases/latest/download/arento-os_0.10.2_amd64.deb\nsudo apt install ./arento-os_0.10.2_amd64.deb`,
-      src: `sudo apt install -y build-essential cmake qt6-base-dev libx11-dev\ngit clone https://github.com/YorreSaerens/arento-os.git && cd arento-os\ncmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j$(nproc)`,
+      deb: `# Download en installeer nieuwste .deb vanaf GitHub Releases (geen gh vereist)\nDEB_URL=$(curl -fsSL https://api.github.com/repos/YorreSaerens/arento-os/releases/latest \\\n  | grep -oE 'https://[^"]+_amd64\\.deb' | head -n1)\ncurl -fL "$DEB_URL" -o arento-os-latest_amd64.deb && sudo apt install ./arento-os-latest_amd64.deb`,
+      src: `git clone https://github.com/YorreSaerens/arento-os.git && cd arento-os\nbash ./install.sh`,
       wl:  `sudo apt install -y labwc qt6-wayland wlr-randr xwayland\nsudo install -m 755 session/arento-wayland-session /usr/local/bin/\nsudo install -m 644 session/arento-wayland.desktop /usr/share/wayland-sessions/`,
       cli: `arento version\narento search firefox\narento install app.zen_browser.zen\narento update`
     };

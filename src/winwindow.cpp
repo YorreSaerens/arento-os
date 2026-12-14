@@ -647,6 +647,20 @@ void WinWindow::addTabbedContent(const QString &tabTitle, QWidget *otherContent)
     m_tabContainer->setCurrentIndex(newIdx);
 }
 
+bool WinWindow::closeHostTab(QWidget *child)
+{
+    if (!m_tabContainer || m_tabContainer->count() <= 1 || !child)
+        return false;
+    for (int i = 0; i < m_tabContainer->count(); ++i) {
+        QWidget *page = m_tabContainer->widget(i);
+        if (page == child || page->isAncestorOf(child)) {
+            emit m_tabContainer->tabCloseRequested(i);
+            return true;
+        }
+    }
+    return false;
+}
+
 int WinWindow::tabCount() const
 {
     return m_tabContainer ? m_tabContainer->count() : 1;
