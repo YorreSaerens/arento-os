@@ -44,6 +44,7 @@
 #include "screencast.h"
 #include "terminalview.h"
 #include <QDeadlineTimer>
+#include <csignal>
 #include "popups.h"
 #include "startmenu.h"
 #include "explorer.h"
@@ -868,6 +869,23 @@ int main(int argc, char *argv[])
             ARENTO_ASSERT(started && exitCode == 0 && view.screen().screenText().contains("got-typed")
                               && view.screen().screenText().contains(expectedSize),
                           "TerminalView runs a program on a PTY");
+        }
+
+        {
+            // Ctrl+C must reach the program even when the shell itself was started ignoring SIGINT
+            const auto previous = std::signal(SIGINT, SIG_IGN);
+            TerminalView view;
+            int exitCode = -2;
+            QObject::connect(&view, &TerminalView::finished, [&exitCode](int code) { exitCode = code; });
+            view.start({"/bin/sh", "-c", "echo ready; exec sleep 30"}, QDir::tempPath());
+            std::signal(SIGINT, previous);
+            QDeadlineTimer deadline(8000);
+            while (!view.screen().screenText().contains("ready") && !deadline.hasExpired())
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+            view.send("\x03");
+            while (exitCode == -2 && !deadline.hasExpired())
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+            ARENTO_ASSERT(exitCode != -2, "TerminalView: Ctrl+C interrupts the running program");
         }
 
         // Compositor screencast portal (xdg-desktop-portal-wlr) & red-border overlay

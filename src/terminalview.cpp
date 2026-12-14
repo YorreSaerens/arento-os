@@ -11,6 +11,7 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <algorithm>
+#include <initializer_list>
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
@@ -145,7 +146,12 @@ bool TerminalView::start(const QStringList &command, const QString &dir)
         if (!cwd.isEmpty() && chdir(cwd.constData()) != 0) {
             // keep the inherited directory
         }
-        signal(SIGPIPE, SIG_DFL);
+        // Ignored or blocked signals survive exec: a shell started that way ignores Ctrl+C
+        for (int sig : {SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGTERM, SIGCHLD, SIGTSTP, SIGTTIN, SIGTTOU})
+            signal(sig, SIG_DFL);
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, nullptr);
         execve(argv[0], argv.data(), envp.data());
         _exit(127);
     }
