@@ -476,7 +476,7 @@ void setMonoAudio(bool on)
 {
     QSettings("Arento", "ArentoOS").setValue("accessibility/monoAudio", on);
     if (on) {
-        QFile(monoMarkerPath()).open(QIODevice::WriteOnly);
+        (void)QFile(monoMarkerPath()).open(QIODevice::WriteOnly);
         QProcess::startDetached("/bin/sh", {"-c", monoAudioLoadScript()});
     } else {
         QFile::remove(monoMarkerPath());
@@ -683,7 +683,7 @@ void SettingsApp::restoreMonoAudio()
     if (!QSettings("Arento", "ArentoOS").value("accessibility/monoAudio", false).toBool())
         return;
     // The audio server may still be starting right after sign-in: wait for it, then apply
-    QFile(monoMarkerPath()).open(QIODevice::WriteOnly);
+    (void)QFile(monoMarkerPath()).open(QIODevice::WriteOnly);
     QProcess::startDetached("/bin/sh", {"-c",
         "for i in $(seq 1 30); do pactl get-default-sink >/dev/null 2>&1 && break; sleep 1; done; "
         + monoAudioLoadScript()});
