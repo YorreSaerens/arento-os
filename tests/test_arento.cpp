@@ -1226,6 +1226,51 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(usages.size() == 1 && usages.first().name == "BigDir" && usages.first().bytes == 8192,
                       "ExplorerExtras::scanLargestFolders computes largest folders for Treemap analyzer");
 
+        ARENTO_ASSERT(ExplorerExtras::parseExifJson(R"([{"ISO":100,"FNumber":2.8,"GPSPosition":"51 N, 3 E"}])")
+                          == QString::fromUtf8("ISO 100 \u2022 f/2.8 \u2022 GPS: 51 N, 3 E"),
+                      "ExplorerExtras::parseExifJson keeps fields apart when a tag is missing");
+        const auto flacInfo = ExplorerExtras::parseFfprobeJson(
+            R"({"streams":[{"codec_type":"audio","codec_name":"flac","bit_rate":"N/A"},
+                           {"codec_type":"video","codec_name":"mjpeg","disposition":{"attached_pic":1}}],
+                "format":{"duration":"61.5","bit_rate":"900000","tags":{"ARTIST":"Ann","ALBUM":"Blue"}}})");
+        ARENTO_ASSERT(flacInfo.artist == "Ann" && flacInfo.album == "Blue" && flacInfo.codec == "flac"
+                          && flacInfo.bitRate == 900000 && flacInfo.fps.isEmpty(),
+                      "ExplorerExtras::parseFfprobeJson reads capital tags and falls back to the file bit rate");
+        ARENTO_ASSERT(ExplorerExtras::usershareContains("[a]\npath=/srv/share\n", "/srv/share")
+                          && !ExplorerExtras::usershareContains("[a]\npath=/srv/share\n", "/srv")
+                          && !ExplorerExtras::usershareContains("[a]\npath=/srv/share\n", "/"),
+                      "ExplorerExtras::usershareContains matches the shared folder itself only");
+        ARENTO_ASSERT(ExplorerExtras::archiveListCommand("/a/b.7z", false, false).first == "7z"
+                          && ExplorerExtras::archiveListCommand("/a/b.rar", false, true).first == "unrar"
+                          && ExplorerExtras::archiveListCommand("/a/b.tar.gz", false, false).first == "tar"
+                          && ExplorerExtras::parseArchiveListing("7z", "Path = x/y.txt\nSize = 1\n")
+                                 == QStringList{"x/y.txt"},
+                      "ExplorerExtras::archiveListCommand picks a program that can read the archive");
+        ARENTO_ASSERT(ExplorerExtras::archiveBaseName("/h/a.tar.gz") == "a"
+                          && ExplorerExtras::archiveBaseName("/h/.bashrc") == ".bashrc"
+                          && ExplorerExtras::unusedPath(diskTmp.path(), "BigDir", "")
+                                 == diskTmp.path() + "/BigDir (2)",
+                      "ExplorerExtras::archiveBaseName and unusedPath never produce an empty or taken name");
+        ARENTO_ASSERT(QRegularExpression::fromWildcard(ExplorerExtras::escapeNameFilter("a[1]?*.txt"))
+                              .match("a[1]?*.txt").hasMatch()
+                          && !QRegularExpression::fromWildcard(ExplorerExtras::escapeNameFilter("a[1].txt"))
+                                 .match("a1.txt").hasMatch(),
+                      "ExplorerExtras::escapeNameFilter makes wildcard characters literal");
+        ARENTO_ASSERT(ExplorerExtras::gvfsUriWithUser("smb://nas/media", "ann") == "smb://ann@nas/media",
+                      "ExplorerExtras::gvfsUriWithUser puts the user name in the URI");
+        ExplorerExtras::SearchOptions findOpts;
+        findOpts.text = "blob";
+        const QStringList deep = ExplorerExtras::findFiles(diskTmp.path(), findOpts);
+        findOpts.subfolders = false;
+        ARENTO_ASSERT(deep.size() == 1 && deep[0].endsWith("/BigDir/blob.bin")
+                          && ExplorerExtras::findFiles(diskTmp.path(), findOpts).isEmpty(),
+                      "ExplorerExtras::findFiles searches subfolders only when asked to");
+        ExplorerFsModel colModel;
+        colModel.setRootPath(diskTmp.path());
+        ARENTO_ASSERT(colModel.columnCount() == 9
+                          && ExplorerFsModel().extraText(QFileInfo(diskTmp.path() + "/BigDir/blob.bin"), 4).size() == 9,
+                      "ExplorerFsModel adds the Rechten, Auteur, Afmetingen, Duur and Bitrate columns");
+
         const auto timeline = ExplorerExtras::groupPhotosByYearMonth({QFileInfo(diskTmp.path() + "/BigDir/blob.bin")});
         ARENTO_ASSERT(timeline.size() == 1 && !timeline.first().yearMonth.isEmpty(),
                       "ExplorerExtras::groupPhotosByYearMonth buckets gallery photos by year/month");

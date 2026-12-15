@@ -8,7 +8,8 @@ class QMenu;
 #include <QStringList>
 #include <QModelIndexList>
 
-class QFileSystemModel;
+class ExplorerFsModel;
+class QTreeWidgetItem;
 class QListView;
 class QTreeView;
 class QTreeWidget;
@@ -179,6 +180,12 @@ private:
     void setViewMode(int mode);
     void toggleDetailsPane();
     void applyNameFilters();
+    bool searchActive() const;
+    void showSearchResults(const QStringList &paths);
+    void addGroupedItem(QTreeWidgetItem *parent, const QString &path, const QString &label);
+    // Open a file or folder from any of the file views (Enter, double-click)
+    void openInView(QAbstractItemView *view, const QModelIndex &index);
+    void openGroupedItem(QTreeWidgetItem *item);
     void rebuildBreadcrumbs(const QString &path);
     void rebuildThisPcPage();
     void rebuildGalleryPage();
@@ -214,7 +221,8 @@ private:
     SavedTitleBar m_savedTitleBar;
     bool m_thisPcExpanded = true;
     QList<TabState> m_tabStates;
-    QFileSystemModel *m_model;
+    ExplorerFsModel *m_model;
+    ExplorerFsModel *m_splitModel; // own model: search filters of the main pane stay there
     QWidget *m_homePills = nullptr;
     QWidget *m_trashBar = nullptr;
     QStackedWidget *m_pathStack = nullptr;
@@ -274,5 +282,6 @@ private:
     int m_searchMinMb = 0;
     int m_searchMaxDays = 0;
     bool m_searchSubfolders = true;
+    bool m_showingResults = false; // the grouped page holds search results
     bool m_restoringColumns = false;
 };
