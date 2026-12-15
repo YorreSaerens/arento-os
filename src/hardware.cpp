@@ -70,25 +70,6 @@ QList<HardwareDevice> parsePciDevices(const QString &text)
     return out;
 }
 
-QStringList scanBluetoothBattery()
-{
-    QStringList out;
-    QProcess p;
-    p.start("upower", {"-d"});
-    if (!p.waitForFinished(1200))
-        return out;
-    QString model;
-    for (const QString &ln : QString::fromUtf8(p.readAllStandardOutput()).split('\n')) {
-        const QString t = ln.trimmed();
-        if (t.startsWith("model:")) model = t.mid(6).trimmed();
-        else if (t.startsWith("percentage:") && !model.isEmpty()) {
-            out << QString("%1 — %2").arg(model, t.mid(11).trimmed());
-            model.clear();
-        }
-    }
-    return out;
-}
-
 bool hasBatteryChargeLimit()
 {
     for (const QString &bat : QDir("/sys/class/power_supply").entryList({"BAT*"}, QDir::Dirs)) {

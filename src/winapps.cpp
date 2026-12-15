@@ -82,6 +82,33 @@
 // ============================================================================
 namespace {
 
+// Lets a recorder finish its file after its window is gone, without waiting for it: the process
+// leaves the window, is asked to stop ("q" for ffmpeg, else terminate()), is killed after
+// killAfterMs and deletes itself when it ends.
+void releaseProcess(QProcess *p, int killAfterMs, bool quitWithQ)
+{
+    p->setParent(nullptr);
+    if (p->state() == QProcess::NotRunning) {
+        p->deleteLater();
+        return;
+    }
+    QObject::connect(p, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), p, &QObject::deleteLater);
+    QObject::connect(p, &QProcess::errorOccurred, p, [p](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart)
+            p->deleteLater();
+    });
+    if (quitWithQ) {
+        p->write("q");
+        p->closeWriteChannel();
+    } else {
+        p->terminate();
+    }
+    QTimer::singleShot(killAfterMs, p, [p] {
+        if (p->state() != QProcess::NotRunning)
+            p->kill();
+    });
+}
+
 QColor themeInk(bool dark)
 {
     return dark ? QColor("#f3f3f3") : QColor("#1a1a1a");
@@ -705,8 +732,9 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
 SnippingToolApp::~SnippingToolApp()
 {
     if (m_recProc) {
-        m_recProc->terminate();
-        m_recProc->waitForFinished(1000);
+        m_recProc->disconnect(this);
+        releaseProcess(m_recProc, 3000, false);
+        m_recProc = nullptr;
     }
 }
 
@@ -3099,8 +3127,8 @@ SoundRecorderApp::~SoundRecorderApp()
 {
     if (m_proc) {
         m_proc->disconnect(this); // no "recording stopped" handling while being destroyed
-        m_proc->terminate();
-        m_proc->waitForFinished(500);
+        releaseProcess(m_proc, 1500, false);
+        m_proc = nullptr;
     }
 }
 
@@ -3823,11 +3851,8 @@ CameraApp::~CameraApp()
 {
     if (m_videoProc) {
         m_videoProc->disconnect(this);
-        m_videoProc->write("q"); // let ffmpeg finalize the MP4
-        if (!m_videoProc->waitForFinished(2000)) {
-            m_videoProc->terminate();
-            m_videoProc->waitForFinished(1000);
-        }
+        releaseProcess(m_videoProc, 3000, true); // ffmpeg finalizes the MP4 after "q"
+        m_videoProc = nullptr;
     }
 }
 

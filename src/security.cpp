@@ -244,26 +244,6 @@ bool verifyPin(const QString &pin)
     return ok;
 }
 
-bool isMicrophoneInUse()
-{
-    QProcess p;
-    p.start("pactl", {"list", "short", "source-outputs"});
-    if (p.waitForFinished(400))
-        return !QString::fromUtf8(p.readAllStandardOutput()).trimmed().isEmpty();
-    return false;
-}
-
-bool isCameraInUse()
-{
-    const auto devs = QDir("/dev").entryList({"video*"}, QDir::System);
-    if (devs.isEmpty()) return false;
-    QStringList args;
-    for (const QString &d : devs) args << ("/dev/" + d);
-    QProcess p;
-    p.start("fuser", args);
-    return p.waitForFinished(400) && p.exitCode() == 0;
-}
-
 QStringList parseLuksDevices(const QString &lsblkOut)
 {
     QStringList devs;
