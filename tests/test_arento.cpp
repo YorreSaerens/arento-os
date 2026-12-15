@@ -972,6 +972,7 @@ int main(int argc, char *argv[])
             ARENTO_ASSERT(reloaded.folderCount() == sm.folderCount(),
                           "StartMenu folders are saved and restored");
         }
+        QSettings("Arento", "ArentoOS").remove("startmenu/pinnedIds"); QSettings("Arento", "ArentoOS").remove("startmenu/folders");
         sm.setLayoutMode(StartMenu::LayoutMode::NoRecommendations);
         ARENTO_ASSERT(sm.layoutMode() == StartMenu::LayoutMode::NoRecommendations,
                       "StartMenu switches layout mode (MorePins / Standard / MoreRecommendations / Hidden)");
@@ -4130,6 +4131,7 @@ int main(int argc, char *argv[])
                           && round.toImage().pixelColor(20, 20) == QColor("#2b7cd3"),
                       "Account: een gekozen foto wordt rond bijgesneden");
 
+        QSettings("Arento", "ArentoOS").remove("startmenu/pinnedIds"); QSettings("Arento", "ArentoOS").remove("startmenu/folders");
         StartMenu acctStart;
         auto *startPic = acctStart.findChild<QLabel *>("startAccountPicture");
         ARENTO_ASSERT(startPic && !startPic->pixmap().isNull() && startPic->text().isEmpty(),
@@ -4145,6 +4147,7 @@ int main(int argc, char *argv[])
 
     // ---- Start menu like Windows 11 24H2: Vastgemaakt / Aanbevolen, "Alle apps" page, neutral acrylic ----
     {
+        QSettings("Arento", "ArentoOS").remove("startmenu/pinnedIds"); QSettings("Arento", "ArentoOS").remove("startmenu/folders");
         StartMenu w11Start;
         w11Start.setLayoutMode(StartMenu::LayoutMode::Standard);
         bool hasPinnedHeader = false;
