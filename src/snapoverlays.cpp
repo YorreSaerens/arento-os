@@ -488,6 +488,8 @@ void SnapAssistOverlay::present(const QRect &zoneRect, WinWindow::SnapZone targe
 
     show();
     raise();
+    if (isWindow() && !testAttribute(Qt::WA_ShowWithoutActivating))
+        activateWindow(); // floating: the keyboard must move here from the previous window
     setFocus();
 
     // Fade in (child widgets included) with the shared overlay motion
@@ -777,7 +779,12 @@ bool SnapDividerHandle::pairIsFrontmost(const QList<SnapStackWindow> &topToBotto
             return false;
         sides |= w.side < 0 ? 1 : 2;
     }
-    return sides == 3;
+    if (sides != 3)
+        return false;
+    // The two windows must sit side by side, not just share an x edge
+    const QRect &a = topToBottom.at(0).geometry, &b = topToBottom.at(1).geometry;
+    const int overlap = qMin(a.bottom(), b.bottom()) - qMax(a.top(), b.top()) + 1;
+    return overlap * 2 >= qMin(a.height(), b.height());
 }
 
 void SnapDividerHandle::attachToSplit(const QRect &workArea, double initialRatio)

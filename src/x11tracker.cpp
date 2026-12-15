@@ -380,7 +380,7 @@ QList<unsigned long> X11WindowTracker::stackingOrder() const
     unsigned long nitems = 0, bytesAfter = 0;
     unsigned char *prop = nullptr;
     if (XGetWindowProperty(d->display, d->root, XInternAtom(d->display, "_NET_CLIENT_LIST_STACKING", False),
-                           0, 256, False, XA_WINDOW, &actualType, &actualFormat, &nitems, &bytesAfter,
+                           0, 65536, False, XA_WINDOW, &actualType, &actualFormat, &nitems, &bytesAfter,
                            &prop) == Success && prop) {
         const auto *wins = reinterpret_cast<const Window *>(prop);
         for (unsigned long i = 0; i < nitems; ++i)
@@ -388,6 +388,22 @@ QList<unsigned long> X11WindowTracker::stackingOrder() const
         XFree(prop);
     }
     return order;
+}
+
+bool X11WindowTracker::isForeignViewableWindow(unsigned long xid) const
+{
+    if (!d->display || xid == 0)
+        return false;
+    ScopedX11ErrorGuard guard(d->display);
+    const Window w = static_cast<Window>(xid);
+    XWindowAttributes attrs;
+    if (!XGetWindowAttributes(d->display, w, &attrs) || attrs.map_state != IsViewable)
+        return false;
+    if (readWindowPid(d->display, w, d->netWmPid) == static_cast<long>(::getpid()))
+        return false;
+    return !hasAtom(d->display, w, d->netWmWindowType, d->typeDesktop)
+        && !hasAtom(d->display, w, d->netWmWindowType, d->typeDock)
+        && !hasAtom(d->display, w, d->netWmState, d->netWmStateHidden);
 }
 
 bool X11WindowTracker::isTrackedWindow(unsigned long xid) const

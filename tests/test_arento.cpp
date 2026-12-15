@@ -757,7 +757,9 @@ int main(int argc, char *argv[])
                               && !SnapDividerHandle::pairIsFrontmost({other, left, right}, 600)
                               && !SnapDividerHandle::pairIsFrontmost({left, other, right}, 600)
                               && !SnapDividerHandle::pairIsFrontmost({moved, right}, 600)
-                              && !SnapDividerHandle::pairIsFrontmost({left}, 600),
+                              && !SnapDividerHandle::pairIsFrontmost({left}, 600)
+                              && !SnapDividerHandle::pairIsFrontmost({SnapStackWindow{QRect(600, 400, 400, 300), 1},
+                                                                      SnapStackWindow{QRect(0, 0, 600, 300), -1}}, 600),
                           "Floating snap divider only shows when the snapped pair is front-most");
         }
         divider.detach();
