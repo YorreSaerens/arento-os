@@ -1657,8 +1657,11 @@ void QuickSettingsPopup::refreshVpnList()
 {
     if (!m_vpnListBox) return;
     showLoadingRow(m_vpnListBox, "VPN-profielen laden...");
+    const int generation = ++m_vpnGeneration;
     AsyncProc::run("nmcli", {"-t", "-f", "NAME,TYPE,ACTIVE", "con", "show"}, this,
-                   [this](int code, const QString &out, const QString &) {
+                   [this, generation](int code, const QString &out, const QString &) {
+        if (generation != m_vpnGeneration)
+            return; // a newer refresh supersedes this answer
         fillVpnList(code == 0 ? out : QString());
     }, 5000);
 }

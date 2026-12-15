@@ -122,6 +122,7 @@ private:
     QLabel *m_mediaTitle = nullptr;
     QLabel *m_mediaSub = nullptr;
     QString m_activeMediaService;
+    int m_vpnGeneration = 0;
     int m_mediaGeneration = 0; // drops D-Bus replies of a superseded refresh
     bool m_dark = false;
     // True while the tile pages are rebuilt: focus events from dying tiles are ignored

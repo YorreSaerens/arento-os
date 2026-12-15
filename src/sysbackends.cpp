@@ -103,13 +103,10 @@ void listBluezDevicesAsync(QObject *ctx, std::function<void(const QList<Bluetoot
     auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(bluezObjectsCall(), 1200), ctx);
     QObject::connect(watcher, &QDBusPendingCallWatcher::finished, ctx, [cb](QDBusPendingCallWatcher *call) {
         call->deleteLater();
-        const QDBusPendingReply<> reply = *call;
+        const QDBusMessage reply = call->reply();
         QList<BluetoothDevice> devs;
-        if (!reply.isError()) {
-            const QVariant first = reply.argumentAt(0);
-            if (first.userType() == qMetaTypeId<QDBusArgument>())
-                devs = parseBluezObjects(first.value<QDBusArgument>());
-        }
+        if (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty())
+            devs = parseBluezObjects(reply.arguments().first().value<QDBusArgument>());
         if (cb) cb(devs);
     });
 }

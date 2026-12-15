@@ -76,8 +76,13 @@ QString localIpAddress()
 
 void togglePrimaryVpn(bool enable, QObject *context)
 {
+    // Only the latest request may act: a slower, older lookup must not undo a newer choice
+    static int latest = 0;
+    const int request = ++latest;
     AsyncProc::run("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"}, context,
-                   [enable](int, const QString &out, const QString &) {
+                   [enable, request](int, const QString &out, const QString &) {
+        if (request != latest)
+            return;
         const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
         for (const QString &ln : lines) {
             const QStringList parts = ln.split(':');
