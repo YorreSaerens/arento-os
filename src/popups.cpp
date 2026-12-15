@@ -1099,6 +1099,8 @@ void QuickSettingsPopup::toggleHotspot(bool on)
     });
 }
 
+static void showListRowsNow(QWidget *box);
+
 QWidget *QuickSettingsPopup::buildProjectSubpage()
 {
     auto *page = new QWidget(this);
