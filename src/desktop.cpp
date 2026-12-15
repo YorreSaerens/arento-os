@@ -4228,9 +4228,12 @@ void Desktop::updateFloatingSnapDivider()
             bool tracked = false;
             for (const ExternalWindow &ew : external)
                 tracked = tracked || ew.xid == order.at(i);
-            // Dialogs of other apps are not tracked but do cover the pair (geometry unknown)
-            if (!tracked && m_x11->isForeignViewableWindow(order.at(i)))
-                stack.append({workArea, 0});
+            // Dialogs of other apps are not tracked but do cover the pair
+            if (!tracked) {
+                const QRect local = m_x11->foreignViewableGeometry(order.at(i)).translated(-origin);
+                if (local.isValid() && local.intersects(workArea))
+                    stack.append({local, 0});
+            }
             for (const ExternalWindow &ew : external) {
                 const QRect local = ew.geometry.translated(-origin);
                 if (ew.xid != order.at(i) || ew.minimized || !local.intersects(workArea))

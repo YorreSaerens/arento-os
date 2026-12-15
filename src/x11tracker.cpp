@@ -390,20 +390,28 @@ QList<unsigned long> X11WindowTracker::stackingOrder() const
     return order;
 }
 
-bool X11WindowTracker::isForeignViewableWindow(unsigned long xid) const
+QRect X11WindowTracker::foreignViewableGeometry(unsigned long xid) const
 {
     if (!d->display || xid == 0)
-        return false;
+        return QRect();
     ScopedX11ErrorGuard guard(d->display);
     const Window w = static_cast<Window>(xid);
     XWindowAttributes attrs;
     if (!XGetWindowAttributes(d->display, w, &attrs) || attrs.map_state != IsViewable)
-        return false;
-    if (readWindowPid(d->display, w, d->netWmPid) == static_cast<long>(::getpid()))
-        return false;
-    return !hasAtom(d->display, w, d->netWmWindowType, d->typeDesktop)
-        && !hasAtom(d->display, w, d->netWmWindowType, d->typeDock)
-        && !hasAtom(d->display, w, d->netWmState, d->netWmStateHidden);
+        return QRect();
+    if (readWindowPid(d->display, w, d->netWmPid) == static_cast<long>(::getpid())
+        || hasAtom(d->display, w, d->netWmWindowType, d->typeDesktop)
+        || hasAtom(d->display, w, d->netWmWindowType, d->typeDock)
+        || hasAtom(d->display, w, d->netWmState, d->netWmStateHidden))
+        return QRect();
+    Window child = 0;
+    int rx = 0, ry = 0;
+    if (!XTranslateCoordinates(d->display, w, d->root, 0, 0, &rx, &ry, &child))
+        return QRect();
+    qreal dpr = 1.0;
+    if (auto *scr = QGuiApplication::primaryScreen())
+        dpr = qMax<qreal>(1.0, scr->devicePixelRatio());
+    return QRect(qRound(rx / dpr), qRound(ry / dpr), qRound(attrs.width / dpr), qRound(attrs.height / dpr));
 }
 
 bool X11WindowTracker::isTrackedWindow(unsigned long xid) const

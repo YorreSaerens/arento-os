@@ -54,9 +54,9 @@ public:
     bool isTrackedWindow(unsigned long xid) const;
     // Client windows from bottom to top (_NET_CLIENT_LIST_STACKING); empty when unknown
     QList<unsigned long> stackingOrder() const;
-    // A mapped client of another process that is not a desktop or dock (also dialogs and
-    // other windows that windows() leaves out)
-    bool isForeignViewableWindow(unsigned long xid) const;
+    // Global logical geometry of a mapped client of another process that is not a desktop or
+    // dock (also dialogs and other windows that windows() leaves out); null when it is none
+    QRect foreignViewableGeometry(unsigned long xid) const;
 
 signals:
     void windowsChanged(const QList<ExternalWindow> &windows, unsigned long activeXid);
