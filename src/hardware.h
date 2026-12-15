@@ -15,7 +15,8 @@ struct HardwareDevice {
 };
 
 namespace Hardware {
-QList<HardwareDevice> scanPciDevices();
+// Devices from the text of `lspci -nnk` (no process is started here)
+QList<HardwareDevice> parsePciDevices(const QString &lspciOutput);
 QStringList scanBluetoothBattery();
 bool hasBatteryChargeLimit();
 void setBatteryChargeLimit(int percent);

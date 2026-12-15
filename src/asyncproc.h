@@ -1,4 +1,5 @@
 #pragma once
+#include <QByteArray>
 #include <QObject>
 #include <QProcess>
 #include <QPointer>
@@ -15,7 +16,8 @@ inline void run(const QString &program,
                 const QStringList &args,
                 QObject *context,
                 std::function<void(int exitCode, const QString &stdOut, const QString &stdErr)> onDone,
-                int timeoutMs = 0)
+                int timeoutMs = 0,
+                const QByteArray &input = QByteArray()) // written to stdin, then closed
 {
     // Not a child of context: a QProcess destroyed with its parent kills the program and can
     // still emit finished/errorOccurred, which would run onDone on a half-destroyed widget.
@@ -61,6 +63,10 @@ inline void run(const QString &program,
         });
     }
     proc->start(program, args);
+    if (!input.isEmpty() && proc->state() != QProcess::NotRunning) {
+        proc->write(input);
+        proc->closeWriteChannel();
+    }
 }
 
 } // namespace AsyncProc

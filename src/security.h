@@ -29,7 +29,6 @@ bool isCameraInUse();
 
 // LUKS2 + TPM2 & BitLocker-style Recovery Key management (systemd-cryptenroll)
 QStringList parseLuksDevices(const QString &lsblkOut);
-QStringList detectLuksDevices();
 bool enrollTpm2ForLuks(const QString &luksDev, QWidget *parent = nullptr);
 bool generateLuksRecoveryKey(const QString &luksDev, QWidget *parent = nullptr);
 } // namespace Security

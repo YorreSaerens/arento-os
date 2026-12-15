@@ -1,4 +1,5 @@
 #include "network.h"
+#include "asyncproc.h"
 #include "sysbackends.h"
 #include <QRandomGenerator>
 #include <QTemporaryDir>
@@ -21,6 +22,10 @@
 #include <QFileInfo>
 #include <QTemporaryFile>
 #include <QCryptographicHash>
+#include <QApplication>
+#include <QPointer>
+#include <QTimer>
+#include <memory>
 
 namespace Network {
 
@@ -54,9 +59,9 @@ static QString secondaryBtnStyle(bool dark)
           "QPushButton:hover { background:#e4e4e7; }";
 }
 
-QString activeConnectionName()
+// First non-loopback connection in `nmcli -t -f NAME,DEVICE con show --active`
+static QString parseActiveConnection(const QString &out)
 {
-    const QString out = runCmd("nmcli", {"-t", "-f", "NAME,DEVICE", "con", "show", "--active"});
     const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
     for (const QString &ln : lines) {
         const QStringList parts = ln.split(':');
@@ -87,28 +92,10 @@ bool togglePrimaryVpn(bool enable)
     return false;
 }
 
-// Generates a QR code pixmap: uses qrencode if installed, otherwise draws a clean
-// deterministic matrix with genuine QR finder patterns so the preview is always crisp.
-static QPixmap renderQrPixmap(const QString &payload, int sizePx = 152)
+// Stand-in when qrencode is missing or fails: a deterministic 21x21 QR-style matrix with
+// standard finder squares, so the preview is always crisp.
+static QPixmap fallbackQrPixmap(const QString &payload, int sizePx)
 {
-    QTemporaryDir tmpDir;
-    if (tmpDir.isValid()) {
-        const QString path = tmpDir.filePath("qr.png");
-        QProcess p;
-        // Pass Wi-Fi payload via stdin instead of argv so hotspot secrets never appear in /proc/<pid>/cmdline
-        p.start("qrencode", {"-o", path, "-s", "6", "-m", "2"});
-        if (p.waitForStarted(1000)) {
-            p.write(payload.toUtf8());
-            p.closeWriteChannel();
-            if (p.waitForFinished(2000) && p.exitCode() == 0) {
-                QPixmap px(path);
-                if (!px.isNull())
-                    return px.scaled(sizePx, sizePx, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            }
-        }
-    }
-
-    // Fallback deterministic 21x21 QR-style visual matrix with standard finder squares
     const int n = 21;
     const int quiet = 2;
     const int total = n + 2 * quiet;
@@ -159,7 +146,8 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
 
     const QString fg = dark ? "#f4f4f5" : "#18181b";
     const QString muted = dark ? "#a1a1aa" : "#52525b";
-    const QString activeCon = activeConnectionName();
+    // Filled in when nmcli answers (end of this function)
+    auto activeCon = std::make_shared<QString>();
 
     // Card 1: Live Wi-Fi Scanner & Hidden Network
     auto *wifiCard = new QWidget(page);
@@ -188,17 +176,16 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
     wl->addWidget(wifiList);
 
     auto *wFoot = new QHBoxLayout();
-    auto *wStatus = new QLabel(QString("<span style='color:%1;font-size:12px;'>Actieve verbinding: <b>%2</b></span>")
-        .arg(muted, activeCon.isEmpty() ? "Geen" : activeCon), wifiCard);
+    auto *wStatus = new QLabel(QString("<span style='color:%1;font-size:12px;'>Actieve verbinding: <b>…</b></span>")
+        .arg(muted), wifiCard);
     auto *connBtn = new QPushButton("Verbinden", wifiCard);
     connBtn->setStyleSheet(primaryBtnStyle());
     wFoot->addWidget(wStatus, 1);
     wFoot->addWidget(connBtn);
     wl->addLayout(wFoot);
 
-    auto doScan = [wifiList]() {
+    auto fillWifiList = [wifiList](int, const QString &out, const QString &) {
         wifiList->clear();
-        const QString out = runCmd("nmcli", {"-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"});
         const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
         for (const QString &ln : lines) {
             const QStringList p = ln.split(':');
@@ -214,6 +201,12 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         }
         if (wifiList->count() == 0)
             wifiList->addItem("Geen Wi-Fi-netwerken gevonden (bekabelde Ethernet-verbinding actief).");
+    };
+    auto doScan = [wifiList, fillWifiList]() {
+        wifiList->clear();
+        wifiList->addItem("Netwerken zoeken…");
+        AsyncProc::run("nmcli", {"-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"},
+                       wifiList, fillWifiList, 15000);
     };
     QObject::connect(scanBtn, &QPushButton::clicked, wifiCard, doScan);
     QObject::connect(connBtn, &QPushButton::clicked, wifiCard, [wifiList, wStatus, wifiCard]() {
@@ -261,8 +254,8 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
     meteredCb->setChecked(QSettings("Arento", "ArentoOS").value("network/metered", false).toBool());
     QObject::connect(meteredCb, &QCheckBox::toggled, dnsCard, [activeCon](bool on) {
         QSettings("Arento", "ArentoOS").setValue("network/metered", on);
-        if (!activeCon.isEmpty())
-            QProcess::startDetached("nmcli", {"con", "modify", activeCon, "connection.metered", on ? "yes" : "no"});
+        if (!activeCon->isEmpty())
+            QProcess::startDetached("nmcli", {"con", "modify", *activeCon, "connection.metered", on ? "yes" : "no"});
     });
     dl->addWidget(meteredCb);
 
@@ -285,8 +278,8 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
     dnsRow->addWidget(applyDnsBtn);
     dl->addLayout(dnsRow);
 
-    auto *dnsMsg = new QLabel(QString("<span style='color:%1;font-size:12px;'>Stelt DNS in via NetworkManager op '%2'.</span>")
-        .arg(muted, activeCon.isEmpty() ? "actieve verbinding" : activeCon), dnsCard);
+    auto *dnsMsg = new QLabel(QString("<span style='color:%1;font-size:12px;'>Stelt DNS in via NetworkManager op 'actieve verbinding'.</span>")
+        .arg(muted), dnsCard);
     dl->addWidget(dnsMsg);
 
     QObject::connect(applyDnsBtn, &QPushButton::clicked, dnsCard, [dnsCombo, dotCb, dnsMsg, activeCon]() {
@@ -294,7 +287,7 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         QSettings st("Arento", "ArentoOS");
         st.setValue("network/dnsPreset", idx);
         st.setValue("network/dot", dotCb->isChecked());
-        if (activeCon.isEmpty()) {
+        if (activeCon->isEmpty()) {
             dnsMsg->setText("Geen actieve NetworkManager-verbinding gevonden.");
             return;
         }
@@ -303,20 +296,39 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         else if (idx == 2) dns = "9.9.9.9 149.112.112.112";
         else if (idx == 3) dns = "94.140.14.14 94.140.15.15";
 
+        const QString con = *activeCon;
+        QStringList args{"con", "modify", con, "ipv4.dns", dns};
+        QString done;
         if (dns.isEmpty()) {
-            QProcess::execute("nmcli", {"con", "modify", activeCon, "ipv4.dns", "", "ipv4.ignore-auto-dns", "no", "connection.dns-over-tls", "0"});
-            QProcess::startDetached("nmcli", {"con", "up", activeCon});
-            dnsMsg->setText("✓ DNS teruggezet op Automatisch (DHCP) en toegepast.");
+            args << "ipv4.ignore-auto-dns" << "no" << "connection.dns-over-tls" << "0";
+            done = "✓ DNS teruggezet op Automatisch (DHCP) en toegepast.";
         } else {
-            QProcess::execute("nmcli", {"con", "modify", activeCon, "ipv4.dns", dns, "ipv4.ignore-auto-dns", "yes",
-                "connection.dns-over-tls", dotCb->isChecked() ? "2" : "0"});
-            QProcess::startDetached("nmcli", {"con", "up", activeCon});
-            dnsMsg->setText(QString("✓ DNS ingesteld op %1 %2 en toegepast.").arg(dns, dotCb->isChecked() ? "(DNS-over-TLS)" : ""));
+            args << "ipv4.ignore-auto-dns" << "yes" << "connection.dns-over-tls" << (dotCb->isChecked() ? "2" : "0");
+            done = QString("✓ DNS ingesteld op %1 %2 en toegepast.").arg(dns, dotCb->isChecked() ? "(DNS-over-TLS)" : "");
         }
+        dnsMsg->setText("DNS toepassen…");
+        // qApp as context: closing the page must not kill the change half-way
+        QPointer<QLabel> msg(dnsMsg);
+        AsyncProc::run("nmcli", args, qApp, [msg, con, done](int code, const QString &, const QString &) {
+            if (code == 0)
+                QProcess::startDetached("nmcli", {"con", "up", con});
+            if (msg)
+                msg->setText(code == 0 ? done : QStringLiteral("DNS instellen is mislukt."));
+        }, 10000);
     });
 
     vl->addWidget(dnsCard);
     vl->addStretch();
+
+    AsyncProc::run("nmcli", {"-t", "-f", "NAME,DEVICE", "con", "show", "--active"}, page,
+                   [activeCon, wStatus, dnsMsg, muted](int, const QString &out, const QString &) {
+        *activeCon = parseActiveConnection(out);
+        wStatus->setText(QString("<span style='color:%1;font-size:12px;'>Actieve verbinding: <b>%2</b></span>")
+            .arg(muted, activeCon->isEmpty() ? QStringLiteral("Geen") : activeCon->toHtmlEscaped()));
+        if (!activeCon->isEmpty())
+            dnsMsg->setText(QString("<span style='color:%1;font-size:12px;'>Stelt DNS in via NetworkManager op '%2'.</span>")
+                .arg(muted, activeCon->toHtmlEscaped()));
+    }, 5000);
     return page;
 }
 
@@ -388,12 +400,30 @@ QWidget *createHotspotSubpage(bool dark, QWidget *parent)
     right->addWidget(qrLbl);
     right->addWidget(qrCap);
 
-    auto refreshQr = [ssidEdit, passEdit, qrLbl]() {
+    auto qrDir = std::make_shared<QTemporaryDir>();
+    auto qrGeneration = std::make_shared<int>(0);
+    auto refreshQr = [ssidEdit, passEdit, qrLbl, qrDir, qrGeneration]() {
         const QString payload = QString("WIFI:T:WPA;S:%1;P:%2;;").arg(ssidEdit->text(), passEdit->text());
-        qrLbl->setPixmap(renderQrPixmap(payload, 150));
+        const int generation = ++*qrGeneration;
+        const QString path = qrDir->filePath(QString("qr%1.png").arg(generation));
+        // Pass Wi-Fi payload via stdin instead of argv so hotspot secrets never appear in /proc/<pid>/cmdline
+        AsyncProc::run("qrencode", {"-o", path, "-s", "6", "-m", "2"}, qrLbl,
+                       [qrLbl, qrGeneration, generation, path, payload](int code, const QString &, const QString &) {
+            const QPixmap px = code == 0 ? QPixmap(path) : QPixmap();
+            QFile::remove(path);
+            if (generation != *qrGeneration)
+                return; // the text changed in the meantime
+            qrLbl->setPixmap(px.isNull() ? fallbackQrPixmap(payload, 150)
+                                         : px.scaled(150, 150, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        }, 2000, payload.toUtf8());
     };
-    QObject::connect(ssidEdit, &QLineEdit::textChanged, card, refreshQr);
-    QObject::connect(passEdit, &QLineEdit::textChanged, card, refreshQr);
+    // One qrencode run after typing pauses, not one per keystroke
+    auto *qrTimer = new QTimer(card);
+    qrTimer->setSingleShot(true);
+    qrTimer->setInterval(250);
+    QObject::connect(qrTimer, &QTimer::timeout, card, refreshQr);
+    QObject::connect(ssidEdit, &QLineEdit::textChanged, qrTimer, [qrTimer] { qrTimer->start(); });
+    QObject::connect(passEdit, &QLineEdit::textChanged, qrTimer, [qrTimer] { qrTimer->start(); });
     refreshQr();
 
     QObject::connect(startBtn, &QPushButton::clicked, card, [ssidEdit, passEdit, statusLbl]() {
@@ -472,11 +502,9 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
     actRow->addWidget(delBtn);
     cl->addLayout(actRow);
 
-    auto refreshVpns = [vpnList]() {
+    auto fillVpnList = [vpnList](const QString &active, const QString &out) {
         vpnList->clear();
-        const QString active = runCmd("nmcli", {"-t", "-f", "NAME", "con", "show", "--active"});
         const QStringList activeSet = active.split('\n', Qt::SkipEmptyParts);
-        const QString out = runCmd("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"});
         for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
             const QStringList p = ln.split(':');
             if (p.size() >= 2 && (p[1] == "vpn" || p[1] == "wireguard")) {
@@ -490,6 +518,18 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
         if (vpnList->count() == 0)
             vpnList->addItem("Nog geen VPN-profielen geïmporteerd. Klik op '+ VPN importeren (.conf / .ovpn)'.");
     };
+    auto vpnGeneration = std::make_shared<int>(0);
+    auto refreshVpns = [vpnList, vpnGeneration, fillVpnList]() {
+        const int generation = ++*vpnGeneration;
+        AsyncProc::run("nmcli", {"-t", "-f", "NAME", "con", "show", "--active"}, vpnList,
+                       [vpnList, vpnGeneration, generation, fillVpnList](int, const QString &active, const QString &) {
+            AsyncProc::run("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"}, vpnList,
+                           [vpnGeneration, generation, fillVpnList, active](int, const QString &out, const QString &) {
+                if (generation == *vpnGeneration)
+                    fillVpnList(active, out);
+            }, 5000);
+        }, 5000);
+    };
 
     QObject::connect(importBtn, &QPushButton::clicked, card, [card, statusLbl, refreshVpns]() {
         const QString path = QFileDialog::getOpenFileName(card, "VPN-profiel importeren",
@@ -497,17 +537,20 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
         if (path.isEmpty()) return;
         const bool isWg = path.endsWith(".conf", Qt::CaseInsensitive);
         const QString type = isWg ? "wireguard" : "openvpn";
-        QProcess p;
-        p.start("nmcli", {"connection", "import", "type", type, "file", path});
-        p.waitForFinished(5000);
-        if (p.exitCode() == 0) {
-            statusLbl->setText(QString("<span style='color:#16a34a;'>✓ %1-profiel '%2' geïmporteerd!</span>")
-                .arg(type.toUpper(), QFileInfo(path).fileName()));
-            refreshVpns();
-        } else {
-            const QString err = QString::fromUtf8(p.readAllStandardError()).trimmed();
-            statusLbl->setText(QString("<span style='color:#dc2626;'>Import mislukt: %1</span>").arg(err.isEmpty() ? "controleer wireguard-tools / network-manager-openvpn" : err.left(90)));
-        }
+        statusLbl->setText("VPN-profiel importeren…");
+        QPointer<QWidget> alive(card);
+        AsyncProc::run("nmcli", {"connection", "import", "type", type, "file", path}, qApp,
+                       [alive, statusLbl, refreshVpns, type, path](int code, const QString &, const QString &err) {
+            if (!alive)
+                return;
+            if (code == 0) {
+                statusLbl->setText(QString("<span style='color:#16a34a;'>✓ %1-profiel '%2' geïmporteerd!</span>")
+                    .arg(type.toUpper(), QFileInfo(path).fileName()));
+                refreshVpns();
+            } else {
+                statusLbl->setText(QString("<span style='color:#dc2626;'>Import mislukt: %1</span>").arg(err.isEmpty() ? "controleer wireguard-tools / network-manager-openvpn" : err.left(90)));
+            }
+        }, 30000);
     });
     QObject::connect(upBtn, &QPushButton::clicked, card, [vpnList, statusLbl, refreshVpns]() {
         auto *it = vpnList->currentItem();
@@ -516,6 +559,7 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
         QProcess::startDetached("nmcli", {"con", "up", name});
         statusLbl->setText("Verbinden met VPN " + name + "...");
         refreshVpns();
+        QTimer::singleShot(3000, vpnList, refreshVpns); // once NetworkManager is done
     });
     QObject::connect(downBtn, &QPushButton::clicked, card, [vpnList, statusLbl, refreshVpns]() {
         auto *it = vpnList->currentItem();
@@ -524,14 +568,21 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
         QProcess::startDetached("nmcli", {"con", "down", name});
         statusLbl->setText("VPN " + name + " verbroken.");
         refreshVpns();
+        QTimer::singleShot(3000, vpnList, refreshVpns); // once NetworkManager is done
     });
-    QObject::connect(delBtn, &QPushButton::clicked, card, [vpnList, statusLbl, refreshVpns]() {
+    QObject::connect(delBtn, &QPushButton::clicked, card, [card, vpnList, statusLbl, refreshVpns]() {
         auto *it = vpnList->currentItem();
         if (!it || it->data(Qt::UserRole).toString().isEmpty()) return;
         const QString name = it->data(Qt::UserRole).toString();
-        QProcess::execute("nmcli", {"con", "delete", name});
-        statusLbl->setText("VPN " + name + " verwijderd.");
-        refreshVpns();
+        statusLbl->setText("VPN " + name + " verwijderen…");
+        QPointer<QWidget> alive(card);
+        AsyncProc::run("nmcli", {"con", "delete", name}, qApp,
+                       [alive, statusLbl, refreshVpns, name](int code, const QString &, const QString &) {
+            if (!alive)
+                return;
+            statusLbl->setText(code == 0 ? "VPN " + name + " verwijderd." : "Verwijderen van VPN " + name + " is mislukt.");
+            refreshVpns();
+        }, 10000);
     });
 
     refreshVpns();

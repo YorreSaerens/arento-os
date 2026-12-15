@@ -2,6 +2,7 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <functional>
 
 // Kleine D-Bus-interface (org.arento.Shell) waarmee `arento --app=<id> <bestand>`
 // (bv. via xdg-open / .desktop-bestanden) een bestand opent in de al draaiende
@@ -25,10 +26,18 @@ public:
     // Andere URI-schema's (bv. http:// voor de mediaspeler) blijven ongewijzigd.
     static QStringList normalizeFileArgs(const QStringList &args, const QString &cwd);
     // Stuurt het verzoek naar een draaiende shell. false = geen shell bereikbaar.
+    // Blocks up to 5 s: only for a process that has no window yet (command line start-up).
     static bool forwardToRunningShell(const QString &appId, const QStringList &files);
+    // Same for a running GUI: the answer arrives later through done(accepted) (on context's
+    // thread, not at all when context is gone). A timeout counts as accepted, see above.
+    static void forwardToRunningShellAsync(const QString &appId, const QStringList &files, QObject *context,
+                                           std::function<void(bool accepted)> done);
     // Instellingen in een eigen proces: wijziging doorgeven aan de shell
-    // (thema, achtergrond, taakbalk, vergrendelen, ...). false = geen shell bereikbaar.
-    static bool sendSetting(const QString &key, const QStringList &values = {});
+    // (thema, achtergrond, taakbalk, vergrendelen, ...). Never blocks the GUI: done(accepted)
+    // is called when the shell has answered (false = unknown key, no shell or refused). done
+    // needs a context; without done the call is fire-and-forget (the order of calls is kept).
+    static void sendSetting(const QString &key, const QStringList &values = {}, QObject *context = nullptr,
+                            std::function<void(bool accepted)> done = {});
     static bool isKnownSetting(const QString &key);
     // Melding uit een app-proces: org.freedesktop.Notifications (de shell toont een
     // toast en zet ze in het meldingencentrum). Wacht niet op antwoord.

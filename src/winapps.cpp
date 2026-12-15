@@ -680,17 +680,20 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
             m_status->setText("Installeer 'tesseract-ocr' voor automatische tekstherkenning.");
             return;
         }
-        QTemporaryDir tmpDir;
-        if (!tmpDir.isValid()) return;
-        const QString tmp = tmpDir.filePath("ocr.png");
+        // The folder lives until tesseract is done (the lambda keeps it)
+        auto tmpDir = std::make_shared<QTemporaryDir>();
+        if (!tmpDir->isValid()) return;
+        const QString tmp = tmpDir->filePath("ocr.png");
         m_canvas->image().save(tmp);
-        QProcess p;
-        p.start("tesseract", {tmp, "stdout"});
-        if (p.waitForFinished(8000)) {
-            const QString txt = QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+        m_status->setText("Tekst herkennen...");
+        AsyncProc::run("tesseract", {tmp, "stdout"}, this, [this, tmpDir](int code, const QString &txt, const QString &) {
+            if (code != 0) {
+                m_status->setText("Tekstherkenning mislukt of duurde te lang.");
+                return;
+            }
             QApplication::clipboard()->setText(txt);
             m_status->setText(txt.isEmpty() ? "Geen tekst herkend." : "Tekst herkend en gekopieerd naar klembord!");
-        }
+        }, 8000);
     });
 
     setSnipMode(0);
@@ -801,42 +804,49 @@ void SnippingToolApp::toggleScreenRecording()
         QProcess *proc = m_recProc;
         m_recProc = nullptr;
         proc->disconnect(this);
+        const QString recPath = m_recPath;
+        auto report = [this, recPath](bool ok) {
+            if (ok) {
+                m_status->setText("Schermopname opgeslagen: " + recPath);
+                emit toastRequested("Knipprogramma", "Schermopname opgeslagen in Video's.");
+            } else {
+                m_status->setText("Schermopname afgebroken of mislukt.");
+            }
+        };
         if (proc->state() == QProcess::Running) {
             if (proc->program().contains("ffmpeg")) {
                 proc->write("q\n");
                 proc->closeWriteChannel();
-                if (!proc->waitForFinished(5000)) {
-                    proc->terminate();
-                    proc->waitForFinished(2000);
-                }
             } else {
                 const qint64 pid = proc->processId();
                 if (pid > 0)
                     ::kill(static_cast<pid_t>(pid), SIGINT);
                 else
                     proc->terminate();
-                if (!proc->waitForFinished(3000)) {
-                    proc->terminate();
-                    proc->waitForFinished(2000);
-                }
             }
+            // No waiting here: the recorder gets 5 s to finish the file, then 2 s after terminate()
+            QTimer::singleShot(5000, proc, [proc] {
+                if (proc->state() == QProcess::NotRunning) return;
+                proc->terminate();
+                QTimer::singleShot(2000, proc, [proc] {
+                    if (proc->state() != QProcess::NotRunning)
+                        proc->kill();
+                });
+            });
+            connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                    [this, proc, recPath, report](int code, QProcess::ExitStatus st) {
+                proc->deleteLater();
+                report(st == QProcess::NormalExit && code == 0 && QFileInfo(recPath).size() > 0);
+            });
+            updateNewButton();
+            m_status->setText("Schermopname wordt afgerond: " + recPath);
+            return;
         }
-        const bool stillRunning = (proc->state() != QProcess::NotRunning);
-        const bool ok = !stillRunning && proc->exitStatus() == QProcess::NormalExit
-                        && proc->exitCode() == 0 && QFileInfo(m_recPath).size() > 0;
-        if (stillRunning)
-            connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), proc, &QObject::deleteLater);
-        else
-            proc->deleteLater();
+        const bool ok = proc->exitStatus() == QProcess::NormalExit
+                        && proc->exitCode() == 0 && QFileInfo(recPath).size() > 0;
+        proc->deleteLater();
         updateNewButton();
-        if (ok) {
-            m_status->setText("Schermopname opgeslagen: " + m_recPath);
-            emit toastRequested("Knipprogramma", "Schermopname opgeslagen in Video's.");
-        } else if (stillRunning) {
-            m_status->setText("Schermopname wordt afgerond: " + m_recPath);
-        } else {
-            m_status->setText("Schermopname afgebroken of mislukt.");
-        }
+        report(ok);
         return;
     }
     // A photo snip already handed to the shell must not be grabbed while the video runs
@@ -3108,11 +3118,22 @@ void SoundRecorderApp::toggleRecording()
 {
     if (m_proc) {
         // Stopped by the user: no "recording stopped" message from finished()
-        m_proc->disconnect(this);
-        m_proc->terminate();
-        m_proc->waitForFinished(1500);
-        m_proc->deleteLater();
+        QProcess *old = m_proc;
+        old->disconnect(this);
         m_proc = nullptr;
+        if (old->state() != QProcess::NotRunning) {
+            // No waiting: the recorder closes the WAV file in the background (killed after 1.5 s)
+            old->terminate();
+            connect(old, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), old, &QObject::deleteLater);
+            connect(old, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                    [this] { refreshRecordings(); });
+            QTimer::singleShot(1500, old, [old] {
+                if (old->state() != QProcess::NotRunning)
+                    old->kill();
+            });
+        } else {
+            old->deleteLater();
+        }
         resetRecordingUi();
         refreshRecordings();
         return;
@@ -3294,85 +3315,93 @@ void DiskManagerApp::refreshDisks()
         delete it;
     }
 
-    QProcess p;
-    p.start("lsblk", {"-J", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL,TYPE,RM,HOTPLUG"});
-    if (p.waitForFinished(2500)) {
-        auto jsonBool = [](const QJsonValue &v) {
-            if (v.isBool()) return v.toBool();
-            if (v.isDouble()) return v.toInt() != 0;
-            const QString s = v.toString().trimmed().toLower();
-            return s == "1" || s == "true";
-        };
-        const auto doc = QJsonDocument::fromJson(p.readAllStandardOutput());
-        const auto devs = doc.object().value("blockdevices").toArray();
-        for (const auto &dv : devs) {
-            const auto d = dv.toObject();
-            if (d["type"].toString() == "loop") continue;
-            const bool diskRemovable = jsonBool(d["rm"]) || jsonBool(d["hotplug"]);
-            auto *card = new QWidget(m_listBox);
-            card->setObjectName("diskCard");
-            auto *cl = new QVBoxLayout(card);
-            cl->setContentsMargins(14, 12, 14, 12);
-            cl->setSpacing(6);
+    // lsblk can be slow (sleeping disks): the cards appear when it has answered; a newer refresh wins
+    const int generation = property("disksGen").toInt() + 1;
+    setProperty("disksGen", generation);
+    m_status->setText("Schijven laden...");
+    AsyncProc::run("lsblk", {"-J", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL,TYPE,RM,HOTPLUG"}, this,
+                   [this, generation, vl = QPointer<QVBoxLayout>(vl)](int, const QString &lsblkOut, const QString &) {
+        if (!vl || property("disksGen").toInt() != generation)
+            return;
+        {
+            auto jsonBool = [](const QJsonValue &v) {
+                if (v.isBool()) return v.toBool();
+                if (v.isDouble()) return v.toInt() != 0;
+                const QString s = v.toString().trimmed().toLower();
+                return s == "1" || s == "true";
+            };
+            const auto doc = QJsonDocument::fromJson(lsblkOut.toUtf8());
+            const auto devs = doc.object().value("blockdevices").toArray();
+            for (const auto &dv : devs) {
+                const auto d = dv.toObject();
+                if (d["type"].toString() == "loop") continue;
+                const bool diskRemovable = jsonBool(d["rm"]) || jsonBool(d["hotplug"]);
+                auto *card = new QWidget(m_listBox);
+                card->setObjectName("diskCard");
+                auto *cl = new QVBoxLayout(card);
+                cl->setContentsMargins(14, 12, 14, 12);
+                cl->setSpacing(6);
 
-            const QString model = d["model"].toString().trimmed();
-            cl->addWidget(new QLabel(QString("<b>/dev/%1</b>  •  %2  %3")
-                .arg(d["name"].toString(), d["size"].toString(), model.isEmpty() ? "" : "(" + model + ")"), card));
+                const QString model = d["model"].toString().trimmed();
+                cl->addWidget(new QLabel(QString("<b>/dev/%1</b>  •  %2  %3")
+                    .arg(d["name"].toString(), d["size"].toString(), model.isEmpty() ? "" : "(" + model + ")"), card));
 
-            auto *partRow = new QHBoxLayout();
-            partRow->setSpacing(6);
-            const auto children = d["children"].toArray();
-            if (children.isEmpty()) {
-                auto *b = new QLabel(QString("Niet-gepartitioneerd / %1").arg(d["size"].toString()), card);
-                b->setStyleSheet("background: rgba(128,128,128,28); padding: 8px 12px; border-radius: 6px; font-size: 11px;");
-                partRow->addWidget(b, 1);
-            } else {
-                for (const auto &cv : children) {
-                    const auto c = cv.toObject();
-                    const QString mnt = c["mountpoint"].toString();
-                    const QString fs = c["fstype"].toString("raw");
-                    auto *pb = new QLabel(QString("<b>/dev/%1</b><br>%2 • %3%4")
-                        .arg(c["name"].toString(), c["size"].toString(), fs, mnt.isEmpty() ? "" : "<br>" + mnt), card);
-                    pb->setStyleSheet(mnt == "/"
-                        ? "background: rgba(0,103,192,32); border: 1px solid #0067c0; border-radius: 6px; padding: 8px 10px; font-size: 11px;"
-                        : "background: rgba(22,163,74,24); border: 1px solid #16a34a; border-radius: 6px; padding: 8px 10px; font-size: 11px;");
-                    partRow->addWidget(pb, 1);
+                auto *partRow = new QHBoxLayout();
+                partRow->setSpacing(6);
+                const auto children = d["children"].toArray();
+                if (children.isEmpty()) {
+                    auto *b = new QLabel(QString("Niet-gepartitioneerd / %1").arg(d["size"].toString()), card);
+                    b->setStyleSheet("background: rgba(128,128,128,28); padding: 8px 12px; border-radius: 6px; font-size: 11px;");
+                    partRow->addWidget(b, 1);
+                } else {
+                    for (const auto &cv : children) {
+                        const auto c = cv.toObject();
+                        const QString mnt = c["mountpoint"].toString();
+                        const QString fs = c["fstype"].toString("raw");
+                        auto *pb = new QLabel(QString("<b>/dev/%1</b><br>%2 • %3%4")
+                            .arg(c["name"].toString(), c["size"].toString(), fs, mnt.isEmpty() ? "" : "<br>" + mnt), card);
+                        pb->setStyleSheet(mnt == "/"
+                            ? "background: rgba(0,103,192,32); border: 1px solid #0067c0; border-radius: 6px; padding: 8px 10px; font-size: 11px;"
+                            : "background: rgba(22,163,74,24); border: 1px solid #16a34a; border-radius: 6px; padding: 8px 10px; font-size: 11px;");
+                        partRow->addWidget(pb, 1);
 
-                    // UDisks2 Safe Eject only for genuinely removable/hotplug non-system partitions
-                    const bool partRemovable = diskRemovable || jsonBool(c["rm"]) || jsonBool(c["hotplug"]);
-                    const bool isSystemMount = mnt == "/" || mnt == "[SWAP]" || mnt.startsWith("/boot")
-                        || mnt == "/home" || mnt == "/var" || mnt == "/usr" || mnt == "/etc" || mnt == "/opt";
-                    if (partRemovable && !mnt.isEmpty() && !isSystemMount) {
-                        const QString devPath = "/dev/" + c["name"].toString();
-                        auto *ejBtn = new QPushButton("Uitwerpen", card);
-                        ejBtn->setFocusPolicy(Qt::NoFocus);
-                        QPointer<DiskManagerApp> self(this);
-                        QPointer<QPushButton> safeBtn(ejBtn);
-                        connect(ejBtn, &QPushButton::clicked, this, [self, safeBtn, devPath] {
-                            if (!self) return;
-                            if (safeBtn) safeBtn->setEnabled(false);
-                            self->m_status->setText("Ontkoppelen via UDisks2: " + devPath + "...");
-                            AsyncProc::run("udisksctl", {"unmount", "-b", devPath}, self,
-                                           [self, safeBtn, devPath](int code, const QString &, const QString &err) {
+                        // UDisks2 Safe Eject only for genuinely removable/hotplug non-system partitions
+                        const bool partRemovable = diskRemovable || jsonBool(c["rm"]) || jsonBool(c["hotplug"]);
+                        const bool isSystemMount = mnt == "/" || mnt == "[SWAP]" || mnt.startsWith("/boot")
+                            || mnt == "/home" || mnt == "/var" || mnt == "/usr" || mnt == "/etc" || mnt == "/opt";
+                        if (partRemovable && !mnt.isEmpty() && !isSystemMount) {
+                            const QString devPath = "/dev/" + c["name"].toString();
+                            auto *ejBtn = new QPushButton("Uitwerpen", card);
+                            ejBtn->setFocusPolicy(Qt::NoFocus);
+                            QPointer<DiskManagerApp> self(this);
+                            QPointer<QPushButton> safeBtn(ejBtn);
+                            connect(ejBtn, &QPushButton::clicked, this, [self, safeBtn, devPath] {
                                 if (!self) return;
-                                if (code == 0) {
-                                    self->m_status->setText("Veilig ontkoppeld via UDisks2: " + devPath);
-                                    self->refreshDisks();
-                                } else {
-                                    if (safeBtn) safeBtn->setEnabled(true);
-                                    self->m_status->setText("Ontkoppelen mislukt voor " + devPath + ": " + err.trimmed());
-                                }
+                                if (safeBtn) safeBtn->setEnabled(false);
+                                self->m_status->setText("Ontkoppelen via UDisks2: " + devPath + "...");
+                                AsyncProc::run("udisksctl", {"unmount", "-b", devPath}, self,
+                                               [self, safeBtn, devPath](int code, const QString &, const QString &err) {
+                                    if (!self) return;
+                                    if (code == 0) {
+                                        self->m_status->setText("Veilig ontkoppeld via UDisks2: " + devPath);
+                                        self->refreshDisks();
+                                    } else {
+                                        if (safeBtn) safeBtn->setEnabled(true);
+                                        self->m_status->setText("Ontkoppelen mislukt voor " + devPath + ": " + err.trimmed());
+                                    }
+                                });
                             });
-                        });
-                        partRow->addWidget(ejBtn);
+                            partRow->addWidget(ejBtn);
+                        }
                     }
                 }
+                cl->addLayout(partRow);
+                vl->addWidget(card);
             }
-            cl->addLayout(partRow);
-            vl->addWidget(card);
         }
-    }
-    vl->addStretch();
+        vl->addStretch();
+        m_status->setText("Schijven geladen via lsblk.");
+    }, 5000);
 }
 
 void DiskManagerApp::setDarkTheme(bool dark)
@@ -3841,15 +3870,20 @@ void CameraApp::capturePhoto()
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
     QDir().mkpath(dir);
     const QString out = QDir(dir).filePath("Camera_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".jpg");
-    QProcess p;
-    p.start("ffmpeg", {"-y", "-f", "v4l2", "-i", dev, "-frames:v", "1", out});
-    if (p.waitForFinished(4000) && QFile::exists(out)) {
-        QPixmap pm(out);
-        m_preview->setPixmap(pm.scaled(m_preview->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        m_status->setText("Foto opgeslagen: " + out);
-    } else {
-        m_status->setText("Opname mislukt (controleer ffmpeg & webcam-rechten).");
-    }
+    m_shutter->setEnabled(false); // one photo at a time
+    m_status->setText("Foto maken...");
+    AsyncProc::run("ffmpeg", {"-y", "-f", "v4l2", "-i", dev, "-frames:v", "1", out}, this,
+                   [this, out](int code, const QString &, const QString &) {
+        m_shutter->setEnabled(true);
+        const QPixmap pm(out);
+        if (code == 0 && !pm.isNull()) {
+            m_preview->setPixmap(pm.scaled(m_preview->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            m_status->setText("Foto opgeslagen: " + out);
+        } else {
+            QFile::remove(out); // no half-written file from a killed or failed ffmpeg
+            m_status->setText("Opname mislukt (controleer ffmpeg & webcam-rechten).");
+        }
+    }, 4000);
 }
 
 void CameraApp::setRecordingUi(bool recording)

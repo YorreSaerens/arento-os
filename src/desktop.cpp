@@ -43,7 +43,7 @@
 #include <QGraphicsOpacityEffect>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
-#include <QDBusInterface>
+#include <QDBusMessage>
 #include <QPropertyAnimation>
 #include <QSaveFile>
 #include <QTemporaryDir>
@@ -102,13 +102,12 @@ void launchDefaultBrowser()
         QProcess::startDetached("zen-browser", {});
         return;
     }
-    QProcess check;
-    check.start("flatpak", {"info", "app.zen_browser.zen"});
-    if (check.waitForFinished(1200) && check.exitCode() == 0) {
-        QProcess::startDetached("flatpak", {"run", "app.zen_browser.zen"});
-        return;
-    }
-    QProcess::startDetached("xdg-open", {"https://www.google.com"});
+    AsyncProc::run("flatpak", {"info", "app.zen_browser.zen"}, qApp, [](int code, const QString &, const QString &) {
+        if (code == 0)
+            QProcess::startDetached("flatpak", {"run", "app.zen_browser.zen"});
+        else
+            QProcess::startDetached("xdg-open", {"https://www.google.com"});
+    }, 1200);
 }
 
 class DesktopIconButton : public QToolButton
@@ -282,12 +281,13 @@ Desktop::Desktop(QWidget *parent)
             else if (actionKey == "thispc") openExplorerAt("thispc://");
         } else if (appId == "browser") {
             if (actionKey == "private") {
-                QProcess chk;
-                chk.start("flatpak", {"info", "app.zen_browser.zen"});
-                if (chk.waitForFinished(600) && chk.exitCode() == 0)
-                    QProcess::startDetached("flatpak", {"run", "app.zen_browser.zen", "--private-window"});
-                else
-                    QProcess::startDetached("firefox", {"--private-window"});
+                AsyncProc::run("flatpak", {"info", "app.zen_browser.zen"}, this,
+                               [](int code, const QString &, const QString &) {
+                    if (code == 0)
+                        QProcess::startDetached("flatpak", {"run", "app.zen_browser.zen", "--private-window"});
+                    else
+                        QProcess::startDetached("firefox", {"--private-window"});
+                }, 600);
             } else {
                 launchPinnedApp("browser");
             }
@@ -1768,7 +1768,8 @@ bool Desktop::runSystemAction(const QString &act)
     if (act == "dark_on")            applyGlobalTheme(true);
     else if (act == "dark_off")      applyGlobalTheme(false);
     else if (act == "lock")          lockScreen();
-    else if (act == "colorpicker")   openColorPicker();
+    // Modal: run after returning, so a D-Bus caller of ApplySetting gets its answer at once
+    else if (act == "colorpicker")   QTimer::singleShot(0, this, &Desktop::openColorPicker);
     else if (act == "magnifier")     { if (m_magnifier) m_magnifier->toggleOpen(); }
     else if (act == "osk")           { if (m_osk) m_osk->toggleOpen(size()); }
     else if (act == "snip_cancel")   cancelSnipFlow();
@@ -1824,12 +1825,13 @@ void Desktop::launchPinnedApp(const QString &appId)
     else if (appId == "store")
         openArentoStore();
     else if (appId == "onlyoffice") {
-        QProcess chk;
-        chk.start("flatpak", {"info", "org.onlyoffice.desktopeditors"});
-        if (chk.waitForFinished(1000) && chk.exitCode() == 0)
-            QProcess::startDetached("flatpak", {"run", "org.onlyoffice.desktopeditors"});
-        else
-            openArentoStore();
+        AsyncProc::run("flatpak", {"info", "org.onlyoffice.desktopeditors"}, this,
+                       [this](int code, const QString &, const QString &) {
+            if (code == 0)
+                QProcess::startDetached("flatpak", {"run", "org.onlyoffice.desktopeditors"});
+            else
+                openArentoStore();
+        }, 1000);
     } else if (appId == "photos")
         openPhotoViewer();
     else if (appId == "paint")
@@ -3709,8 +3711,9 @@ void Desktop::showAppPreview(const QString &appId, const QPoint &globalTopCenter
         mediaRow->addStretch();
         auto sendMpris = [mprisService](const QString &method) {
             if (!mprisService.isEmpty()) {
-                QDBusInterface player(mprisService, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player");
-                player.asyncCall(method);
+                // A plain method call: a QDBusInterface would first introspect the player synchronously
+                QDBusConnection::sessionBus().asyncCall(QDBusMessage::createMethodCall(
+                    mprisService, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", method));
             }
         };
         auto *prevBtn = new QPushButton("\u23EE", m_previewPopup);

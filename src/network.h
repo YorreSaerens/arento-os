@@ -4,9 +4,6 @@
 
 namespace Network {
 
-// Returns the active NetworkManager connection name (e.g. "Wired connection 1")
-QString activeConnectionName();
-
 // Returns the primary local IPv4 address
 QString localIpAddress();
 

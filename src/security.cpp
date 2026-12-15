@@ -275,15 +275,6 @@ QStringList parseLuksDevices(const QString &lsblkOut)
     return devs;
 }
 
-QStringList detectLuksDevices()
-{
-    QProcess p;
-    p.start("lsblk", {"-rn", "-o", "PATH,FSTYPE"});
-    if (p.waitForFinished(1000))
-        return parseLuksDevices(QString::fromUtf8(p.readAllStandardOutput()));
-    return {};
-}
-
 bool enrollTpm2ForLuks(const QString &luksDev, QWidget *parent)
 {
     if (QStandardPaths::findExecutable("systemd-cryptenroll").isEmpty()) {
@@ -419,23 +410,26 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
     // Card 4: Disk Encryption (LUKS2 / TPM 2.0 + Recovery Key via systemd-cryptenroll)
     grid->addWidget(makeSecCard("\U0001F512", "Apparaatversleuteling (LUKS2 / TPM2)", m_encStatus,
         "TPM2 & Herstelsleutel beheren...", [this] {
-            const QStringList devs = Security::detectLuksDevices();
-            if (devs.isEmpty()) {
-                QMessageBox::information(this, "LUKS2 / TPM2",
-                    "Geen LUKS2-versleutelde partitie gedetecteerd op dit systeem.\nKies bij installatie in Calamares voor 'Schijf versleutelen' om LUKS2 + TPM2 te activeren.");
-                return;
-            }
-            const QString dev = devs.first();
-            QMessageBox dlg(this);
-            dlg.setWindowTitle("LUKS2 + TPM2 Beheer (" + dev + ")");
-            dlg.setText("Kies een actie voor versleuteld volume <b>" + dev + "</b>:");
-            auto *tpmBtn = dlg.addButton("TPM2 auto-unlock registreren", QMessageBox::ActionRole);
-            auto *keyBtn = dlg.addButton("Herstelsleutel aanmaken...", QMessageBox::ActionRole);
-            dlg.addButton(QMessageBox::Cancel);
-            dlg.exec();
-            if (dlg.clickedButton() == tpmBtn) Security::enrollTpm2ForLuks(dev, this);
-            else if (dlg.clickedButton() == keyBtn) Security::generateLuksRecoveryKey(dev, this);
-            refreshStatus();
+            // lsblk may need a moment (sleeping disks): ask it without blocking the window
+            AsyncProc::run("lsblk", {"-rn", "-o", "PATH,FSTYPE"}, this, [this](int, const QString &lsblkOut, const QString &) {
+            const QStringList devs = Security::parseLuksDevices(lsblkOut);
+                if (devs.isEmpty()) {
+                    QMessageBox::information(this, "LUKS2 / TPM2",
+                        "Geen LUKS2-versleutelde partitie gedetecteerd op dit systeem.\nKies bij installatie in Calamares voor 'Schijf versleutelen' om LUKS2 + TPM2 te activeren.");
+                    return;
+                }
+                const QString dev = devs.first();
+                QMessageBox dlg(this);
+                dlg.setWindowTitle("LUKS2 + TPM2 Beheer (" + dev + ")");
+                dlg.setText("Kies een actie voor versleuteld volume <b>" + dev + "</b>:");
+                auto *tpmBtn = dlg.addButton("TPM2 auto-unlock registreren", QMessageBox::ActionRole);
+                auto *keyBtn = dlg.addButton("Herstelsleutel aanmaken...", QMessageBox::ActionRole);
+                dlg.addButton(QMessageBox::Cancel);
+                dlg.exec();
+                if (dlg.clickedButton() == tpmBtn) Security::enrollTpm2ForLuks(dev, this);
+                else if (dlg.clickedButton() == keyBtn) Security::generateLuksRecoveryKey(dev, this);
+                refreshStatus();
+            }, 5000);
         }), 1, 1);
 
     vl->addLayout(grid, 1);
@@ -493,15 +487,14 @@ void SecurityCenterApp::refreshStatus()
         .arg(aa ? "\u2705" : "\u2139"));
 
     // 4. LUKS2 & TPM 2.0
-    QProcess lsblk;
-    lsblk.start("lsblk", {"-o", "TYPE"});
-    bool hasLuks = false;
-    if (lsblk.waitForFinished(1000))
-        hasLuks = QString::fromUtf8(lsblk.readAllStandardOutput()).contains("crypt");
+    // lsblk is asked without blocking; the TPM check is only a file test
     const bool hasTpm = QFile::exists("/dev/tpmrm0") || QFile::exists("/dev/tpm0");
-    m_encStatus->setText(QString("LUKS2-schijfversleuteling: %1\nTPM 2.0-chip: %2")
-        .arg(hasLuks ? "\u2705 Actief" : "Niet versleuteld (beschikbaar bij installatie via Calamares)",
-             hasTpm ? "\u2705 Gedetecteerd" : "Niet gedetecteerd (virtuele machine)"));
+    AsyncProc::run("lsblk", {"-o", "TYPE"}, this, [this, hasTpm](int, const QString &out, const QString &) {
+        const bool hasLuks = out.contains("crypt");
+        m_encStatus->setText(QString("LUKS2-schijfversleuteling: %1\nTPM 2.0-chip: %2")
+            .arg(hasLuks ? "\u2705 Actief" : "Niet versleuteld (beschikbaar bij installatie via Calamares)",
+                 hasTpm ? "\u2705 Gedetecteerd" : "Niet gedetecteerd (virtuele machine)"));
+    }, 3000);
 }
 
 void SecurityCenterApp::setDarkTheme(bool dark)
