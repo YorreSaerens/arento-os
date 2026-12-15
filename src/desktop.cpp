@@ -1767,6 +1767,12 @@ bool Desktop::runSystemAction(const QString &act)
         return takeFullScreenshot();
     if (act == "dark_on")            applyGlobalTheme(true);
     else if (act == "dark_off")      applyGlobalTheme(false);
+    else if (act == "snaplayouts") {
+        if (m_snapBar && QSettings("Arento", "ArentoOS").value("multitasking/snapLayouts", true).toBool()) {
+            if (m_snapBar->isVisible()) m_snapBar->hideAnimated();
+            else m_snapBar->showInteractive(width());
+        }
+    }
     else if (act == "lock")          lockScreen();
     else if (act == "colorpicker")   openColorPicker();
     else if (act == "magnifier")     { if (m_magnifier) m_magnifier->toggleOpen(); }

@@ -393,6 +393,12 @@ int main(int argc, char *argv[])
                       ArentoAiApp::matchLocalAction("open logboeken") == "eventviewer" &&
                       ArentoAiApp::matchLocalAction("vertel een mop").isEmpty(),
                       "ArentoAiApp::matchLocalAction resolves offline system commands");
+        ARENTO_ASSERT(ArentoAiApp::matchLocalAction("zet donkere modus uit") == "dark_off" &&
+                      ArentoAiApp::matchLocalAction("wat is het licht in een kamer").isEmpty() &&
+                      ArentoAiApp::matchLocalAction("wat doet een firewall precies").isEmpty(),
+                      "matchLocalAction: negation and ordinary questions are not system commands");
+        ARENTO_ASSERT(AiEnterprise::renderAiMarkdownToHtml("```\na **b** c\n```").contains("**b**"),
+                      "Markdown inside a code block stays literal");
 
         const QString sampleDesktop =
             "[Desktop Entry]\nName=Firefox\nExec=firefox %u\n"

@@ -21,16 +21,30 @@ QStringList buildOllamaPullCommand(const QString &modelName)
 
 QString renderAiMarkdownToHtml(const QString &markdown)
 {
-    QString html = markdown.toHtmlEscaped();
+    // Inline markup only applies outside fenced code, where "**" and backticks are just text
+    const auto inlineHtml = [](const QString &text) {
+        QString html = text.toHtmlEscaped();
+        static const QRegularExpression boldRe("\\*\\*(.+?)\\*\\*");
+        html.replace(boldRe, "<b>\\1</b>");
+        static const QRegularExpression inlineCodeRe("`([^`]+)`");
+        html.replace(inlineCodeRe, "<code>\\1</code>");
+        html.replace('\n', "<br>");
+        return html;
+    };
     // Fenced code blocks ```lang ... ```
     static const QRegularExpression codeBlockRe("```([A-Za-z0-9_+\\-]*)\\n([\\s\\S]*?)```");
-    html.replace(codeBlockRe, "<pre class='code-block' data-lang='\\1'><code>\\2</code></pre>");
-    static const QRegularExpression boldRe("\\*\\*(.+?)\\*\\*");
-    html.replace(boldRe, "<b>\\1</b>");
-    static const QRegularExpression inlineCodeRe("`([^`]+)`");
-    html.replace(inlineCodeRe, "<code>\\1</code>");
-    html.replace('\n', "<br>");
-    return html;
+    QString out;
+    qsizetype pos = 0;
+    auto it = codeBlockRe.globalMatch(markdown);
+    while (it.hasNext()) {
+        const QRegularExpressionMatch m = it.next();
+        out += inlineHtml(markdown.mid(pos, m.capturedStart() - pos));
+        out += QString("<pre class='code-block' data-lang='%1'><code>%2</code></pre>")
+                   .arg(m.captured(1).toHtmlEscaped(), m.captured(2).toHtmlEscaped());
+        pos = m.capturedEnd();
+    }
+    out += inlineHtml(markdown.mid(pos));
+    return out;
 }
 
 QString buildContextActionPrompt(const QString &action, const QString &selectedText)

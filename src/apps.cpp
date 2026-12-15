@@ -522,7 +522,9 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     connect(actFlip, &QAction::triggered, this, [this] { m_flipH = !m_flipH; renderImage(); });
     connect(actCrop169, &QAction::triggered, this, [this] {
         if (m_origPixmap.isNull()) return;
-        m_origPixmap = QPixmap::fromImage(cropAspect(m_origPixmap.toImage(), 16.0 / 9.0));
+        // The crop is made on the original: a photo shown rotated 90/270 degrees needs the inverse ratio
+        m_origPixmap = QPixmap::fromImage(cropAspect(m_origPixmap.toImage(),
+                                                     m_rotation % 180 != 0 ? 9.0 / 16.0 : 16.0 / 9.0));
         renderImage();
         updateInfoPanel();
     });
@@ -967,11 +969,15 @@ void PhotoViewer::renderImage()
 void PhotoViewer::stepImage(int delta)
 {
     if (m_siblings.size() < 2) return;
-    const int idx = int(m_siblings.indexOf(m_currentPath));
-    if (idx < 0) return;
-    const int count = int(m_siblings.size());
-    const int next = (idx + delta + count) % count;
-    openImage(m_siblings[next]);
+    int pos = int(m_siblings.indexOf(m_currentPath));
+    if (pos < 0) return;
+    // Neighbours may have been deleted or become unreadable since the folder was listed: skip them
+    const QStringList order = m_siblings;
+    for (int tries = 1; tries < int(order.size()); ++tries) {
+        pos = (pos + delta + int(order.size())) % int(order.size());
+        if (openImage(order[pos]))
+            return;
+    }
 }
 
 // ============================================================================
@@ -2285,6 +2291,7 @@ QWidget *ClockApp::buildFocusPage()
             m_focusTimer->stop();
             m_focusBtn->setText("Focus starten");
             m_focusSecs = mins * 60;
+            m_focusDisp->setProperty("presetSecs", m_focusSecs);
             m_focusDisp->setText(QString("%1:00").arg(mins, 2, 10, QChar('0')));
         });
         presets->addWidget(b);
@@ -2304,6 +2311,9 @@ QWidget *ClockApp::buildFocusPage()
             m_focusTimer->stop();
             m_focusRunning = false;
             m_focusBtn->setText("Focus starten");
+            // Ready for the next session: otherwise Start would finish at once at 00:00
+            m_focusSecs = m_focusDisp->property("presetSecs").toInt() > 0 ? m_focusDisp->property("presetSecs").toInt() : 25 * 60;
+            m_focusDisp->setText(QString("%1:%2").arg(m_focusSecs / 60, 2, 10, QChar('0')).arg(m_focusSecs % 60, 2, 10, QChar('0')));
             emit notificationRequested("Focussessie voltooid", "Goed gedaan! Tijd voor een korte pauze.");
         }
     });
@@ -3817,6 +3827,11 @@ void LockScreen::tryUnlock()
         m_passEdit->setEnabled(true);
         rejectAttempt("Wachtwoordcontrole kon niet starten.");
     });
+    // A helper that hangs would leave the lock screen waiting for ever: kill it, which counts as wrong
+    QTimer::singleShot(10000, proc, [proc] {
+        if (proc->state() != QProcess::NotRunning)
+            proc->kill();
+    });
     proc->start(helper, {QString::fromLocal8Bit(pw->pw_name), "nonull"});
     QByteArray secret = entered.toUtf8();
     secret.append('\0');
@@ -3951,6 +3966,11 @@ void LockScreen::keyPressEvent(QKeyEvent *e)
     const bool confirmKey = e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter || e->key() == Qt::Key_Escape;
     if (!m_errorPanel->isHidden() && confirmKey && m_errOk->isEnabled()) {
         clearError();
+        return;
+    }
+    // During the wait after failed attempts Escape must not hide the countdown message
+    if (!m_errorPanel->isHidden() && !m_errOk->isEnabled()) {
+        e->accept();
         return;
     }
     if (e->key() == Qt::Key_Escape) {

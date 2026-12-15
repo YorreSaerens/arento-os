@@ -1202,10 +1202,16 @@ NotepadAppV2::NotepadAppV2(QWidget *parent)
         const QString needle = m_findEdit->text();
         if (needle.isEmpty()) return;
         if (QPlainTextEdit *ed = currentEditor()) {
-            QString txt = ed->toPlainText();
+            const QString before = ed->toPlainText();
+            QString txt = before;
             txt.replace(needle, m_replaceEdit->text());
-            ed->setPlainText(txt);
-            ed->document()->setModified(true);
+            if (txt == before) return;
+            // Through a cursor, as one edit: setPlainText() would wipe the undo history
+            QTextCursor cur(ed->document());
+            cur.beginEditBlock();
+            cur.select(QTextCursor::Document);
+            cur.insertText(txt);
+            cur.endEditBlock();
         }
     });
     auto *scPreview = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), this);
@@ -1417,7 +1423,9 @@ void NotepadAppV2::addNewTab(const QString &title, const QString &content, const
     auto *preview = new QTextBrowser(split);
     preview->setObjectName("npPreview");
     preview->setFrameShape(QFrame::NoFrame);
-    preview->setMarkdown(content);
+    // A hidden preview is filled when it is switched on: parsing a big file for nothing is slow
+    if (m_mdPreview)
+        preview->setMarkdown(content);
     preview->setVisible(m_mdPreview);
     split->addWidget(ed);
     split->addWidget(preview);
@@ -1425,7 +1433,7 @@ void NotepadAppV2::addNewTab(const QString &title, const QString &content, const
     m_pages->addWidget(split);
 
     connect(ed, &QPlainTextEdit::textChanged, this, [this, ed, preview] {
-        if (preview->isVisible())
+        if (m_mdPreview)
             preview->setMarkdown(ed->toPlainText());
         if (ed == currentEditor())
             updateStatusBar();
@@ -1749,10 +1757,21 @@ void NotepadAppV2::loadSession()
     const auto arr = QJsonDocument::fromJson(f.readAll()).array();
     for (const auto &v : arr) {
         const auto o = v.toObject();
-        const QString text = o["text"].toString();
+        QString text = o["text"].toString();
         const QString path = o["path"].toString();
-        addNewTab(o["title"].toString("Naamloos"), text, path, o["crlf"].toBool());
+        bool crlf = o["crlf"].toBool();
         bool modified = o["modified"].toBool();
+        // A tab without unsaved changes shows the file as it is now: the session copy may be
+        // older than a change made by another program
+        if (!path.isEmpty() && o.contains(QStringLiteral("modified")) && !modified) {
+            QFile disk(path);
+            if (disk.open(QIODevice::ReadOnly)) {
+                text = QString::fromUtf8(disk.readAll());
+                crlf = text.contains(QLatin1String("\r\n"));
+                text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+            }
+        }
+        addNewTab(o["title"].toString("Naamloos"), text, path, crlf);
         if (!o.contains(QStringLiteral("modified"))) {
             // Older sessions did not store the modified state: never let unsaved text look saved
             if (path.isEmpty()) {
@@ -2695,6 +2714,7 @@ StickyNotesApp::StickyNotesApp(QWidget *parent)
 
     connect(addBtn, &QToolButton::clicked, this, [this] { addNoteCard("", kStickyColors[0].body, true); });
     auto *newSc = new QShortcut(QKeySequence::New, this);
+    newSc->setContext(Qt::WidgetWithChildrenShortcut); // two windows must not make Ctrl+N ambiguous
     connect(newSc, &QShortcut::activated, addBtn, &QToolButton::click);
 
     const QByteArray raw = QSettings("Arento", "ArentoOS").value("stickyNotes/json").toByteArray();
@@ -3059,6 +3079,7 @@ SoundRecorderApp::SoundRecorderApp(QWidget *parent)
     m_recBtn = recBtn;
     connect(m_recBtn, &QAbstractButton::clicked, this, &SoundRecorderApp::toggleRecording);
     auto *recSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_R), this);
+    recSc->setContext(Qt::WidgetWithChildrenShortcut);
     connect(recSc, &QShortcut::activated, this, &SoundRecorderApp::toggleRecording);
 
     mvl->addStretch(2);
@@ -3489,6 +3510,7 @@ ArentoTerminalApp::ArentoTerminalApp(const QString &startDir, QWidget *parent)
     connect(aRoot, &QAction::triggered, this, [this] { addProfileTab(QString::fromLatin1(kRootProfile)); });
     connect(aDistro, &QAction::triggered, this, [this] { addProfileTab(QString::fromLatin1(kDistroProfile)); });
     auto *newSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), this);
+    newSc->setContext(Qt::WidgetWithChildrenShortcut);
     connect(newSc, &QShortcut::activated, newTabBtn, &QToolButton::click);
     // Ctrl+Shift+W closes the active tab (closeTerminalTab keeps the last one open)
     auto *closeSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_W), this);

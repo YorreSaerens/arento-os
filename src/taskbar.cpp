@@ -802,8 +802,13 @@ void Taskbar::fetchLiveWeather()
 {
     // AsyncProc: curl is not a child of the taskbar, so destroying the taskbar while it runs
     // cannot call back into the already-deleted weather label
+    // Same location setting as the weather widget, not a fixed city
+    const QSettings cfg("Arento", "ArentoOS");
+    const double lat = cfg.value("weather/latitude", 51.05).toDouble();
+    const double lon = cfg.value("weather/longitude", 3.72).toDouble();
     AsyncProc::run("curl", {"-s", "--max-time", "4",
-                            "https://api.open-meteo.com/v1/forecast?latitude=51.05&longitude=3.72&current_weather=true"},
+                            QString("https://api.open-meteo.com/v1/forecast?latitude=%1&longitude=%2&current_weather=true")
+                                .arg(lat, 0, 'f', 2).arg(lon, 0, 'f', 2)},
                    this, [this](int code, const QString &out, const QString &) {
         if (code == 0 && m_weatherText) {
             const auto doc = QJsonDocument::fromJson(out.toUtf8());

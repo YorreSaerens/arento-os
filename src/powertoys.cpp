@@ -21,6 +21,8 @@
 #include <QRegularExpression>
 #include <QProcess>
 #include <QMessageBox>
+#include <QImageReader>
+#include <QTimer>
 
 // ============================================================================
 // 1. ColorPickerLens + ColorPickerDialog (Win + Shift + C)
@@ -259,15 +261,19 @@ ImageResizerDialog::ImageResizerDialog(const QStringList &imagePaths, QWidget *p
             const QImage scaled = img.scaled(wSpin->value(), hSpin->value(), mode, Qt::SmoothTransformation);
             QFileInfo fi(path);
             QString outPath = path;
+            // Without an extension Qt cannot pick the format from the name: use the one it read
+            const QByteArray format = QImageReader(path).format();
+            const QString dotExt = fi.suffix().isEmpty() ? QString() : "." + fi.suffix();
             if (keepOrig->isChecked()) {
-                outPath = fi.absolutePath() + "/" + fi.completeBaseName() + "_resized." + fi.suffix();
+                outPath = fi.absolutePath() + "/" + fi.completeBaseName() + "_resized" + dotExt;
                 int seq = 2;
                 while (QFileInfo::exists(outPath)) {
                     outPath = fi.absolutePath() + "/" + fi.completeBaseName()
-                            + QString("_resized_%1.").arg(seq++) + fi.suffix();
+                            + QString("_resized_%1").arg(seq++) + dotExt;
                 }
             }
-            if (scaled.save(outPath)) ++okCount;
+            if (scaled.save(outPath, fi.suffix().isEmpty() && !format.isEmpty() ? format.constData() : nullptr))
+                ++okCount;
         }
         QMessageBox::information(this, "Afbeeldingen schalen",
             QString("%1 van %2 afbeelding(en) succesvol geschaald.").arg(okCount).arg(m_paths.size()));
@@ -310,6 +316,10 @@ PowerRenameDialog::PowerRenameDialog(const QStringList &filePaths, QWidget *pare
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     vl->addWidget(table, 1);
 
+    // A new name must stay a plain file name: "/" would move the file out of its folder
+    auto safeName = [](const QString &name) {
+        return !name.isEmpty() && !name.contains('/') && name != "." && name != "..";
+    };
     auto computeNewName = [findEdit, repEdit, regexCb, numCb, caseBox](const QString &oldPath, int index) -> QString {
         QFileInfo fi(oldPath);
         QString base = fi.completeBaseName();
@@ -331,13 +341,14 @@ PowerRenameDialog::PowerRenameDialog(const QStringList &filePaths, QWidget *pare
         return ext.isEmpty() ? base : (base + "." + ext);
     };
 
-    auto updatePreview = [this, table, computeNewName]() {
+    auto updatePreview = [this, table, computeNewName, safeName]() {
         for (int i = 0; i < m_paths.size(); ++i) {
             const QString oldName = QFileInfo(m_paths[i]).fileName();
             const QString newName = computeNewName(m_paths[i], i);
             table->setItem(i, 0, new QTableWidgetItem(oldName));
             auto *ni = new QTableWidgetItem(newName);
-            if (newName != oldName) ni->setForeground(QColor("#0067c0"));
+            if (!safeName(newName)) ni->setForeground(QColor("#dc2626"));
+            else if (newName != oldName) ni->setForeground(QColor("#0067c0"));
             table->setItem(i, 1, ni);
         }
     };
@@ -358,12 +369,12 @@ PowerRenameDialog::PowerRenameDialog(const QStringList &filePaths, QWidget *pare
     vl->addLayout(btns);
 
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
-    connect(applyBtn, &QPushButton::clicked, this, [this, computeNewName] {
+    connect(applyBtn, &QPushButton::clicked, this, [this, computeNewName, safeName] {
         int renamed = 0;
         for (int i = 0; i < m_paths.size(); ++i) {
             QFileInfo fi(m_paths[i]);
             const QString newName = computeNewName(m_paths[i], i);
-            if (newName != fi.fileName() && !newName.isEmpty()) {
+            if (newName != fi.fileName() && safeName(newName)) {
                 if (QFile::rename(m_paths[i], fi.absolutePath() + "/" + newName))
                     ++renamed;
             }
@@ -401,8 +412,9 @@ ClipboardHistoryDialog::ClipboardHistoryDialog(QList<ClipboardEntry> &entries, b
     plainBtn->setToolTip("Plak huidige klembordtekst zonder opmaak (Ctrl+Shift+V)");
     auto *clearBtn = new QPushButton("Wissen", this);
     connect(plainBtn, &QPushButton::clicked, this, [this] {
-        PowerToys::pastePlainText();
+        // Close first: the paste key must reach the window below, not this dialog
         accept();
+        QTimer::singleShot(150, [] { PowerToys::pastePlainText(); });
     });
     connect(clearBtn, &QPushButton::clicked, this, [this] {
         QList<ClipboardEntry> kept;

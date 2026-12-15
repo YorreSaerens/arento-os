@@ -38,6 +38,7 @@ private:
     QTextEdit *m_detail = nullptr;
     QLabel *m_status = nullptr;
     QList<LogRecord> m_records;
+    int m_refreshGen = 0; // answers of an older refresh are ignored
     bool m_dark = false;
 };
 
@@ -57,5 +58,6 @@ private:
     QTreeWidget *m_tree = nullptr;
     QLabel *m_detailLbl = nullptr;
     QLabel *m_status = nullptr;
+    int m_scanGen = 0; // answers of an older scan are ignored
     bool m_dark = false;
 };

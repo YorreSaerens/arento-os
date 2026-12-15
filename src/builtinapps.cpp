@@ -1024,7 +1024,7 @@ TipsApp::TipsApp(QWidget *parent)
 
     struct TipCard { const char *title; const char *desc; const char *btn; const char *act; };
     static const TipCard kTips[] = {
-        {"Snap Layouts (Win + Z)", "Deel je scherm direct op in 2, 3 of 4 vensters met 1 klik.", "Donkere modus wisselen", "dark_on"},
+        {"Snap Layouts (Win + Z)", "Deel je scherm direct op in 2, 3 of 4 vensters met 1 klik.", "Snap Layouts tonen", "snaplayouts"},
         {"Arento AI (100% Lokaal)", "Voer systeemacties uit of chat met een lokaal Ollama-model zonder cloud.", "Arento AI openen", "ai"},
         {"Knipprogramma & OCR (Win+Shift+S)", "Maak schermknipsels, teken aantekeningen of kopieer tekst uit foto's.", "Knipprogramma starten", "snip"},
         {"Logboeken & Apparaatbeheer", "Inspecteer systeemgebeurtenissen, hardware en services.", "Logboeken openen", "eventviewer"},

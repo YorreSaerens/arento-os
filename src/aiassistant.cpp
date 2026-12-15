@@ -1,4 +1,5 @@
 #include "aiassistant.h"
+#include <QRegularExpression>
 #include "asyncproc.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -98,15 +99,26 @@ void ArentoAiApp::setDarkTheme(bool dark)
 QString ArentoAiApp::matchLocalAction(const QString &prompt)
 {
     const QString p = prompt.trimmed().toLower();
-    if (p.contains("donker") || p.contains("dark mode") || p.contains("nachtmodus")) return "dark_on";
-    if (p.contains("licht") || p.contains("light mode") || p.contains("dagmodus")) return "dark_off";
+    // A question that merely mentions "firewall" or "licht" is for the model, not a command:
+    // only a short phrase or one that starts with a command verb runs an action
+    static const QRegularExpression verbRe(
+        "^(open|start|toon|zet|schakel|activeer|maak|ga|vergrendel|launch|show|turn|switch|enable|disable|lock)\\b");
+    const bool command = p.split(' ', Qt::SkipEmptyParts).size() <= 4 || verbRe.match(p).hasMatch();
+    if (!command) return QString();
+
+    static const QRegularExpression offRe("\\b(uit|uitzetten|uitschakelen|off|disable)\\b");
+    const bool off = offRe.match(p).hasMatch();
+    static const QRegularExpression darkRe("donker|dark mode|nachtmodus");
+    static const QRegularExpression lightRe("\\blicht(e)? (modus|thema)|light mode|dagmodus");
+    if (darkRe.match(p).hasMatch()) return off ? "dark_off" : "dark_on";
+    if (lightRe.match(p).hasMatch()) return off ? "dark_on" : "dark_off";
     if (p.contains("vergrendel") || p.contains("lock screen")) return "lock";
     if (p.contains("logboek") || p.contains("event viewer")) return "eventviewer";
     if (p.contains("apparaatbeheer") || p.contains("device manager")) return "devicemanager";
     if (p.contains("taakbeheer") || p.contains("task manager")) return "taskmgr";
     if (p.contains("beveiliging") || p.contains("security") || p.contains("firewall")) return "security";
     if (p.contains("driver") || p.contains("stuurprogramma")) return "drivers";
-    if (p.contains("knip") || p.contains("screenshot") || p.contains("schermfoto")) return "snip";
+    if (p.contains("knipprogramma") || p.contains("screenshot") || p.contains("schermfoto")) return "snip";
     if (p.contains("kleurkiezer") || p.contains("color picker")) return "colorpicker";
     return QString();
 }
