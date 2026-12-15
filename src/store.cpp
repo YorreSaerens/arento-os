@@ -4,6 +4,7 @@
 #include "icons.h"
 #include "asyncproc.h"
 #include <QPointer>
+#include <QTimer>
 #include <algorithm>
 #include "gaming.h"
 #include <QVBoxLayout>
@@ -956,6 +957,7 @@ void StoreAppV2::showSearchPage(const QString &query)
         if (!safeFhBtn || !safeFhResults || !safeFlathubBox) return;
         safeFhBtn->setText("Zoeken op Flathub...");
         safeFhBtn->setEnabled(false);
+        m_liveSearchQuery = query; // a page rebuild (cache refresh) repeats this search
         AsyncProc::run("flatpak", {"search", "--columns=name,description,application", "--", query}, safeFlathubBox,
                        [this, safeFhBtn, safeFhResults, safeFlathubBox](int, const QString &out, const QString &) {
             if (!safeFhBtn || !safeFhResults || !safeFlathubBox) return;
@@ -996,6 +998,9 @@ void StoreAppV2::showSearchPage(const QString &query)
     vl->addWidget(flathubBox);
     vl->addStretch();
     setContentWidget(page);
+    // Rebuilt after an install: show the Flathub results of this query again
+    if (m_liveSearchQuery == query)
+        QTimer::singleShot(0, fhBtn, &QPushButton::click);
 }
 
 // Store name plus the package source the installation really uses
@@ -1242,12 +1247,14 @@ void StoreAppV2::loadPermissionsAsync(const QString &fid, const QList<QCheckBox 
 
 void StoreAppV2::enqueueInstall(const StoreEntry &e)
 {
-    if (m_queueRunning && m_runningId == e.id) {
+    // The Flatpak is the identity: a catalog entry and a live Flathub result can be the same app
+    const auto keyOf = [](const StoreEntry &s) { return s.flatpakId.isEmpty() ? s.id : s.flatpakId; };
+    if (m_queueRunning && m_runningId == keyOf(e)) {
         emit toastRequested("Downloadwachtrij", QString("%1 wordt al geïnstalleerd.").arg(e.name));
         return;
     }
     for (const auto &q : m_queue) {
-        if (q.id == e.id) return;
+        if (keyOf(q) == keyOf(e)) return;
     }
     m_queue.append(e);
     emit toastRequested("Downloadwachtrij", QString("%1 toegevoegd aan de wachtrij (%2 in totaal).").arg(e.name).arg(m_queue.size()));
@@ -1268,7 +1275,7 @@ void StoreAppV2::processQueueNext()
     }
     m_queueRunning = true;
     const StoreEntry cur = m_queue.takeFirst();
-    m_runningId = cur.id;
+    m_runningId = cur.flatpakId.isEmpty() ? cur.id : cur.flatpakId;
     if (m_queueBanner && m_queueLbl) {
         m_queueLbl->setText(QString("Installeren: %1  (nog %2 in wachtrij)").arg(cur.name).arg(m_queue.size()));
         m_queueBanner->show();
