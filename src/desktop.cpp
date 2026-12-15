@@ -1,4 +1,5 @@
 #include "desktop.h"
+#include "hardwarepro.h"
 #include <memory>
 #include "fluentfont.h"
 #include "appprocess.h"
@@ -594,6 +595,9 @@ Desktop::Desktop(QWidget *parent)
     connect(m_taskbar, &Taskbar::layoutHeightChanged, this, &Desktop::placeChildren);
 
     m_settingsDaemon = new SettingsDaemon(this);
+    // Touchpad choices made in Settings apply to every new session (only once saved)
+    if (QSettings("Arento", "ArentoOS").contains("touchpad/tapToClick"))
+        HardwarePro::applyTouchpadConfig(HardwarePro::loadTouchpadConfig());
     m_settingsDaemon->registerService();
     connect(m_settingsDaemon, &SettingsDaemon::ThemeChanged, this, &Desktop::applyGlobalTheme);
     connect(m_settingsDaemon, &SettingsDaemon::TaskbarAlignmentChanged, m_taskbar, &Taskbar::setCentered);
@@ -856,7 +860,14 @@ void Desktop::createTrayPopups()
 
     m_chevronPopup = new TrayOverflowPopup(this);
     m_chevronPopup->hide();
-    connect(m_chevronPopup, &TrayOverflowPopup::openAppRequested, this, &Desktop::launchPinnedApp);
+    connect(m_chevronPopup, &TrayOverflowPopup::itemActivated, this,
+            [this](const QString &svc, const QString &path, int x, int y) { m_sniHost->activateItem(svc, path, x, y); });
+    connect(m_chevronPopup, &TrayOverflowPopup::itemContextMenuRequested, this,
+            [this](const QString &svc, const QString &path, int x, int y) { m_sniHost->contextMenuItem(svc, path, x, y); });
+    connect(m_chevronPopup, &TrayOverflowPopup::itemRestoreRequested, this, [this](const QString &svc) {
+        hidePopups();
+        m_taskbar->setTrayItemOverflow(svc, false);
+    });
 
     m_langPopup = new KeyboardPopup(this);
     m_langPopup->hide();
@@ -874,8 +885,11 @@ void Desktop::createTrayPopups()
         hidePopups();
         openSettings();
     });
-    connect(m_quickSettings, &QuickSettingsPopup::liveCaptionsToggled, this, [this](bool) {
-        if (m_captions) m_captions->toggleOpen(size());
+    connect(m_quickSettings, &QuickSettingsPopup::liveCaptionsToggled, this, [this](bool on) {
+        if (m_captions && m_captions->isVisible() != on) m_captions->toggleOpen(size());
+    });
+    connect(m_quickSettings, &QuickSettingsPopup::magnifierToggled, this, [this](bool on) {
+        if (m_magnifier && m_magnifier->isVisible() != on) m_magnifier->toggleOpen();
     });
     connect(m_quickSettings, &QuickSettingsPopup::screenShareRequested, this, [this] {
         hidePopups();
@@ -1028,6 +1042,9 @@ void Desktop::applySettingFromApp(const QString &key, const QStringList &values)
         for (auto *tb : m_secondaryTaskbars) tb->setCombineMode(mode);
     } else if (key == "taskbarMultiMonitor") {
         applyMultiMonitorSettings(flag(0), flag(1));
+    } else if (key == "taskbarBehaviour") {
+        m_taskbar->applyBehaviourSettings();
+        for (auto *tb : m_secondaryTaskbars) tb->applyBehaviourSettings();
     } else if (key == "mica") {
         applyMicaMode(values.value(0).toInt());
     } else if (key == "lock") {
@@ -2739,6 +2756,7 @@ void Desktop::toggleStartMenu()
     const bool showNow = !m_startMenu->isVisible() && !PopupHost::consumeRecentAutoHide(m_startMenu);
     hidePopups();
     if (showNow) {
+        m_startMenu->applySettings();
         placeChildren();
         animatePopupShow(m_startMenu);
     }
@@ -3821,7 +3839,11 @@ void Desktop::toggleChevronPopup()
 {
     const bool showNow = !m_chevronPopup->isVisible() && !PopupHost::consumeRecentAutoHide(m_chevronPopup);
     hidePopups();
-    if (showNow) { placeChildren(); PopupHost::present(m_chevronPopup); }
+    if (showNow) {
+        m_chevronPopup->setItems(m_taskbar->overflowTrayItems());
+        placeChildren();
+        PopupHost::present(m_chevronPopup);
+    }
     raiseOverlays();
 }
 
@@ -3838,6 +3860,8 @@ void Desktop::toggleQuickSettings()
     const bool showNow = !m_quickSettings->isVisible() && !PopupHost::consumeRecentAutoHide(m_quickSettings);
     hidePopups();
     if (showNow) {
+        m_quickSettings->setOverlayState(m_magnifier && m_magnifier->isVisible(),
+                                         m_captions && m_captions->isVisible());
         m_quickSettings->resetToMain();
         placeChildren();
         animatePopupShow(m_quickSettings);

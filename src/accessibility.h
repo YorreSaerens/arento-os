@@ -102,7 +102,18 @@ private:
 namespace Accessibility {
 
 void applyColorFilter(const QString &mode);
+QString currentColorFilter(); // "Uit" when no filter is active
+bool colorFilterEnabled();
+// On restores the last used filter (grayscale the first time, like Windows)
+void setColorFilterEnabled(bool on);
 void setScreenReader(bool enabled);
+bool screenReaderEnabled();
+// Mono audio: remap-sink with one channel on top of the default sink
+void setMonoAudio(bool on);
+bool monoAudioEnabled();
+// Sticky keys through the XKB extension
+void setStickyKeys(bool on);
+bool stickyKeysEnabled();
 void applyHighContrast(const QString &themeName);
 void setSystemLanguage(const QString &langLabel);
 QString currentSystemLanguage();

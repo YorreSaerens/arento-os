@@ -1,4 +1,7 @@
 #include "hardwarepro.h"
+#include <QStandardPaths>
+#include <QCoreApplication>
+#include "asyncproc.h"
 #include <QDBusConnection>
 #include <QDBusInterface>
 #include <QDBusReply>
@@ -86,6 +89,41 @@ TouchpadConfig loadTouchpadConfig()
     c.disableWhileTyping = s.value("touchpad/disableWhileTyping", true).toBool();
     c.disableWhenMouseConnected = s.value("touchpad/disableWithMouse", false).toBool();
     return c;
+}
+
+QList<QStringList> touchpadXinputArgs(const QString &device, const TouchpadConfig &cfg)
+{
+    auto prop = [&device](const char *name, const QStringList &values) {
+        return QStringList{"set-prop", device, QString::fromLatin1(name)} + values;
+    };
+    auto flag = [](bool on) { return QStringList{on ? QStringLiteral("1") : QStringLiteral("0")}; };
+    return {
+        prop("libinput Tapping Enabled", flag(cfg.tapToClick)),
+        // Click method: {button areas, clickfinger}
+        prop("libinput Click Method Enabled", cfg.twoFingerRightClick ? QStringList{"0", "1"} : QStringList{"1", "0"}),
+        prop("libinput Natural Scrolling Enabled", flag(cfg.naturalScroll)),
+        prop("libinput Disable While Typing Enabled", flag(cfg.disableWhileTyping)),
+        // Send events mode: {disabled, disabled on external mouse}
+        prop("libinput Send Events Mode Enabled", QStringList{"0"} + flag(cfg.disableWhenMouseConnected)),
+    };
+}
+
+void applyTouchpadConfig(const TouchpadConfig &cfg)
+{
+    if (!qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY") || qEnvironmentVariableIsEmpty("DISPLAY")
+        || QStandardPaths::findExecutable("xinput").isEmpty())
+        return;
+    AsyncProc::run("xinput", {"list", "--name-only"}, QCoreApplication::instance(),
+                   [cfg](int code, const QString &out, const QString &) {
+        if (code != 0)
+            return;
+        for (const QString &name : out.split('\n', Qt::SkipEmptyParts)) {
+            if (!name.contains(QLatin1String("touchpad"), Qt::CaseInsensitive))
+                continue;
+            for (const QStringList &args : touchpadXinputArgs(name.trimmed(), cfg))
+                QProcess::startDetached("xinput", args);
+        }
+    }, 5000);
 }
 
 // 4. Fn-Keys & Hardware OSD

@@ -15,6 +15,7 @@
 #include "uxoobe.h"
 #include "qualityguard.h"
 #include "sysbackends.h"
+#include "taskbar.h"
 #include "displaybackend.h"
 #include "soundeffects.h"
 #include "theme.h"
@@ -463,6 +464,18 @@ void setMonoAudio(bool on)
         QProcess::startDetached("/bin/sh", {"-c",
             "for id in $(pactl list short modules | awk '/sink_name=arento_mono/ {print $1}'); do pactl unload-module \"$id\"; done"});
     }
+}
+
+// Re-read the taskbar behaviour settings (badges, show-desktop corner) in the shell
+void applyTaskbarBehaviour()
+{
+    if (AppProcess::isAppProcess()) {
+        ShellIpc::sendSetting("taskbarBehaviour", {QStringLiteral("1")});
+        return;
+    }
+    for (QWidget *w : QApplication::allWidgets())
+        if (auto *tb = qobject_cast<Taskbar *>(w))
+            tb->applyBehaviourSettings();
 }
 
 // Show/hide a taskbar tray icon live (Taskbar names them trayNetIcon / trayVolIcon)
@@ -1328,7 +1341,7 @@ QWidget *SettingsApp::createSystemPage()
         auto *vl = new QVBoxLayout(sub);
         vl->setContentsMargins(0, 4, 0, 0);
         vl->addWidget(makeInfoCard("Focussessies", "Gebruik de Klok-app of de Kalender op de taakbalk om een focussessie te starten.", sub));
-        vl->addWidget(makeToggleRow("", "Niet storen inschakelen tijdens focussessie", "",
+        vl->addWidget(makeToggleRow("", "Niet storen inschakelen tijdens focussessie", "Meldingen dempen zolang een focussessie in de Kalender loopt",
             QSettings("Arento", "ArentoOS").value("focus/dnd", true).toBool(), m_dark, sub, [](bool on) {
                 QSettings("Arento", "ArentoOS").setValue("focus/dnd", on);
             }));
@@ -1427,7 +1440,7 @@ QWidget *SettingsApp::createSystemPage()
         vl->addStretch();
         pushSubpage("Activering", sub);
     }));
-    layout->addWidget(makeNavRow("clipboard", "Klembord", "Knip- en kopieergeschiedenis (Win + V), afbeeldingen/HTML vastmaken & opt-in cloud-sync", page, [this] {
+    layout->addWidget(makeNavRow("clipboard", "Klembord", "Knip- en kopieergeschiedenis (Win + V)", page, [this] {
         auto *sub = new QWidget;
         auto *vl = new QVBoxLayout(sub);
         vl->setContentsMargins(0, 4, 0, 0);
@@ -1436,61 +1449,11 @@ QWidget *SettingsApp::createSystemPage()
             QSettings("Arento", "ArentoOS").value("clipboard/historyEnabled", true).toBool(), m_dark, sub, [](bool on) {
                 QSettings("Arento", "ArentoOS").setValue("clipboard/historyEnabled", on);
             }));
-        const QStringList backends = {"Uit (alleen lokaal)", "Nextcloud / WebDAV (opt-in)", "KDE Connect (LAN)"};
-        const QString curB = SettingsPro::ClipboardProStore::syncBackend();
-        const int bIdx = curB == "webdav" ? 1 : (curB == "kdeconnect" ? 2 : 0);
-        vl->addWidget(makeComboRow("globe", "Klembordgeschiedenis-sync", "Synchroniseer klembord opt-in via eigen Nextcloud/WebDAV of KDE Connect",
-            backends, bIdx, m_dark, sub, [](const QString &v) {
-                const QString b = v.contains("WebDAV") ? "webdav" : (v.contains("KDE") ? "kdeconnect" : "off");
-                SettingsPro::ClipboardProStore::setSyncBackend(b, SettingsPro::ClipboardProStore::syncEndpointUrl());
-            }));
         vl->addStretch();
         pushSubpage("Klembord", sub);
     }));
-    layout->addWidget(makeNavRow("share", "Delen in de buurt (Nearby Share)", "Bestanden lokaal delen via het LocalSend-protocol op LAN", page, [this] {
-        SettingsPro::NearbyShareDialog dlg({}, m_dark, this);
-        dlg.exec();
-    }));
-    layout->addWidget(makeNavRow("display", "Projecteren & Draadloos casten", "Miracast-ontvanger + casten naar Chromecast, DLNA & Miracast TV", page, [this] {
-        auto *sub = new QWidget;
-        auto *vl = new QVBoxLayout(sub);
-        vl->setContentsMargins(0, 4, 0, 0);
-        vl->setSpacing(8);
-        vl->addWidget(makeToggleRow("display", "Projecteren naar deze pc (Miracast-ontvanger)",
-            "Laat telefoons en laptops draadloos projecteren op dit scherm",
-            SettingsPro::isMiracastReceiverEnabled(), m_dark, sub, [](bool on) {
-                SettingsPro::setMiracastReceiverEnabled(on);
-            }));
-        vl->addWidget(makeSectionLabel("Beschikbare ontvangers (Chromecast / DLNA / Miracast)", sub));
-        for (const auto &t : SettingsPro::discoverCastTargets()) {
-            vl->addWidget(makeInfoCard(t.name, QString("%1  •  %2").arg(t.protocol, t.address), sub));
-        }
-        vl->addStretch();
-        pushSubpage("Projecteren & Casten", sub);
-    }));
-    layout->addWidget(makeNavRow("night", "Niet storen — automatische regels", "Automatisch inschakelen bij schermdelen, gamen, fullscreen video of presentaties", page, [this] {
-        auto *sub = new QWidget;
-        auto *vl = new QVBoxLayout(sub);
-        vl->setContentsMargins(0, 4, 0, 0);
-        vl->setSpacing(8);
-        auto rules = SettingsPro::loadDndAutoRules();
-        vl->addWidget(makeToggleRow("display", "Bij schermdelen", "Automatisch Niet storen zodra je je scherm deelt", rules.onScreenShare, m_dark, sub, [](bool on) {
-            auto r = SettingsPro::loadDndAutoRules(); r.onScreenShare = on; SettingsPro::saveDndAutoRules(r);
-        }));
-        vl->addWidget(makeToggleRow("game", "Tijdens gamen", "Automatisch Niet storen bij fullscreen games / Game Mode", rules.onGaming, m_dark, sub, [](bool on) {
-            auto r = SettingsPro::loadDndAutoRules(); r.onGaming = on; SettingsPro::saveDndAutoRules(r);
-        }));
-        vl->addWidget(makeToggleRow("video", "Bij fullscreen video", "Automatisch Niet storen bij films of YouTube fullscreen", rules.onFullscreenVideo, m_dark, sub, [](bool on) {
-            auto r = SettingsPro::loadDndAutoRules(); r.onFullscreenVideo = on; SettingsPro::saveDndAutoRules(r);
-        }));
-        vl->addWidget(makeToggleRow("display", "Tijdens presentaties", "Automatisch Niet storen bij een tweede scherm/projector", rules.onPresentation, m_dark, sub, [](bool on) {
-            auto r = SettingsPro::loadDndAutoRules(); r.onPresentation = on; SettingsPro::saveDndAutoRules(r);
-        }));
-        vl->addStretch();
-        pushSubpage("Niet storen — regels", sub);
-    }));
-    layout->addWidget(makeNavRow("gear", "AI, Zakelijk, Ontwikkelaars & Kwaliteit",
-        "Lokale AI-modellen, Windows Sandbox, groepsbeleid, crashherstel en geheugenbudget",
+    layout->addWidget(makeNavRow("gear", "Lokale AI-modellen",
+        "Ollama-modellen downloaden in een terminal",
         page, [this] {
         auto *sub = new QWidget;
         auto *vl = new QVBoxLayout(sub);
@@ -1510,23 +1473,8 @@ QWidget *SettingsApp::createSystemPage()
         aiRow->addStretch();
         vl->addLayout(aiRow);
 
-        vl->addWidget(makeSectionLabel("Voor ontwikkelaars en zakelijk", sub));
-        vl->addWidget(makeInfoCard("Subsysteem voor apps", "Containers met app-snelkoppelingen in het menu Start", sub));
-        vl->addWidget(makeInfoCard("Windows Sandbox", "1-klik geïsoleerde VM die na sluiten volledig verdwijnt", sub));
-        vl->addWidget(makeInfoCard("Centraal beleid (MDM) & AD/Entra", "Groepsbeleid, Active Directory-aanmelding en centrale logboekregistratie", sub));
-
-        vl->addWidget(makeSectionLabel("Kwaliteit, Prestaties & Crash-herstel", sub));
-        const double rss = QualityGuard::currentProcessRssMb();
-        const auto budget = QualityGuard::evaluatePerfBudget(350, rss);
-        vl->addWidget(makeInfoCard("Live Geheugenbudget (< 150 MB doel)",
-            QString("Huidig proces-RAM: %1 MB  •  Status: %2").arg(rss, 0, 'f', 1).arg(budget.memoryOk ? "Binnen budget" : "Boven budget"), sub));
-        vl->addWidget(makeToggleRow("shield", "Opt-in crash-rapportage + automatische app-herstel",
-            "Houdt het bureaublad 100% draaiend als een --app=-proces crasht en biedt direct 'Opnieuw openen'",
-            QSettings("Arento", "ArentoOS").value("quality/optInCrashUpload", false).toBool(), m_dark, sub, [](bool on) {
-                QSettings("Arento", "ArentoOS").setValue("quality/optInCrashUpload", on);
-            }));
         vl->addStretch();
-        pushSubpage("AI, Zakelijk & Kwaliteit", sub);
+        pushSubpage("Lokale AI-modellen", sub);
     }));
     layout->addWidget(makeNavRow("info", "Info", "Apparaatspecificaties, naam van uw pc wijzigen, Arento OS-specificaties", page,
         [this] { pushSubpage("Info", createAboutSubpage()); }));
@@ -1688,15 +1636,10 @@ QWidget *SettingsApp::createDisplaySubpage()
             QProcess::startDetached("xrandr", {"-o", arg});
         }));
 
-    auto *multiDisp = new WinExpanderCard("display", "Meerdere beeldschermen", "Kies presentatiemodus, detecteer andere schermen", m_dark, false, page);
-    multiDisp->addChild(makeToggleRow("", "Vensterlocaties onthouden op basis van de verbinding met een monitor", "", true, m_dark, multiDisp));
-    multiDisp->addChild(makeToggleRow("", "Vensters minimaliseren als de verbinding met een beeldscherm wordt verbroken", "", true, m_dark, multiDisp));
-    vl->addWidget(multiDisp);
-
     vl->addWidget(makeSectionLabel("Verwante instellingen", page));
     vl->addWidget(makeNavRow("gear", "Geavanceerd beeldscherm", "Beeldscherminformatie, vernieuwingsfrequentie", page,
         [this] { pushSubpage("Geavanceerd beeldscherm", createAdvancedDisplaySubpage()); }));
-    vl->addWidget(makeNavRow("palette", "Kleurbeheer", "10-bit HDR (wp-color-management-v1) & per-monitor ICC-kleurprofielen", page, [this] {
+    vl->addWidget(makeNavRow("palette", "Kleurbeheer", "Per-monitor ICC-kleurprofielen", page, [this] {
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
@@ -1704,28 +1647,6 @@ QWidget *SettingsApp::createDisplaySubpage()
         const QString primOut = QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->name() : QStringLiteral("default");
         QSettings cfg("Arento", "ArentoOS");
         const QString key = "display/color/" + primOut;
-        sl->addWidget(makeToggleRow("hdr", "10-bit HDR-compositing (wp-color-management-v1)",
-            "Schakelt 10-bits HDR en kleurbeheer in op ondersteunde beeldschermen",
-            cfg.value(key + "/hdr10Bit", false).toBool(), m_dark, sub, [primOut, key](bool on) {
-                QSettings c("Arento", "ArentoOS");
-                DisplayBackend::ColorProfileConfig cp;
-                cp.outputName = primOut;
-                cp.hdr10Bit = on;
-                cp.autoHdrForSdr = c.value(key + "/autoHdrForSdr", false).toBool();
-                cp.iccProfilePath = c.value(key + "/iccProfilePath").toString();
-                DisplayBackend::applyColorProfile(cp);
-            }));
-        sl->addWidget(makeToggleRow("hdr", "Auto HDR voor SDR-content",
-            "Verbetert SDR-games en -video's automatisch met DXVK_HDR / tone-mapping",
-            cfg.value(key + "/autoHdrForSdr", false).toBool(), m_dark, sub, [primOut, key](bool on) {
-                QSettings c("Arento", "ArentoOS");
-                DisplayBackend::ColorProfileConfig cp;
-                cp.outputName = primOut;
-                cp.hdr10Bit = c.value(key + "/hdr10Bit", false).toBool();
-                cp.autoHdrForSdr = on;
-                cp.iccProfilePath = c.value(key + "/iccProfilePath").toString();
-                DisplayBackend::applyColorProfile(cp);
-            }));
         auto *iccCard = new QWidget(sub);
         iccCard->setObjectName("card");
         auto *il = new QHBoxLayout(iccCard);
@@ -1839,23 +1760,6 @@ QWidget *SettingsApp::createDisplaySubpage()
         connect(sub, &QObject::destroyed, [mons] { delete mons; });
         sl->addStretch();
         pushSubpage("Multi-Monitor-opstelling", sub);
-    }));
-    vl->addWidget(makeNavRow("game", "Graphics", "Direct Scanout (0ms fullscreen), Auto HDR & GPU-optimalisaties", page, [this] {
-        auto *sub = new QWidget;
-        auto *sl = new QVBoxLayout(sub);
-        sl->setContentsMargins(0, 4, 0, 0);
-        sl->setSpacing(8);
-        sl->addWidget(makeToggleRow("game", "Direct Scanout (zero-copy fullscreen)",
-            "Omzeilt de compositor voor fullscreen games zodat 0 ms extra latentie wordt toegevoegd",
-            DisplayBackend::directScanoutStatus().enabled, m_dark, sub, [](bool on) {
-                DisplayBackend::setDirectScanoutEnabled(on);
-            }));
-        sl->addWidget(makeToggleRow("hdr", "Auto HDR", "Automatisch kleur- en helderheidsbereik verbeteren voor SDR-content",
-            QSettings("Arento", "ArentoOS").value("display/autoHdrGlobal", false).toBool(), m_dark, sub, [](bool on) {
-                QSettings("Arento", "ArentoOS").setValue("display/autoHdrGlobal", on);
-            }));
-        sl->addStretch();
-        pushSubpage("Graphics", sub);
     }));
     vl->addStretch();
     return page;
@@ -2085,18 +1989,7 @@ QWidget *SettingsApp::createSoundSubpage()
             SystemDepth::applyPipeWireVoiceClarity(SystemDepth::isRnnoiseEnabled(), on);
         }));
 
-    // Spatial Audio (HRTF / Surround) + L/R Balance + Per-Channel Speaker Test
-    vl->addWidget(makeSectionLabel("Ruimtelijk geluid, balans & luidsprekertest", page));
-    vl->addWidget(makeComboRow("volume", "Ruimtelijk geluid (HRTF / Surround)",
-        "Kies virtueel 3D-geluid voor koptelefoons of 7.1 surround",
-        {"Uit", "Virtueel HRTF (Koptelefoon)", "Surround 7.1 Virtual"},
-        static_cast<int>(SystemDepth::spatialAudioMode()), m_dark, page, [](const QString &choice) {
-            auto mode = SystemDepth::SpatialAudioMode::Off;
-            if (choice.contains("HRTF")) mode = SystemDepth::SpatialAudioMode::VirtualHrtf;
-            else if (choice.contains("7.1")) mode = SystemDepth::SpatialAudioMode::Surround71;
-            SystemDepth::setSpatialAudioMode(mode);
-        }));
-
+    vl->addWidget(makeSectionLabel("Balans & luidsprekertest", page));
     auto *balCard = new QWidget(page);
     balCard->setObjectName("card");
     auto *bl = new QVBoxLayout(balCard);
@@ -2355,7 +2248,7 @@ QWidget *SettingsApp::createBluetoothPage()
     }
 
     // Bluetooth Audio Codecs, LE Audio / Hearing Aid (24H2) & Swift Pair
-    vl->addWidget(makeSectionLabel("Bluetooth Audio-codecs, LE Audio & Swift Pair", page));
+    vl->addWidget(makeSectionLabel("Bluetooth-audio", page));
     const QStringList btCodecs = SystemDepth::supportedBluetoothCodecs();
     const int curCodecIdx = qMax(0, btCodecs.indexOf(SystemDepth::preferredBluetoothCodec()));
     vl->addWidget(makeComboRow("bluetooth", "Bluetooth-audiocodec",
@@ -2363,35 +2256,8 @@ QWidget *SettingsApp::createBluetoothPage()
         btCodecs, curCodecIdx, m_dark, page, [](const QString &codec) {
             SystemDepth::setPreferredBluetoothCodec(codec);
         }));
-    vl->addWidget(makeToggleRow("bluetooth", "Bluetooth LE Audio (BAP / LC3)",
-        "Lagere latentie, hoger batterijrendement en Auracast-ondersteuning",
-        SystemDepth::isBluetoothLeAudioEnabled(), m_dark, page, [](bool on) {
-            SystemDepth::setBluetoothLeAudioEnabled(on);
-        }));
-    vl->addWidget(makeToggleRow("bluetooth", "Hoortoestel-ondersteuning (24H2 ASHA / LE Audio)",
-        "Directe audiostreaming en voorinstellingen voor Bluetooth-hoortoestellen",
-        SystemDepth::isHearingAidSupportEnabled(), m_dark, page, [](bool on) {
-            SystemDepth::setHearingAidSupportEnabled(on);
-        }));
-    vl->addWidget(makeToggleRow("bluetooth", "Fast Pair / Swift Pair meldingen",
-        "Toon automatisch een toast-melding zodra een nieuw koppelbaar Bluetooth-apparaat in de buurt is",
-        SystemDepth::isSwiftPairEnabled(), m_dark, page, [](bool on) {
-            SystemDepth::setSwiftPairEnabled(on);
-        }));
-
     vl->addWidget(makeNavRow("printer", "Printers en scanners", "Voorkeuren, problemen oplossen (CUPS actief)", page,
         [this] { pushSubpage("Printers en scanners", createPrintersSubpage()); }));
-    vl->addWidget(makeNavRow("phone", "Mobiele apparaten", "Direct toegang tot uw mobiele apparaten vanaf uw pc", page, [this] {
-        auto *sub = new QWidget;
-        auto *sl = new QVBoxLayout(sub);
-        sl->setContentsMargins(0, 4, 0, 0);
-        sl->addWidget(makeToggleRow("phone", "Koppeling met mobiel apparaat toestaan", "KDE Connect / Bluetooth-koppeling",
-            QSettings("Arento", "ArentoOS").value("mobile/enabled", false).toBool(), m_dark, sub, [](bool on) {
-                QSettings("Arento", "ArentoOS").setValue("mobile/enabled", on);
-            }));
-        sl->addStretch();
-        pushSubpage("Mobiele apparaten", sub);
-    }));
     vl->addWidget(makeNavRow("camera", "Camera's", "Verbonden camera's en videoapparaten (/dev/video*)", page,
         [this] { pushSubpage("Camera's", createCamerasSubpage()); }));
     vl->addWidget(makeNavRow("mouse", "Muis", "Knoppen, muisaanwijzersnelheid, linkshandige modus", page,
@@ -2400,42 +2266,35 @@ QWidget *SettingsApp::createBluetoothPage()
         [this] { pushSubpage("Typen", createTypingSubpage()); }));
     vl->addWidget(makeNavRow("usb", "USB", "Verbonden USB-apparaten weergeven (lsusb)", page,
         [this] { pushSubpage("USB", createUsbSubpage()); }));
-    vl->addWidget(makeNavRow("mouse", "Touchpad (libinput)", "Tikken om te klikken, tweevinger-rechterklik, natuurlijk scrollen, gevoeligheid & muisdetectie", page, [this] {
+    vl->addWidget(makeNavRow("mouse", "Touchpad (libinput)", "Tikken om te klikken, tweevinger-rechterklik, natuurlijk scrollen & muisdetectie", page, [this] {
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
         sl->setSpacing(8);
         const auto tp = HardwarePro::loadTouchpadConfig();
         sl->addWidget(makeToggleRow("mouse", "Tikken om te klikken", "Enkele tik als linker muisklik", tp.tapToClick, m_dark, sub, [](bool on) {
-            auto c = HardwarePro::loadTouchpadConfig(); c.tapToClick = on; HardwarePro::saveTouchpadConfig(c);
+            auto c = HardwarePro::loadTouchpadConfig(); c.tapToClick = on; HardwarePro::saveTouchpadConfig(c); HardwarePro::applyTouchpadConfig(c);
         }));
         sl->addWidget(makeToggleRow("mouse", "Tweevinger-rechterklik", "Tik met twee vingers voor contextmenu", tp.twoFingerRightClick, m_dark, sub, [](bool on) {
-            auto c = HardwarePro::loadTouchpadConfig(); c.twoFingerRightClick = on; HardwarePro::saveTouchpadConfig(c);
+            auto c = HardwarePro::loadTouchpadConfig(); c.twoFingerRightClick = on; HardwarePro::saveTouchpadConfig(c); HardwarePro::applyTouchpadConfig(c);
         }));
         sl->addWidget(makeToggleRow("mouse", "Natuurlijk scrollen", "Scrollrichting zoals op een touchscreen", tp.naturalScroll, m_dark, sub, [](bool on) {
-            auto c = HardwarePro::loadTouchpadConfig(); c.naturalScroll = on; HardwarePro::saveTouchpadConfig(c);
+            auto c = HardwarePro::loadTouchpadConfig(); c.naturalScroll = on; HardwarePro::saveTouchpadConfig(c); HardwarePro::applyTouchpadConfig(c);
         }));
         sl->addWidget(makeToggleRow("keyboard", "Uitschakelen tijdens typen", "Voorkom onbedoelde klikken bij typen", tp.disableWhileTyping, m_dark, sub, [](bool on) {
-            auto c = HardwarePro::loadTouchpadConfig(); c.disableWhileTyping = on; HardwarePro::saveTouchpadConfig(c);
+            auto c = HardwarePro::loadTouchpadConfig(); c.disableWhileTyping = on; HardwarePro::saveTouchpadConfig(c); HardwarePro::applyTouchpadConfig(c);
         }));
         sl->addWidget(makeToggleRow("mouse", "Uitschakelen bij aangesloten externe muis", "Schakel touchpad automatisch uit zodra een USB/BT-muis actief is", tp.disableWhenMouseConnected, m_dark, sub, [](bool on) {
-            auto c = HardwarePro::loadTouchpadConfig(); c.disableWhenMouseConnected = on; HardwarePro::saveTouchpadConfig(c);
+            auto c = HardwarePro::loadTouchpadConfig(); c.disableWhenMouseConnected = on; HardwarePro::saveTouchpadConfig(c); HardwarePro::applyTouchpadConfig(c);
         }));
         sl->addStretch();
         pushSubpage("Touchpad", sub);
     }));
-    vl->addWidget(makeNavRow("palette", "Pen, Stylus & Tablet-modus", "Drukcurve, handpalm-afwijzing, Wacom-mapping, iio-sensor-proxy schermrotatie & Thunderbolt/eGPU", page, [this] {
+    vl->addWidget(makeNavRow("palette", "Toetsenbordverlichting", "Helderheid van de toetsenbordverlichting", page, [this] {
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
         sl->setSpacing(8);
-        const auto sty = HardwarePro::loadStylusConfig();
-        sl->addWidget(makeToggleRow("palette", "Handpalm-afwijzing (Palm Rejection)", "Negeer aanrakingen terwijl de stylus boven het scherm zweeft", sty.palmRejection, m_dark, sub, [](bool on) {
-            auto c = HardwarePro::loadStylusConfig(); c.palmRejection = on; HardwarePro::saveStylusConfig(c);
-        }));
-        sl->addWidget(makeToggleRow("display", "Tablet-modus & automatische schermrotatie (iio-sensor-proxy)", "Grotere aanraakdoelen en automatisch schermtoetsenbord op 2-in-1 laptops", HardwarePro::isTabletModeEnabled(), m_dark, sub, [](bool on) {
-            HardwarePro::setTabletModeEnabled(on);
-        }));
         auto *kbdCard = new QWidget(sub);
         kbdCard->setObjectName("card");
         auto *kl = new QHBoxLayout(kbdCard);
@@ -2452,10 +2311,8 @@ QWidget *SettingsApp::createBluetoothPage()
         kl->addWidget(kbdLbl, 1);
         kl->addWidget(kbdSl);
         sl->addWidget(kbdCard);
-        sl->addWidget(makeInfoCard("Thunderbolt / USB4 (boltd) & eGPU", "Automatische autorisatie-prompts en veilig eGPU-loskoppelen gereed", sub));
-        sl->addWidget(makeInfoCard("Firmware-updates", "BIOS/UEFI, NVMe & dock-firmware met 1-klik bijwerken", sub));
         sl->addStretch();
-        pushSubpage("Pen, Tablet & Hardware", sub);
+        pushSubpage("Toetsenbordverlichting", sub);
     }));
     vl->addStretch();
     return page;
@@ -2524,20 +2381,6 @@ QWidget *SettingsApp::createNetworkPage()
         [this] { pushSubpage("Extern Bureaublad", Network::createRemoteDesktopSubpage(m_dark)); }));
     vl->addWidget(makeNavRow("proxy", "Proxy", "Proxyserver voor Wi-Fi- en Ethernet-verbindingen", page,
         [this] { pushSubpage("Proxy", createProxySubpage()); }));
-    vl->addWidget(makeNavRow("globe", "Zakelijk Netwerk, Wi-Fi 7, VPN & mDNS",
-        "WPA2/3-Enterprise (eduroam), 7 VPN-protocollen (Tailscale/ZeroTier/OpenConnect), PAC-proxy & Avahi mDNS",
-        page, [this] {
-        auto *sub = new QWidget;
-        auto *sl = new QVBoxLayout(sub);
-        sl->setContentsMargins(0, 4, 0, 0);
-        sl->setSpacing(8);
-        sl->addWidget(makeInfoCard("Ondersteunde VPN-protocollen", RecoveryNetwork::supportedVpnProtocols().join("  •  "), sub));
-        sl->addWidget(makeInfoCard("Wi-Fi 6E & Wi-Fi 7 (6 GHz MLO)", "Automatische kanaal- en frequentieherkenning + per-SSID MAC-randomisatie", sub));
-        sl->addWidget(makeInfoCard("WPA2/WPA3-Enterprise (eduroam)", "EAP-TTLS / PEAP / TLS met ondersteuning voor CA-certificaten", sub));
-        sl->addWidget(makeInfoCard("mDNS / Avahi Netwerkverkenning", "Detecteert lokale NAS-apparaten (_smb._tcp) en printers (_ipp._tcp) automatisch", sub));
-        sl->addStretch();
-        pushSubpage("Zakelijk Netwerk & VPN", sub);
-    }));
     vl->addStretch();
     return page;
 }
@@ -2635,11 +2478,12 @@ QWidget *SettingsApp::createPersonalizationPage()
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
         QSettings cfg("Arento", "ArentoOS");
-        sl->addWidget(makeToggleRow("apps", "Recent geopende items weergeven in Start", "", cfg.value("start/recent", true).toBool(), m_dark, sub, [](bool on) {
-            QSettings("Arento", "ArentoOS").setValue("start/recent", on);
+        sl->addWidget(makeToggleRow("apps", "Recent geopende items weergeven in Start", "", cfg.value("startmenu/showRecent", true).toBool(), m_dark, sub, [](bool on) {
+            QSettings("Arento", "ArentoOS").setValue("startmenu/showRecent", on);
         }));
-        sl->addWidget(makeToggleRow("phone", "Mobiel apparaat-paneel weergeven naast Start", "", cfg.value("start/mobile", true).toBool(), m_dark, sub, [](bool on) {
-            QSettings("Arento", "ArentoOS").setValue("start/mobile", on);
+        sl->addWidget(makeToggleRow("phone", "Mobiel apparaat-paneel weergeven naast Start", "Toont een paneel met koppelingen naar KDE Connect en LocalSend",
+            cfg.value("startmenu/showPhoneLink", false).toBool(), m_dark, sub, [](bool on) {
+            QSettings("Arento", "ArentoOS").setValue("startmenu/showPhoneLink", on);
         }));
         sl->addStretch();
         pushSubpage("Start", sub);
@@ -2845,8 +2689,6 @@ QWidget *SettingsApp::createTaskbarSubpage()
         QSettings("Arento", "ArentoOS").setValue("tray/showVolume", on);
         applyTrayIconVisibility("trayVolIcon", on);
     }));
-    trayExp->addChild(disableToggleRow(makeToggleRow("", "Arento Update-status", "", false, m_dark, trayExp),
-        "De taakbalk heeft nog geen apart update-pictogram; updates worden gemeld via meldingen en Instellingen > Arento Update."));
     vl->addWidget(trayExp);
 
     const bool isCentered = QSettings("Arento", "ArentoOS").value("taskbar/centered", true).toBool();
@@ -2857,8 +2699,15 @@ QWidget *SettingsApp::createTaskbarSubpage()
             QSettings("Arento", "ArentoOS").setValue("taskbar/centered", centered);
             emit taskbarAlignmentChanged(centered);
         }));
-    behExp->addChild(makeToggleRow("", "Badges weergeven in taakbalk-apps", "", true, m_dark, behExp));
-    behExp->addChild(makeToggleRow("", "Selecteer de uiterste hoek van de taakbalk om het bureaublad weer te geven", "", true, m_dark, behExp));
+    behExp->addChild(makeToggleRow("", "Badges weergeven in taakbalk-apps", "", tbCfg.value("taskbar/showBadges", true).toBool(), m_dark, behExp, [](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("taskbar/showBadges", on);
+        applyTaskbarBehaviour();
+    }));
+    behExp->addChild(makeToggleRow("", "Selecteer de uiterste hoek van de taakbalk om het bureaublad weer te geven", "",
+        tbCfg.value("taskbar/showDesktopCorner", true).toBool(), m_dark, behExp, [](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("taskbar/showDesktopCorner", on);
+        applyTaskbarBehaviour();
+    }));
     const bool showAllMon = tbCfg.value("taskbar/showOnAllMonitors", true).toBool();
     const int monFilter = tbCfg.value("taskbar/monitorWindowFilter", 0).toInt();
     behExp->addChild(makeToggleRow("", "Mijn taakbalk op alle beeldschermen weergeven",
@@ -2893,15 +2742,6 @@ QWidget *SettingsApp::createAppsPage()
 
     vl->addWidget(makeNavRow("apps", "Geïnstalleerde apps", "Apps op uw pc weergeven en beheren", page,
         [this] { pushSubpage("Geïnstalleerde apps", createInstalledAppsSubpage()); }));
-    vl->addWidget(makeNavRow("gear", "Geavanceerde app-instellingen", "Kies waar u apps wilt downloaden", page, [this] {
-        auto *sub = new QWidget;
-        auto *sl = new QVBoxLayout(sub);
-        sl->setContentsMargins(0, 4, 0, 0);
-        sl->addWidget(makeComboRow("apps", "Kies waar u apps wilt downloaden", "Standaard pakketbronnen voor Arento OS",
-            {"Overal", "Alleen Arento Store"}, 0, m_dark, sub));
-        sl->addStretch();
-        pushSubpage("Geavanceerde app-instellingen", sub);
-    }));
     vl->addWidget(makeNavRow("check", "Standaard-apps", "Standaardinstellingen op basis van bestandstype en koppelingstype", page,
         [this] { pushSubpage("Standaard-apps", createDefaultAppsSubpage()); }));
     vl->addWidget(makeNavRow("multitask", "Acties", "Beheren welke apps acties kunnen aanbevelen", page, [this] {
@@ -2912,8 +2752,6 @@ QWidget *SettingsApp::createAppsPage()
             QSettings("Arento", "ArentoOS").value("apps/photosOpensImages", true).toBool(), m_dark, sub, [](bool on) {
                 QSettings("Arento", "ArentoOS").setValue("apps/photosOpensImages", on);
             }));
-        sl->addWidget(disableToggleRow(makeToggleRow("palette", "Paint", "Afbeeldingen bewerken met Paint", false, m_dark, sub),
-            "Nog niet beschikbaar: Paint kan nog geen bestanden openen vanuit Verkenner. Open Paint via Start."));
         sl->addStretch();
         pushSubpage("Acties", sub);
     }));
@@ -2954,73 +2792,6 @@ QWidget *SettingsApp::createAppsPage()
     }));
     vl->addWidget(makeNavRow("power", "Opstarten", "Apps die automatisch worden gestart wanneer u zich aanmeldt", page,
         [this] { pushSubpage("Opstarten", createStartupAppsSubpage()); }));
-    vl->addWidget(makeNavRow("apps", "Pro Ingebouwde Apps & Store Pro Hub",
-        "Pro Terminal (Split-panes), OpenStreetMap Kaarten, Weer Pro, Wereldtijd, Snelle hulp (6-cijferige code) & PWA-installatie",
-        page, [this] {
-        auto *sub = new QWidget;
-        auto *sl = new QVBoxLayout(sub);
-        sl->setContentsMargins(0, 4, 0, 0);
-        sl->setSpacing(8);
-        auto launchDlg = [this](const QString &title, QWidget *w) {
-            auto *dlg = new QDialog(this);
-            dlg->setAttribute(Qt::WA_DeleteOnClose, true);
-            dlg->setWindowTitle(title);
-            dlg->resize(680, 460);
-            auto *dl = new QVBoxLayout(dlg);
-            dl->setContentsMargins(8, 8, 8, 8);
-            dl->addWidget(w);
-            dlg->show();
-        };
-        auto *row1 = new QHBoxLayout();
-        auto *bTerm = new QPushButton("Pro Terminal (Split-panes)", sub);
-        bTerm->setObjectName("actionBtn");
-        connect(bTerm, &QPushButton::clicked, sub, [launchDlg] {
-            auto *t = new ProApps2::ProTerminalWidget(ProApps2::defaultTerminalProfiles().first());
-            t->splitPane(Qt::Horizontal);
-            launchDlg("Arento Terminal Pro (VT100 / Split-Panes)", t);
-        });
-        auto *bMaps = new QPushButton("OpenStreetMap Kaarten", sub);
-        bMaps->setObjectName("secondaryBtn");
-        connect(bMaps, &QPushButton::clicked, sub, [launchDlg] {
-            launchDlg("Arento Kaarten Pro (OSM + OSRM)", new ProApps2::ProMapsWidget());
-        });
-        auto *bWeather = new QPushButton("Weer Pro (Grafiek & AQI)", sub);
-        bWeather->setObjectName("secondaryBtn");
-        connect(bWeather, &QPushButton::clicked, sub, [launchDlg] {
-            launchDlg("Arento Weer Pro", new ProApps2::ProWeatherWidget({
-                {"Brussel", 19.5, {14, 16, 18, 20, 19, 17}, 4, 21, "06:40", "20:18", 15}
-            }));
-        });
-        auto *bClock = new QPushButton("Wereldtijd-vergelijker", sub);
-        bClock->setObjectName("secondaryBtn");
-        connect(bClock, &QPushButton::clicked, sub, [launchDlg] {
-            launchDlg("Klok Pro — Wereldtijd-vergelijker",
-                      new ProApps2::WorldTimeCompareWidget({"Europe/Brussels", "America/New_York", "Asia/Tokyo", "Australia/Sydney"}));
-        });
-        for (auto *b : {bTerm, bMaps, bWeather, bClock}) row1->addWidget(b);
-        row1->addStretch();
-        sl->addLayout(row1);
-
-        auto *qaCard = new QWidget(sub);
-        qaCard->setObjectName("card");
-        auto *qal = new QHBoxLayout(qaCard);
-        qal->setContentsMargins(14, 10, 14, 10);
-        auto *qaLbl = new QLabel("<b>Snelle hulp (Hulp op afstand)</b><br><span style='color:#71717a;font-size:11px;'>Genereer een eenmalige 6-cijferige sessiecode zonder poorten open te zetten</span>", qaCard);
-        auto *qaBtn = new QPushButton("6-cijferige code genereren", qaCard);
-        qaBtn->setObjectName("actionBtn");
-        connect(qaBtn, &QPushButton::clicked, qaCard, [qaLbl] {
-            const QString code = ProApps3::generateQuickAssistCode();
-            qaLbl->setText(QString("<b>Snelle hulp — Sessiecode: %1</b><br><span style='color:#16a34a;font-size:11px;'>Relay: %2</span>")
-                .arg(code, ProApps3::buildQuickAssistRelayUri(code)));
-        });
-        qal->addWidget(qaLbl, 1);
-        qal->addWidget(qaBtn);
-        sl->addWidget(qaCard);
-        sl->addWidget(makeInfoCard("Store Pro — AppStream, ODRS, OARS & PWA",
-            "Duizenden apps, leeftijdsclassificaties voor ouderlijk toezicht en installatie van web-apps", sub));
-        sl->addStretch();
-        pushSubpage("Pro Apps & Store Hub", sub);
-    }));
     vl->addStretch();
     return page;
 }
@@ -3245,42 +3016,6 @@ QWidget *SettingsApp::createSignInOptionsSubpage()
     fpl->addWidget(fpBtn);
     vl->addWidget(fpCard);
 
-    // Real PAM-PIN Login (GDM3 / LightDM / sudo via pam_exec + Brute-force + TPM2)
-    auto *pamCard = new QWidget(page);
-    pamCard->setObjectName("card");
-    auto *paml = new QHBoxLayout(pamCard);
-    paml->setContentsMargins(16, 12, 16, 12);
-    const bool tpmOk = SystemDepth::hasTpm2Device();
-    auto *pamLbl = new QLabel(QString("<b>Systeempincode voor aanmelden</b><br>"
-        "<span style='color:#71717a;font-size:11px;'>Nog niet beschikbaar in deze versie van Arento OS. "
-        "Uw Arento-pincode beveiligt alleen het vergrendelingsscherm (Win + L). • TPM2: %1</span>")
-        .arg(tpmOk ? "gedetecteerd" : "niet gedetecteerd"), pamCard);
-    pamLbl->setWordWrap(true);
-    auto *pamBtn = new QPushButton("Pincode activeren...", pamCard);
-    pamBtn->setObjectName("actionBtn");
-    pamBtn->setEnabled(false);
-    pamBtn->setToolTip("Nog niet beschikbaar in deze versie van Arento OS.");
-    connect(pamBtn, &QPushButton::clicked, this, [this, tpmOk] {
-        bool ok = false;
-        const QString pin = QInputDialog::getText(this, "Systeempincode", "Kies een pincode (min. 4 tekens):", QLineEdit::Password, "", &ok);
-        if (!ok || pin.size() < 4) return;
-        const QString user = qEnvironmentVariable("USER", "user");
-        SystemDepth::setUserPin(user, pin, tpmOk);
-        QMessageBox::information(this, "Pincode ingesteld",
-            "Uw pincode is opgeslagen met beveiliging tegen herhaalde pogingen.");
-    });
-    paml->addWidget(pamLbl, 1);
-    paml->addWidget(pamBtn);
-    vl->addWidget(pamCard);
-
-    // Gezichtsherkenning (Howdy IR-camera) + Dark Room Brightness (25H2)
-    vl->addWidget(makeToggleRow("camera", "Gezichtsherkenning (Windows Hello)",
-        "Meld u aan bij Arento OS met een infraroodcamera",
-        SystemDepth::isHowdyEnabled(), m_dark, page, [](bool on) { SystemDepth::setHowdyEnabled(on); }));
-    vl->addWidget(makeToggleRow("brightness", "Dark Room Brightness (25H2)",
-        "Licht het scherm kort op bij weinig omgevingslicht zodat gezichtsherkenning ook in het donker werkt",
-        SystemDepth::isDarkRoomBrightnessEnabled(), m_dark, page, [](bool on) { SystemDepth::setDarkRoomBrightnessEnabled(on); }));
-
     // FIDO2 / WebAuthn / YubiKey (pam_u2f) Registratie-wizard
     auto *fidoCard = new QWidget(page);
     fidoCard->setObjectName("card");
@@ -3299,12 +3034,6 @@ QWidget *SettingsApp::createSignInOptionsSubpage()
     fl->addWidget(fidoBtn);
     vl->addWidget(fidoCard);
 
-    // Dynamische vergrendeling (30s Bluetooth proximity auto-lock)
-    vl->addWidget(makeToggleRow("lock", "Dynamische vergrendeling (Bluetooth-nabijheid)",
-        "Vergrendel de pc automatisch 30 seconden nadat je gekoppelde Bluetooth-telefoon buiten bereik is",
-        QSettings("Arento", "ArentoOS").value("security/dynamicLock", false).toBool(), m_dark, page, [](bool on) {
-            QSettings("Arento", "ArentoOS").setValue("security/dynamicLock", on);
-        }));
     vl->addStretch();
     return page;
 }
@@ -3345,51 +3074,6 @@ QWidget *SettingsApp::createTimeLanguagePage()
                 SystemDepth::LanguageManager::instance().setLanguage(idx >= 0 ? langCodes[idx] : "nl_NL");
             }));
 
-        // Regional formats (first day of week, short/long date, decimal separator, currency)
-        sl->addWidget(makeSectionLabel("Regionale formaten", sub));
-        const auto curReg = SystemDepth::loadRegionalFormat();
-        auto *regCard = new QWidget(sub);
-        regCard->setObjectName("card");
-        auto *rl = new QVBoxLayout(regCard);
-        rl->setContentsMargins(16, 12, 16, 12);
-        rl->setSpacing(8);
-        auto *r1 = new QHBoxLayout();
-        auto *dayBox = new QComboBox(regCard);
-        dayBox->addItems({"Maandag", "Zondag"});
-        dayBox->setCurrentIndex(curReg.firstDayOfWeek == 7 ? 1 : 0);
-        auto *shortBox = new QComboBox(regCard);
-        shortBox->addItems({"dd-MM-yyyy", "yyyy-MM-dd", "MM/dd/yyyy"});
-        shortBox->setCurrentText(curReg.shortDateFormat);
-        auto *decBox = new QComboBox(regCard);
-        decBox->addItems({",", "."});
-        decBox->setCurrentText(curReg.decimalSeparator);
-        auto *curBox = new QComboBox(regCard);
-        curBox->addItems({"\u20AC", "$", "\u00A3", "CHF"});
-        curBox->setCurrentText(curReg.currencySymbol);
-        r1->addWidget(new QLabel("Eerste dag:", regCard)); r1->addWidget(dayBox);
-        r1->addWidget(new QLabel("Datum:", regCard)); r1->addWidget(shortBox);
-        r1->addWidget(new QLabel("Decimaal:", regCard)); r1->addWidget(decBox);
-        r1->addWidget(new QLabel("Valuta:", regCard)); r1->addWidget(curBox);
-        rl->addLayout(r1);
-        auto *sampleLbl = new QLabel(QString("Voorbeeld: %1  •  %2")
-            .arg(QDate::currentDate().toString(curReg.shortDateFormat), SystemDepth::formatSampleCurrency(1234.56, curReg)), regCard);
-        sampleLbl->setStyleSheet("color: #0067c0; font-size: 12px;");
-        rl->addWidget(sampleLbl);
-        auto saveReg = [dayBox, shortBox, decBox, curBox, sampleLbl]() {
-            SystemDepth::RegionalFormat f = SystemDepth::loadRegionalFormat();
-            f.firstDayOfWeek = (dayBox->currentIndex() == 1) ? 7 : 1;
-            f.shortDateFormat = shortBox->currentText();
-            f.decimalSeparator = decBox->currentText();
-            f.currencySymbol = curBox->currentText();
-            SystemDepth::saveRegionalFormat(f);
-            sampleLbl->setText(QString("Voorbeeld: %1  •  %2")
-                .arg(QDate::currentDate().toString(f.shortDateFormat), SystemDepth::formatSampleCurrency(1234.56, f)));
-        };
-        connect(dayBox, QOverload<int>::of(&QComboBox::currentIndexChanged), regCard, [saveReg](int) { saveReg(); });
-        connect(shortBox, QOverload<int>::of(&QComboBox::currentIndexChanged), regCard, [saveReg](int) { saveReg(); });
-        connect(decBox, QOverload<int>::of(&QComboBox::currentIndexChanged), regCard, [saveReg](int) { saveReg(); });
-        connect(curBox, QOverload<int>::of(&QComboBox::currentIndexChanged), regCard, [saveReg](int) { saveReg(); });
-        sl->addWidget(regCard);
         sl->addWidget(makeInfoCard("Actieve systeem-locale (LANG)", qEnvironmentVariable("LANG", "nl_BE.UTF-8"), sub));
         sl->addStretch();
         pushSubpage("Taal en regio", sub);
@@ -3427,26 +3111,6 @@ QWidget *SettingsApp::createDateTimeSubpage()
         QProcess::startDetached("pkexec", {"timedatectl", "set-timezone", tz});
     });
     vl->addWidget(tzMap);
-
-    // Custom NTP Servers
-    auto *ntpCard = new QWidget(page);
-    ntpCard->setObjectName("card");
-    auto *nl = new QHBoxLayout(ntpCard);
-    nl->setContentsMargins(16, 12, 16, 12);
-    auto *ntpEdit = new QLineEdit(SystemDepth::customNtpServers().join(", "), ntpCard);
-    ntpEdit->setPlaceholderText("be.pool.ntp.org, pool.ntp.org");
-    auto *ntpBtn = new QPushButton("NTP opslaan", ntpCard);
-    ntpBtn->setObjectName("actionBtn");
-    connect(ntpBtn, &QPushButton::clicked, page, [ntpEdit] {
-        QStringList srvs;
-        for (const QString &s : ntpEdit->text().split(',', Qt::SkipEmptyParts))
-            srvs << s.trimmed();
-        SystemDepth::setCustomNtpServers(srvs);
-    });
-    nl->addWidget(new QLabel("<b>Aangepaste NTP-servers:</b>", ntpCard));
-    nl->addWidget(ntpEdit, 1);
-    nl->addWidget(ntpBtn);
-    vl->addWidget(ntpCard);
 
     vl->addWidget(makeInfoCard("Huidige datum en tijd", QLocale().toString(QDateTime::currentDateTime(), "dddd d MMMM yyyy — HH:mm:ss"), page));
     vl->addStretch();
@@ -3603,18 +3267,6 @@ QWidget *SettingsApp::createAccessibilityPage()
             QSettings("Arento", "ArentoOS").setValue("accessibility/stickyKeys", on);
             x11SetStickyKeys(on);
         }));
-    vl->addWidget(makeToggleRow("mouse", "Muisaanwijzer-indicator (24H2 — Ctrl)",
-        "Toon een pulserende cirkel rond de cursor wanneer u op Ctrl drukt",
-        A11yI18n::isMousePointerLocatorEnabled(), m_dark, page, [](bool on) {
-            A11yI18n::setMousePointerLocatorEnabled(on);
-        }));
-    vl->addWidget(makeToggleRow("sound", "Visuele geluidsmeldingen (scherm flitst bij melding)",
-        "Visuele melding voor doven en slechthorenden",
-        A11yI18n::isVisualSoundFlashEnabled(), m_dark, page, [](bool on) {
-            A11yI18n::setVisualSoundFlashEnabled(on);
-        }));
-    vl->addWidget(makeInfoCard("Braille-weergave (25H2 / brltty)",
-        QString("Voorbeeld ('arento'): %1  •  12 talen met live RTL-spiegeling (Arabisch / Hebreeuws)").arg(A11yI18n::encodeUnicodeBraille("arento")), page));
     vl->addStretch();
     return page;
 }
@@ -3771,8 +3423,8 @@ QWidget *SettingsApp::createPrivacyPage()
         sl->addStretch();
         pushSubpage("App-machtigingen per app", sub);
     }));
-    vl->addWidget(makeNavRow("lock", "Malware-quarantaine, Netwerkzones, USBGuard & Privacy-audit",
-        "Bekijk quarantaine-bestanden, Thuis/Werk/Openbaar firewallzones, PDE/TPM PCR7 & dagelijks privacy-audit-logboek",
+    vl->addWidget(makeNavRow("lock", "Malware-quarantaine",
+        "Bestanden die door de virusscanner in quarantaine zijn geplaatst",
         page, [this] {
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
@@ -3780,16 +3432,8 @@ QWidget *SettingsApp::createPrivacyPage()
         sl->setSpacing(8);
         sl->addWidget(makeInfoCard("Real-time Malware-quarantaine (clamonacc)",
             QString("%1 item(s) in quarantaine").arg(PowerSecurity::QuarantineManager::entries().size()), sub));
-        sl->addWidget(makeInfoCard("Personal Data Encryption (PDE) & TPM PCR7",
-            "Versleuteling van de gebruikersmap, automatisch beveiligd via TPM na systeemupdates", sub));
-        sl->addWidget(makeInfoCard("USBGuard-poortbeveiliging & Passkeys",
-            "Blokkeert onbekende USB-opslag/BadUSB op vergrendelscherm • Passkeys: " +
-            PowerSecurity::supportedExternalPasskeyManagers().join(", "), sub));
-        const auto todayEvents = PowerSecurity::PrivacyAuditLog::eventsForDate(QDate::currentDate());
-        sl->addWidget(makeInfoCard("Privacy-audit-logboek (vandaag)",
-            QString("%1 geregistreerde toegang(en) tot camera, microfoon, locatie of klembord").arg(todayEvents.size()), sub));
         sl->addStretch();
-        pushSubpage("Beveiliging & Privacy-audit", sub);
+        pushSubpage("Malware-quarantaine", sub);
     }));
     vl->addStretch();
     return page;
@@ -4040,16 +3684,24 @@ QWidget *SettingsApp::createProxySubpage()
     cl->setContentsMargins(16, 12, 16, 12);
     auto *ed = new QLineEdit(cfg.value("network/proxy").toString(), card);
     ed->setObjectName("inlineSearch");
-    ed->setPlaceholderText("http://proxy.voorbeeld.be:8080");
+    ed->setPlaceholderText("proxy.voorbeeld.be:8080");
     auto *saveBtn = new QPushButton("Opslaan", card);
     saveBtn->setObjectName("actionBtn");
-    connect(saveBtn, &QPushButton::clicked, this, [ed] {
-        QSettings("Arento", "ArentoOS").setValue("network/proxy", ed->text().trimmed());
+    auto *status = new QLabel(card);
+    status->setObjectName("cardMuted");
+    connect(saveBtn, &QPushButton::clicked, this, [ed, status] {
+        if (SysBackends::applySystemProxy(ed->text()))
+            status->setText(ed->text().trimmed().isEmpty()
+                ? "Proxy uitgeschakeld. Open apps moeten opnieuw worden gestart."
+                : "Proxy ingesteld voor nieuwe apps en bij de volgende aanmelding.");
+        else
+            status->setText("Ongeldig adres. Gebruik host:poort, bijvoorbeeld proxy.voorbeeld.be:8080.");
     });
     cl->addWidget(new QLabel("HTTP Proxy:", card));
     cl->addWidget(ed, 1);
     cl->addWidget(saveBtn);
     vl->addWidget(card);
+    vl->addWidget(status);
     vl->addStretch();
     return page;
 }
@@ -4301,38 +3953,6 @@ QWidget *SettingsApp::createOtherUsersSubpage()
     });
     vl->addWidget(addBtn);
 
-    // 1-Click Ephemeral Guest Account (wipes everything on logout)
-    vl->addWidget(makeSectionLabel("Gastaccount & Gezinsaccounts (Schermtijd)", page));
-    vl->addWidget(makeToggleRow("user", "Eén-klik tijdelijk Gastaccount",
-        "Start een geïsoleerde tijdelijke sessie op tmpfs die alle bestanden en geschiedenis wist bij afmelden",
-        SystemDepth::isGuestAccountEnabled(), m_dark, page, [](bool on) {
-            SystemDepth::setGuestAccountEnabled(on);
-        }));
-
-    auto *childCard = new QWidget(page);
-    childCard->setObjectName("card");
-    auto *chl = new QHBoxLayout(childCard);
-    chl->setContentsMargins(16, 12, 16, 12);
-    auto *childInfo = new QLabel("<b>Kinderaccounts met schermtijd</b><br>"
-        "<span style='color:#71717a;font-size:11px;'>Stel dagelijkse schermtijdlimieten en toegestane uren in</span>", childCard);
-    auto *childBtn = new QPushButton("+ Kinderaccount instellen...", childCard);
-    childBtn->setObjectName("secondaryBtn");
-    connect(childBtn, &QPushButton::clicked, this, [this] {
-        bool ok = false;
-        const QString cname = QInputDialog::getText(this, "Kinderaccount", "Gebruikersnaam van kind:", QLineEdit::Normal, "", &ok);
-        if (!ok || cname.trimmed().isEmpty()) return;
-        const int mins = QInputDialog::getInt(this, "Schermtijd", "Dagelijkse schermtijdlimiet (minuten):", 120, 15, 720, 15, &ok);
-        if (!ok) return;
-        SystemDepth::ChildAccountConfig cfg;
-        cfg.username = cname.trimmed();
-        cfg.dailyLimitMinutes = mins;
-        SystemDepth::saveChildAccountConfig(cfg);
-        QMessageBox::information(this, "Gezinsaccount opgeslagen",
-            QString("Kinderaccount '%1' ingesteld met %2 minuten/dag (08:00–20:00).").arg(cfg.username).arg(mins));
-    });
-    chl->addWidget(childInfo, 1);
-    chl->addWidget(childBtn);
-    vl->addWidget(childCard);
 
     const auto accUsers = SysBackends::listAccountsServiceUsers();
     if (!accUsers.isEmpty()) {

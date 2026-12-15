@@ -617,7 +617,10 @@ static QString primaryOutputName()
 
 void applyColorFilter(const QString &mode)
 {
-    QSettings("Arento", "ArentoOS").setValue("accessibility/colorFilter", mode);
+    QSettings cfg("Arento", "ArentoOS");
+    cfg.setValue("accessibility/colorFilter", mode);
+    if (mode != QLatin1String("Uit"))
+        cfg.setValue("accessibility/lastColorFilter", mode);
     const QString out = primaryOutputName();
     if (out.isEmpty()) return;
 
@@ -629,6 +632,49 @@ void applyColorFilter(const QString &mode)
     else if (mode == "Grijswaarden") gamma = "0.92:0.92:0.92";
 
     QProcess::startDetached("xrandr", {"--output", out, "--gamma", gamma});
+}
+
+QString currentColorFilter()
+{
+    const QString mode = QSettings("Arento", "ArentoOS").value("accessibility/colorFilter").toString();
+    return mode.isEmpty() ? QStringLiteral("Uit") : mode;
+}
+
+bool colorFilterEnabled()
+{
+    return currentColorFilter() != QLatin1String("Uit");
+}
+
+void setColorFilterEnabled(bool on)
+{
+    applyColorFilter(on ? QSettings("Arento", "ArentoOS")
+                              .value("accessibility/lastColorFilter", "Grijswaarden").toString()
+                        : QStringLiteral("Uit"));
+}
+
+bool screenReaderEnabled()
+{
+    return QSettings("Arento", "ArentoOS").value("accessibility/screenReader", false).toBool();
+}
+
+void setMonoAudio(bool on)
+{
+    QSettings("Arento", "ArentoOS").setValue("accessibility/monoAudio", on);
+    if (on) {
+        QProcess::startDetached("/bin/sh", {"-c",
+            "pactl list short modules | grep -q 'sink_name=arento_mono' && exit 0; "
+            "m=$(pactl get-default-sink); [ -n \"$m\" ] || exit 1; "
+            "pactl load-module module-remap-sink sink_name=arento_mono master=\"$m\" channels=1 channel_map=mono "
+            "sink_properties=device.description=Arento-Mono-audio && pactl set-default-sink arento_mono"});
+    } else {
+        QProcess::startDetached("/bin/sh", {"-c",
+            "for id in $(pactl list short modules | awk '/sink_name=arento_mono/ {print $1}'); do pactl unload-module \"$id\"; done"});
+    }
+}
+
+bool monoAudioEnabled()
+{
+    return QSettings("Arento", "ArentoOS").value("accessibility/monoAudio", false).toBool();
 }
 
 void setScreenReader(bool enabled)
@@ -688,6 +734,43 @@ void setSystemLanguage(const QString &langLabel)
 QString currentSystemLanguage()
 {
     return QSettings("Arento", "ArentoOS").value("locale/language", "Nederlands (België)").toString();
+}
+
+} // namespace Accessibility
+
+// ============================================================================
+// Sticky keys (Plaktoetsen) via the XKB extension. Kept at the very end of the
+// file so the X11 macros (None, Bool, Status, Success...) cannot clash with Qt.
+// ============================================================================
+#include <X11/XKBlib.h>
+
+namespace Accessibility {
+
+bool stickyKeysEnabled()
+{
+    Display *dpy = XOpenDisplay(nullptr);
+    if (!dpy)
+        return QSettings("Arento", "ArentoOS").value("accessibility/stickyKeys", false).toBool();
+    bool on = false;
+    XkbDescPtr desc = XkbGetMap(dpy, 0, XkbUseCoreKbd);
+    if (desc) {
+        if (XkbGetControls(dpy, XkbAllControlsMask, desc) == Success && desc->ctrls)
+            on = (desc->ctrls->enabled_ctrls & XkbStickyKeysMask) != 0;
+        XkbFreeKeyboard(desc, 0, True);
+    }
+    XCloseDisplay(dpy);
+    return on;
+}
+
+void setStickyKeys(bool on)
+{
+    QSettings("Arento", "ArentoOS").setValue("accessibility/stickyKeys", on);
+    Display *dpy = XOpenDisplay(nullptr);
+    if (!dpy)
+        return;
+    XkbChangeEnabledControls(dpy, XkbUseCoreKbd, XkbStickyKeysMask, on ? XkbStickyKeysMask : 0);
+    XFlush(dpy);
+    XCloseDisplay(dpy);
 }
 
 } // namespace Accessibility

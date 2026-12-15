@@ -1,6 +1,7 @@
 #include "recovery.h"
 #include "security.h"
 #include "sysbackends.h"
+#include "asyncproc.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -116,13 +117,15 @@ void UpdateCenterWidget::checkAllUpdates()
     m_instBtn->setEnabled(false);
     m_headline->setText("<b style='font-size:17px;'>Controleren op updates...</b>");
 
-    auto pending = std::make_shared<int>(2);
-    auto completeOne = [this, pending]() {
+    const QString fwupdmgr = QStandardPaths::findExecutable("fwupdmgr");
+    auto pending = std::make_shared<int>(fwupdmgr.isEmpty() ? 2 : 3);
+    auto fwUpdates = std::make_shared<bool>(false);
+    auto completeOne = [this, pending, fwUpdates]() {
         if (--(*pending) > 0) return;
         m_bar->hide();
         m_checkBtn->setEnabled(true);
         m_instBtn->setEnabled(true);
-        m_headline->setText(!m_instBtn->isHidden()
+        m_headline->setText(!m_instBtn->isHidden() || *fwUpdates
             ? "<b style='font-size:17px;'>Updates beschikbaar</b>"
             : "<b style='font-size:17px;'>U bent up-to-date</b>");
         QSettings("Arento", "ArentoOS").setValue("update/lastCheck", QDateTime::currentDateTime().toString("dd-MM-yyyy HH:mm"));
@@ -177,11 +180,24 @@ void UpdateCenterWidget::checkAllUpdates()
     fpP->start("flatpak", {"remote-ls", "--updates", "--user", "--columns=application"});
 
     // 3. Check LVFS firmware
-    if (QStandardPaths::findExecutable("fwupdmgr").isEmpty()) {
-        m_fwLbl->setText("LVFS Firmware-service (fwupd) optioneel beschikbaar voor BIOS/UEFI-updates.");
-    } else {
-        m_fwLbl->setText("\u2705 fwupd actief — hardwarefirmware up-to-date.");
+    if (fwupdmgr.isEmpty()) {
+        m_fwLbl->setText("fwupd is niet geïnstalleerd: firmware wordt niet gecontroleerd.");
+        return;
     }
+    m_fwLbl->setText("Firmware controleren...");
+    // Exit codes of "fwupdmgr get-updates": 0 = updates available, 2 = nothing to do
+    AsyncProc::run(fwupdmgr, {"get-updates", "--no-unreported-check", "--no-metadata-check"}, this,
+                   [this, fwUpdates, completeOne](int code, const QString &, const QString &) {
+        if (code == 0) {
+            *fwUpdates = true;
+            m_fwLbl->setText("Firmware-update(s) beschikbaar. Installeren met: fwupdmgr update");
+        } else if (code == 2) {
+            m_fwLbl->setText("Geen firmware-updates beschikbaar voor deze hardware.");
+        } else {
+            m_fwLbl->setText("De firmwarecontrole is mislukt (fwupdmgr get-updates).");
+        }
+        completeOne();
+    }, 30000);
 }
 
 void UpdateCenterWidget::installAllUpdates()

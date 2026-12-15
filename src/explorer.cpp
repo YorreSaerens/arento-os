@@ -62,6 +62,8 @@
 #include <QUrl>
 #include <QDir>
 #include <QStandardPaths>
+#include <QCursor>
+#include <QGuiApplication>
 #include <QStorageInfo>
 #include <QFileInfo>
 #include <QDateTime>
@@ -3095,10 +3097,11 @@ void Explorer::buildItemContextMenu(QMenu *menu, const QPersistentModelIndex &id
         ContextMenu::addItem(menu, "zip", "Alles uitpakken...", [this, path] { extractArchive(path); });
     else if (lower.endsWith(".iso"))
         ContextMenu::addItem(menu, "storage", "Koppelen", [this, path] { mountIsoFile(path); });
-    ContextMenu::addItem(menu, "zip", "Comprimeren naar ZIP-bestand", [this] { compressSelected(); });
+    if (ExplorerExtras::isContextExtensionEnabled(QStringLiteral("compress")))
+        ContextMenu::addItem(menu, "zip", "Comprimeren naar ZIP-bestand", [this] { compressSelected(); });
     ContextMenu::addItem(menu, "link", "Als pad kopiëren", [this] { shareSelected(); }, "Ctrl+Shift+C");
     ContextMenu::addItem(menu, "properties", "Eigenschappen", [this] { showProperties(); }, "Alt+Enter");
-    if (fi.isDir()) {
+    if (fi.isDir() && ExplorerExtras::isContextExtensionEnabled(QStringLiteral("terminal"))) {
         menu->addSeparator();
         ContextMenu::addItem(menu, "terminal", "Openen in Terminal", [path] {
             if (!AppProcess::launch("terminal", {}, path))
@@ -3110,12 +3113,34 @@ void Explorer::buildItemContextMenu(QMenu *menu, const QPersistentModelIndex &id
         {"cut", "Knippen (Ctrl+X)", [this] { copySelected(true); }},
         {"copy", "Kopiëren (Ctrl+C)", [this] { copySelected(false); }},
         {"rename", "Naam wijzigen (F2)", [this] { renameSelected(); }},
-        {"share", "Delen", [this, path] {
-            SettingsPro::NearbyShareDialog dlg({path}, m_dark, this);
-            dlg.exec();
-        }},
+        {"share", "Delen", [this, path] { showShareMenu(path); }},
         {"delete", "Verwijderen (Delete)", [this] { deleteSelected(); }},
     });
+}
+
+void Explorer::showShareMenu(const QString &path)
+{
+    QMenu menu(this);
+    QAction *mail = menu.addAction("E-mail (als bijlage)", this, [path] {
+        QProcess::startDetached("xdg-email", {"--attach", path});
+    });
+    mail->setEnabled(QFileInfo(path).isFile() && !QStandardPaths::findExecutable("xdg-email").isEmpty());
+    // LocalSend shares with devices nearby; the file is picked in LocalSend itself
+    const QString flatpakApp = QStringLiteral("org.localsend.localsend_app");
+    const bool viaFlatpak = QFileInfo::exists("/var/lib/flatpak/app/" + flatpakApp)
+                            || QFileInfo::exists(QDir::homePath() + "/.local/share/flatpak/app/" + flatpakApp);
+    const QString native = QStandardPaths::findExecutable("localsend_app");
+    if (viaFlatpak || !native.isEmpty()) {
+        menu.addAction("LocalSend openen (apparaten in de buurt)", this, [path, native, flatpakApp] {
+            QGuiApplication::clipboard()->setText(path);
+            if (!native.isEmpty())
+                QProcess::startDetached(native, {});
+            else
+                QProcess::startDetached("flatpak", {"run", flatpakApp});
+        });
+    }
+    menu.addAction("Pad kopiëren", this, [path] { QGuiApplication::clipboard()->setText(path); });
+    menu.exec(QCursor::pos());
 }
 
 void Explorer::buildBackgroundContextMenu(QMenu *menu)
@@ -3166,10 +3191,12 @@ void Explorer::buildBackgroundContextMenu(QMenu *menu)
         if (!clipboardFilePaths().isEmpty())
             ContextMenu::addCommandBar(menu, {{"paste", "Plakken (Ctrl+V)", [this] { pasteClipboard(); }}});
         const QString dir = currentDirPath();
-        ContextMenu::addItem(menu, "terminal", "Openen in Terminal", [dir] {
-            if (!AppProcess::launch("terminal", {}, dir))
-                QProcess::startDetached("x-terminal-emulator", {"--working-directory=" + dir});
-        });
+        if (ExplorerExtras::isContextExtensionEnabled(QStringLiteral("terminal"))) {
+            ContextMenu::addItem(menu, "terminal", "Openen in Terminal", [dir] {
+                if (!AppProcess::launch("terminal", {}, dir))
+                    QProcess::startDetached("x-terminal-emulator", {"--working-directory=" + dir});
+            });
+        }
     }
 }
 
@@ -3193,13 +3220,15 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
             const QStringList pinned = QSettings("Arento", "ArentoOS").value("explorer/pinnedFolders").toStringList();
             menu.addAction(pinned.contains(path) ? "Losmaken van Snelle toegang" : "Aan Snelle toegang vastmaken",
                            this, [this, path] { togglePinFolder(path); });
-            menu.addAction("Toegang verlenen tot (Netwerk delen via Samba)", this, [this, path, name = fi.fileName()] {
-                QString err;
-                if (SysBackends::shareFolderSamba(path, name, &err))
-                    m_status->setText("Map gedeeld op lokaal netwerk (Samba): " + name);
-                else
-                    QMessageBox::warning(this, "Netwerk delen (Samba)", "Delen mislukt: " + err);
-            });
+            if (ExplorerExtras::isContextExtensionEnabled(QStringLiteral("smbshare"))) {
+                menu.addAction("Toegang verlenen tot (Netwerk delen via Samba)", this, [this, path, name = fi.fileName()] {
+                    QString err;
+                    if (SysBackends::shareFolderSamba(path, name, &err))
+                        m_status->setText("Map gedeeld op lokaal netwerk (Samba): " + name);
+                    else
+                        QMessageBox::warning(this, "Netwerk delen (Samba)", "Delen mislukt: " + err);
+                });
+            }
         } else {
             menu.addAction("Openen met...", this, [this, path] { showOpenWithDialog(path); });
             if (fi.isExecutable() || lower.endsWith(".appimage") || lower.endsWith(".exe")) {
@@ -3215,10 +3244,7 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
         menu.addAction("Kopiëren naar map...", this, [this] { copyOrMoveSelectedTo(false); });
         menu.addAction("Verplaatsen naar map...", this, [this] { copyOrMoveSelectedTo(true); });
         menu.addAction("Pad kopiëren", this, &Explorer::shareSelected);
-        menu.addAction("Delen in de buurt (LocalSend)...", this, [this, path] {
-            SettingsPro::NearbyShareDialog dlg({path}, m_dark, this);
-            dlg.exec();
-        });
+        menu.addAction("Delen...", this, [this, path] { showShareMenu(path); });
         menu.addAction("Naam wijzigen", this, &Explorer::renameSelected);
         menu.addAction("Verwijderen", this, &Explorer::deleteSelected);
         if (lower.endsWith(".zip") || lower.endsWith(".tar") || lower.endsWith(".tar.gz")
@@ -3258,20 +3284,22 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
             menu.addSeparator();
             menu.addAction("Koppelen (ISO als virtuele schijf)", this, [this, path] { mountIsoFile(path); });
         }
-        menu.addAction("Comprimeren naar ZIP", this, &Explorer::compressSelected);
-        menu.addAction("Comprimeren naar archief (7z / ZIP / TAR)...", this, [this, path] {
-            const QFileInfo fi(path);
-            ArchiveCompressDialog dlg({path}, fi.absolutePath(), m_dark, this);
-            if (dlg.exec() != QDialog::Accepted) return;
-            const auto opts = dlg.options();
-            const auto cmd = FileOps::buildArchiveCommand(opts);
-            const QString outName = QFileInfo(opts.outputPath).fileName();
-            m_status->setText("Archief maken: " + outName + "...");
-            AsyncProc::run(cmd.first, cmd.second, this, [this, outName](int code, const QString &, const QString &) {
-                refreshView();
-                m_status->setText(code == 0 ? ("Gecomprimeerd naar " + outName) : "Comprimeren mislukt");
+        if (ExplorerExtras::isContextExtensionEnabled(QStringLiteral("compress"))) {
+            menu.addAction("Comprimeren naar ZIP", this, &Explorer::compressSelected);
+            menu.addAction("Comprimeren naar archief (7z / ZIP / TAR)...", this, [this, path] {
+                const QFileInfo fi(path);
+                ArchiveCompressDialog dlg({path}, fi.absolutePath(), m_dark, this);
+                if (dlg.exec() != QDialog::Accepted) return;
+                const auto opts = dlg.options();
+                const auto cmd = FileOps::buildArchiveCommand(opts);
+                const QString outName = QFileInfo(opts.outputPath).fileName();
+                m_status->setText("Archief maken: " + outName + "...");
+                AsyncProc::run(cmd.first, cmd.second, this, [this, outName](int code, const QString &, const QString &) {
+                    refreshView();
+                    m_status->setText(code == 0 ? ("Gecomprimeerd naar " + outName) : "Comprimeren mislukt");
+                });
             });
-        });
+        }
         if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
             || lower.endsWith(".webp") || lower.endsWith(".bmp")) {
             menu.addAction("Afbeelding schalen (PowerToys)...", this, [this, path] {
@@ -3289,20 +3317,23 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
             PowerRenameDialog dlg(targets, this);
             if (dlg.exec() == QDialog::Accepted) navigate(m_currentPath, false);
         });
-        menu.addAction("Scannen met Arento Beveiliging", this, [this, path] { Security::scanPathWithClamAV(path, this); });
-        // Tags & Color Labels submenu
-        auto *tagMenu = menu.addMenu("Tags && Kleurlabels");
-        const QStringList curTags = ExplorerExtras::FileTagStore::tagsForFile(path);
-        for (const QString &lbl : ExplorerExtras::FileTagStore::presetColorLabels()) {
-            auto *ta = tagMenu->addAction(colorDotIcon(tagColorForName(lbl)), lbl);
-            ta->setCheckable(true);
-            ta->setChecked(curTags.contains(lbl));
-            connect(ta, &QAction::triggered, this, [this, path, lbl](bool on) {
-                if (on) ExplorerExtras::FileTagStore::addTag(path, lbl);
-                else ExplorerExtras::FileTagStore::removeTag(path, lbl);
-                updateDetailsPane();
-                m_status->setText(on ? ("Tag toegevoegd: " + lbl) : ("Tag verwijderd: " + lbl));
-            });
+        if (ExplorerExtras::isContextExtensionEnabled(QStringLiteral("clamav")))
+            menu.addAction("Scannen met Arento Beveiliging", this, [this, path] { Security::scanPathWithClamAV(path, this); });
+        if (ExplorerExtras::isContextExtensionEnabled(QStringLiteral("tags"))) {
+            // Tags & Color Labels submenu
+            auto *tagMenu = menu.addMenu("Tags && Kleurlabels");
+            const QStringList curTags = ExplorerExtras::FileTagStore::tagsForFile(path);
+            for (const QString &lbl : ExplorerExtras::FileTagStore::presetColorLabels()) {
+                auto *ta = tagMenu->addAction(colorDotIcon(tagColorForName(lbl)), lbl);
+                ta->setCheckable(true);
+                ta->setChecked(curTags.contains(lbl));
+                connect(ta, &QAction::triggered, this, [this, path, lbl](bool on) {
+                    if (on) ExplorerExtras::FileTagStore::addTag(path, lbl);
+                    else ExplorerExtras::FileTagStore::removeTag(path, lbl);
+                    updateDetailsPane();
+                    m_status->setText(on ? ("Tag toegevoegd: " + lbl) : ("Tag verwijderd: " + lbl));
+                });
+            }
         }
         // Plug-in API Explorer Context Actions
         const auto plugActs = ArentoPlugin::Registry::instance().explorerActions();

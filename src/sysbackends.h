@@ -83,4 +83,42 @@ bool shareFolderSamba(const QString &folderPath, const QString &shareName, QStri
 // ============================================================================
 bool setBacklightBrightness(int percent); // 10..100
 
+// ============================================================================
+// 6. Radios, energy saver and mobile hotspot (shared by Quick Settings and Settings)
+// ============================================================================
+// Parses "nmcli -t -f WIFI,WWAN radio" (C locale), e.g. "enabled:disabled".
+bool parseNmcliRadio(const QString &output, bool *wifi, bool *wwan);
+bool wifiRadioEnabled();    // false when NetworkManager cannot be asked
+bool airplaneModeEnabled(); // every NetworkManager radio is off
+bool bluetoothPowered();
+void setAirplaneMode(bool on);
+
+bool powerSaverEnabled();
+void setPowerSaver(bool on);
+
+// NetworkManager's own name for the profile made by "nmcli dev wifi hotspot"
+bool isHotspotActive();
+// Starts (re-using the saved profile and its password) or stops the hotspot; onDone gets
+// false when NetworkManager refused (no Wi-Fi adapter, no permission, nmcli missing).
+void setHotspot(bool on, QObject *ctx, std::function<void(bool ok)> onDone);
+
+// ============================================================================
+// 7. Projection (Win + P): PC screen only / duplicate / extend / second screen only
+// ============================================================================
+enum class Projection { PcOnly, Duplicate, Extend, SecondOnly };
+// Connected output names from "xrandr --query", the primary (else first) one first.
+QStringList parseConnectedOutputs(const QString &xrandrQuery);
+// xrandr arguments for two or more outputs; empty when there is no second screen.
+QStringList projectionArgs(Projection mode, const QStringList &outputs);
+
+// ============================================================================
+// 8. System proxy
+// ============================================================================
+// Accepts "host:port" or "http://host:port"; only plain host names / addresses.
+bool parseProxyUrl(const QString &text, QString *host, int *port);
+// Contents of ~/.config/arento/proxy.env (sourced by the session scripts).
+QString proxyEnvFile(const QString &host, int port);
+// Empty text switches the proxy off. Returns false (and changes nothing) on invalid input.
+bool applySystemProxy(const QString &text);
+
 } // namespace SysBackends
