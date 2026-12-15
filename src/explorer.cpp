@@ -3342,7 +3342,7 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
             const auto opts = dlg.options();
             const auto cmd = FileOps::buildArchiveCommand(opts);
             const QString outName = QFileInfo(opts.outputPath).fileName();
-            const QString target = QFileInfo(opts.outputPath).absoluteFilePath();
+            const QString target = QDir::cleanPath(QFileInfo(opts.outputPath).absoluteFilePath());
             if (busyArchiveTargets().contains(target)) {
                 m_status->setText("Comprimeren naar " + outName + " is al bezig");
                 return;
@@ -3350,12 +3350,16 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
             busyArchiveTargets().insert(target);
             m_status->setText("Archief maken: " + outName + "...");
             const QPointer<Explorer> self(this);
-            runKeepAlive(cmd.first, cmd.second, [self, outName, target](int code, const QString &, const QString &) {
-                busyArchiveTargets().remove(target); // released whatever happened to the window
+            // Progress window with cancel; the target lock is released on every outcome
+            startArchiveJob(cmd.first, cmd.second, QString(), "Comprimeren naar " + outName,
+                            [self, outName, target](bool ok, bool cancelled) {
+                busyArchiveTargets().remove(target);
                 if (!self) return;
                 self->refreshView();
-                self->m_status->setText(code == 0 ? ("Gecomprimeerd naar " + outName) : "Comprimeren mislukt");
-            }, 0);
+                self->m_status->setText(ok ? ("Gecomprimeerd naar " + outName)
+                                           : cancelled ? "Comprimeren naar " + outName + " is geannuleerd"
+                                                       : "Comprimeren mislukt");
+            });
         });
         if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
             || lower.endsWith(".webp") || lower.endsWith(".bmp")) {
@@ -4052,7 +4056,7 @@ void Explorer::compressSelected()
     const QString zipName = plan.second.at(1);
     // Two zip runs writing the same archive would overwrite each other
     auto &busy = busyArchiveTargets();
-    const QString target = QDir(plan.first).absoluteFilePath(zipName);
+    const QString target = QDir::cleanPath(QDir(plan.first).absoluteFilePath(zipName));
     if (busy.contains(target)) {
         m_status->setText("Comprimeren naar " + zipName + " is al bezig");
         return;
