@@ -1154,6 +1154,14 @@ QString LanguageManager::translate(const QString &key) const
         {"nav.home", {{"nl_NL", "Start"}, {"en_US", "Home"}, {"fr_FR", "Accueil"}, {"de_DE", "Start"}, {"es_ES", "Inicio"}}},
         {"nav.system", {{"nl_NL", "Systeem"}, {"en_US", "System"}, {"fr_FR", "Syst\u00E8me"}, {"de_DE", "System"}, {"es_ES", "Sistema"}}},
         {"nav.bluetooth", {{"nl_NL", "Bluetooth en apparaten"}, {"en_US", "Bluetooth & devices"}, {"fr_FR", "Bluetooth et appareils"}, {"de_DE", "Bluetooth und Ger\u00E4te"}, {"es_ES", "Bluetooth y dispositivos"}}},
+        {"nav.network", {{"nl_NL", "Netwerk en internet"}, {"en_US", "Network & internet"}, {"fr_FR", "R\u00E9seau et Internet"}, {"de_DE", "Netzwerk und Internet"}, {"es_ES", "Red e Internet"}}},
+        {"nav.personalization", {{"nl_NL", "Persoonlijke instellingen"}, {"en_US", "Personalization"}, {"fr_FR", "Personnalisation"}, {"de_DE", "Personalisierung"}, {"es_ES", "Personalizaci\u00F3n"}}},
+        {"nav.apps", {{"nl_NL", "Apps"}, {"en_US", "Apps"}, {"fr_FR", "Applications"}, {"de_DE", "Apps"}, {"es_ES", "Aplicaciones"}}},
+        {"nav.accounts", {{"nl_NL", "Accounts"}, {"en_US", "Accounts"}, {"fr_FR", "Comptes"}, {"de_DE", "Konten"}, {"es_ES", "Cuentas"}}},
+        {"nav.time", {{"nl_NL", "Tijd en taal"}, {"en_US", "Time & language"}, {"fr_FR", "Heure et langue"}, {"de_DE", "Zeit und Sprache"}, {"es_ES", "Hora e idioma"}}},
+        {"nav.gaming", {{"nl_NL", "Gaming"}, {"en_US", "Gaming"}, {"fr_FR", "Jeux"}, {"de_DE", "Spiele"}, {"es_ES", "Juegos"}}},
+        {"nav.accessibility", {{"nl_NL", "Toegankelijkheid"}, {"en_US", "Accessibility"}, {"fr_FR", "Accessibilit\u00E9"}, {"de_DE", "Barrierefreiheit"}, {"es_ES", "Accesibilidad"}}},
+        {"nav.update", {{"nl_NL", "Arento Update"}, {"en_US", "Arento Update"}, {"fr_FR", "Mise \u00E0 jour Arento"}, {"de_DE", "Arento Update"}, {"es_ES", "Actualizaci\u00F3n de Arento"}}},
         {"nav.privacy", {{"nl_NL", "Privacy en beveiliging"}, {"en_US", "Privacy & security"}, {"fr_FR", "Confidentialit\u00E9 et s\u00E9curit\u00E9"}, {"de_DE", "Datenschutz und Sicherheit"}, {"es_ES", "Privacidad y seguridad"}}}
     };
     if (dict.contains(key)) {

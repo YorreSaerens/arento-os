@@ -380,14 +380,14 @@ QWidget *makeToggleRow(const QString &title, const QString &subtitle, bool initi
     auto *vl = new QVBoxLayout;
     vl->setSpacing(2);
     auto *t = new QLabel(QString("<b>%1</b>").arg(title), row);
-    t->setStyleSheet("color: #1a1a1a; font-size: 13px; background: transparent;");
+    t->setStyleSheet("font-size: 13px; background: transparent;");
     auto *s = new QLabel(subtitle, row);
-    s->setStyleSheet("color: #52525b; font-size: 11px; background: transparent;");
+    s->setStyleSheet("color: palette(mid); font-size: 11px; background: transparent;");
     s->setWordWrap(true);
     vl->addWidget(t);
     vl->addWidget(s);
     auto *stateLbl = new QLabel(initial ? "Aan" : "Uit", row);
-    stateLbl->setStyleSheet("color: #3f3f46; font-size: 12px; background: transparent;");
+    stateLbl->setStyleSheet("font-size: 12px; background: transparent;");
     auto *sw = new QPushButton(row);
     sw->setCheckable(true);
     sw->setChecked(initial);
@@ -397,7 +397,7 @@ QWidget *makeToggleRow(const QString &title, const QString &subtitle, bool initi
         stateLbl->setText(on ? "Aan" : "Uit");
         sw->setStyleSheet(on
             ? "QPushButton { background: #0067c0; border: none; border-radius: 11px; }"
-            : "QPushButton { background: #e4e4e7; border: 1px solid #8a8a93; border-radius: 11px; }");
+            : "QPushButton { background: rgba(128,128,128,70); border: 1px solid rgba(128,128,128,170); border-radius: 11px; }");
     };
     applySw(initial);
     QObject::connect(sw, &QPushButton::toggled, row, applySw);
@@ -408,6 +408,35 @@ QWidget *makeToggleRow(const QString &title, const QString &subtitle, bool initi
     return row;
 }
 
+// Changes when a device appears, disappears, pairs, connects or its battery changes
+QString bluetoothSignature(const QList<SysBackends::BluetoothDevice> &devs)
+{
+    QStringList parts;
+    for (const auto &d : devs)
+        parts << QStringLiteral("%1|%2|%3|%4|%5").arg(d.address, d.name).arg(d.paired).arg(d.connected).arg(d.batteryPct);
+    return parts.join('\n');
+}
+
+// Row buttons of the Wi-Fi / Bluetooth lists: readable on both themes
+QString quickListButtonStyle(bool dark)
+{
+    return dark
+        ? "QPushButton { background: #2d2d2d; color: #ffffff; border: 1px solid #3a3a3a; border-radius: 6px; padding: 9px 10px; text-align: left; font-size: 12px; }"
+          "QPushButton:hover { background: #3a3a3a; }"
+        : "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #e2e2e6; border-radius: 6px; padding: 9px 10px; text-align: left; font-size: 12px; }"
+          "QPushButton:hover { background: #eef4fb; }";
+}
+
+QString tileDisplayName(const QString &id)
+{
+    static const QHash<QString, QString> names = {
+        {"wifi", "Wi-Fi"}, {"bluetooth", "Bluetooth"}, {"airplane", "Vliegtuigstand"}, {"nightlight", "Nachtlamp"},
+        {"hotspot", "Mobiele hotspot"}, {"accessibility", "Toegankelijkheid"}, {"captions", "Liveondertitels"},
+        {"vpn", "VPN"}, {"share", "Scherm delen"}, {"display", "Beeldscherm"}, {"project", "Projecteren"},
+        {"power", "Energieverbruik"}};
+    return names.value(id, id);
+}
+
 QWidget *makeSubHeader(const QString &title, QStackedWidget *stack, QWidget *parent, QWidget *rightWidget = nullptr)
 {
     auto *hdr = new QWidget(parent);
@@ -416,11 +445,11 @@ QWidget *makeSubHeader(const QString &title, QStackedWidget *stack, QWidget *par
     auto *back = new QPushButton("\u2190", hdr);
     back->setFixedSize(32, 32);
     back->setFocusPolicy(Qt::NoFocus);
-    back->setStyleSheet("QPushButton { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; font-size: 16px; }"
-                        "QPushButton:hover { background: rgba(0,0,0,12); }");
+    back->setStyleSheet("QPushButton { background: transparent; border: none; border-radius: 6px; font-size: 16px; }"
+                        "QPushButton:hover { background: rgba(128,128,128,40); }");
     QObject::connect(back, &QPushButton::clicked, stack, [stack] { stack->setCurrentIndex(0); });
     auto *lbl = new QLabel(QString("<b>%1</b>").arg(title), hdr);
-    lbl->setStyleSheet("color: #1a1a1a; font-size: 15px; background: transparent;");
+    lbl->setStyleSheet("font-size: 15px; background: transparent;");
     hl->addWidget(back);
     hl->addSpacing(6);
     hl->addWidget(lbl);
@@ -991,9 +1020,7 @@ QWidget *QuickSettingsPopup::buildMainPage()
 
 void QuickSettingsPopup::setNightLight(bool on)
 {
-    const QString gamma = on ? "1.0:0.85:0.65" : "1.0:1.0:1.0";
-    QProcess::startDetached("/bin/sh", {"-c",
-        QString("OUT=$(xrandr --query | awk '/ connected/{print $1; exit}'); [ -n \"$OUT\" ] && xrandr --output \"$OUT\" --gamma %1").arg(gamma)});
+    SysBackends::setNightLight(on);
 }
 
 // Widgets added to a layout of a visible parent are only shown via a queued call, so until
@@ -1040,8 +1067,7 @@ void QuickSettingsPopup::refreshWifiList()
             const QString tag = w.inUse ? "  \u2713" : "";
             auto *btn = new QPushButton(QString("  %1   (%2%)%3").arg(w.ssid).arg(w.signal).arg(tag), safeBox);
             btn->setIcon(WinIcons::network(16));
-            btn->setStyleSheet("QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #e2e2e6; border-radius: 6px; padding: 9px 10px; text-align: left; font-size: 12px; }"
-                               "QPushButton:hover { background: #eef4fb; }");
+            btn->setStyleSheet(quickListButtonStyle(self->m_dark));
             QObject::connect(btn, &QPushButton::clicked, self, [self, ssid = w.ssid] {
                 bool ok = false;
                 const QString pw = QInputDialog::getText(self, "Wi-Fi verbinden",
@@ -1077,17 +1103,19 @@ void QuickSettingsPopup::refreshBluetoothList()
     }
 
     const auto devs = SysBackends::listBluezDevices();
+    m_btListBox->setProperty("deviceSignature", bluetoothSignature(devs));
     int count = 0;
     for (const auto &d : devs) {
         const QString bat = d.batteryPct >= 0 ? QString("  •  %1%").arg(d.batteryPct) : "";
         const QString st = d.connected ? " [Verbonden]" : "";
         auto *b = new QPushButton(QString("  %1%2%3").arg(d.name, bat, st), m_btListBox);
         b->setIcon(WinIcons::bluetooth(16));
-        b->setStyleSheet("QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #e2e2e6; border-radius: 6px; padding: 9px 10px; text-align: left; font-size: 12px; }"
-                         "QPushButton:hover { background: #eef4fb; }");
+        b->setStyleSheet(quickListButtonStyle(m_dark));
         connect(b, &QPushButton::clicked, this, [this, d] {
             if (!d.paired) SysBackends::bluezPairWithPinConfirm(d, this);
             else SysBackends::bluezConnect(d.objectPath, !d.connected);
+            // The result arrives asynchronously: show it
+            QTimer::singleShot(2000, this, &QuickSettingsPopup::refreshBluetoothList);
         });
         vl->addWidget(b);
         if (++count >= 6) break;
@@ -1167,6 +1195,16 @@ QWidget *QuickSettingsPopup::buildBluetoothSubpage()
     bvl->setContentsMargins(0, 0, 0, 0);
     bvl->setSpacing(6);
     vl->addWidget(m_btListBox, 1);
+    // While the page is open, pick up scan / pair / connect results by itself
+    auto *btPoll = new QTimer(m_btListBox);
+    btPoll->setInterval(3000);
+    connect(btPoll, &QTimer::timeout, this, [this] {
+        if (!m_btListBox || !m_btListBox->isVisible())
+            return;
+        if (bluetoothSignature(SysBackends::listBluezDevices()) != m_btListBox->property("deviceSignature").toString())
+            refreshBluetoothList();
+    });
+    btPoll->start();
 
     auto *footer = new QWidget(page);
     footer->setObjectName("qsFooter");
@@ -1275,7 +1313,7 @@ QWidget *QuickSettingsPopup::buildSoundOutputSubpage()
     vl->setContentsMargins(16, 14, 16, 14);
     vl->setSpacing(8);
     auto *badge = new QLabel("Win + Ctrl + V", body);
-    badge->setStyleSheet("color: #52525b; background: #ffffff; border: 1px solid #cccccc; border-radius: 4px; padding: 2px 6px; font-size: 10px;");
+    badge->setStyleSheet("color: palette(mid); background: transparent; border: 1px solid rgba(128,128,128,120); border-radius: 4px; padding: 2px 6px; font-size: 10px;");
     vl->addWidget(makeSubHeader("Volumemixer & uitvoer", m_stack, body, badge));
 
     m_soundMixerBox = new QWidget(body);
@@ -1495,6 +1533,7 @@ void QuickSettingsPopup::rebuildScrollableTiles()
             onToggle = [](bool on) { QProcess::startDetached("nmcli", {"radio", "all", on ? "off" : "on"}); };
         } else if (id == "nightlight") {
             iconFn = WinIcons::nightLight; caption = "Nachtlamp";
+            defaultOn = SysBackends::nightLightEnabled();
             onToggle = [this](bool on) { setNightLight(on); };
         } else if (id == "hotspot") {
             iconFn = WinIcons::hotspot; caption = "Mobiele hotspot";
@@ -1645,15 +1684,23 @@ QWidget *QuickSettingsPopup::buildTileEditorSubpage()
     bl->setSpacing(4);
     for (const QString &id : m_tileOrder) {
         auto *row = new QHBoxLayout;
-        auto *chk = new QCheckBox(id, box);
+        auto *chk = new QCheckBox(tileDisplayName(id), box);
         chk->setChecked(!m_hiddenTiles.contains(id));
         connect(chk, &QCheckBox::toggled, this, [this, id](bool on) { setTileHidden(id, !on); });
         auto *up = new QPushButton("\u2191", box);
         auto *dn = new QPushButton("\u2193", box);
         up->setFixedSize(24, 22);
         dn->setFixedSize(24, 22);
-        connect(up, &QPushButton::clicked, this, [this, id] { moveTile(id, -1); });
-        connect(dn, &QPushButton::clicked, this, [this, id] { moveTile(id, 1); });
+        // The rows follow m_tileOrder, so move the row along with the tile
+        auto moveRow = [this, bl, id](int delta) {
+            const int pos = m_tileOrder.indexOf(id);
+            if (!moveTile(id, delta))
+                return;
+            QLayoutItem *item = bl->takeAt(pos);
+            bl->insertItem(pos + delta, item);
+        };
+        connect(up, &QPushButton::clicked, this, [moveRow] { moveRow(-1); });
+        connect(dn, &QPushButton::clicked, this, [moveRow] { moveRow(1); });
         row->addWidget(chk, 1);
         row->addWidget(up);
         row->addWidget(dn);
@@ -2462,7 +2509,8 @@ KeyboardPopup::KeyboardPopup(QWidget *parent)
     auto *title = new QLabel("<b>Toetsenbordindeling</b>", body);
     title->setStyleSheet("font-size: 13px;");
     auto *hint = new QLabel("Win + Spatiebalk", body);
-    hint->setStyleSheet("color: #52525b; background: #ffffff; border: 1px solid #cccccc; border-radius: 4px; padding: 2px 6px; font-size: 10px;");
+    hint->setObjectName("kbHint");
+    hint->setStyleSheet("color: palette(mid); background: transparent; border: 1px solid rgba(128,128,128,120); border-radius: 4px; padding: 2px 6px; font-size: 10px;");
     hdr->addWidget(title);
     hdr->addStretch();
     hdr->addWidget(hint);
@@ -2483,7 +2531,7 @@ KeyboardPopup::KeyboardPopup(QWidget *parent)
         const int myIdx = idx;
         connect(b, &QPushButton::clicked, this, [this, myIdx, sLbl, xkb] {
             setActiveIndex(myIdx);
-            QProcess::startDetached("setxkbmap", {xkb});
+            SysBackends::applyKeyboardLayout(xkb);
             emit layoutSelected(sLbl, xkb);
             hide();
         });
@@ -2491,7 +2539,14 @@ KeyboardPopup::KeyboardPopup(QWidget *parent)
         m_items << b;
         ++idx;
     }
-    setActiveIndex(0);
+    {
+        // Highlight the layout that is really active (saved by Settings or this popup)
+        const QString saved = SysBackends::savedKeyboardLayout();
+        int active = 0;
+        for (int i = 0; i < idx; ++i)
+            if (kbs[i].xkb == saved) active = i;
+        setActiveIndex(active);
+    }
 
     auto *footer = new QWidget(this);
     footer->setObjectName("kbFooter");
@@ -2499,8 +2554,7 @@ KeyboardPopup::KeyboardPopup(QWidget *parent)
     auto *fl = new QHBoxLayout(footer);
     fl->setContentsMargins(12, 0, 12, 0);
     auto *more = new QPushButton("Meer toetsenbordinstellingen", footer);
-    more->setStyleSheet("QPushButton { color: #1a1a1a; background: transparent; border: none; font-size: 12px; text-align: left; }"
-                        "QPushButton:hover { color: #0067c0; }");
+    more->setObjectName("kbMore");
     connect(more, &QPushButton::clicked, this, &KeyboardPopup::openSettingsRequested);
     fl->addWidget(more);
     fl->addStretch();
@@ -2514,10 +2568,13 @@ void KeyboardPopup::setActiveIndex(int idx)
     m_active = idx;
     for (int i = 0; i < m_items.size(); ++i) {
         const bool on = (i == m_active);
+        const bool dark = property("darkTheme").toBool();
+        const QString ink = dark ? "#f3f3f3" : "#1a1a1a";
         m_items[i]->setStyleSheet(on
-            ? "QPushButton { background: #e8e8ee; color: #1a1a1a; border: none; border-left: 3px solid #0067c0; border-radius: 6px; padding: 7px 10px; text-align: left; font-size: 12px; }"
-            : "QPushButton { background: transparent; color: #3f3f46; border: none; border-radius: 6px; padding: 7px 10px; text-align: left; font-size: 12px; }"
-              "QPushButton:hover { background: rgba(0,0,0,8); }");
+            ? QString("QPushButton { background: %1; color: %2; border: none; border-left: 3px solid %3; border-radius: 6px; padding: 7px 10px; text-align: left; font-size: 12px; }")
+                  .arg(dark ? "rgba(255,255,255,22)" : "#e8e8ee", ink, dark ? "#60cdff" : "#0067c0")
+            : QString("QPushButton { background: transparent; color: %1; border: none; border-radius: 6px; padding: 7px 10px; text-align: left; font-size: 12px; }"
+                      "QPushButton:hover { background: %2; }").arg(dark ? "#d4d4d8" : "#3f3f46", dark ? "rgba(255,255,255,14)" : "rgba(0,0,0,8)"));
     }
 }
 
@@ -3054,15 +3111,23 @@ void SearchPopup::setDarkTheme(bool dark)
 
 void KeyboardPopup::setDarkTheme(bool dark)
 {
+    setProperty("darkTheme", dark);
+    setActiveIndex(m_active);
     if (dark) {
         setStyleSheet(
             "KeyboardPopup { background-color: rgba(34, 34, 38, 252); border: 1px solid rgba(255,255,255,24); border-radius: 12px; }"
+            "QWidget#kbFooter { background-color: #1c1c1e; border-top: 1px solid #333338; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
+            "QPushButton#kbMore { color: #f3f3f3; background: transparent; border: none; font-size: 12px; text-align: left; padding: 0; }"
+            "QPushButton#kbMore:hover { color: #60cdff; }"
             "QLabel { color: #f3f3f3; background: transparent; }"
             "QPushButton { color: #f3f3f3; background: transparent; border: none; border-radius: 6px; padding: 8px 12px; text-align: left; }"
             "QPushButton:hover { background: rgba(255,255,255,14); }");
     } else {
         setStyleSheet(
             "KeyboardPopup { background-color: rgba(242, 242, 245, 252); border: 1px solid rgba(0,0,0,26); border-radius: 12px; }"
+            "QWidget#kbFooter { background-color: #e4e4e8; border-top: 1px solid #d4d4d8; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }"
+            "QPushButton#kbMore { color: #1a1a1a; background: transparent; border: none; font-size: 12px; text-align: left; padding: 0; }"
+            "QPushButton#kbMore:hover { color: #0067c0; }"
             "QLabel { color: #1a1a1a; background: transparent; }"
             "QPushButton { color: #1a1a1a; background: transparent; border: none; border-radius: 6px; padding: 8px 12px; text-align: left; }"
             "QPushButton:hover { background: rgba(0,0,0,10); }");

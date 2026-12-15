@@ -1,4 +1,5 @@
 #include "settingspro.h"
+#include <QMimeDatabase>
 #include <QDateTime>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -23,6 +24,17 @@ namespace SettingsPro {
 // ============================================================================
 // 1. Default Apps per File Extension & URI Protocol
 // ============================================================================
+QString mimeTypeForDefaultAppKey(const QString &key)
+{
+    if (key.endsWith(':') && key.size() > 1)
+        return QStringLiteral("x-scheme-handler/") + key.left(key.size() - 1);
+    if (key.startsWith('.') && key.size() > 1) {
+        const QString mime = QMimeDatabase().mimeTypeForFile("file" + key, QMimeDatabase::MatchExtension).name();
+        return mime == QLatin1String("application/octet-stream") ? QString() : mime;
+    }
+    return QString();
+}
+
 QList<DefaultAppMapping> listDefaultAppMappings()
 {
     static const QList<DefaultAppMapping> defaults = {
@@ -49,6 +61,21 @@ QList<DefaultAppMapping> listDefaultAppMappings()
         if (overrides.contains(m.key))
             m.desktopId = overrides.value(m.key).toString();
         out << m;
+    }
+    // Keys chosen by the user that are not in the built-in list (".webp", "irc:") stay listed
+    for (auto it = overrides.constBegin(); it != overrides.constEnd(); ++it) {
+        bool known = false;
+        for (const auto &m : out)
+            known = known || m.key == it.key();
+        if (known)
+            continue;
+        DefaultAppMapping m;
+        m.key = it.key();
+        m.mimeType = mimeTypeForDefaultAppKey(it.key());
+        m.desktopId = it.value().toString();
+        m.description = it.key();
+        if (!m.mimeType.isEmpty())
+            out << m;
     }
     return out;
 }
@@ -173,7 +200,8 @@ int runStorageSenseCleanup(const StorageSenseConfig &cfg, bool dryRun, const QSt
 // ============================================================================
 // 3. Disk Usage by Category
 // ============================================================================
-static qint64 dirSizeCapped(const QString &path, int maxFiles = 600)
+// Large safety limit only (a runaway symlink farm); real home folders are measured in full
+static qint64 dirSizeCapped(const QString &path, int maxFiles = 2000000)
 {
     if (path.isEmpty() || !QDir(path).exists()) return 0;
     qint64 total = 0;
@@ -191,12 +219,12 @@ QList<DiskCategoryUsage> scanDiskUsageByCategory(const QString &homeDir)
 {
     const QString h = homeDir.isEmpty() ? QDir::homePath() : homeDir;
     return {
-        {"Apps",                 dirSizeCapped(h + "/.local/share/flatpak", 300), "#0067c0"},
-        {"Documenten",           dirSizeCapped(h + "/Documents", 400) + dirSizeCapped(h + "/Documenten", 400), "#10b981"},
-        {"Afbeeldingen",         dirSizeCapped(h + "/Pictures", 400) + dirSizeCapped(h + "/Afbeeldingen", 400), "#f59e0b"},
-        {"Video's",              dirSizeCapped(h + "/Videos", 400) + dirSizeCapped(h + "/Video's", 400), "#8b5cf6"},
-        {"Tijdelijke bestanden", dirSizeCapped(h + "/.cache", 400), "#ef4444"},
-        {"Systeem",              dirSizeCapped(h + "/.config", 300), "#64748b"}
+        {"Apps",                 dirSizeCapped(h + "/.local/share/flatpak"), "#0067c0"},
+        {"Documenten",           dirSizeCapped(h + "/Documents") + dirSizeCapped(h + "/Documenten"), "#10b981"},
+        {"Afbeeldingen",         dirSizeCapped(h + "/Pictures") + dirSizeCapped(h + "/Afbeeldingen"), "#f59e0b"},
+        {"Video's",              dirSizeCapped(h + "/Videos") + dirSizeCapped(h + "/Video's"), "#8b5cf6"},
+        {"Tijdelijke bestanden", dirSizeCapped(h + "/.cache"), "#ef4444"},
+        {"Systeem",              dirSizeCapped(h + "/.config"), "#64748b"}
     };
 }
 
@@ -355,7 +383,12 @@ void ClipboardProStore::addItem(const ClipboardProItem &item)
     ClipboardProItem copy = item;
     if (copy.id.isEmpty()) copy.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     st.prepend(copy);
-    if (st.size() > 50) st.removeLast();
+    // Only unpinned items fall off the end; pinned ones stay
+    if (st.size() > 50) {
+        for (int i = st.size() - 1; i >= 0; --i) {
+            if (!st[i].pinned) { st.removeAt(i); break; }
+        }
+    }
 }
 
 void ClipboardProStore::setPinned(const QString &id, bool pinned)

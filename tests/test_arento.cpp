@@ -1433,6 +1433,29 @@ int main(int argc, char *argv[])
                       SettingsPro::buildCastCommand(castTargets.first(), "/tmp/v.mp4").contains("catt"),
                       "Miracast Receiver & Wireless Cast (Chromecast/DLNA/Miracast) work");
 
+        // #216: Wi-Fi QR escaping, pinned clipboard items survive, custom default-app keys stay listed
+        ARENTO_ASSERT(Network::wifiQrPayload("a;b", "p:w,\\x") == "WIFI:T:WPA;S:a\\;b;P:p\\:w\\,\\\\x;;",
+                      "Wi-Fi QR payload escapes ; : , and backslash");
+        {
+            SettingsPro::ClipboardProStore::clearAllForTests();
+            SettingsPro::ClipboardProStore::addItem({"pin1", SettingsPro::ClipboardItemKind::Html, "<b>Pinned</b>", "", true});
+            for (int i = 0; i < 60; ++i)
+                SettingsPro::ClipboardProStore::addItem({QString("t%1").arg(i), SettingsPro::ClipboardItemKind::Html, "x", "", false});
+            bool pinKept = false;
+            for (const auto &it : SettingsPro::ClipboardProStore::items())
+                pinKept = pinKept || it.id == "pin1";
+            ARENTO_ASSERT(pinKept && SettingsPro::ClipboardProStore::items().size() == 50,
+                          "Clipboard history keeps pinned items when it is full");
+            SettingsPro::ClipboardProStore::clearAllForTests();
+        }
+        ARENTO_ASSERT(SettingsPro::mimeTypeForDefaultAppKey("irc:") == "x-scheme-handler/irc"
+                          && SettingsPro::mimeTypeForDefaultAppKey("noext").isEmpty()
+                          && SettingsPro::mimeTypeForDefaultAppKey(".png") == "image/png",
+                      "Default-app keys map to MIME types (also for keys outside the built-in list)");
+        ARENTO_ASSERT(SysBackends::nightLightGamma(50) != SysBackends::nightLightGamma(90)
+                          && SysBackends::isValidKeyboardLayout("be") && !SysBackends::isValidKeyboardLayout("be;rm"),
+                      "Night light strength changes the gamma; keyboard layout codes are validated");
+
         SettingsPro::DndAutoRules dndRules{true, true, false, true};
         SettingsPro::saveDndAutoRules(dndRules);
         SettingsPro::DndActivityContext dndCtx{false, true, false, false};

@@ -14,6 +14,8 @@
 #include <QDBusObjectPath>
 #include <QDBusVariant>
 #include <QProcess>
+#include <QSettings>
+#include <QSaveFile>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -405,6 +407,85 @@ bool shareFolderSamba(const QString &folderPath, const QString &shareName, QStri
         return false;
     }
     return true;
+}
+
+// ============================================================================
+// Night light (all outputs) and keyboard layout
+// ============================================================================
+QString nightLightGamma(int strengthPct)
+{
+    const double t = qBound(0.1, strengthPct / 100.0, 0.95);
+    return QString("1.0:%1:%2").arg(1.0 - 0.25 * t, 0, 'f', 2).arg(1.0 - 0.55 * t, 0, 'f', 2);
+}
+
+bool nightLightEnabled()
+{
+    return QSettings("Arento", "ArentoOS").value("display/nightlight", false).toBool();
+}
+
+int nightLightStrength()
+{
+    return qBound(10, QSettings("Arento", "ArentoOS").value("display/nightlightStrength", 50).toInt(), 95);
+}
+
+void setNightLight(bool on, int strengthPct)
+{
+    QSettings cfg("Arento", "ArentoOS");
+    cfg.setValue("display/nightlight", on);
+    if (strengthPct >= 0)
+        cfg.setValue("display/nightlightStrength", strengthPct);
+    const QString gamma = on ? nightLightGamma(nightLightStrength()) : QStringLiteral("1.0:1.0:1.0");
+    // Gamma is per output: walk through every connected one
+    QProcess::startDetached("/bin/sh", {"-c",
+        "xrandr --query | awk '/ connected/{print $1}' | while read -r o; do xrandr --output \"$o\" --gamma " + gamma + "; done"});
+}
+
+void restoreNightLight()
+{
+    if (nightLightEnabled())
+        setNightLight(true);
+}
+
+bool isValidKeyboardLayout(const QString &xkb)
+{
+    static const QRegularExpression re(QStringLiteral("^[a-z]{2,3}$"));
+    return re.match(xkb).hasMatch();
+}
+
+QString savedKeyboardLayout()
+{
+    return QSettings("Arento", "ArentoOS").value("input/keyboard").toString();
+}
+
+bool applyKeyboardLayout(const QString &xkb)
+{
+    if (!isValidKeyboardLayout(xkb))
+        return false;
+    QSettings("Arento", "ArentoOS").setValue("input/keyboard", xkb);
+    if (!qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")) {
+        // labwc reads XKB_* from its environment file; setxkbmap would only change XWayland
+        const QString dir = QDir::homePath() + "/.config/labwc";
+        QDir().mkpath(dir);
+        const QString path = dir + "/environment";
+        QStringList lines;
+        QFile in(path);
+        if (in.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            for (const QString &ln : QString::fromUtf8(in.readAll()).split('\n', Qt::SkipEmptyParts))
+                if (!ln.startsWith(QLatin1String("XKB_DEFAULT_LAYOUT=")))
+                    lines << ln;
+            in.close();
+        }
+        lines << QStringLiteral("XKB_DEFAULT_LAYOUT=") + xkb;
+        QSaveFile out(path);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Text))
+            return false;
+        out.write(lines.join('\n').toUtf8() + "\n");
+        if (!out.commit())
+            return false;
+        QProcess::startDetached("labwc", {"--reconfigure"});
+        return true;
+    }
+    return QProcess::startDetached("setxkbmap", {xkb});
 }
 
 // ============================================================================

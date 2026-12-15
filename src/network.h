@@ -6,6 +6,9 @@ namespace Network {
 
 // Returns the active NetworkManager connection name (e.g. "Wired connection 1")
 QString activeConnectionName();
+// Wi-Fi QR payload ("WIFI:T:WPA;S:..;P:..;;") with \ ; , : " escaped
+QString wifiQrEscape(const QString &text);
+QString wifiQrPayload(const QString &ssid, const QString &password);
 
 // Returns the primary local IPv4 address
 QString localIpAddress();

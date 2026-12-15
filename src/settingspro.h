@@ -17,6 +17,8 @@ struct DefaultAppMapping {
     QString description;
 };
 
+// "x-scheme-handler/irc" for "irc:", the MIME type of ".webp" for ".webp", else empty
+QString mimeTypeForDefaultAppKey(const QString &key);
 QList<DefaultAppMapping> listDefaultAppMappings();
 QList<DefaultAppMapping> searchDefaultAppMappings(const QString &query);
 void setDefaultAppForKey(const QString &key, const QString &desktopId);
