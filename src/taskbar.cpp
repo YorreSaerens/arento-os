@@ -7,6 +7,7 @@
 #include "appindex.h"
 #include "asyncproc.h"
 #include "displaybackend.h"
+#include <QApplication>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QPushButton>
