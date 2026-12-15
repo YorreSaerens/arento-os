@@ -1,4 +1,5 @@
 #pragma once
+#include "snihost.h"
 #include <QWidget>
 #include <QHash>
 #include <functional>
@@ -65,10 +66,14 @@ public:
     QStringList visibleTileIds() const;
     void setTileHidden(const QString &id, bool hidden);
     bool moveTile(const QString &id, int delta);
+    // Magnifier and live captions are owned by the desktop; it reports their state here
+    void setOverlayState(bool magnifierOpen, bool captionsOpen);
+    bool tileActive(const QString &id) const { return m_tileActive.value(id, false); }
 
 signals:
     void openSettingsRequested();
     void liveCaptionsToggled(bool on);
+    void magnifierToggled(bool on);
     void screenShareRequested();
 
 protected:
@@ -84,6 +89,14 @@ private:
     QWidget *buildSoundOutputSubpage();
     QWidget *buildVpnSubpage();
     QWidget *buildTileEditorSubpage();
+    QWidget *buildProjectSubpage();
+    void refreshProjectList();
+    // Updates a tile (now and after rebuilds) without running its action
+    void setTileState(const QString &id, bool active);
+    // Reads the real radio / hotspot / energy saver state into tiles and subpage switches
+    void syncSystemState();
+    void syncSubpageSwitches();
+    void toggleHotspot(bool on);
     void rebuildScrollableTiles();
     void refreshWifiList();
     void refreshBluetoothList();
@@ -106,6 +119,10 @@ private:
     QWidget *m_pageDotsBox = nullptr;
     QPushButton *m_batteryBtn = nullptr;
     QHash<QString, bool> m_tileActive; // toggle state per tile id, survives rebuilds
+    QHash<QString, std::function<void(bool)>> m_tileApply; // repaints the current tile widget
+    QHash<QString, QPushButton *> m_switches; // subpage toggle switches by id
+    QWidget *m_projectListBox = nullptr;
+    bool m_magnifierOpen = false;
     QStringList m_tileOrder;
     QStringList m_hiddenTiles;
     QWidget *m_wifiListBox = nullptr;
@@ -235,9 +252,13 @@ class TrayOverflowPopup : public QWidget
 public:
     explicit TrayOverflowPopup(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
+    // The tray icons hidden from the taskbar
+    void setItems(const QList<SniTrayItem> &items);
 
 signals:
-    void openAppRequested(const QString &appId);
+    void itemActivated(const QString &service, const QString &objectPath, int x, int y);
+    void itemContextMenuRequested(const QString &service, const QString &objectPath, int x, int y);
+    void itemRestoreRequested(const QString &service);
 };
 
 class WidgetsPopup : public QWidget

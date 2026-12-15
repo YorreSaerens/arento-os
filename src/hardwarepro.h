@@ -32,6 +32,10 @@ struct TouchpadConfig {
 
 void saveTouchpadConfig(const TouchpadConfig &cfg);
 TouchpadConfig loadTouchpadConfig();
+// xinput argument lists that apply cfg to one libinput touchpad
+QList<QStringList> touchpadXinputArgs(const QString &device, const TouchpadConfig &cfg);
+// Applies cfg to every touchpad of the running X session (no-op on Wayland)
+void applyTouchpadConfig(const TouchpadConfig &cfg);
 
 // 4. Fn-Keys & Hardware OSD
 struct HardwareOsdEvent {

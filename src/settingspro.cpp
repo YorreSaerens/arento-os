@@ -1,7 +1,6 @@
 #include "settingspro.h"
 #include <QMimeDatabase>
 #include <QDateTime>
-#include <QDialogButtonBox>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -9,15 +8,12 @@
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLabel>
-#include <QListWidget>
 #include <QPainter>
 #include <QProcess>
 #include <QPushButton>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QUuid>
-#include <QVBoxLayout>
 
 namespace SettingsPro {
 
@@ -284,57 +280,6 @@ NearbyPeer parseLocalSendAnnouncement(const QByteArray &jsonPayload, const QStri
     peer.port = o.value("port").toInt(53317);
     peer.deviceModel = o.value("deviceModel").toString("Onbekend apparaat");
     return peer;
-}
-
-NearbyShareDialog::NearbyShareDialog(const QStringList &filePaths, bool dark, QWidget *parent)
-    : QDialog(parent)
-{
-    setWindowTitle("Delen in de buurt (LocalSend-protocol)");
-    setFixedSize(440, 310);
-    setStyleSheet(dark ? "QDialog { background: #1e1e22; color: #f3f3f3; }" : "QDialog { background: #ffffff; color: #1a1a1a; }");
-    auto *vl = new QVBoxLayout(this);
-    vl->setContentsMargins(16, 14, 16, 14);
-    vl->setSpacing(10);
-
-    vl->addWidget(new QLabel(QString("<b>%1 bestand(en) delen via LocalSend (LAN 224.0.0.167:53317)</b>").arg(filePaths.size()), this));
-    auto *list = new QListWidget(this);
-    list->addItem("Zoeken naar apparaten in de buurt op het lokale netwerk...");
-    vl->addWidget(list, 1);
-
-    auto *bb = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    connect(bb, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    vl->addWidget(bb);
-}
-
-// ============================================================================
-// 5. Project to this PC (Miracast Receiver) & Wireless Cast to TV
-// ============================================================================
-void setMiracastReceiverEnabled(bool enabled)
-{
-    QSettings("Arento", "ArentoOS").setValue("cast/miracastReceiver", enabled);
-}
-
-bool isMiracastReceiverEnabled()
-{
-    return QSettings("Arento", "ArentoOS").value("cast/miracastReceiver", false).toBool();
-}
-
-QList<CastTarget> discoverCastTargets()
-{
-    return {
-        {"Woonkamer TV (Chromecast)", "Chromecast", "192.168.1.50"},
-        {"Smart TV (DLNA MediaRenderer)", "DLNA", "192.168.1.51"},
-        {"Draadloos beeldscherm (Miracast)", "Miracast", "p2p-wlan0"}
-    };
-}
-
-QStringList buildCastCommand(const CastTarget &target, const QString &mediaPath)
-{
-    if (target.protocol == "Chromecast")
-        return {"catt", "-d", target.address, "cast", mediaPath};
-    if (target.protocol == "DLNA")
-        return {"dlnacast", "--device", target.address, mediaPath};
-    return {"gnome-network-displays"};
 }
 
 // ============================================================================
