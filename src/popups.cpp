@@ -10,6 +10,7 @@
 #include <QDialog>
 #include <QDateTime>
 #include <QUuid>
+#include <QSaveFile>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QKeyEvent>
@@ -1848,6 +1849,7 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
 
     auto *agendaTimer = new QTimer(this);
     connect(agendaTimer, &QTimer::timeout, this, &NotificationCalendarPopup::refreshAgendaAndClocks);
+    m_calendar->setToday(QDate::currentDate()); // remember "today" so the timer can see the day change
     // The popup may stay alive past midnight: keep the date heading and "today" in step
     connect(agendaTimer, &QTimer::timeout, this, [this, dateHead, nlLoc] {
         const QDate today = QDate::currentDate();
@@ -1905,7 +1907,8 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
             m_focusSecondsLeft = m_focusMinutes * 60;
             m_focusTimer->start(1000);
             // Remember a Niet storen the user set by hand: Focus must not switch it off afterwards
-            m_focusBtn->setProperty("dndBefore", m_dndBtn && m_dndBtn->isChecked());
+            // Read the setting itself: the button may be out of date when DND was toggled elsewhere
+            m_focusBtn->setProperty("dndBefore", QSettings("Arento", "ArentoOS").value("notifications/dnd", false).toBool());
             if (m_dndBtn) m_dndBtn->setChecked(true);
         } else {
             m_focusTimer->stop();
@@ -1992,14 +1995,28 @@ void NotificationCalendarPopup::addCalendarEvent(const QString &timeStr, const Q
         // RFC 5545: wrapper, UID/DTSTAMP, CRLF line ends, escaped text, no newline injection
         QString summary = QString("%1 (%2)").arg(title.simplified(), timeStr.simplified());
         summary.replace(QLatin1Char('\\'), QLatin1String("\\\\")).replace(QLatin1Char(';'), QLatin1String("\\;")).replace(QLatin1Char(','), QLatin1String("\\,"));
-        const bool fresh = ics.size() == 0;
+        ics.close();
+        // Rewrite the whole file so END:VCALENDAR always stays last
+        QString body;
+        {
+            QFile old(dir + "/calendar.ics");
+            if (old.open(QIODevice::ReadOnly))
+                body = QString::fromUtf8(old.readAll());
+        }
+        const int endAt = body.lastIndexOf("END:VCALENDAR");
+        if (endAt >= 0) body.truncate(endAt);
         QString out;
-        if (fresh)
-            out += "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Arento OS//NL\r\n";
+        if (!body.contains("BEGIN:VCALENDAR"))
+            body = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Arento OS//NL\r\n";
         out += QString("BEGIN:VEVENT\r\nUID:%1@arento.os\r\nDTSTAMP:%2\r\nDTSTART:%3T090000Z\r\nSUMMARY:%4\r\nEND:VEVENT\r\n")
                    .arg(QUuid::createUuid().toString(QUuid::WithoutBraces),
                         QDateTime::currentDateTimeUtc().toString("yyyyMMdd'T'HHmmss'Z'"), todayKey, summary);
-        ics.write(out.toUtf8());
+        out = body + out + "END:VCALENDAR\r\n";
+        QSaveFile sf(dir + "/calendar.ics");
+        if (sf.open(QIODevice::WriteOnly)) {
+            sf.write(out.toUtf8());
+            sf.commit();
+        }
     }
     refreshAgendaAndClocks();
 }

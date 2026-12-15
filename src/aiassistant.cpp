@@ -109,7 +109,7 @@ QString ArentoAiApp::matchLocalAction(const QString &prompt)
     static const QRegularExpression offRe("\\b(uit|uitzetten|uitschakelen|off|disable)\\b");
     const bool off = offRe.match(p).hasMatch();
     static const QRegularExpression darkRe("donker|dark mode|nachtmodus");
-    static const QRegularExpression lightRe("\\blicht(e)? (modus|thema)|light mode|dagmodus");
+    static const QRegularExpression lightRe("\\blicht(e)? (modus|thema)|thema (op )?licht|light mode|dagmodus");
     if (darkRe.match(p).hasMatch()) return off ? "dark_off" : "dark_on";
     if (lightRe.match(p).hasMatch()) return off ? "dark_on" : "dark_off";
     if (p.contains("vergrendel") || p.contains("lock screen")) return "lock";

@@ -1766,9 +1766,12 @@ void NotepadAppV2::loadSession()
         if (!path.isEmpty() && o.contains(QStringLiteral("modified")) && !modified) {
             QFile disk(path);
             if (disk.open(QIODevice::ReadOnly)) {
-                text = QString::fromUtf8(disk.readAll());
-                crlf = text.contains(QLatin1String("\r\n"));
-                text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+                const QByteArray raw = disk.readAll();
+                if (disk.error() == QFileDevice::NoError) { // keep the session copy on a read error
+                    text = QString::fromUtf8(raw);
+                    crlf = text.contains(QLatin1String("\r\n"));
+                    text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+                }
             }
         }
         addNewTab(o["title"].toString("Naamloos"), text, path, crlf);
