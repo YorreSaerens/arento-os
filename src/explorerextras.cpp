@@ -206,6 +206,8 @@ QList<FolderUsage> scanLargestFolders(const QString &rootDir, int maxFolders, co
     if (!root.exists()) return list;
 
     for (const QFileInfo &sub : root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (cancel && cancel->load())
+            break; // constructing the iterator already walks the tree
         qint64 total = 0;
         QDirIterator it(sub.absoluteFilePath(), QDir::Files, QDirIterator::Subdirectories);
         int cap = 0;

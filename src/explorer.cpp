@@ -75,6 +75,7 @@
 #include "asynctask.h"
 #include <QImageIOHandler>
 #include <QSet>
+#include <QEventLoopLocker>
 #include <QCache>
 #include <QMutex>
 #include <QMutexLocker>
@@ -99,6 +100,24 @@ bool isVirtualUri(const QString &p)
 {
     return p == kThisPcUri || p == kGalleryUri || p == kNetworkUri
         || p.startsWith(kTagUriPrefix) || p == kGvfsConnectUri;
+}
+
+// Archives being written right now (absolute paths): two tools must never write the same file
+QSet<QString> &busyArchiveTargets()
+{
+    static QSet<QString> targets;
+    return targets;
+}
+
+// AsyncProc on the application: the follow-up still runs when the last window is closed
+// meanwhile (the locker keeps the event loop alive until the program has finished).
+void runKeepAlive(const QString &program, const QStringList &args,
+                  std::function<void(int, const QString &, const QString &)> onDone, int timeoutMs)
+{
+    auto lock = std::make_shared<QEventLoopLocker>();
+    AsyncProc::run(program, args, qApp, [lock, onDone](int code, const QString &out, const QString &err) {
+        if (onDone) onDone(code, out, err);
+    }, timeoutMs);
 }
 
 // Item views that start a real file drag (text/uri-list) instead of the model's default drag
@@ -577,6 +596,8 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         contentAct->setChecked(m_contentSearchMode);
         connect(contentAct, &QAction::triggered, this, [this](bool on) {
             m_contentSearchMode = on;
+            ++*m_searchGeneration; // a running content search no longer applies
+            if (!on) applyNameFilters(); // drop a content result filter
             m_status->setText(on ? "Zoeken in bestandsinhoud: typ een term en druk op Enter"
                                  : "Zoeken op bestandsnaam");
         });
@@ -1590,6 +1611,8 @@ void Explorer::populateMoreMenu(QMenu *m)
     contentAct->setChecked(m_contentSearchMode);
     connect(contentAct, &QAction::triggered, this, [this](bool on) {
         m_contentSearchMode = on;
+        ++*m_searchGeneration;
+        if (!on) applyNameFilters();
         m_status->setText(on ? "Zoeken in bestandsinhoud: typ een term en druk op Enter"
                              : "Zoeken op bestandsnaam");
     });
@@ -3014,7 +3037,7 @@ void Explorer::openItem(const QModelIndex &index)
         emit openImageRequested(path);
     else if (docExts.contains(ext)) {
         // Context qApp: the document still opens when this window is closed meanwhile
-        AsyncProc::run("flatpak", {"info", "org.onlyoffice.desktopeditors"}, qApp,
+        runKeepAlive("flatpak", {"info", "org.onlyoffice.desktopeditors"},
                        [path](int code, const QString &, const QString &) {
             if (code == 0)
                 QProcess::startDetached("flatpak", {"run", "org.onlyoffice.desktopeditors", path});
@@ -3319,11 +3342,20 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
             const auto opts = dlg.options();
             const auto cmd = FileOps::buildArchiveCommand(opts);
             const QString outName = QFileInfo(opts.outputPath).fileName();
+            const QString target = QFileInfo(opts.outputPath).absoluteFilePath();
+            if (busyArchiveTargets().contains(target)) {
+                m_status->setText("Comprimeren naar " + outName + " is al bezig");
+                return;
+            }
+            busyArchiveTargets().insert(target);
             m_status->setText("Archief maken: " + outName + "...");
-            AsyncProc::run(cmd.first, cmd.second, this, [this, outName](int code, const QString &, const QString &) {
-                refreshView();
-                m_status->setText(code == 0 ? ("Gecomprimeerd naar " + outName) : "Comprimeren mislukt");
-            });
+            const QPointer<Explorer> self(this);
+            runKeepAlive(cmd.first, cmd.second, [self, outName, target](int code, const QString &, const QString &) {
+                busyArchiveTargets().remove(target); // released whatever happened to the window
+                if (!self) return;
+                self->refreshView();
+                self->m_status->setText(code == 0 ? ("Gecomprimeerd naar " + outName) : "Comprimeren mislukt");
+            }, 0);
         });
         if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
             || lower.endsWith(".webp") || lower.endsWith(".bmp")) {
@@ -3949,6 +3981,8 @@ void Explorer::startArchiveJob(const QString &program, const QStringList &args, 
 {
     // Parented to the application, not to an Explorer: closing the window does not abort the job
     auto *proc = new QProcess(qApp);
+    // Keeps the program running when the last window closes; released with the process
+    auto lock = std::make_shared<QEventLoopLocker>();
     if (!workDir.isEmpty())
         proc->setWorkingDirectory(workDir);
     proc->setStandardInputFile(QProcess::nullDevice()); // nobody can answer a prompt
@@ -3984,7 +4018,7 @@ void Explorer::startArchiveJob(const QString &program, const QStringList &args, 
 
     const QPointer<QDialog> guard(dlg);
     auto done = std::make_shared<bool>(false);
-    auto finish = [proc, guard, cancelled, done, onDone](bool ok) {
+    auto finish = [proc, guard, cancelled, done, onDone, lock](bool ok) {
         if (*done) return;
         *done = true;
         proc->deleteLater();
@@ -4017,7 +4051,7 @@ void Explorer::compressSelected()
     if (plan.first.isEmpty()) return;
     const QString zipName = plan.second.at(1);
     // Two zip runs writing the same archive would overwrite each other
-    static QSet<QString> busy;
+    auto &busy = busyArchiveTargets();
     const QString target = QDir(plan.first).absoluteFilePath(zipName);
     if (busy.contains(target)) {
         m_status->setText("Comprimeren naar " + zipName + " is al bezig");
@@ -4028,7 +4062,7 @@ void Explorer::compressSelected()
     const QPointer<Explorer> self(this);
     startArchiveJob("zip", plan.second, plan.first, "Comprimeren naar " + zipName,
                     [self, zipName, target](bool ok, bool cancelled) {
-        busy.remove(target);
+        busyArchiveTargets().remove(target);
         if (!self) return;
         self->refreshView();
         self->m_status->setText(ok ? "Gecomprimeerd naar " + zipName
@@ -4408,10 +4442,16 @@ void Explorer::showOpenWithDialog(const QString &path)
     const QString cmd = list->currentItem()->data(Qt::UserRole).toString();
     const QString deskId = list->currentItem()->data(Qt::UserRole + 1).toString();
     if (alwaysChk->isChecked() && !deskId.isEmpty()) {
-        AsyncProc::run("xdg-mime", {"query", "filetype", path}, qApp,
-                       [deskId](int code, const QString &mime, const QString &) {
-            if (code == 0 && !mime.isEmpty())
-                QProcess::startDetached("xdg-mime", {"default", deskId, mime});
+        // Per MIME type the choice of the latest request wins, whatever order the queries answer in
+        static int requestCounter = 0;
+        static QHash<QString, int> appliedRequest;
+        const int request = ++requestCounter;
+        runKeepAlive("xdg-mime", {"query", "filetype", path},
+                       [deskId, request](int code, const QString &mime, const QString &) {
+            if (code != 0 || mime.isEmpty() || appliedRequest.value(mime, 0) > request)
+                return;
+            appliedRequest.insert(mime, request);
+            QProcess::startDetached("xdg-mime", {"default", deskId, mime});
         }, 5000);
     }
 
@@ -4445,19 +4485,19 @@ void Explorer::togglePinFolder(const QString &path)
 void Explorer::ejectExternalDrive(const QString &mountPoint)
 {
     m_status->setText("Apparaat uitwerpen: " + mountPoint + "...");
-    AsyncProc::run("findmnt", {"-n", "-o", "SOURCE", mountPoint}, this,
-                   [this, mountPoint](int, const QString &dev, const QString &) {
+    // Run on the application: closing the window must not abort the eject half way
+    const QPointer<Explorer> self(this);
+    runKeepAlive("findmnt", {"-n", "-o", "SOURCE", mountPoint},
+                   [self, mountPoint](int, const QString &dev, const QString &) {
         if (dev.isEmpty()) {
-            m_status->setText("Kon schijfapparaat niet bepalen voor " + mountPoint);
+            if (self) self->m_status->setText("Kon schijfapparaat niet bepalen voor " + mountPoint);
             return;
         }
-        if (m_currentPath.startsWith(mountPoint))
-            navigate(kThisPcUri);
+        if (self && self->m_currentPath.startsWith(mountPoint))
+            self->navigate(kThisPcUri);
 
-        // Context qApp: flushing a slow USB stick must not be aborted by closing the window.
-        // Long deadline for the same reason.
-        const QPointer<Explorer> self(this);
-        AsyncProc::run("udisksctl", {"unmount", "-b", dev}, qApp,
+        // Long deadline: flushing a slow USB stick takes a while
+        runKeepAlive("udisksctl", {"unmount", "-b", dev},
                        [self, dev, mountPoint](int code, const QString &, const QString &) {
             if (code == 0)
                 QProcess::startDetached("udisksctl", {"power-off", "-b", dev});
