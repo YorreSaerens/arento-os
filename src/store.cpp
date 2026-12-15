@@ -1172,9 +1172,11 @@ void StoreAppV2::loadPermissionsAsync(const QString &fid, const QList<QCheckBox 
     for (QCheckBox *b : boxes)
         safe << b;
 
-    // Effective rights = the app's own metadata, then system overrides, then user overrides
-    auto layers = std::make_shared<QList<StorePro::FlatpakContext>>();
-    auto apply = [this, fid, safe, layers] {
+    // `flatpak info --show-permissions` is the effective state (metadata + system and user overrides
+    // already merged); the original request of the app comes from `--show-metadata`
+    auto effective = std::make_shared<StorePro::FlatpakContext>();
+    auto original = std::make_shared<StorePro::FlatpakContext>();
+    auto apply = [this, fid, safe, effective, original] {
         struct Perm { QString key; QStringList names; QString onFlag; QString offFlag; QString fallback; };
         const QList<Perm> perms = {
             {"filesystems", {"home", "host"}, "--filesystem=", "--nofilesystem=", "home"},
@@ -1186,31 +1188,38 @@ void StoreAppV2::loadPermissionsAsync(const QString &fid, const QList<QCheckBox 
             QCheckBox *chk = safe[i];
             if (!chk) return;
             const Perm p = perms[i];
-            const QStringList now = StorePro::flatpakGrants(*layers, p.key, p.names);
+            const QStringList now = StorePro::flatpakGrants({*effective}, p.key, p.names);
             // Switching back on restores what the app itself asks for ("home:ro" stays read-only)
-            QStringList own = StorePro::flatpakGrants({layers->first()}, p.key, p.names);
+            QStringList own = StorePro::flatpakGrants({*original}, p.key, p.names);
             if (own.isEmpty())
                 own = QStringList{p.fallback};
             const QStringList restore = now.isEmpty() ? own : now;
             chk->setChecked(!now.isEmpty());
             chk->setEnabled(true);
             chk->setToolTip(now.isEmpty() ? QString("Niet toegestaan") : "Toegestaan: " + now.join(", "));
-            connect(chk, &QCheckBox::toggled, this, [this, fid, p, restore, chk](bool on) {
+            // Last state that flatpak confirmed: a failed change goes back to it
+            auto confirmed = std::make_shared<bool>(!now.isEmpty());
+            connect(chk, &QCheckBox::toggled, this, [this, fid, p, restore, chk, confirmed](bool on) {
+                chk->setEnabled(false); // one change at a time per box
                 QStringList args = {"override", "--user"};
                 for (const QString &token : restore)
                     args << (on ? p.onFlag + token : p.offFlag + token.section(':', 0, 0));
                 args << fid;
                 QPointer<QCheckBox> box(chk);
-                AsyncProc::run("flatpak", args, this, [this, fid, args, box, on](int code, const QString &, const QString &) {
-                    if (code == 0) {
-                        emit toastRequested("Permissies bijgewerkt", QString("%1: %2").arg(fid, args.mid(2, args.size() - 3).join(' ')));
-                        return;
-                    }
+                AsyncProc::run("flatpak", args, this, [this, fid, args, box, on, confirmed](int code, const QString &, const QString &) {
+                    if (code == 0)
+                        *confirmed = on;
                     if (box) {
-                        const QSignalBlocker block(box);
-                        box->setChecked(!on);
+                        if (code != 0) {
+                            const QSignalBlocker block(box);
+                            box->setChecked(*confirmed);
+                        }
+                        box->setEnabled(true);
                     }
-                    emit toastRequested("Arento Store", QString("Permissies van %1 konden niet worden gewijzigd.").arg(fid));
+                    if (code == 0)
+                        emit toastRequested("Permissies bijgewerkt", QString("%1: %2").arg(fid, args.mid(2, args.size() - 3).join(' ')));
+                    else
+                        emit toastRequested("Arento Store", QString("Permissies van %1 konden niet worden gewijzigd.").arg(fid));
                 });
             });
         }
@@ -1219,19 +1228,14 @@ void StoreAppV2::loadPermissionsAsync(const QString &fid, const QList<QCheckBox 
     // The boxes are the context: leaving the page cancels the queries
     QCheckBox *ctx = boxes.first();
     AsyncProc::run("flatpak", {"info", "--show-permissions", fid}, ctx,
-                   [ctx, fid, layers, apply](int code, const QString &out, const QString &) {
+                   [ctx, fid, effective, original, apply](int code, const QString &out, const QString &) {
         if (code != 0) return; // not installed
-        *layers << StorePro::parseFlatpakContext(out);
-        AsyncProc::run("flatpak", {"override", "--show", fid}, ctx,
-                       [ctx, fid, layers, apply](int sysCode, const QString &sys, const QString &) {
-            if (sysCode == 0)
-                *layers << StorePro::parseFlatpakContext(sys);
-            AsyncProc::run("flatpak", {"override", "--user", "--show", fid}, ctx,
-                           [layers, apply](int userCode, const QString &user, const QString &) {
-                if (userCode != 0) return; // showing defaults would be wrong
-                *layers << StorePro::parseFlatpakContext(user);
-                apply();
-            });
+        *effective = StorePro::parseFlatpakContext(out);
+        AsyncProc::run("flatpak", {"info", "--show-metadata", fid}, ctx,
+                       [effective, original, apply](int metaCode, const QString &meta, const QString &) {
+            if (metaCode == 0)
+                *original = StorePro::parseFlatpakContext(meta);
+            apply(); // without the metadata the restore falls back to the plain permission
         });
     });
 }
