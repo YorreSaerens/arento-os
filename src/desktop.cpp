@@ -1044,6 +1044,9 @@ void Desktop::applySettingFromApp(const QString &key, const QStringList &values)
         for (auto *tb : m_secondaryTaskbars) tb->setCombineMode(mode);
     } else if (key == "taskbarMultiMonitor") {
         applyMultiMonitorSettings(flag(0), flag(1));
+    } else if (key == "proxyApply") {
+        // Settings ran in its own process: give this shell (parent of new apps) the same proxy environment
+        SysBackends::applySystemProxy(QSettings("Arento", "ArentoOS").value("network/proxy").toString());
     } else if (key == "taskbarBehaviour") {
         m_taskbar->applyBehaviourSettings();
         for (auto *tb : m_secondaryTaskbars) tb->applyBehaviourSettings();

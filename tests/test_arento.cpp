@@ -1435,7 +1435,10 @@ int main(int argc, char *argv[])
                           "nmcli radio output is parsed (and garbage is refused)");
             const QStringList outs = SysBackends::parseConnectedOutputs(
                 "Screen 0: minimum 8 x 8\nHDMI-1 connected 1920x1080+0+0\neDP-1 connected primary 1366x768+0+0\nDP-1 disconnected\n");
-            ARENTO_ASSERT(outs == QStringList({"eDP-1", "HDMI-1"}), "xrandr outputs: primary first, disconnected skipped");
+            ARENTO_ASSERT(outs == QStringList({"eDP-1", "HDMI-1"}), "xrandr outputs: built-in panel first, disconnected skipped");
+            ARENTO_ASSERT(SysBackends::parseConnectedOutputs("HDMI-1 connected primary 1920x1080+0+0\neDP-1 connected 1366x768+0+0\n")
+                              == QStringList({"eDP-1", "HDMI-1"}),
+                          "xrandr outputs: roles do not follow the primary mark");
             ARENTO_ASSERT(SysBackends::projectionArgs(SysBackends::Projection::Duplicate, {"eDP-1"}).isEmpty(),
                           "projection needs a second screen");
             const QStringList dupArgs = SysBackends::projectionArgs(SysBackends::Projection::Duplicate, outs);

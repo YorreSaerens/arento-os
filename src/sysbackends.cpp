@@ -592,10 +592,27 @@ void setPowerSaver(bool on)
     QProcess::startDetached("powerprofilesctl", {"set", on ? "power-saver" : "balanced"});
 }
 
+// UUID of a Wi-Fi profile in access-point mode (active ones only, or any saved one); empty if none.
+// Matching on the type and mode keeps an ordinary connection that happens to be called "Hotspot" safe.
+static QString hotspotProfileUuid(bool activeOnly)
+{
+    QStringList args = {"-t", "-f", "UUID,TYPE", "con", "show"};
+    if (activeOnly)
+        args << "--active";
+    const QString out = runCLocale("nmcli", args);
+    for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
+        const QStringList parts = ln.split(':');
+        if (parts.size() < 2 || parts.at(1) != QLatin1String("802-11-wireless"))
+            continue;
+        if (runCLocale("nmcli", {"-g", "802-11-wireless.mode", "con", "show", "uuid", parts.at(0)}).trimmed() == "ap")
+            return parts.at(0);
+    }
+    return {};
+}
+
 bool isHotspotActive()
 {
-    const QString out = runCLocale("nmcli", {"-t", "-f", "NAME", "con", "show", "--active"});
-    return out.split('\n', Qt::SkipEmptyParts).contains(QStringLiteral("Hotspot"));
+    return !hotspotProfileUuid(true).isEmpty();
 }
 
 void setHotspot(bool on, QObject *ctx, std::function<void(bool ok)> onDone)
@@ -604,15 +621,30 @@ void setHotspot(bool on, QObject *ctx, std::function<void(bool ok)> onDone)
         if (onDone)
             onDone(code == 0);
     };
+    // Last requested state wins: a slow "up" must not start a hotspot after the user chose "off"
+    static int s_generation = 0;
+    const int generation = ++s_generation;
     if (!on) {
-        AsyncProc::run("nmcli", {"con", "down", "id", "Hotspot"}, ctx,
+        const QString uuid = hotspotProfileUuid(true);
+        if (uuid.isEmpty()) {
+            report(0); // nothing active: already off
+            return;
+        }
+        AsyncProc::run("nmcli", {"con", "down", "uuid", uuid}, ctx,
                        [report](int code, const QString &, const QString &) { report(code); }, 30000);
         return;
     }
     QPointer<QObject> guard(ctx);
-    AsyncProc::run("nmcli", {"con", "up", "id", "Hotspot"}, ctx,
-                   [guard, report](int code, const QString &, const QString &) {
-        if (code == 0 || !guard) {
+    const QString savedUuid = hotspotProfileUuid(false);
+    const QStringList upArgs = savedUuid.isEmpty() ? QStringList{"-t", "-f", "NAME", "con", "show", "--active"}
+                                                    : QStringList{"con", "up", "uuid", savedUuid};
+    AsyncProc::run("nmcli", upArgs, ctx,
+                   [guard, report, generation, savedUuid](int code, const QString &, const QString &) {
+        if (generation != s_generation) {
+            report(code); // superseded by a later request
+            return;
+        }
+        if ((!savedUuid.isEmpty() && code == 0) || !guard) {
             report(code);
             return;
         }
@@ -630,16 +662,19 @@ void setHotspot(bool on, QObject *ctx, std::function<void(bool ok)> onDone)
 // ============================================================================
 QStringList parseConnectedOutputs(const QString &xrandrQuery)
 {
+    // The first entry is the "pc screen": the built-in panel when there is one, otherwise the first
+    // output. The xrandr "primary" mark is ignored: "second screen only" moves it to the external output.
     QStringList out;
-    static const QRegularExpression re(QStringLiteral("^(\\S+) connected( primary)?"),
-                                       QRegularExpression::MultilineOption);
+    static const QRegularExpression re(QStringLiteral("^(\\S+) connected"), QRegularExpression::MultilineOption);
     auto it = re.globalMatch(xrandrQuery);
     while (it.hasNext()) {
-        const auto m = it.next();
-        if (!m.captured(2).isEmpty())
-            out.prepend(m.captured(1));
+        const QString name = it.next().captured(1);
+        const bool internal = name.startsWith("eDP", Qt::CaseInsensitive) || name.startsWith("LVDS", Qt::CaseInsensitive)
+                              || name.startsWith("DSI", Qt::CaseInsensitive);
+        if (internal)
+            out.prepend(name);
         else
-            out.append(m.captured(1));
+            out.append(name);
     }
     return out;
 }

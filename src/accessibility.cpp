@@ -654,7 +654,9 @@ void setColorFilterEnabled(bool on)
 
 bool screenReaderEnabled()
 {
-    return QSettings("Arento", "ArentoOS").value("accessibility/screenReader", false).toBool();
+    // Only "on" when a screen reader can really run
+    return QSettings("Arento", "ArentoOS").value("accessibility/screenReader", false).toBool()
+           && !QStandardPaths::findExecutable("orca").isEmpty();
 }
 
 void setMonoAudio(bool on)
@@ -679,6 +681,8 @@ bool monoAudioEnabled()
 
 void setScreenReader(bool enabled)
 {
+    if (enabled && QStandardPaths::findExecutable("orca").isEmpty())
+        enabled = false; // no Orca installed: do not remember a state that cannot be true
     QSettings("Arento", "ArentoOS").setValue("accessibility/screenReader", enabled);
     QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "toolkit-accessibility", enabled ? "true" : "false"});
     if (enabled)
