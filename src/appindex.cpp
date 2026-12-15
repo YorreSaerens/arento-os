@@ -68,6 +68,24 @@ QList<DesktopAppEntry> allApps(bool forceRefresh)
     return cache;
 }
 
+// Desktop entry string escapes: \s space, \n newline, \t tab, \r return, \\ backslash
+static QString decodeDesktopString(const QString &in)
+{
+    QString out;
+    for (int i = 0; i < in.size(); ++i) {
+        if (in[i] == QLatin1Char('\\') && i + 1 < in.size()) {
+            const QChar c = in[i + 1];
+            if (c == 's') { out += QLatin1Char(' '); ++i; continue; }
+            if (c == 'n') { out += QLatin1Char('\n'); ++i; continue; }
+            if (c == 't') { out += QLatin1Char('\t'); ++i; continue; }
+            if (c == 'r') { out += QLatin1Char('\r'); ++i; continue; }
+            if (c == QLatin1Char('\\')) { out += QLatin1Char('\\'); ++i; continue; }
+        }
+        out += in[i];
+    }
+    return out;
+}
+
 QList<DesktopAppEntry> scanApplicationDirs(const QStringList &dirs)
 {
     QList<DesktopAppEntry> apps;
@@ -102,11 +120,13 @@ QList<DesktopAppEntry> scanApplicationDirs(const QStringList &dirs)
                 else if (ln.startsWith("Exec=") && e.execCmd.isEmpty()) e.execCmd = cleanExec(ln.mid(5));
                 else if (ln.startsWith("Icon=") && e.iconName.isEmpty()) e.iconName = ln.mid(5).trimmed();
                 else if (ln.startsWith("Categories=")) e.categories = ln.mid(11).trimmed();
-                else if (ln.startsWith("Path=") && e.workingDir.isEmpty()) e.workingDir = ln.mid(5).trimmed();
+                else if (ln.startsWith("Path=") && e.workingDir.isEmpty()) e.workingDir = decodeDesktopString(ln.mid(5).trimmed());
                 else if (ln == "Terminal=true") e.terminal = true;
             }
-            if (!hidden && !e.name.isEmpty() && !e.execCmd.isEmpty() && !seenNames.contains(e.name.toLower())) {
-                seenNames.insert(e.name.toLower());
+            if (!hidden && !e.name.isEmpty() && !e.execCmd.isEmpty() && !seenNames.contains(e.name.toLower() + '\n' + e.execCmd)) {
+                // Only an identical name and command counts as the same app: a different app
+                // that merely shares a Name stays visible
+                seenNames.insert(e.name.toLower() + '\n' + e.execCmd);
                 apps.append(e);
             }
         }

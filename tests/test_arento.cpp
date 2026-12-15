@@ -426,6 +426,16 @@ int main(int argc, char *argv[])
                               (QStringList{"x-terminal-emulator", "-e", "myeditor"}),
                           "AppIndex::launchCommand runs Terminal=true entries in a terminal");
 
+            // Same Name but another file: stays; Path= escapes are decoded
+            writeFile("system/other.desktop", "[Desktop Entry]\nName=Mijn editor\nExec=other\nPath=/tmp/My\\sProject\n");
+            const auto found2 = AppIndex::scanApplicationDirs({apps.path() + "/user", apps.path() + "/system"});
+            bool sawEscaped = false;
+            for (const auto &fe : found2)
+                sawEscaped = sawEscaped || fe.workingDir == "/tmp/My Project";
+            ARENTO_ASSERT(found2.size() == 2 && sawEscaped,
+                          "AppIndex keeps entries that only share a Name and decodes Path= escapes");
+            QFile::remove(apps.path() + "/system/other.desktop");
+
             QDir(apps.path()).mkpath("docs/sub");
             QDir(apps.path()).mkpath("downloads");
             writeFile("docs/sub/a.txt", "a");
