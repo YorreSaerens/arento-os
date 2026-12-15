@@ -3690,11 +3690,14 @@ QWidget *SettingsApp::createProxySubpage()
     auto *status = new QLabel(card);
     status->setObjectName("cardMuted");
     connect(saveBtn, &QPushButton::clicked, this, [ed, status] {
-        if (SysBackends::applySystemProxy(ed->text()))
+        if (SysBackends::applySystemProxy(ed->text())) {
+            // The shell launches new apps: update its environment too when Settings is a separate process
+            if (AppProcess::isAppProcess())
+                ShellIpc::sendSetting("proxyApply", {QStringLiteral("1")});
             status->setText(ed->text().trimmed().isEmpty()
                 ? "Proxy uitgeschakeld. Open apps moeten opnieuw worden gestart."
                 : "Proxy ingesteld voor nieuwe apps en bij de volgende aanmelding.");
-        else
+        } else
             status->setText("Ongeldig adres. Gebruik host:poort, bijvoorbeeld proxy.voorbeeld.be:8080.");
     });
     cl->addWidget(new QLabel("HTTP Proxy:", card));
