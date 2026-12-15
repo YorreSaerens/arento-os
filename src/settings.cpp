@@ -1281,7 +1281,8 @@ QWidget *SettingsApp::createHomePage()
         }));
     layout->addWidget(persCard);
 
-    layout->addWidget(makeToggleRow("bluetooth", "Bluetooth", "Apparaten detecteren en verbinden", true, m_dark, page, [](bool on) {
+    layout->addWidget(makeToggleRow("bluetooth", "Bluetooth", "Apparaten detecteren en verbinden",
+        runQuickCmd("env", {"LC_ALL=C", "bluetoothctl", "show"}).contains("Powered: yes"), m_dark, page, [](bool on) {
         QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"});
     }));
     layout->addStretch();
@@ -3360,12 +3361,13 @@ QWidget *SettingsApp::createAccessibilityPage()
         else if (!on && s_mag->isVisible()) s_mag->toggleOpen();
     }));
     vl->addWidget(makeComboRow("palette", "Kleurfilters (Kleurenblindheid)", "Pas de schermkleuren aan",
-        {"Uit", "Deuteranopie", "Protanopie", "Tritanopie", "Grijswaarden"}, 0, m_dark, page, [](const QString &mode) {
+        {"Uit", "Deuteranopie", "Protanopie", "Tritanopie", "Grijswaarden"},
+        qMax(0, QStringList({"Uit", "Deuteranopie", "Protanopie", "Tritanopie", "Grijswaarden"}).indexOf(Accessibility::currentColorFilter())), m_dark, page, [](const QString &mode) {
             Accessibility::applyColorFilter(mode);
         }));
     vl->addWidget(makeNavRow("contrast", "Contrastthema's", "Kleurthema's voor slechtzienden, lichtgevoeligheid", page,
         [this] { pushSubpage("Contrastthema's", createContrastThemesSubpage()); }));
-    vl->addWidget(makeToggleRow("mic", "Verteller (Orca / AT-SPI2)", "Schermlezer voor gesproken feedback", false, m_dark, page, [](bool on) {
+    vl->addWidget(makeToggleRow("mic", "Verteller (Orca / AT-SPI2)", "Schermlezer voor gesproken feedback", Accessibility::screenReaderEnabled(), m_dark, page, [](bool on) {
         Accessibility::setScreenReader(on);
     }));
 
