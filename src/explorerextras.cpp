@@ -135,8 +135,8 @@ QString archiveBaseName(const QString &path)
 {
     const QFileInfo fi(path);
     const QString name = fi.fileName();
-    if (fi.isDir())
-        return name;
+    if (fi.isDir() || name.startsWith(QLatin1Char('.')))
+        return name; // folders and dotfiles (.bashrc, .env.local) keep their whole name
     for (const char *ext : {".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2"}) {
         if (name.size() > int(qstrlen(ext)) && name.endsWith(QLatin1String(ext), Qt::CaseInsensitive))
             return name.left(name.size() - int(qstrlen(ext)));
@@ -322,6 +322,9 @@ bool mountGvfsUri(const QString &uri, const QString &user, const QString &passwo
 {
     if (uri.trimmed().isEmpty()) return false;
     if (QStandardPaths::findExecutable("gio").isEmpty())
+        return false;
+    // Plain FTP sends the password unencrypted: refuse it (anonymous FTP and secure protocols stay possible)
+    if (!password.isEmpty() && uri.trimmed().startsWith("ftp://", Qt::CaseInsensitive))
         return false;
 
     // Owned by the application: the mount outlives the Verkenner window that started it
@@ -511,7 +514,10 @@ QString ExplorerFsModel::extraText(const QFileInfo &info, int column, std::funct
     if (key.isEmpty() || !mediaExts.contains(ext))
         return QString();
     const QString path = info.absoluteFilePath();
-    const auto found = m_media.constFind(path);
+    // Path plus version: a replaced file with the same name is probed again
+    const QString mkey = path + QChar(0x1f) + QString::number(info.lastModified().toMSecsSinceEpoch())
+                         + QChar(0x1f) + QString::number(info.size());
+    const auto found = m_media.constFind(mkey);
     if (found != m_media.constEnd()) {
         if (key == "bitrate")
             return found->bitRate >= 1000 ? QString("%1 kbps").arg(found->bitRate / 1000) : QString();
@@ -522,12 +528,12 @@ QString ExplorerFsModel::extraText(const QFileInfo &info, int column, std::funct
     }
     if (QStandardPaths::findExecutable("ffprobe").isEmpty())
         return QString();
-    const bool queued = m_waiting.contains(path);
-    auto &waiting = m_waiting[path];
+    const bool queued = m_waiting.contains(mkey);
+    auto &waiting = m_waiting[mkey];
     if (onReady)
         waiting << std::move(onReady);
     if (!queued) {
-        m_queue << path;
+        m_queue << mkey;
         startProbes();
     }
     return QString();
@@ -536,15 +542,16 @@ QString ExplorerFsModel::extraText(const QFileInfo &info, int column, std::funct
 void ExplorerFsModel::startProbes() const
 {
     while (m_running < 3 && !m_queue.isEmpty()) {
-        const QString path = m_queue.takeFirst();
+        const QString mkey = m_queue.takeFirst();
+        const QString path = mkey.section(QChar(0x1f), 0, 0);
         ++m_running;
         auto *self = const_cast<ExplorerFsModel *>(this);
         AsyncProc::run("ffprobe", ExplorerExtras::ffprobeArguments(path), self,
-                       [self, path](int, const QString &out, const QString &) {
+                       [self, path, mkey](int, const QString &out, const QString &) {
             --self->m_running;
             // A failed probe is cached too, or every repaint would start it again
-            self->m_media.insert(path, ExplorerExtras::parseFfprobeJson(out.toUtf8()));
-            const auto waiting = self->m_waiting.take(path);
+            self->m_media.insert(mkey, ExplorerExtras::parseFfprobeJson(out.toUtf8()));
+            const auto waiting = self->m_waiting.take(mkey);
             for (const auto &ready : waiting)
                 ready();
             const QModelIndex idx = self->index(path);

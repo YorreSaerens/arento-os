@@ -1160,7 +1160,8 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         if (!now || !m_splitView) return;
         if (now == m_splitView || m_splitView->isAncestorOf(now))
             setSplitPaneActive(true);
-        else if (now == m_view || now == m_treeView || m_view->isAncestorOf(now) || m_treeView->isAncestorOf(now))
+        else if (now == m_view || now == m_treeView || m_view->isAncestorOf(now) || m_treeView->isAncestorOf(now)
+                 || (m_groupedTree && (now == m_groupedTree || m_groupedTree->isAncestorOf(now))))
             setSplitPaneActive(false);
     });
     connect(m_splitView->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
@@ -2241,12 +2242,16 @@ void Explorer::applyNameFilters()
         m_model->setNameFilters({});
         return;
     }
-    if (m_groupByMode != GroupByMode::None) {
+    // Size, date, subfolder and name-plus-type searches cannot be expressed as name filters: scan
+    const bool deep = m_searchSubfolders && (!m_searchQuery.isEmpty() || m_searchMinMb > 0 || m_searchMaxDays > 0);
+    const bool needScan = searchActive() && (deep || m_searchMinMb > 0 || m_searchMaxDays > 0
+                                             || (!m_searchQuery.isEmpty() && !m_typeFilters.isEmpty()));
+    if (m_groupByMode != GroupByMode::None && !needScan) {
         m_model->setNameFilters({});
         rebuildGroupedView();
         return;
     }
-    if (m_showingResults) {
+    if (m_showingResults && !needScan) {
         m_showingResults = false;
         m_viewStack->setCurrentIndex(m_viewMode == 3 ? 1 : 0);
         updateStatus();
@@ -2256,9 +2261,7 @@ void Explorer::applyNameFilters()
         return;
     }
 
-    // Size, date and subfolder searches cannot be expressed as name filters: scan the folder
-    const bool deep = m_searchSubfolders && (!m_searchQuery.isEmpty() || m_searchMinMb > 0 || m_searchMaxDays > 0);
-    if (deep || m_searchMinMb > 0 || m_searchMaxDays > 0) {
+    if (needScan) {
         ExplorerExtras::SearchOptions options;
         options.text = m_searchQuery;
         options.types = m_typeFilters;
@@ -2275,9 +2278,13 @@ void Explorer::applyNameFilters()
             below = below || fi.absolutePath() != m_currentPath;
             names << ExplorerExtras::escapeNameFilter(fi.fileName());
         }
-        if (below) {
+        if (below || m_groupByMode != GroupByMode::None) {
             showSearchResults(found);
             return;
+        }
+        if (m_showingResults) {
+            m_showingResults = false;
+            m_viewStack->setCurrentIndex(m_viewMode == 3 ? 1 : 0);
         }
         m_model->setNameFilters(names.isEmpty() ? QStringList{"__no_match__"} : names);
         m_status->setText(QString("Filter actief: %1 item(s) gevonden").arg(names.size()));
@@ -2304,6 +2311,10 @@ void Explorer::showSearchResults(const QStringList &paths)
     // The folder views only show direct children: list deeper results on the grouped page
     m_model->setNameFilters({});
     m_groupedTree->clear();
+    // Same column visibility as the grouped folder view: hidden columns must not start media probes
+    static const QStringList extraKeys = {"rechten", "auteur", "afmetingen", "duur", "bitrate"};
+    for (int i = 0; i < extraKeys.size(); ++i)
+        m_groupedTree->setColumnHidden(4 + i, !isExtraColumnVisible(extraKeys[i]));
     auto *hdr = new QTreeWidgetItem(m_groupedTree);
     hdr->setText(0, QString("Zoekresultaten (%1)").arg(paths.size()));
     QFont bf = hdr->font(0);
@@ -2587,6 +2598,8 @@ QDir::SortFlags Explorer::dirSortFlags(int column, Qt::SortOrder order)
 void Explorer::sortBy(int column, Qt::SortOrder order)
 {
     m_model->sort(column, order);
+    if (m_splitModel)
+        m_splitModel->sort(column, order); // the Sorteren command applies to both panes
     rememberSort(column, order);
 }
 
@@ -3448,9 +3461,12 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
             ArchiveCompressDialog dlg({path}, fi.absolutePath(), m_dark, this);
             if (dlg.exec() != QDialog::Accepted) return;
             auto opts = dlg.options();
-            const QString ext = opts.outputPath.mid(opts.outputPath.contains(".tar.")
-                ? opts.outputPath.lastIndexOf(".tar.") : opts.outputPath.lastIndexOf('.'));
             const QFileInfo wanted(opts.outputPath);
+            // The extension comes from the file name only: a folder like "werk.tar.v1" must not count
+            const QString wantedName = wanted.fileName();
+            const int tarAt = wantedName.lastIndexOf(".tar.");
+            const int dotAt = tarAt > 0 ? tarAt : wantedName.lastIndexOf('.');
+            const QString ext = dotAt > 0 ? wantedName.mid(dotAt) : QString();
             opts.outputPath = ExplorerExtras::unusedPath(wanted.absolutePath(), wanted.fileName().chopped(ext.size()), ext);
             const auto cmd = FileOps::buildArchiveCommand(opts);
             const QString outName = QFileInfo(opts.outputPath).fileName();
@@ -3836,14 +3852,43 @@ void Explorer::pasteClipboardInto(const QString &dir)
     if (paths.isEmpty()) return;
     auto *dlg = runFileOperation(paths, dir, cut);
     if (dlg && cut) {
-        connect(dlg, &FileOpProgressDialog::operationFinished, this, [this, dlg] {
-            // A cut can only be pasted once (Windows behaviour), but only when everything moved:
-            // after an error or Cancel the clipboard is still needed to try again
+        connect(dlg, &FileOpProgressDialog::operationFinished, this, [this, dlg, paths] {
+            // A cut can only be pasted once (Windows behaviour). Only sources that really moved
+            // are used up: the rest (skipped, failed, pasted into the same folder) stays cut.
             const FileOpResult res = dlg->result();
-            if (!res.completed || res.cancelled || !res.errors.isEmpty() || res.skippedCount > 0)
+            QSet<QString> moved;
+            for (const auto &pr : res.movedPairs)
+                moved.insert(QDir::cleanPath(pr.first));
+            QStringList remaining;
+            for (const QString &p : paths) {
+                if (!moved.contains(QDir::cleanPath(p)))
+                    remaining << p;
+            }
+            if (remaining.size() == paths.size())
                 return;
-            m_clipPaths.clear();
-            QApplication::clipboard()->clear();
+            // A newer clipboard content than this cut must stay untouched
+            bool nowCut = false;
+            if (clipboardFilePaths(&nowCut) != paths || !nowCut)
+                return;
+            if (remaining.isEmpty()) {
+                m_clipPaths.clear();
+                QApplication::clipboard()->clear();
+                return;
+            }
+            m_clipPaths = remaining;
+            QList<QUrl> urls;
+            QByteArray gnome = "cut";
+            for (const QString &p : remaining) {
+                const QUrl u = QUrl::fromLocalFile(p);
+                urls << u;
+                gnome += '\n' + u.toEncoded();
+            }
+            auto *mime = new QMimeData;
+            mime->setUrls(urls);
+            mime->setText(remaining.join('\n'));
+            mime->setData("x-special/gnome-copied-files", gnome);
+            mime->setData("application/x-kde-cutselection", "1");
+            QApplication::clipboard()->setMimeData(mime);
         });
     }
 }
@@ -4527,9 +4572,12 @@ void Explorer::ejectExternalDrive(const QString &mountPoint)
     um.start("udisksctl", {"unmount", "-b", dev});
     if (um.waitForFinished(5000) && um.exitCode() == 0) {
         // A mounted ISO is a loop device: delete it, there is nothing to power off
-        QProcess::startDetached("udisksctl", {dev.startsWith("/dev/loop") ? "loop-delete" : "power-off", "-b", dev});
+        QProcess off;
+        off.start("udisksctl", {dev.startsWith("/dev/loop") ? "loop-delete" : "power-off", "-b", dev});
+        const bool gone = off.waitForFinished(5000) && off.exitCode() == 0;
         rebuildPlaces();
-        m_status->setText("Apparaat veilig verwijderd: " + mountPoint);
+        m_status->setText(gone ? "Apparaat veilig verwijderd: " + mountPoint
+                               : "Ontkoppeld, maar het apparaat kon niet worden verwijderd: " + mountPoint);
     } else {
         m_status->setText("Kon schijf niet uitwerpen (mogelijk nog in gebruik)");
     }
@@ -4616,7 +4664,7 @@ void Explorer::runContentSearch()
         below = below || fi.absolutePath() != m_currentPath;
         names << ExplorerExtras::escapeNameFilter(fi.fileName());
     }
-    if (below) {
+    if (below || m_groupByMode != GroupByMode::None) {
         showSearchResults(found);
     } else {
         if (m_showingResults) {
