@@ -282,7 +282,9 @@ public:
         }
         const int indent = index.data(kNavDepthRole).toInt() * kNavIndentPx + kNavChevronPx;
         QStyleOptionViewItem opt(option);
-        opt.rect.adjust(indent, 0, 0, 0);
+        // Long names are elided; the room of the pin stays free so it never leaves the pane
+        opt.rect.adjust(indent, 0, index.data(kNavPinnedRole).toBool() ? -26 : 0, 0);
+        opt.textElideMode = Qt::ElideRight;
         QStyledItemDelegate::paint(painter, opt, index);
 
         const QColor ink = dark ? QColor("#c8c8c8") : QColor("#5f5f5f");
@@ -305,7 +307,8 @@ public:
         if (index.data(kNavSeparatorRole).toBool())
             return QSize(10, 9);
         QSize s = QStyledItemDelegate::sizeHint(option, index);
-        s.rwidth() += index.data(kNavDepthRole).toInt() * kNavIndentPx + kNavChevronPx + 24;
+        // The row is as wide as the pane (the view stretches it), however long the name is
+        s.setWidth(1);
         return s;
     }
 
