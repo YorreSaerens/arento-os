@@ -964,6 +964,14 @@ int main(int argc, char *argv[])
         const QString fid = sm.createFolderFromDrop("calculator", "notepad");
         ARENTO_ASSERT(!fid.isEmpty() && sm.folderCount() == 1 && sm.renameFolder(fid, "Hulpprogramma's"),
                       "StartMenu drag-to-folder creates folder with 2x2 preview & editable name");
+        ARENTO_ASSERT(sm.createFolderFromDrop("terminal", "folder:more").isEmpty() &&
+                      sm.createFolderFromDrop("folder:more", "notepad").isEmpty(),
+                      "StartMenu: the Meer apps tile cannot be turned into a folder or dropped into one");
+        {
+            StartMenu reloaded;
+            ARENTO_ASSERT(reloaded.folderCount() == sm.folderCount(),
+                          "StartMenu folders are saved and restored");
+        }
         sm.setLayoutMode(StartMenu::LayoutMode::NoRecommendations);
         ARENTO_ASSERT(sm.layoutMode() == StartMenu::LayoutMode::NoRecommendations,
                       "StartMenu switches layout mode (MorePins / Standard / MoreRecommendations / Hidden)");

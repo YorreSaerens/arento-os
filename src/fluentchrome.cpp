@@ -393,7 +393,8 @@ bool applyWineDecorations(const QString &winePrefix, bool dark)
         return false;
 
     if (!QStandardPaths::findExecutable("wine").isEmpty()) {
-        QProcess::startDetached("wine", {"regedit", "/S", regPath});
+        // The registry belongs to this prefix, not to the default ~/.wine
+        QProcess::startDetached("env", {"WINEPREFIX=" + prefix, "wine", "regedit", "/S", regPath});
     }
     return true;
 }

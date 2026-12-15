@@ -98,6 +98,7 @@ signals:
     void windowClicked(int id);
     void closeWindowRequested(int id);
     void externalWindowClicked(unsigned long xid);
+    void closeExternalWindowRequested(unsigned long xid);
     void appHovered(const QString &appId, const QPoint &globalTopCenter);
     void appHoverLeft();
     void jumpActionRequested(const QString &appId, const QString &actionKey);
