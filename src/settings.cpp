@@ -1788,10 +1788,29 @@ QWidget *SettingsApp::createNightLightSubpage()
     sl->addWidget(strLbl);
     sl->addWidget(slider);
 
-    vl->addWidget(makeToggleRow("night", "Nachtlamp nu inschakelen", "Warmere kleuren op uw beeldscherm gebruiken", initOn, m_dark, page, [slider](bool on) {
+    QWidget *nightRow = makeToggleRow("night", "Nachtlamp nu inschakelen", "Warmere kleuren op uw beeldscherm gebruiken", initOn, m_dark, page, [slider](bool on) {
         QSettings("Arento", "ArentoOS").setValue("display/nightlight", on);
         applyNightLightGamma(on, slider->value());
-    }));
+    });
+    vl->addWidget(nightRow);
+    // Quick Settings (or another process) can change the same setting: follow it while this page is open
+    auto *nightSync = new QTimer(page);
+    nightSync->setInterval(1500);
+    connect(nightSync, &QTimer::timeout, page, [nightRow, slider, strLbl] {
+        if (!nightRow->isVisible()) return;
+        QSettings s("Arento", "ArentoOS");
+        s.sync();
+        const bool on = s.value("display/nightlight", false).toBool();
+        const int str = qBound(10, s.value("display/nightlightStrength", 50).toInt(), 90);
+        if (auto *sw = nightRow->findChild<QAbstractButton *>(); sw && sw->isChecked() != on)
+            sw->setChecked(on);
+        if (slider->value() != str) {
+            QSignalBlocker b(slider);
+            slider->setValue(str);
+            strLbl->setText(QString("Sterkte: %1%").arg(str));
+        }
+    });
+    nightSync->start();
     connect(slider, &QSlider::valueChanged, this, [strLbl](int v) {
         strLbl->setText(QString("Sterkte: %1%").arg(v));
         QSettings cfg2("Arento", "ArentoOS");
