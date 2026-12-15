@@ -1,4 +1,5 @@
 #include "gaming.h"
+#include <memory>
 #include "asyncproc.h"
 #include "acrylic.h"
 #include "popups.h"
@@ -325,8 +326,19 @@ void stopRecorderAsync(QProcess *proc, int graceMs, std::function<void()> onDone
         onDone();
         return;
     }
+    // A recorder that was still starting and fails to start never emits finished()
+    auto done = std::make_shared<bool>(false);
+    auto finish = [done, onDone] {
+        if (*done) return;
+        *done = true;
+        onDone();
+    };
     QObject::connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), proc,
-                     [onDone](int, QProcess::ExitStatus) { onDone(); });
+                     [finish](int, QProcess::ExitStatus) { finish(); });
+    QObject::connect(proc, &QProcess::errorOccurred, proc, [finish](QProcess::ProcessError err) {
+        if (err == QProcess::FailedToStart)
+            finish();
+    });
     if (proc->program().contains("wf-recorder") && proc->processId() > 0) {
         ::kill(static_cast<pid_t>(proc->processId()), SIGINT);
     } else {
@@ -734,9 +746,27 @@ void GameBarOverlay::toggleReplayBuffer()
         emit toastRequested("Arento Game Bar", "Installeer ffmpeg voor de Replay Buffer.");
         return;
     }
-    if (m_replayStopping) {
-        // The previous buffer writes into the same segment files
-        m_replayStopping->kill();
+    if (m_replayStopping && m_replayStopping->state() != QProcess::NotRunning) {
+        // The previous buffer is still closing its last segment in the same files: start the new
+        // one when it is done (it gets its own grace period, nothing is killed here)
+        if (!m_replayBtn->isEnabled())
+            return; // a restart is already waiting
+        m_replayBtn->setEnabled(false);
+        auto restarted = std::make_shared<bool>(false);
+        auto restart = [this, restarted] {
+            if (*restarted) return;
+            *restarted = true;
+            m_replayBtn->setEnabled(true);
+            toggleReplayBuffer();
+        };
+        connect(m_replayStopping.data(), QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [restart](int, QProcess::ExitStatus) { restart(); });
+        connect(m_replayStopping.data(), &QProcess::errorOccurred, this, [restart](QProcess::ProcessError err) {
+            if (err == QProcess::FailedToStart)
+                restart();
+        });
+        emit toastRequested("Arento Game Bar", "Vorige Replay Buffer wordt afgerond...");
+        return;
     }
     const QString runtimeBase = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
     const QString ringDir = (runtimeBase.isEmpty()
