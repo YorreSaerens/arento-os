@@ -2613,8 +2613,9 @@ void Desktop::minimizeOtherWindows()
 
 void Desktop::minimizeOrRestoreActive()
 {
-    // The externally focused window wins: m_activeWindowId still names the last built-in one
-    if (m_x11 && m_x11->activeWindowXid() != 0) {
+    // The externally focused window wins: m_activeWindowId still names the last built-in one.
+    // The tracker's active-window cache lags up to 500 ms, so a focused shell window decides first.
+    if (m_x11 && !QApplication::activeWindow() && m_x11->activeWindowXid() != 0) {
         const unsigned long ax = m_x11->activeWindowXid();
         for (const auto &ew : m_x11->windows()) {
             if (ew.xid == ax && !ew.minimized) {

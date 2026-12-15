@@ -3601,8 +3601,9 @@ bool Explorer::handleFileDropEvent(QObject *viewport, QEvent *event)
     }
     // Some sources only offer plain text: accept it when every line is an existing absolute path
     if (paths.isEmpty() && md && md->hasText() && !md->hasUrls()) {
-        for (const QString &raw : md->text().split('\n', Qt::SkipEmptyParts)) {
-            const QString line = raw.trimmed();
+        for (QString line : md->text().split('\n', Qt::SkipEmptyParts)) {
+            if (line.endsWith('\r'))
+                line.chop(1); // a line separator, not part of the name; other spaces are
             if (line.isEmpty())
                 continue;
             if (!QDir::isAbsolutePath(line) || !QFileInfo::exists(line)) {

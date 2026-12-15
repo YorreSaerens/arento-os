@@ -480,6 +480,10 @@ GameBarOverlay::GameBarOverlay(QWidget *parent)
     volSl->setObjectName("gameBarVolume");
     volLbl->setObjectName("gameBarVolumeLabel");
     SystemVolume::bindSlider(volSl);
+    // A user change makes older volume answers obsolete (see showEvent)
+    connect(volSl, &QSlider::valueChanged, volSl, [volSl] {
+        volSl->setProperty("volGen", volSl->property("volGen").toInt() + 1);
+    });
     connect(volSl, &QSlider::valueChanged, this, [volLbl](int v) {
         volLbl->setText(QString("Master volume: %1%").arg(v));
     });
@@ -574,8 +578,9 @@ void GameBarOverlay::showEvent(QShowEvent *e)
         return;
     QPointer<QSlider> slider(findChild<QSlider *>("gameBarVolume"));
     QPointer<QLabel> label(findChild<QLabel *>("gameBarVolumeLabel"));
-    SystemVolume::query(this, [slider, label](int pct) {
-        if (!slider || pct < 0)
+    const int gen = slider ? slider->property("volGen").toInt() : 0;
+    SystemVolume::query(this, [slider, label, gen](int pct) {
+        if (!slider || pct < 0 || slider->property("volGen").toInt() != gen)
             return;
         {
             const QSignalBlocker block(slider);

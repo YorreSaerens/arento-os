@@ -813,6 +813,14 @@ void WinWindow::animateRestoreFrom(const QRect &taskbarRect)
         : QRect(finalGeom.center().x() - 60, finalGeom.bottom(), 120, 40);
     const quint64 seq = ++m_animSeq;
     setProperty("arentoRestoreTarget", finalGeom); // read while the animation runs
+    setProperty("arentoRestoreSeq", quint64(seq));
+    auto clearTarget = [this, seq] {
+        // Only the restore that set it clears it: a newer restore keeps its own target
+        if (property("arentoRestoreSeq").toULongLong() == seq) {
+            setProperty("arentoRestoreTarget", QVariant());
+            setProperty("arentoRestoreSeq", QVariant());
+        }
+    };
 
     auto *grp = new QParallelAnimationGroup(this);
     auto *oAnim = makeFadeAnimation(this, grp, 0.0);
@@ -833,14 +841,16 @@ void WinWindow::animateRestoreFrom(const QRect &taskbarRect)
 
     grp->addAnimation(gAnim);
     grp->addAnimation(oAnim);
-    connect(grp, &QParallelAnimationGroup::finished, this, [this, seq] {
+    connect(grp, &QParallelAnimationGroup::finished, this, [this, seq, clearTarget] {
+        clearTarget();
         if (seq != m_animSeq)
             return;
         ++m_animSeq; // finished normally: the safety-net timer must not snap the window back later
         settleOpaque();
     });
     grp->start(QAbstractAnimation::DeleteWhenStopped);
-    QTimer::singleShot(285, this, [this, seq, finalGeom] {
+    QTimer::singleShot(285, this, [this, seq, finalGeom, clearTarget] {
+        clearTarget();
         if (seq != m_animSeq || m_closing)
             return;
         if (geometry() != finalGeom && !m_dragging && m_resizeEdges == EdgeNone)

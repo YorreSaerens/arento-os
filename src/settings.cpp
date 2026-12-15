@@ -452,9 +452,19 @@ void applyVisualEffects(bool on)
 }
 
 // Loads the remap sink (no-op when it is already there) and makes it the default
+// Marker present while mono audio is wanted: a restore still waiting for the audio server
+// checks it, so switching mono off meanwhile (also from the Settings process) wins
+QString monoMarkerPath()
+{
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (dir.isEmpty())
+        dir = QDir::tempPath();
+    return dir + QStringLiteral("/arento-mono-wanted");
+}
+
 QString monoAudioLoadScript()
 {
-    return QStringLiteral(
+    return QStringLiteral("[ -e '") + monoMarkerPath() + QStringLiteral("' ] || exit 0; ") + QStringLiteral(
         "pactl list short modules | grep -q 'sink_name=arento_mono' && exit 0; "
         "m=$(pactl get-default-sink); [ -n \"$m\" ] || exit 1; "
         "pactl load-module module-remap-sink sink_name=arento_mono master=\"$m\" channels=1 channel_map=mono "
@@ -466,8 +476,10 @@ void setMonoAudio(bool on)
 {
     QSettings("Arento", "ArentoOS").setValue("accessibility/monoAudio", on);
     if (on) {
+        QFile(monoMarkerPath()).open(QIODevice::WriteOnly);
         QProcess::startDetached("/bin/sh", {"-c", monoAudioLoadScript()});
     } else {
+        QFile::remove(monoMarkerPath());
         QProcess::startDetached("/bin/sh", {"-c",
             "for id in $(pactl list short modules | awk '/sink_name=arento_mono/ {print $1}'); do pactl unload-module \"$id\"; done"});
     }
@@ -671,40 +683,61 @@ void SettingsApp::restoreMonoAudio()
     if (!QSettings("Arento", "ArentoOS").value("accessibility/monoAudio", false).toBool())
         return;
     // The audio server may still be starting right after sign-in: wait for it, then apply
+    QFile(monoMarkerPath()).open(QIODevice::WriteOnly);
     QProcess::startDetached("/bin/sh", {"-c",
         "for i in $(seq 1 30); do pactl get-default-sink >/dev/null 2>&1 && break; sleep 1; done; "
         + monoAudioLoadScript()});
 }
 
+// A line is global until the first [profile] header; [default] returns to the global options
+static bool mpvHeaderIsGlobal(const QString &line)
+{
+    return line.compare(QLatin1String("[default]"), Qt::CaseInsensitive) == 0;
+}
+
 QString SettingsApp::mpvConfWithHwdec(const QString &conf, bool on)
 {
+    const QString setting = QString("hwdec=%1").arg(on ? "auto-safe" : "no");
     QStringList lines;
-    int insertAt = -1; // before the first [profile] header
+    bool global = true, hasDefault = false;
+    int firstHeader = -1;
     for (const QString &raw : conf.split('\n')) {
         const QString line = raw.trimmed();
-        if (insertAt < 0 && line.startsWith('['))
-            insertAt = int(lines.size());
-        if (insertAt < 0 && line.startsWith("hwdec="))
+        if (line.startsWith('[')) {
+            global = mpvHeaderIsGlobal(line);
+            hasDefault = hasDefault || global;
+            if (firstHeader < 0)
+                firstHeader = int(lines.size());
+        } else if (global && line.startsWith("hwdec=")) {
             continue;
+        }
         lines << raw;
     }
-    int at = insertAt < 0 ? int(lines.size()) : insertAt;
-    while (at > 0 && lines.at(at - 1).trimmed().isEmpty())
-        --at;
-    lines.insert(at, QString("hwdec=%1").arg(on ? "auto-safe" : "no"));
     while (!lines.isEmpty() && lines.last().trimmed().isEmpty())
         lines.removeLast();
+    if (!hasDefault && firstHeader >= 0) {
+        // Without a [default] section the global options end at the first profile
+        int at = qMin(firstHeader, int(lines.size()));
+        while (at > 0 && lines.at(at - 1).trimmed().isEmpty())
+            --at;
+        lines.insert(at, setting);
+    } else {
+        // The last assignment wins, so it goes at the very end, in a global section
+        if (!global)
+            lines << "[default]";
+        lines << setting;
+    }
     return lines.join('\n') + '\n';
 }
 
 bool SettingsApp::mpvConfHwdec(const QString &conf)
 {
-    bool on = false;
+    bool on = false, global = true;
     for (const QString &raw : conf.split('\n')) {
         const QString line = raw.trimmed();
         if (line.startsWith('['))
-            break;
-        if (line.startsWith("hwdec="))
+            global = mpvHeaderIsGlobal(line);
+        else if (global && line.startsWith("hwdec="))
             on = line.mid(6).trimmed() != "no";
     }
     return on;
@@ -2972,12 +3005,16 @@ QWidget *SettingsApp::createAppsPage()
         sl->setContentsMargins(0, 4, 0, 0);
         const QString ffId = firefoxDesktopId();
         auto rowRef = std::make_shared<QPointer<QWidget>>();
+        auto gen = std::make_shared<int>(0); // a later toggle makes an older query obsolete
         auto *ffRow = makeToggleRow("globe", "Firefox Browser", "Webkoppelingen openen (standaardbrowser via xdg-settings)",
-            false, m_dark, sub, [ffId, rowRef](bool on) {
+            false, m_dark, sub, [ffId, rowRef, gen](bool on) {
+                const int mine = ++*gen;
                 if (on) {
                     // qApp as context: the change must happen even if the page is left meanwhile
                     AsyncProc::run("xdg-settings", {"get", "default-web-browser"}, qApp,
-                                   [ffId](int code, const QString &prev, const QString &) {
+                                   [ffId, gen, mine](int code, const QString &prev, const QString &) {
+                        if (*gen != mine)
+                            return;
                         if (code == 0 && !prev.isEmpty() && prev != ffId)
                             QSettings("Arento", "ArentoOS").setValue("apps/previousWebBrowser", prev);
                         QProcess::startDetached("xdg-settings", {"set", "default-web-browser", ffId});

@@ -1,6 +1,8 @@
 #include "fileops.h"
 #include <climits>
 #include <cstdio>
+#include <cerrno>
+#include <fcntl.h>
 #include <unistd.h>
 #include <QProcess>
 #include <QVBoxLayout>
@@ -320,7 +322,8 @@ bool FileOpWorker::copyFile(const QString &src, const QString &dst)
         m_result.errors << QStringLiteral("Kan %1 niet lezen: %2").arg(src, in.errorString());
         return false;
     }
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    // NewOnly: a destination that appeared meanwhile is never truncated
+    if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
         m_result.errors << QStringLiteral("Kan %1 niet schrijven: %2").arg(dst, out.errorString());
         return false;
     }
@@ -468,7 +471,22 @@ bool FileOpWorker::transferItem(const QString &src, const QString &dst, bool mer
         const qint64 bytes = sizeOf(src, &files);
         if (!waitWhilePaused())
             return false;
-        if (::rename(QFile::encodeName(src).constData(), QFile::encodeName(dst).constData()) == 0) {
+        // Never replace a destination that appeared after the conflict check
+        const QByteArray from = QFile::encodeName(src), to = QFile::encodeName(dst);
+        int rc = ::renameat2(AT_FDCWD, from.constData(), AT_FDCWD, to.constData(), RENAME_NOREPLACE);
+        if (rc != 0 && (errno == EINVAL || errno == ENOSYS)) {
+            // Filesystem without RENAME_NOREPLACE: check, then rename
+            const QFileInfo late(dst);
+            if (late.exists() || late.isSymLink())
+                errno = EEXIST;
+            else
+                rc = ::rename(from.constData(), to.constData());
+        }
+        if (rc != 0 && errno == EEXIST) {
+            m_result.errors << QStringLiteral("%1 bestaat intussen en is niet vervangen").arg(dst);
+            return false;
+        }
+        if (rc == 0) {
             m_bytesDone += bytes;
             m_filesDone += files;
             reportProgress();

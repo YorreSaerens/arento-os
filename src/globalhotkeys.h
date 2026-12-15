@@ -27,7 +27,7 @@ public:
     void unregisterAll();
     int registeredCount() const { return m_grabs.size(); }
     // Physical Escape key state, whichever window has focus
-    bool escapeIsDown() const;
+    bool escapeIsDown();
 
     enum ActionId {
         ActExplorer = 1,

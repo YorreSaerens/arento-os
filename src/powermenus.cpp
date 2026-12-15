@@ -414,9 +414,10 @@ void SecurityScreen::keyPressEvent(QKeyEvent *e)
     case Qt::Key_Enter:
     case Qt::Key_Space:
         if (m_power && focusWidget() == m_power) {
+            releaseKeyboard(); // otherwise the arrow keys never reach the menu
             m_power->showMenu();
             if (isVisible())
-                grabKeyboard(); // the menu popup had the keyboard meanwhile
+                grabKeyboard();
             return;
         }
         if (auto *b = qobject_cast<QAbstractButton *>(focusWidget())) {

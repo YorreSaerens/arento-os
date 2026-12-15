@@ -121,19 +121,33 @@ QString GlobalHotkeyManager::stripOpenboxKeybinds(const QString &rcXml, const QS
                                         QRegularExpression::CaseInsensitiveOption);
     QString out = rcXml;
     bool any = false;
+    // Same text with XML comments blanked out, so commented-out keybinds are not counted
+    auto masked = [](const QString &s) {
+        QString m = s;
+        qsizetype i = 0;
+        while ((i = m.indexOf(QLatin1String("<!--"), i)) >= 0) {
+            qsizetype e = m.indexOf(QLatin1String("-->"), i + 4);
+            e = e < 0 ? m.size() : e + 3;
+            for (qsizetype k = i; k < e; ++k)
+                if (m.at(k) != '\n') m[k] = ' ';
+            i = e;
+        }
+        return m;
+    };
     for (const QString &key : keys) {
         const QRegularExpression open(
             QStringLiteral(R"(<keybind\s+key="%1"[^>]*>)").arg(QRegularExpression::escape(key)),
             QRegularExpression::CaseInsensitiveOption);
         qsizetype from = 0;
         for (;;) {
-            const auto start = open.match(out, from);
+            const QString scan = masked(out);
+            const auto start = open.match(scan, from);
             if (!start.hasMatch())
                 break;
             qsizetype begin = start.capturedStart();
             qsizetype end = -1;
             int depth = 0;
-            auto it = tag.globalMatch(out, begin);
+            auto it = tag.globalMatch(scan, begin);
             while (it.hasNext()) {
                 const auto m = it.next();
                 if (m.captured(0).startsWith(QLatin1String("</")))
@@ -267,7 +281,7 @@ void GlobalHotkeyManager::registerDefaults()
     registerHotkey(ActBrightDown,   XF86XK_MonBrightnessDown, 0);
 }
 
-bool GlobalHotkeyManager::escapeIsDown() const
+bool GlobalHotkeyManager::escapeIsDown()
 {
     if (!m_display)
         return false;
@@ -275,6 +289,9 @@ bool GlobalHotkeyManager::escapeIsDown() const
     const KeyCode kc = XKeysymToKeycode(dpy, XK_Escape);
     char keys[32] = {0};
     XQueryKeymap(dpy, keys);
+    // Xlib may have buffered key events while waiting for the reply: the socket stays quiet then
+    if (XEventsQueued(dpy, QueuedAlready) > 0)
+        processX11Events();
     return kc != 0 && (keys[kc / 8] & (1 << (kc % 8)));
 }
 

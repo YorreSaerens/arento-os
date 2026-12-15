@@ -489,9 +489,7 @@ void ClipboardHistoryDialog::rebuildList()
         const ClipboardEntry entry = e;
         connect(pinBtn, &QPushButton::clicked, this, [this, entry] {
             for (ClipboardEntry &cur : m_entries) {
-                const bool same = cur.isImage == entry.isImage
-                    && (entry.isImage ? cur.image.cacheKey() == entry.image.cacheKey() : cur.text == entry.text);
-                if (same) {
+                if (cur.id == entry.id) {
                     cur.pinned = !cur.pinned;
                     break;
                 }

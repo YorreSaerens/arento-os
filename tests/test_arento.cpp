@@ -338,11 +338,19 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(GlobalHotkeyManager::stripOpenboxKeybinds(chain, {"A-Tab"}) ==
                           QStringLiteral("<keyboard>\n  <keybind key=\"W-d\"/>\n</keyboard>\n"),
                       "Openbox rc.xml patch removes a nested key chain as a whole");
+        bool commentChanged = false;
+        ARENTO_ASSERT(GlobalHotkeyManager::stripOpenboxKeybinds(
+                          QStringLiteral("<!-- <keybind key=\"Z\"> -->\n<keybind key=\"A-Tab\"/>\n"), {"A-Tab"}, &commentChanged)
+                          == QStringLiteral("<!-- <keybind key=\"Z\"> -->\n") && commentChanged,
+                      "Openbox rc.xml patch ignores keybind tags inside comments");
 
         const QString mpv = QStringLiteral("vo=gpu\nhwdec=no\n\n[film]\nhwdec=vaapi\n");
         const QString mpvOn = SettingsApp::mpvConfWithHwdec(mpv, true);
         ARENTO_ASSERT(mpvOn == QStringLiteral("vo=gpu\nhwdec=auto-safe\n\n[film]\nhwdec=vaapi\n") &&
-                          SettingsApp::mpvConfHwdec(mpvOn) && !SettingsApp::mpvConfHwdec(mpv),
+                          SettingsApp::mpvConfHwdec(mpvOn) && !SettingsApp::mpvConfHwdec(mpv) &&
+                          SettingsApp::mpvConfHwdec(QStringLiteral("[default]\nhwdec=auto-safe\n")) &&
+                          SettingsApp::mpvConfWithHwdec(QStringLiteral("[film]\nhwdec=vaapi\n[default]\nhwdec=no\n"), true)
+                              == QStringLiteral("[film]\nhwdec=vaapi\n[default]\nhwdec=auto-safe\n"),
                       "mpv hwdec is set in the global section and profiles keep theirs");
 
         QString mathTitle, mathAnswer;
