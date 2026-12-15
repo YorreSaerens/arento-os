@@ -1640,7 +1640,8 @@ void Desktop::openAboutDialog()
     connect(ok, &QPushButton::clicked, about, [about] {
         for (QWidget *p = about->parentWidget(); p; p = p->parentWidget()) {
             if (auto *win = qobject_cast<WinWindow *>(p)) {
-                emit win->closeRequested(win->id());
+                if (!win->closeHostTab(about)) // merged with another app: only this tab goes
+                    emit win->closeRequested(win->id());
                 return;
             }
         }
@@ -1897,6 +1898,8 @@ void Desktop::launchPinnedApp(const QString &appId)
         openDriverManager();
     else if (appId == "security")
         openSecurityCenter();
+    else if (appId == "winver")
+        openAboutDialog();
     else if (appId == "eventviewer")
         openEventViewer();
     else if (appId == "devicemanager")
