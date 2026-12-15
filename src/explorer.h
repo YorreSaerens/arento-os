@@ -127,6 +127,7 @@ private:
         enum Kind { Move, Rename, Trash, NewFolder };
         Kind kind;
         QList<QPair<QString, QString>> pairs; // (oldPath, newPath)
+        QStringList removedDirs;              // empty folders removed by a merge-move (undo re-creates them)
     };
 
     void addTab(const QString &path);

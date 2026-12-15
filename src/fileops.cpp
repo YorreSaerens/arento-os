@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <QProcess>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -186,6 +187,58 @@ QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &tr
         return QDir::cleanPath(QDir(topDir).filePath(value));
     }
     return QString();
+}
+
+QStringList volumeTrashFilesDirs(const QString &mountPoint, unsigned uid)
+{
+    QStringList out;
+    const QString top = QDir::cleanPath(mountPoint);
+    if (top.isEmpty())
+        return out;
+    const QString uidText = QString::number(uid);
+    // Method 1: $topdir/.Trash/$uid, valid only when .Trash is a real directory (no symlink) with the sticky bit
+    const QString shared = top + QStringLiteral("/.Trash");
+    struct stat st;
+    if (::lstat(QFile::encodeName(shared).constData(), &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & S_ISVTX)) {
+        const QString files = shared + QLatin1Char('/') + uidText + QStringLiteral("/files");
+        const QFileInfo fi(files);
+        if (fi.isDir() && !QFileInfo(shared + QLatin1Char('/') + uidText).isSymLink())
+            out << files;
+    }
+    // Method 2: $topdir/.Trash-$uid
+    const QString own = top + QStringLiteral("/.Trash-") + uidText;
+    if (!QFileInfo(own).isSymLink() && QFileInfo(own + QStringLiteral("/files")).isDir())
+        out << own + QStringLiteral("/files");
+    return out;
+}
+
+QString trashRootForFiles(const QString &filesDir)
+{
+    const QString trashDir = QFileInfo(QDir::cleanPath(filesDir)).path();
+    const QFileInfo parent(trashDir);
+    // $topdir/.Trash/$uid: the relative Path= of its .trashinfo files is relative to $topdir, the
+    // directory that holds .Trash, so report ".Trash" as the trash directory
+    if (QFileInfo(parent.path()).fileName() == QLatin1String(".Trash"))
+        return parent.path();
+    return trashDir;
+}
+
+QString trashInfoDirForFiles(const QString &filesDir)
+{
+    return QFileInfo(QDir::cleanPath(filesDir)).path() + QStringLiteral("/info");
+}
+
+bool isVolumeTrashFilesDir(const QString &dir, unsigned uid)
+{
+    const QString clean = QDir::cleanPath(dir);
+    const QFileInfo files(clean);
+    if (files.fileName() != QLatin1String("files"))
+        return false;
+    const QString uidText = QString::number(uid);
+    const QFileInfo trash(files.path());
+    if (trash.fileName() == QLatin1String(".Trash-") + uidText)
+        return true;
+    return trash.fileName() == uidText && QFileInfo(trash.path()).fileName() == QLatin1String(".Trash");
 }
 
 QString formatRemainingTime(qint64 seconds)
@@ -522,6 +575,9 @@ bool FileOpWorker::transferItem(const QString &src, const QString &dst, bool mer
                 // The whole folder moved to a free destination: undo it as one item
                 m_result.movedPairs.erase(m_result.movedPairs.begin() + mark, m_result.movedPairs.end());
                 m_result.movedPairs.append({src, dst});
+            } else {
+                // Merged into an existing folder: the emptied source folder is gone, undo must re-create it
+                m_result.removedDirs << src;
             }
         }
         return true;

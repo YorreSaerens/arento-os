@@ -245,18 +245,27 @@ QString trashFilesDir()
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash/files";
 }
 
-QString trashInfoDir()
+// The "files" directory of the trash that `dir` is: the home Prullenbak (also before Trash/files
+// exists on a fresh profile) or a per-volume trash ($topdir/.Trash-$uid, $topdir/.Trash/$uid).
+// Empty when `dir` is no trash folder.
+QString trashFilesDirFor(const QString &dir)
 {
-    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash/info";
+    if (dir.isEmpty())
+        return {};
+    if (QDir::cleanPath(dir) == QDir::cleanPath(trashFilesDir()))
+        return trashFilesDir();
+    const QString canon = QFileInfo(trashFilesDir()).canonicalFilePath();
+    const QString dirCanon = QFileInfo(dir).canonicalFilePath();
+    if (!canon.isEmpty() && dirCanon == canon)
+        return trashFilesDir();
+    if (!dirCanon.isEmpty() && FileOps::isVolumeTrashFilesDir(dirCanon, unsigned(::getuid())))
+        return dirCanon;
+    return {};
 }
 
-// The home Prullenbak, also before Trash/files exists (fresh profile)
 bool isTrashFolder(const QString &dir)
 {
-    if (QDir::cleanPath(dir) == QDir::cleanPath(trashFilesDir()))
-        return true;
-    const QString canon = QFileInfo(trashFilesDir()).canonicalFilePath();
-    return !canon.isEmpty() && QFileInfo(dir).canonicalFilePath() == canon;
+    return !trashFilesDirFor(dir).isEmpty();
 }
 
 // Put files on the system clipboard so other apps / file managers / Explorer windows can paste
@@ -1971,6 +1980,13 @@ void Explorer::rebuildPlaces()
         addPlace("Tag: " + lbl, colorDotIcon(tagColorForName(lbl)), kTagUriPrefix + lbl, 0);
 
     addPlace("Prullenbak", WinIcons::trash(16), trashFilesDir(), 0);
+    // Trash folders of other volumes (freedesktop: $topdir/.Trash-$uid and $topdir/.Trash/$uid)
+    for (const DriveVolume &v : driveVolumes()) {
+        for (const QString &tdir : FileOps::volumeTrashFilesDirs(v.mountPoint, unsigned(::getuid()))) {
+            const QString vname = v.label.isEmpty() ? QFileInfo(v.mountPoint).fileName() : v.label;
+            addPlace("Prullenbak (" + (vname.isEmpty() ? v.mountPoint : vname) + ")", WinIcons::trash(16), tdir, 0);
+        }
+    }
 }
 
 void Explorer::rebuildBreadcrumbs(const QString &path)
@@ -2704,9 +2720,8 @@ void Explorer::navigate(const QString &path, bool addToHistory)
     rebuildBreadcrumbs(p);
 
     const QString homeCanon = QFileInfo(QDir::homePath()).canonicalFilePath();
-    const QString trashCanon = QFileInfo(trashFilesDir()).canonicalFilePath();
     const bool isHome = (p == homeCanon);
-    const bool isTrash = (!trashCanon.isEmpty() && p == trashCanon);
+    const bool isTrash = !isVirtualUri(p) && isTrashFolder(p);
 
     if (m_homePills)
         m_homePills->setVisible(isHome);
@@ -3079,8 +3094,7 @@ void Explorer::buildItemContextMenu(QMenu *menu, const QPersistentModelIndex &id
     const QString path = m_model->filePath(idx);
     const QFileInfo fi(path);
     const QString lower = path.toLower();
-    const QString trashCanon = QFileInfo(trashFilesDir()).canonicalFilePath();
-    const bool inTrash = !trashCanon.isEmpty() && QFileInfo(m_currentPath).canonicalFilePath() == trashCanon;
+    const bool inTrash = !isVirtualUri(m_currentPath) && isTrashFolder(m_currentPath);
 
     if (inTrash) {
         ContextMenu::addItem(menu, "undo", "Terugzetten", [this] { restoreFromTrash(); });
@@ -3212,8 +3226,7 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
         const QString path = m_model->filePath(idx);
         const QFileInfo fi(path);
         const QString lower = path.toLower();
-        const QString trashCanonMenu = QFileInfo(trashFilesDir()).canonicalFilePath();
-        if (!trashCanonMenu.isEmpty() && QFileInfo(m_currentPath).canonicalFilePath() == trashCanonMenu) {
+        if (!isVirtualUri(m_currentPath) && isTrashFolder(m_currentPath)) {
             menu.addAction("Terugzetten", this, &Explorer::restoreFromTrash);
             menu.addSeparator();
         }
@@ -3488,10 +3501,11 @@ FileOpProgressDialog *Explorer::runFileOperation(const QStringList &sources, con
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     connect(dlg, &FileOpProgressDialog::operationFinished, this, [this, dlg, move] {
         const FileOpResult res = dlg->result();
-        if (move && !res.movedPairs.isEmpty()) {
+        if (move && (!res.movedPairs.isEmpty() || !res.removedDirs.isEmpty())) {
             UndoEntry u;
             u.kind = UndoEntry::Move;
             u.pairs = res.movedPairs;
+            u.removedDirs = res.removedDirs;
             m_undoStack.append(u);
             m_redoStack.clear();
         }
@@ -3977,14 +3991,19 @@ void Explorer::emptyTrash()
             QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
         return;
     int failed = 0;
-    for (const auto &e : QDir(trashFilesDir()).entryInfoList(
+    // Empty the trash that is on screen (home or a per-volume trash)
+    QString filesDir = isVirtualUri(m_currentPath) ? QString() : trashFilesDirFor(m_currentPath);
+    if (filesDir.isEmpty())
+        filesDir = trashFilesDir();
+    const QString infoDir = FileOps::trashInfoDirForFiles(filesDir);
+    for (const auto &e : QDir(filesDir).entryInfoList(
              QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) {
         // Never follow a directory symlink into its target when emptying the Trash
         const bool removed = (!e.isSymLink() && e.isDir())
             ? QDir(e.absoluteFilePath()).removeRecursively()
             : QFile::remove(e.absoluteFilePath());
         if (removed)
-            QFile::remove(QDir(trashInfoDir()).filePath(e.fileName() + ".trashinfo"));
+            QFile::remove(QDir(infoDir).filePath(e.fileName() + ".trashinfo"));
         else
             ++failed;
     }
@@ -3997,9 +4016,13 @@ void Explorer::restoreFromTrash()
 {
     const auto sel = selectedFileIndexes();
     if (sel.isEmpty()) return;
-    const QString filesDir = QDir::cleanPath(trashFilesDir());
+    QString filesDir = isVirtualUri(m_currentPath) ? QString() : trashFilesDirFor(m_currentPath);
+    if (filesDir.isEmpty())
+        filesDir = trashFilesDir();
+    filesDir = QDir::cleanPath(filesDir);
     const QString filesCanon = QFileInfo(filesDir).canonicalFilePath();
-    const QString trashDir = QFileInfo(filesDir).path(); // .../Trash
+    const QString trashDir = FileOps::trashRootForFiles(filesDir); // .../Trash, or $topdir/.Trash-$uid
+    const QString infoDir = FileOps::trashInfoDirForFiles(filesDir);
     QList<QPair<QString, QString>> items;
     QHash<QString, QString> infoForSrc;
     for (const auto &i : sel) {
@@ -4007,7 +4030,7 @@ void Explorer::restoreFromTrash()
         const QFileInfo sfi(src);
         // Only top-level entries of Trash/files carry a .trashinfo
         if (QFileInfo(sfi.absolutePath()).canonicalFilePath() != filesCanon) continue;
-        const QString infoFile = QDir(trashInfoDir()).filePath(sfi.fileName() + ".trashinfo");
+        const QString infoFile = QDir(infoDir).filePath(sfi.fileName() + ".trashinfo");
         QString target;
         QFile f(infoFile);
         if (f.open(QIODevice::ReadOnly))
@@ -4391,6 +4414,11 @@ void Explorer::undoLastAction()
     }
     const UndoEntry u = m_undoStack.takeLast();
     int undone = 0;
+    // Folders that a merge-move emptied and removed come back first (empty, parents as needed)
+    for (const QString &d : u.removedDirs) {
+        if (QDir().mkpath(d))
+            ++undone;
+    }
     for (const auto &pr : u.pairs) {
         const QString &origPath = pr.first;
         const QString &newPath = pr.second;
@@ -4409,7 +4437,8 @@ void Explorer::undoLastAction()
             QDir().mkpath(QFileInfo(origPath).absolutePath());
             if (QFile::rename(newPath, origPath)) {
                 if (u.kind == UndoEntry::Trash)
-                    QFile::remove(QDir(trashInfoDir()).filePath(QFileInfo(newPath).fileName() + ".trashinfo"));
+                    QFile::remove(QDir(FileOps::trashInfoDirForFiles(QFileInfo(newPath).absolutePath()))
+                                      .filePath(QFileInfo(newPath).fileName() + ".trashinfo"));
                 ++undone;
             }
         }
@@ -4437,6 +4466,12 @@ void Explorer::redoLastAction()
             QDir().mkpath(QFileInfo(newPath).absolutePath());
             if (QFile::rename(origPath, newPath)) ++redone;
         }
+    }
+    // Remove the re-created folders again, only when empty (rmdir never touches content)
+    // (recorded children-first, so walking forward removes the deepest folder first)
+    for (const QString &d : u.removedDirs) {
+        if (QDir().rmdir(d))
+            ++redone;
     }
     if (redone > 0)
         m_undoStack.append(u);

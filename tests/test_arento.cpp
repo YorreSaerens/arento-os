@@ -9,6 +9,7 @@
 #include <iostream>
 #ifdef Q_OS_UNIX
 #include <unistd.h>
+#include <sys/stat.h>
 #endif
 
 #include "security.h"
@@ -1189,6 +1190,32 @@ int main(int argc, char *argv[])
                           FileOps::trashInfoOriginalPath("[Trash Info]\nPath=foto%201.jpg\n", "/media/usb/.Trash-1000") == "/media/usb/foto 1.jpg" &&
                           FileOps::trashInfoOriginalPath("[Other]\nPath=/x\n", "/t").isEmpty(),
                           "FileOps::trashInfoOriginalPath follows the freedesktop Trash spec (Path=, percent-encoding, relative)");
+            {
+                // Per-volume trash (freedesktop spec): $topdir/.Trash-$uid and a sticky $topdir/.Trash/$uid
+                QTemporaryDir vol;
+                const unsigned uid = unsigned(::getuid());
+                const QString top = vol.path();
+                QDir().mkpath(top + "/.Trash-" + QString::number(uid) + "/files");
+                QDir().mkpath(top + "/.Trash/" + QString::number(uid) + "/files");
+                const QStringList noSticky = FileOps::volumeTrashFilesDirs(top, uid);
+                ARENTO_ASSERT(noSticky == QStringList{top + "/.Trash-" + QString::number(uid) + "/files"},
+                              ".Trash without the sticky bit is ignored; .Trash-$uid is found");
+                ::chmod(QFile::encodeName(top + "/.Trash").constData(), 01777);
+                const QStringList both = FileOps::volumeTrashFilesDirs(top, uid);
+                ARENTO_ASSERT(both.size() == 2 && both.contains(top + "/.Trash/" + QString::number(uid) + "/files"),
+                              "A sticky .Trash/$uid is found too");
+                ARENTO_ASSERT(FileOps::isVolumeTrashFilesDir(both.at(0), uid) && FileOps::isVolumeTrashFilesDir(both.at(1), uid) &&
+                              !FileOps::isVolumeTrashFilesDir(top + "/.Trash-" + QString::number(uid + 1) + "/files", uid) &&
+                              !FileOps::isVolumeTrashFilesDir(top + "/files", uid),
+                              "Only this user's per-volume trash folders are recognised");
+                ARENTO_ASSERT(FileOps::trashInfoDirForFiles(top + "/.Trash-7/files") == top + "/.Trash-7/info",
+                              "The info directory is the sibling of the trash files directory");
+                const QString sharedFiles = top + "/.Trash/" + QString::number(uid) + "/files";
+                ARENTO_ASSERT(FileOps::trashInfoOriginalPath("[Trash Info]\nPath=docs/a.txt\n", FileOps::trashRootForFiles(sharedFiles)) == top + "/docs/a.txt" &&
+                              FileOps::trashInfoOriginalPath("[Trash Info]\nPath=docs/a.txt\n",
+                                                             FileOps::trashRootForFiles(top + "/.Trash-" + QString::number(uid) + "/files")) == top + "/docs/a.txt",
+                              "A relative Path= in a per-volume trash is relative to the volume's top directory");
+            }
             ARENTO_ASSERT(FileOps::formatRemainingTime(65).contains("1 minuut") && FileOps::formatRemainingTime(-1) == "Berekenen...",
                           "FileOps::formatRemainingTime renders Dutch remaining-time labels");
 
@@ -1254,6 +1281,8 @@ int main(int argc, char *argv[])
                 onlyMoved = onlyMoved && pr.second != to + "/map";
             ARENTO_ASSERT(onlyMoved && !QFileInfo::exists(from + "/map") && QFileInfo::exists(to + "/map/bestaand.txt"),
                           "A folder merge records the moved files, not the destination folder");
+            ARENTO_ASSERT(mm.removedDirs == QStringList{from + "/map"},
+                          "A folder merge records the emptied source folder so Undo can re-create it");
 #endif
         }
 

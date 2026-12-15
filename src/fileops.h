@@ -25,6 +25,7 @@ struct FileOpResult {
     int processedCount = 0;
     int skippedCount = 0;
     QList<QPair<QString, QString>> movedPairs; // (src, dst) for Ctrl+Z undo / Trash restore
+    QStringList removedDirs;                   // emptied source folders that were removed after a merge (undo re-creates them)
     QStringList createdPaths;                  // top-level destinations that were written
     QStringList errors;
 };
@@ -48,6 +49,16 @@ Qt::DropAction dropActionForModifiers(Qt::KeyboardModifiers mods);
 // freedesktop.org Trash spec: original location from a .trashinfo file ("Path=" key,
 // percent-encoded; relative paths are relative to the directory containing the trash dir).
 QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &trashDir);
+
+// Per-volume trash directories (freedesktop spec): the existing "files" directories of
+// $topdir/.Trash/$uid (only when .Trash is a sticky, non-symlink directory) and $topdir/.Trash-$uid.
+QStringList volumeTrashFilesDirs(const QString &mountPoint, unsigned uid);
+// The "info" directory belonging to a trash "files" directory (its sibling).
+QString trashInfoDirForFiles(const QString &filesDir);
+// The directory to pass as `trashDir` to trashInfoOriginalPath() for a "files" directory.
+QString trashRootForFiles(const QString &filesDir);
+// True when `dir` is <top>/.Trash-<uid>/files or <top>/.Trash/<uid>/files for this uid (path shape only).
+bool isVolumeTrashFilesDir(const QString &dir, unsigned uid);
 
 // "ongeveer 1 minuut en 5 seconden"-style remaining-time label.
 QString formatRemainingTime(qint64 seconds);
