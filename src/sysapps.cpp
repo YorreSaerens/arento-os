@@ -17,6 +17,7 @@
 #include <QDateTime>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QPointer>
 
 // ============================================================================
@@ -134,7 +135,16 @@ QList<EventViewerApp::LogRecord> EventViewerApp::parseJournalJsonLines(const QSt
         rec.unit = o.value("SYSLOG_IDENTIFIER").toString();
         if (rec.unit.isEmpty())
             rec.unit = o.value("_SYSTEMD_UNIT").toString("systeem");
-        rec.message = o.value("MESSAGE").toString();
+        const QJsonValue msg = o.value("MESSAGE");
+        if (msg.isArray()) {
+            // journald writes a message that is not valid UTF-8 as an array of bytes
+            QByteArray bytes;
+            for (const QJsonValue &b : msg.toArray())
+                bytes.append(char(b.toInt()));
+            rec.message = QString::fromUtf8(bytes);
+        } else {
+            rec.message = msg.toString();
+        }
         out.append(rec);
     }
     return out;
@@ -150,8 +160,9 @@ void EventViewerApp::refreshLogs()
     else if (idx == 3) args << "-p" << "info..notice";
 
     QPointer<EventViewerApp> self(this);
-    AsyncProc::run("journalctl", args, this, [self](int, const QString &out, const QString &) {
-        if (!self) return;
+    const int gen = ++m_refreshGen;
+    AsyncProc::run("journalctl", args, this, [self, gen](int, const QString &out, const QString &) {
+        if (!self || self->m_refreshGen != gen) return;
         self->m_records = parseJournalJsonLines(out);
         self->applyFilter();
     });
@@ -308,6 +319,7 @@ void DeviceManagerApp::refreshDevices()
 {
     m_tree->clear();
     m_status->setText("Apparaten scannen...");
+    const int gen = ++m_scanGen;
 
     // 1. Input devices from sysfs (fast local read)
     QList<QPair<QString, QString>> inputs;
@@ -323,8 +335,8 @@ void DeviceManagerApp::refreshDevices()
 
     QPointer<DeviceManagerApp> self(this);
     // 2. PCI devices via lspci
-    AsyncProc::run("lspci", {}, this, [self](int, const QString &out, const QString &) {
-        if (!self) return;
+    AsyncProc::run("lspci", {}, this, [self, gen](int, const QString &out, const QString &) {
+        if (!self || self->m_scanGen != gen) return;
         QList<QPair<QString, QString>> gpu, net, audio, other;
         for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
             const QString slot = ln.section(' ', 0, 0);
@@ -348,8 +360,8 @@ void DeviceManagerApp::refreshDevices()
     });
 
     // 3. USB devices via lsusb
-    AsyncProc::run("lsusb", {}, this, [self](int, const QString &out, const QString &) {
-        if (!self) return;
+    AsyncProc::run("lsusb", {}, this, [self, gen](int, const QString &out, const QString &) {
+        if (!self || self->m_scanGen != gen) return;
         QList<QPair<QString, QString>> usb;
         for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
             const QString id = ln.section("ID ", 1, 1).section(' ', 0, 0);
@@ -360,8 +372,8 @@ void DeviceManagerApp::refreshDevices()
     });
 
     // 4. Storage drives via lsblk
-    AsyncProc::run("lsblk", {"-dn", "-o", "NAME,MODEL,SIZE,TYPE"}, this, [self](int, const QString &out, const QString &) {
-        if (!self) return;
+    AsyncProc::run("lsblk", {"-dn", "-o", "NAME,MODEL,SIZE,TYPE"}, this, [self, gen](int, const QString &out, const QString &) {
+        if (!self || self->m_scanGen != gen) return;
         QList<QPair<QString, QString>> disks;
         for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
             const QStringList p = ln.simplified().split(' ');

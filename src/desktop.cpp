@@ -376,6 +376,9 @@ Desktop::Desktop(QWidget *parent)
             m_x11->toggleWindow(m_extSnapGroups.value(xid));
         m_x11->toggleWindow(xid);
     });
+    connect(m_taskbar, &Taskbar::closeExternalWindowRequested, this, [this](unsigned long xid) {
+        if (m_x11) m_x11->closeWindow(xid);
+    });
 
     connect(m_startMenu, &StartMenu::shutdownRequested, qApp, &QApplication::quit);
     connect(m_startMenu, &StartMenu::openAppRequested, this, &Desktop::launchPinnedApp);
@@ -1909,6 +1912,12 @@ bool Desktop::runSystemAction(const QString &act)
         return takeFullScreenshot();
     if (act == "dark_on")            applyGlobalTheme(true);
     else if (act == "dark_off")      applyGlobalTheme(false);
+    else if (act == "snaplayouts") {
+        if (m_snapBar && QSettings("Arento", "ArentoOS").value("multitasking/snapLayouts", true).toBool()) {
+            if (m_snapBar->isVisible()) m_snapBar->hideAnimated();
+            else m_snapBar->showInteractive(width());
+        }
+    }
     else if (act == "lock")          lockScreen();
     else if (act == "colorpicker")   openColorPicker();
     else if (act == "magnifier")     { if (m_magnifier) m_magnifier->toggleOpen(); }
@@ -2079,6 +2088,9 @@ void Desktop::connectSecondaryTaskbarSignals(Taskbar *tb)
         if (m_extSnapGroups.contains(xid))
             m_x11->toggleWindow(m_extSnapGroups.value(xid));
         m_x11->toggleWindow(xid);
+    });
+    connect(tb, &Taskbar::closeExternalWindowRequested, this, [this](unsigned long xid) {
+        if (m_x11) m_x11->closeWindow(xid);
     });
 }
 
@@ -3918,7 +3930,7 @@ void Desktop::showAppPreview(const QString &appId, const QPoint &globalTopCenter
     QString extTitle;
     if (matchId == -1 && m_x11) {
         for (const auto &ew : m_x11->windows()) {
-            if (ew.mappedAppId == appId) {
+            if (ew.mappedAppId == appId || appId == QString("ext:%1").arg(ew.xid)) {
                 extXid = ew.xid;
                 extTitle = ew.title;
                 break;

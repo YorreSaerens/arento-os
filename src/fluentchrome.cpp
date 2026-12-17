@@ -366,7 +366,10 @@ QString generateOpenboxAppRules()
 
 bool applyWineDecorations(const QString &winePrefix, bool dark)
 {
-    const QString prefix = winePrefix.isEmpty() ? (QDir::homePath() + "/.wine") : winePrefix;
+    // An explicit prefix wins, then the WINEPREFIX the desktop itself runs with, then ~/.wine
+    const QString envPrefix = qEnvironmentVariable("WINEPREFIX");
+    const QString prefix = !winePrefix.isEmpty() ? winePrefix
+                         : (!envPrefix.isEmpty() ? envPrefix : (QDir::homePath() + "/.wine"));
     if (!QDir(prefix).exists())
         return false;
 
@@ -393,7 +396,8 @@ bool applyWineDecorations(const QString &winePrefix, bool dark)
         return false;
 
     if (!QStandardPaths::findExecutable("wine").isEmpty()) {
-        QProcess::startDetached("wine", {"regedit", "/S", regPath});
+        // The registry belongs to this prefix, not to the default ~/.wine
+        QProcess::startDetached("env", {"WINEPREFIX=" + prefix, "wine", "regedit", "/S", regPath});
     }
     return true;
 }

@@ -573,6 +573,26 @@ Taskbar::Taskbar(QWidget *parent)
         m_centerLayout->addWidget(btn);
     }
 
+    // Restore the order the user dragged the pinned apps into
+    {
+        const QStringList saved = QSettings("Arento", "ArentoOS").value("taskbar/pinnedOrder").toStringList();
+        QStringList ord;
+        for (const QString &id : saved) {
+            if (m_pinnedOrder.contains(id) && !ord.contains(id)) ord << id;
+        }
+        for (const QString &id : std::as_const(m_pinnedOrder)) {
+            if (!ord.contains(id)) ord << id;
+        }
+        m_pinnedOrder = ord;
+        const int base = m_centerLayout->indexOf(m_taskView) + 1;
+        for (int i = 0; i < m_pinnedOrder.size(); ++i) {
+            if (auto *b = m_pinnedButtons.value(m_pinnedOrder[i], nullptr)) {
+                m_centerLayout->removeWidget(b);
+                m_centerLayout->insertWidget(base + i, b);
+            }
+        }
+    }
+
     // Overflow (...) button shown automatically when open apps exceed taskbar width
     m_overflowBtn = new QPushButton("\u2026", m_centerBox);
     m_overflowBtn->setObjectName("iconBtn");
@@ -809,8 +829,13 @@ void Taskbar::fetchLiveWeather()
 {
     // AsyncProc: curl is not a child of the taskbar, so destroying the taskbar while it runs
     // cannot call back into the already-deleted weather label
+    // Same location setting as the weather widget, not a fixed city
+    const QSettings cfg("Arento", "ArentoOS");
+    const double lat = cfg.value("weather/latitude", 51.05).toDouble();
+    const double lon = cfg.value("weather/longitude", 3.72).toDouble();
     AsyncProc::run("curl", {"-s", "--max-time", "4",
-                            "https://api.open-meteo.com/v1/forecast?latitude=51.05&longitude=3.72&current_weather=true"},
+                            QString("https://api.open-meteo.com/v1/forecast?latitude=%1&longitude=%2&current_weather=true")
+                                .arg(lat, 0, 'f', 2).arg(lon, 0, 'f', 2)},
                    this, [this](int code, const QString &out, const QString &) {
         if (code == 0 && m_weatherText) {
             const auto doc = QJsonDocument::fromJson(out.toUtf8());
@@ -1104,6 +1129,18 @@ void Taskbar::setExternalWindows(const QList<ExternalWindow> &windows, unsigned 
             btn->setLabelMode(m_combineMode == 1, ew.title);
             const unsigned long xid = ew.xid;
             connect(btn, &QPushButton::clicked, this, [this, xid] { emit externalWindowClicked(xid); });
+            connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, xid](const QPoint &pos) {
+                QMenu m(this);
+                m.addAction(btn->icon(), btn->toolTip(), this, [this, xid] { emit externalWindowClicked(xid); });
+                m.addSeparator();
+                ContextMenu::addItem(&m, "close", "Venster sluiten", [this, xid] { emit closeExternalWindowRequested(xid); });
+                m.exec(btn->mapToGlobal(pos));
+            });
+            const QString extId = QString("ext:%1").arg(ew.xid);
+            btn->onEnter = [this, btn, extId] {
+                emit appHovered(extId, btn->mapToGlobal(QPoint(btn->width() / 2, 0)));
+            };
+            btn->onLeave = [this] { emit appHoverLeft(); };
             m_dynamicExtButtons.insert(ew.xid, btn);
             const int ovIdx = m_overflowBtn ? m_centerLayout->indexOf(m_overflowBtn) : -1;
             if (ovIdx >= 0) m_centerLayout->insertWidget(ovIdx, btn);
@@ -1387,12 +1424,10 @@ void Taskbar::setNotificationCount(int count)
     if (count > 0) {
         m_notifBadge->setText(count > 9 ? "9+" : QString::number(count));
         m_notifBadge->show();
-        m_clockPill->setFixedSize(130, 38);
     } else {
         m_notifBadge->hide();
-        m_clockPill->setFixedSize(110, 38);
     }
-    layoutItems();
+    updateClock();
 }
 
 void Taskbar::setExternalTrayItems(const QList<SniTrayItem> &items)
@@ -1692,6 +1727,15 @@ QString Taskbar::clockText(const QDateTime &now, bool showSeconds)
 void Taskbar::updateClock()
 {
     m_clockLabel->setText(clockText(QDateTime::currentDateTime(), m_showSeconds));
+    // The pill follows the text (seconds, long date formats) instead of a fixed width
+    const QFontMetrics fm(m_clockLabel->font());
+    int textW = 0;
+    for (const QString &line : m_clockLabel->text().split('\n'))
+        textW = qMax(textW, fm.horizontalAdvance(line));
+    int w = 8 + textW + 8 + 8 + 20; // margins, spacing, bell
+    if (m_notifBadge && !m_notifBadge->isHidden())
+        w += 8 + 18;
+    m_clockPill->setFixedSize(qMax(w, m_notifBadge && !m_notifBadge->isHidden() ? 130 : 110), 38);
     layoutItems();
 }
 

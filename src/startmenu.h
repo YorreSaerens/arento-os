@@ -43,6 +43,8 @@ public:
     bool renameFolder(const QString &folderId, const QString &newName);
     int folderCount() const { return m_folders.size(); }
     void unpinApp(const QString &appId);
+    void savePinnedState() const;
+    void loadPinnedState();
     void setLayoutMode(LayoutMode mode);
     LayoutMode layoutMode() const { return m_layoutMode; }
 
