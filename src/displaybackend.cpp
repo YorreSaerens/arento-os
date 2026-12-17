@@ -91,6 +91,7 @@ struct WlrLayerClient {
     bool hasFractionalScaleV1 = false;
     bool hasColorManagementV1 = false;
     QHash<QWidget *, zwlr_layer_surface_v1 *> surfaces;
+    QHash<QWidget *, QPair<wl_surface *, wl_output *>> boundTo;
 
     static WlrLayerClient &instance()
     {
@@ -180,6 +181,15 @@ struct WlrLayerClient {
             wlOut = static_cast<wl_output *>(pni->nativeResourceForScreen("output", scr));
 
         zwlr_layer_surface_v1 *ls = surfaces.value(w, nullptr);
+        // A layer surface belongs to the wl_surface and output it was created with: hiding a
+        // widget replaces the former, and the latter cannot be changed afterwards
+        if (ls && boundTo.value(w) != qMakePair(wlSurf, wlOut)) {
+            wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 7, nullptr,
+                                   wl_proxy_get_version(reinterpret_cast<wl_proxy *>(ls)),
+                                   WL_MARSHAL_FLAG_DESTROY);
+            surfaces.remove(w);
+            ls = nullptr;
+        }
         if (!ls) {
             const QByteArray ns = cfg.scope.toUtf8();
             ls = reinterpret_cast<zwlr_layer_surface_v1 *>(wl_proxy_marshal_flags(
@@ -192,6 +202,7 @@ struct WlrLayerClient {
                                   reinterpret_cast<void (**)(void)>(const_cast<zwlr_layer_surface_v1_listener *>(&lsListener)),
                                   w);
             surfaces.insert(w, ls);
+            boundTo.insert(w, qMakePair(wlSurf, wlOut));
             QObject::connect(w, &QObject::destroyed, [w]() {
                 if (auto *old = WlrLayerClient::instance().surfaces.take(w)) {
                     wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(old), 7, nullptr,
@@ -228,6 +239,31 @@ struct WlrLayerClient {
             kbMode = 1u;
         wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 4, nullptr, ver, 0, kbMode);
         wl_surface_commit(wlSurf);
+        wl_display_flush(display);
+        return true;
+    }
+
+    bool setPlacement(QWidget *w, const QMargins &margins)
+    {
+        auto *ls = surfaces.value(w, nullptr);
+        if (!ls || !display) return false;
+        const uint32_t ver = wl_proxy_get_version(reinterpret_cast<wl_proxy *>(ls));
+        // Opcode 0: set_size(width, height)
+        wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 0, nullptr, ver, 0,
+                               static_cast<uint32_t>(qMax(0, w->width())),
+                               static_cast<uint32_t>(qMax(0, w->height())));
+        // Opcode 3: set_margin(top, right, bottom, left)
+        wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 3, nullptr, ver, 0,
+                               static_cast<int32_t>(margins.top()),
+                               static_cast<int32_t>(margins.right()),
+                               static_cast<int32_t>(margins.bottom()),
+                               static_cast<int32_t>(margins.left()));
+        if (auto *pni = QGuiApplication::platformNativeInterface()) {
+            if (auto *qw = w->windowHandle()) {
+                if (auto *wlSurf = static_cast<wl_surface *>(pni->nativeResourceForWindow("surface", qw)))
+                    wl_surface_commit(wlSurf);
+            }
+        }
         wl_display_flush(display);
         return true;
     }
@@ -747,6 +783,26 @@ bool updateExclusiveZone(QWidget *w, int exclusiveZone)
         return applyX11DockStrut(w, cfg);
     }
 
+    return false;
+}
+
+bool updateLayerGeometry(QWidget *w, const QMargins &margins)
+{
+    if (!w || !isWayland())
+        return false;
+#if defined(ARENTO_HAS_LAYERSHELLQT)
+    if (QWindow *qw = w->windowHandle()) {
+        if (auto *lsw = LayerShellQt::Window::get(qw)) {
+            lsw->setMargins(margins);
+            w->update(); // applied with the next surface commit
+            return true;
+        }
+    }
+#elif defined(ARENTO_HAS_WLR_LAYER_SHELL)
+    return WlrLayerClient::instance().setPlacement(w, margins);
+#else
+    Q_UNUSED(margins);
+#endif
     return false;
 }
 

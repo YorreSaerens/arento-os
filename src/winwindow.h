@@ -88,6 +88,7 @@ public:
     bool isPictureInPicture() const { return m_pipMode; }
     void addTabbedContent(const QString &tabTitle, QWidget *otherContent);
     int tabCount() const;
+    bool canCloseAllContent();
     // Closes the merged tab that holds child; false when the window is not merged
     bool closeHostTab(QWidget *child);
     void setOnAllDesktops(bool sticky) { m_onAllDesktops = sticky; }
