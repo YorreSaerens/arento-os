@@ -2,6 +2,7 @@
 #include <QDialog>
 #include <QWidget>
 #include <QList>
+#include <QMargins>
 #include <QPixmap>
 #include <QRect>
 #include <QString>
@@ -34,6 +35,10 @@ private:
     bool m_hasSelection = false;
 };
 
+// Refreshes an internal-window source from its window (nullptr when it no longer exists).
+// Returns false if that window is gone; screens and external windows are left unchanged.
+bool revalidateShareSource(ScreenCastSource &src, const QWidget *window);
+
 // Click-through 3px crimson-red border & floating "Stoppen" pill around the actively shared screen/window
 class ScreenShareBorderOverlay : public QWidget
 {
@@ -62,6 +67,8 @@ private:
 
 namespace ScreenCastPortal {
 // Generates and writes ~/.config/xdg-desktop-portal-wlr/config pointing to Arento's visual picker
+// Top/left layer-shell margins that put a top-left anchored surface at a global rectangle
+QMargins layerMarginsFor(const QRect &global, const QRect &screenGeom);
 QString generatePortalWlrConfig();
 bool ensurePortalWlrConfigured();
 } // namespace ScreenCastPortal

@@ -2,6 +2,8 @@
 #include <QWidget>
 #include <QString>
 #include <QStringList>
+#include <QPointer>
+#include <functional>
 
 class QLabel;
 class QPushButton;
@@ -30,9 +32,17 @@ struct StackStatus {
     bool hasWinetricks = false;
     bool hasGamescope = false;
     QString protonPath;
-    QString gpuName;
+    QString gpuName; // filled once queryGpuName() has run; a generic name until then
 };
-StackStatus probeGamingStack();
+StackStatus probeGamingStack(); // no subprocesses: safe on the GUI thread
+
+// Runs lspci in the background (once) and reports the graphics adapter name
+void queryGpuName(QObject *context, std::function<void(const QString &)> onName);
+QString gpuNameFromLspci(const QString &lspciOutput);
+
+// Asks a recorder to finish ('q' for ffmpeg, SIGINT for wf-recorder) without blocking;
+// terminates it after graceMs and kills it after another graceMs. onDone runs when it exited.
+void stopRecorderAsync(QProcess *proc, int graceMs, std::function<void()> onDone);
 
 // Unified game library entry across Steam, Heroic (Epic/GOG), and Arento Wine prefixes
 struct GameEntry {
@@ -84,6 +94,7 @@ private:
     QTimer *m_timer = nullptr;
     QProcess *m_recProc = nullptr;
     QProcess *m_replayProc = nullptr;
+    QPointer<QProcess> m_replayStopping; // still writing its last segment
     QString m_recPath;
     qint64 m_prevIdle = 0;
     qint64 m_prevTotal = 0;

@@ -1,4 +1,8 @@
 #include "explorerextras.h"
+#include "asynctask.h"
+#include <QCryptographicHash>
+#include <QFile>
+#include <QTimer>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
@@ -142,20 +146,34 @@ QStringList supportedGvfsSchemes()
 
 bool mountGvfsUri(const QString &uri, const QString &user, const QString &password)
 {
-    if (uri.trimmed().isEmpty()) return false;
+    const QString cleanUri = uri.trimmed();
+    if (cleanUri.isEmpty()) return false;
+    bool allowedScheme = false;
+    for (const QString &scheme : supportedGvfsSchemes()) {
+        if (cleanUri.startsWith(scheme, Qt::CaseInsensitive)) {
+            allowedScheme = true;
+            break;
+        }
+    }
+    if (!allowedScheme || cleanUri.contains('\n') || cleanUri.contains('\r') || cleanUri.contains(QChar(0)))
+        return false;
     // Persist password in GNOME Keyring / libsecret via secret-tool when provided
     if (!user.isEmpty() && !password.isEmpty() && !QStandardPaths::findExecutable("secret-tool").isEmpty()) {
-        QProcess sp;
-        sp.start("secret-tool", {"store", "--label=Arento GVFS " + uri, "uri", uri, "user", user});
-        if (sp.waitForStarted(400)) {
-            sp.write(password.toUtf8());
-            sp.closeWriteChannel();
-            sp.waitForFinished(800);
-        }
+        // Asynchronous: an unlock prompt of the keyring must not freeze the caller
+        auto *sp = new QProcess(QCoreApplication::instance());
+        QObject::connect(sp, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), sp, &QObject::deleteLater);
+        QObject::connect(sp, &QProcess::errorOccurred, sp, [sp] {
+            if (sp->state() == QProcess::NotRunning)
+                sp->deleteLater();
+        });
+        QTimer::singleShot(60000, sp, &QProcess::kill);
+        sp->start("secret-tool", {"store", "--label=Arento GVFS " + cleanUri, "--", "uri", cleanUri, "user", user});
+        sp->write(password.toUtf8());
+        sp->closeWriteChannel();
     }
     if (QStandardPaths::findExecutable("gio").isEmpty())
         return false;
-    return QProcess::startDetached("gio", {"mount", uri});
+    return QProcess::startDetached("gio", {"mount", "--", cleanUri});
 }
 
 QList<GvfsMountInfo> parseGvfsMounts(const QString &gioMountOutput)
@@ -172,17 +190,40 @@ QList<GvfsMountInfo> parseGvfsMounts(const QString &gioMountOutput)
     return res;
 }
 
-QList<FolderUsage> scanLargestFolders(const QString &rootDir, int maxFolders)
+QByteArray sha256OfFile(const QString &path, const std::atomic_bool *cancel)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    for (;;) {
+        if (cancel && cancel->load())
+            return {};
+        const QByteArray chunk = f.read(1024 * 1024);
+        if (chunk.isEmpty())
+            break;
+        hash.addData(chunk);
+    }
+    if (f.error() != QFileDevice::NoError)
+        return {};
+    return hash.result().toHex();
+}
+
+QList<FolderUsage> scanLargestFolders(const QString &rootDir, int maxFolders, const std::atomic_bool *cancel)
 {
     QList<FolderUsage> list;
     QDir root(rootDir);
     if (!root.exists()) return list;
 
-    for (const QFileInfo &sub : root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+    // Hidden folders (.cache, .local, .var) count; symlinks would count data that lives elsewhere
+    const QDir::Filters hiddenNoLinks = QDir::Hidden | QDir::NoSymLinks;
+    for (const QFileInfo &sub : root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | hiddenNoLinks)) {
+        if (cancel && cancel->load())
+            break; // constructing the iterator already walks the tree
         qint64 total = 0;
-        QDirIterator it(sub.absoluteFilePath(), QDir::Files, QDirIterator::Subdirectories);
+        QDirIterator it(sub.absoluteFilePath(), QDir::Files | hiddenNoLinks, QDirIterator::Subdirectories);
         int cap = 0;
-        while (it.hasNext() && cap < 4000) {
+        while (it.hasNext() && cap < 4000 && !(cancel && cancel->load())) {
             it.next();
             total += it.fileInfo().size();
             ++cap;
@@ -303,15 +344,34 @@ DiskTreemapDialog::DiskTreemapDialog(const QString &rootDir, bool dark, QWidget 
     Q_UNUSED(dark);
     setWindowTitle("Schijfruimte-analyser (Grootste mappen) — " + rootDir);
     resize(640, 420);
-    m_usages = ExplorerExtras::scanLargestFolders(rootDir, 12);
+    m_cancel = std::make_shared<std::atomic_bool>(false);
 
     auto *vl = new QVBoxLayout(this);
     vl->setContentsMargins(16, 14, 16, 14);
     vl->setSpacing(10);
     vl->addWidget(new QLabel(QString("<b>Grootste mappen in %1</b>").arg(rootDir), this));
-    vl->addWidget(new TreemapCanvas(m_usages, this), 1);
+    auto *busy = new QLabel("Schijfruimte wordt geanalyseerd...", this);
+    busy->setAlignment(Qt::AlignCenter);
+    busy->setMinimumSize(560, 320);
+    vl->addWidget(busy, 1);
 
     auto *closeBtn = new QPushButton("Sluiten", this);
     connect(closeBtn, &QPushButton::clicked, this, &QDialog::accept);
     vl->addWidget(closeBtn, 0, Qt::AlignRight);
+
+    AsyncTask::run(this,
+        [rootDir, cancel = m_cancel] {
+            return ExplorerExtras::scanLargestFolders(rootDir, 12, cancel.get());
+        },
+        [this, vl, busy](const QList<ExplorerExtras::FolderUsage> &usages) {
+            m_usages = usages;
+            m_scanning = false;
+            delete vl->replaceWidget(busy, new TreemapCanvas(m_usages, this));
+            delete busy;
+        });
+}
+
+DiskTreemapDialog::~DiskTreemapDialog()
+{
+    m_cancel->store(true);
 }
