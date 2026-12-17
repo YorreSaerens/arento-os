@@ -47,7 +47,16 @@ Qt::DropAction dropActionForModifiers(Qt::KeyboardModifiers mods);
 
 // freedesktop.org Trash spec: original location from a .trashinfo file ("Path=" key,
 // percent-encoded; relative paths are relative to the directory containing the trash dir).
-QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &trashDir);
+QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &trashDir,
+                              bool *rejected = nullptr);
+
+// True when `path` lies (at any depth) inside `dir`. Symlinked parents are resolved, but `path`
+// itself is not followed: a symlink inside the Trash is a trashed item.
+bool isInsideDir(const QString &path, const QString &dir);
+
+// Move for Undo/Redo: never replaces an existing file or symlink. A case-only rename of the
+// same directory entry (case-insensitive volumes) is allowed.
+bool movePathNoClobber(const QString &from, const QString &to);
 
 // "ongeveer 1 minuut en 5 seconden"-style remaining-time label.
 QString formatRemainingTime(qint64 seconds);

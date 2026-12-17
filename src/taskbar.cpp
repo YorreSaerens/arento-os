@@ -7,6 +7,8 @@
 #include "appindex.h"
 #include "asyncproc.h"
 #include "displaybackend.h"
+#include <QGuiApplication>
+#include <QScreen>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QPushButton>
@@ -76,7 +78,7 @@ static QIcon iconForInternalApp(const QString &appId, const QString &title)
     static const QStringList kKnown = {
         "settings", "taskmgr", "explorer", "browser", "terminal", "calculator", "notepad", "sticky",
         "paint", "store", "onlyoffice", "photos", "clock", "snip", "recorder", "disks", "thispc",
-        "camera", "trash", "gaming", "devicemanager"};
+        "camera", "trash", "gaming", "devicemanager", "eventviewer"};
     if (kKnown.contains(appId))
         return WinIcons::forAppId(appId, sz);
     if (appId == "settings" || appId == "taskmgr") return WinIcons::settings(sz);
@@ -525,10 +527,10 @@ Taskbar::Taskbar(QWidget *parent)
                 if (!matched.isEmpty()) {
                     const auto jActs = AppIndex::desktopActionsForFile(matched.first().desktopFile);
                     for (const auto &ja : jActs) {
-                        m.addAction(ja.name, this, [cmd = ja.execCmd] {
-                            QStringList p = QProcess::splitCommand(cmd);
-                            if (!p.isEmpty()) QProcess::startDetached(p.first(), p.mid(1));
-                        });
+                        // Same Terminal= and Path= handling as the app itself
+                        DesktopAppEntry action = matched.first();
+                        action.execCmd = ja.execCmd;
+                        m.addAction(ja.name, this, [action] { AppIndex::launchApp(action); });
                     }
                     if (!jActs.isEmpty()) m.addSeparator();
                 }
@@ -968,8 +970,24 @@ QList<ExternalWindow> Taskbar::filterWindowsForScreen(const QList<ExternalWindow
 {
     if (!onlyThisScreen || !screenRect.isValid())
         return all;
+    QRect nativeScreenRect;
+    for (QScreen *scr : QGuiApplication::screens()) {
+        if (scr && scr->geometry() == screenRect) {
+            const qreal dpr = qMax<qreal>(1.0, scr->devicePixelRatio());
+            nativeScreenRect = QRect(screenRect.topLeft(),
+                                     QSize(qRound(screenRect.width() * dpr),
+                                           qRound(screenRect.height() * dpr)));
+            break;
+        }
+    }
     QList<ExternalWindow> filtered;
     for (const auto &ew : all) {
+        if (nativeScreenRect.isValid() && ew.nativeGeometry.isValid()) {
+            if (nativeScreenRect.contains(ew.nativeGeometry.center())
+                || nativeScreenRect.intersects(ew.nativeGeometry))
+                filtered << ew;
+            continue;
+        }
         if (!ew.geometry.isValid()) {
             filtered << ew;
             continue;

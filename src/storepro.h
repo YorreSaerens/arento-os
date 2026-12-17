@@ -57,6 +57,7 @@ QByteArray buildOdrsSubmitJson(const QString &appId, int stars, const QString &s
 // 4. Native APT Progress & .deb / .AppImage Double-Click Install Wizard
 int parseAptStatusFdPercent(const QString &statusLine);
 QStringList buildDebInstallCommand(const QString &debFilePath);
+bool isValidFlatpakId(const QString &id); // Flatpak allows IDs up to 255 characters
 QString generateAppImageDesktopEntry(const QString &appName, const QString &appImagePath, const QString &iconPath);
 
 // 5. Background Update Service + Release Notes

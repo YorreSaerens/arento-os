@@ -31,11 +31,16 @@ namespace PopupHost {
 struct Options {
     bool translucent = true;   // WA_TranslucentBackground (rounded Acrylic popups)
     bool autoHide = true;      // hide on WindowDeactivate / Escape
+    bool keyboard = true;      // false for passive overlays: never takes keyboard focus
 };
 void makeFloating(QWidget *w, QObject *owner, const Options &opts);
 void makeFloating(QWidget *w, QObject *owner);
 // show + raise + activate (top-level aware)
 void present(QWidget *w);
+// Global position of the desktop's (0,0) for a floating widget; (0,0) for child widgets.
+QPoint desktopOrigin(const QWidget *w);
+// Wayland: move()/resize do not reposition a layer surface, so push the position as margins.
+void syncPlacement(QWidget *w);
 // true (once) when w was auto-hidden by deactivation in the last ~350 ms; used by
 // toggle buttons so a click on the opener does not immediately re-open the popup.
 bool consumeRecentAutoHide(QWidget *w);

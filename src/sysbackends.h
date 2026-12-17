@@ -56,6 +56,10 @@ struct SystemUser {
 
 QList<SystemUser> listAccountsServiceUsers();
 bool setUserProfileIcon(const QString &userObjPath, const QString &iconPath);
+// Single label or FQDN, at most 64 characters (Linux HOST_NAME_MAX)
+bool isValidHostName(const QString &name);
+// Account name shape accepted by createSystemUser()
+bool isValidUserName(const QString &name);
 bool createSystemUser(const QString &userName, const QString &realName, bool isAdmin, QWidget *parent = nullptr);
 
 // ============================================================================
@@ -73,6 +77,8 @@ void connectWifiWithSecret(const QString &ssid, const QString &password, bool hi
 enum class ConnectivityState { Unknown, None, Portal, Limited, Full };
 ConnectivityState queryNmConnectivity();
 bool isMeteredConnection();
+// Splits a single `nmcli -t` line on unescaped ':' delimiters and unescapes '\:' / '\\'.
+QStringList splitNmcliTerse(const QString &line);
 QList<WifiEntry> parseNmcliWifi(const QString &output);
 void scanWifiAsync(QObject *ctx, std::function<void(const QList<WifiEntry> &)> cb);
 // Tests: scanWifiAsync() delivers a copy of *nets (still asynchronously) instead of running
