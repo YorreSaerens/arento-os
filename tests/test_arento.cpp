@@ -278,6 +278,22 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(micaLight.isValid() && micaDark.isValid() && micaLight.lightness() > micaDark.lightness(),
                       "Acrylic::micaTint computes valid light & dark tints");
 
+        {
+            QWidget owner;
+            auto *passive = new QWidget;
+            PopupHost::makeFloating(passive, &owner, PopupHost::Options{false, true, false});
+            auto *interactive = new QWidget;
+            PopupHost::makeFloating(interactive, &owner, PopupHost::Options{false, false});
+            ARENTO_ASSERT(passive->windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus) &&
+                          passive->testAttribute(Qt::WA_ShowWithoutActivating),
+                          "Passive overlay never takes keyboard focus");
+            ARENTO_ASSERT(!interactive->windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus),
+                          "Popup without auto-hide still accepts keyboard focus");
+            QWidget child(&owner);
+            ARENTO_ASSERT(PopupHost::desktopOrigin(&child) == QPoint(),
+                          "Child overlays keep desktop-local coordinates");
+        }
+
         SnapBarOverlay sb;
         sb.showInteractive(1280);
         ARENTO_ASSERT(sb.isVisible(), "SnapBarOverlay opens in interactive Win+Z mode");
@@ -752,6 +768,18 @@ int main(int argc, char *argv[])
         divider.attachToSplit(QRect(0, 0, 1280, 720), 0.60);
         ARENTO_ASSERT(divider.isVisible() && qAbs(divider.splitRatio() - 0.60) < 0.001,
                       "SnapDividerHandle attaches to shared vertical edge of Snap Group");
+        {
+            const SnapStackWindow left{QRect(0, 0, 600, 700), -1}, right{QRect(600, 0, 400, 700), 1};
+            const SnapStackWindow other{QRect(300, 100, 500, 400), 0}, moved{QRect(100, 0, 300, 700), -1};
+            ARENTO_ASSERT(SnapDividerHandle::pairIsFrontmost({right, left, other}, 600)
+                              && !SnapDividerHandle::pairIsFrontmost({other, left, right}, 600)
+                              && !SnapDividerHandle::pairIsFrontmost({left, other, right}, 600)
+                              && !SnapDividerHandle::pairIsFrontmost({moved, right}, 600)
+                              && !SnapDividerHandle::pairIsFrontmost({left}, 600)
+                              && !SnapDividerHandle::pairIsFrontmost({SnapStackWindow{QRect(600, 400, 400, 300), 1},
+                                                                      SnapStackWindow{QRect(0, 0, 600, 300), -1}}, 600),
+                          "Floating snap divider only shows when the snapped pair is front-most");
+        }
         divider.detach();
 
         const auto scalePlan = DisplayBackend::computeFractionalScalePlan(1.5);

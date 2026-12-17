@@ -390,6 +390,51 @@ void X11WindowTracker::minimizeWindow(unsigned long xid)
     XFlush(d->display);
 }
 
+QList<unsigned long> X11WindowTracker::stackingOrder() const
+{
+    QList<unsigned long> order;
+    if (!d->display)
+        return order;
+    ScopedX11ErrorGuard guard(d->display);
+    Atom actualType = None;
+    int actualFormat = 0;
+    unsigned long nitems = 0, bytesAfter = 0;
+    unsigned char *prop = nullptr;
+    if (XGetWindowProperty(d->display, d->root, XInternAtom(d->display, "_NET_CLIENT_LIST_STACKING", False),
+                           0, 65536, False, XA_WINDOW, &actualType, &actualFormat, &nitems, &bytesAfter,
+                           &prop) == Success && prop) {
+        const auto *wins = reinterpret_cast<const Window *>(prop);
+        for (unsigned long i = 0; i < nitems; ++i)
+            order << static_cast<unsigned long>(wins[i]);
+        XFree(prop);
+    }
+    return order;
+}
+
+QRect X11WindowTracker::foreignViewableGeometry(unsigned long xid) const
+{
+    if (!d->display || xid == 0)
+        return QRect();
+    ScopedX11ErrorGuard guard(d->display);
+    const Window w = static_cast<Window>(xid);
+    XWindowAttributes attrs;
+    if (!XGetWindowAttributes(d->display, w, &attrs) || attrs.map_state != IsViewable)
+        return QRect();
+    if (readWindowPid(d->display, w, d->netWmPid) == static_cast<long>(::getpid())
+        || hasAtom(d->display, w, d->netWmWindowType, d->typeDesktop)
+        || hasAtom(d->display, w, d->netWmWindowType, d->typeDock)
+        || hasAtom(d->display, w, d->netWmState, d->netWmStateHidden))
+        return QRect();
+    Window child = 0;
+    int rx = 0, ry = 0;
+    if (!XTranslateCoordinates(d->display, w, d->root, 0, 0, &rx, &ry, &child))
+        return QRect();
+    qreal dpr = 1.0;
+    if (auto *scr = QGuiApplication::primaryScreen())
+        dpr = qMax<qreal>(1.0, scr->devicePixelRatio());
+    return QRect(qRound(rx / dpr), qRound(ry / dpr), qRound(attrs.width / dpr), qRound(attrs.height / dpr));
+}
+
 bool X11WindowTracker::isTrackedWindow(unsigned long xid) const
 {
     if (xid == 0)
