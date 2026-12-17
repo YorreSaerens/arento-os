@@ -946,6 +946,31 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(tracked1to1 && committedDir == 1,
                       "GestureEngine tracks 4-finger 1:1 desktop swipe offset and commits desktop switch");
 
+        // A window closed or moved while the non-modal screencast picker was open
+        {
+            ScreenCastSource picked;
+            picked.kind = ScreenCastSource::Kind::InternalWindow;
+            picked.geometry = QRect(0, 0, 100, 100);
+            ARENTO_ASSERT(!revalidateShareSource(picked, nullptr), "Closed share source is rejected");
+            QWidget moved;
+            moved.setGeometry(30, 40, 320, 200);
+            ARENTO_ASSERT(revalidateShareSource(picked, &moved) &&
+                          picked.geometry == QRect(moved.mapToGlobal(QPoint(0, 0)), moved.size()),
+                          "Share source takes the window's current geometry");
+        }
+
+        // Share sources are global and the overlay is a top-level window, wherever its parent is
+        {
+            QWidget host;
+            host.setGeometry(200, 100, 800, 600);
+            ScreenShareBorderOverlay border(&host);
+            ScreenCastSource src;
+            src.geometry = QRect(host.mapToGlobal(QPoint(50, 60)), QSize(300, 200));
+            border.startSharing(src);
+            ARENTO_ASSERT(border.isWindow() && border.geometry() == src.geometry,
+                          "Share border is placed in global coordinates");
+        }
+
         // Terminal: VT parser (colours, cursor, wrapping, alternate screen, reports)
         {
             VtScreen vt(10, 3);

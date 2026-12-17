@@ -336,6 +336,9 @@ private:
     bool m_snipFlowActive = false;
     bool m_snipFlowFull = false;
     quint64 m_snipFlowId = 0;
+    // A colour picker / screencast picker request is waiting for its screen capture
+    bool m_colorCapturePending = false;
+    bool m_screenCastPending = false;
     QPointer<SnipOverlay> m_snipOverlay;
     // Primary screen as a pixmap (empty with an error text when that is not possible)
     void captureScreen(const std::function<void(const QPixmap &, const QString &)> &done);

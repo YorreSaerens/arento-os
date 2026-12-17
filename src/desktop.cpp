@@ -1231,7 +1231,10 @@ void Desktop::lockScreen()
 
 void Desktop::openRunDialog()
 {
-    FluentRunDialog dlg(m_dark, this);
+    // Parentless top-level dialog: under Openbox a modal dialog transient for
+    // _NET_WM_WINDOW_TYPE_DESKTOP is stacked behind the desktop window.
+    FluentRunDialog dlg(m_dark, nullptr);
+    dlg.setWindowFlag(Qt::WindowStaysOnTopHint, true);
     if (dlg.exec() != QDialog::Accepted)
         return;
     const QString cmd = dlg.command();
@@ -1312,12 +1315,35 @@ void Desktop::showClipboardHistory()
 
 void Desktop::openColorPicker()
 {
-    auto *scr = QGuiApplication::primaryScreen();
-    const QPixmap pm = scr ? scr->grabWindow(0) : QPixmap();
-    ColorPickerDialog dlg(pm.toImage(), m_dark, this);
-    if (dlg.exec() == QDialog::Accepted && !dlg.pickedHex().isEmpty()) {
-        showToast("Kleurkiezer (Win+Shift+C)", QString("%1 gekopieerd naar klembord.").arg(dlg.pickedHex()));
+    static QPointer<ColorPickerDialog> s_dlg;
+    if (s_dlg) {
+        s_dlg->raise();
+        s_dlg->activateWindow();
+        return;
     }
+    // s_dlg is only set once the (asynchronous) capture returns: guard the request itself
+    if (m_colorCapturePending)
+        return;
+    m_colorCapturePending = true;
+    captureScreen([this](const QPixmap &pm, const QString &err) {
+        m_colorCapturePending = false;
+        // The screen may have been locked while the capture ran
+        if (s_dlg || (m_lockScreen && m_lockScreen->isEngaged())) return;
+        // Without a capture the palette still works: report the error and open it anyway
+        if (pm.isNull() && !err.isEmpty())
+            showToast("Kleurkiezer (Win+Shift+C)", err);
+        auto *dlg = new ColorPickerDialog(pm.toImage(), m_dark, nullptr);
+        dlg->setWindowFlag(Qt::WindowStaysOnTopHint, true);
+        dlg->setAttribute(Qt::WA_DeleteOnClose, true);
+        s_dlg = dlg;
+        connect(dlg, &QDialog::accepted, this, [this, dlg] {
+            if (!dlg->pickedHex().isEmpty())
+                showToast("Kleurkiezer (Win+Shift+C)", QString("%1 gekopieerd naar klembord.").arg(dlg->pickedHex()));
+        });
+        dlg->show();
+        dlg->raise();
+        dlg->activateWindow();
+    });
 }
 
 void Desktop::toggleAlwaysOnTop()
@@ -1391,7 +1417,7 @@ void Desktop::captureScreen(const std::function<void(const QPixmap &, const QStr
                            pm.load(file);
                        tmpDir->remove();
                        done(pm, pm.isNull() ? QStringLiteral("Het scherm kon niet worden vastgelegd.") : QString());
-                   });
+                   }, 10000); // a grim that hangs must not leave a capture request pending forever
 }
 
 bool Desktop::takeScreenshot()
@@ -3137,7 +3163,7 @@ void Desktop::mergeWindowAsTab(int winId)
         return;
     }
     bool ok = false;
-    const QString picked = QInputDialog::getItem(this, "Samenvoegen als tabblad",
+    const QString picked = QInputDialog::getItem(nullptr, "Samenvoegen als tabblad",
         "Kies welk venster als tabblad moet worden toegevoegd:", choices, 0, false, &ok);
     if (!ok || !host || !m_windows.contains(winId)) return;
     const int idx = choices.indexOf(picked);
@@ -3173,46 +3199,81 @@ void Desktop::mergeWindowAsTab(int winId)
 
 void Desktop::openScreenCastPicker()
 {
-    QList<ScreenCastSource> sources;
-    int sIdx = 1;
-    for (QScreen *scr : QGuiApplication::screens()) {
-        if (!scr) continue;
-        ScreenCastSource sc;
-        sc.kind = ScreenCastSource::Kind::Screen;
-        sc.id = scr->name();
-        sc.title = QString("Beeldscherm %1 (%2)").arg(sIdx++).arg(scr->name());
-        sc.geometry = scr->geometry();
-        sc.thumbnail = scr->grabWindow(0);
-        sources << sc;
+    static QPointer<ScreenCastPickerDialog> s_dlg;
+    if (s_dlg) {
+        s_dlg->raise();
+        s_dlg->activateWindow();
+        return;
     }
-    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
-        ScreenCastSource wc;
-        wc.kind = ScreenCastSource::Kind::InternalWindow;
-        wc.id = QString("win-%1").arg(it.key());
-        wc.title = it.value()->title();
-        // The share overlay is a top-level window: it needs screen coordinates
-        wc.geometry = QRect(it.value()->mapToGlobal(QPoint(0, 0)), it.value()->size());
-        wc.thumbnail = it.value()->grab();
-        wc.internalWinId = it.key();
-        sources << wc;
-    }
-    if (m_x11) {
-        for (const auto &ew : m_x11->windows()) {
-            if (ew.minimized) continue;
-            ScreenCastSource ec;
-            ec.kind = ScreenCastSource::Kind::ExternalWindow;
-            ec.id = QString("x11-%1").arg(ew.xid);
-            ec.title = ew.title;
-            ec.geometry = ew.geometry;
-            ec.thumbnail = m_x11->captureWindowThumbnail(ew.xid, QSize(170, 88));
-            ec.externalXid = ew.xid;
-            sources << ec;
+    if (m_screenCastPending)
+        return;
+    auto showPicker = [this](const QPixmap &waylandCap) {
+        m_screenCastPending = false;
+        // The screen may have been locked while the capture ran
+        if (s_dlg || (m_lockScreen && m_lockScreen->isEngaged())) return;
+        QList<ScreenCastSource> sources;
+        int sIdx = 1;
+        for (QScreen *scr : QGuiApplication::screens()) {
+            if (!scr) continue;
+            ScreenCastSource sc;
+            sc.kind = ScreenCastSource::Kind::Screen;
+            sc.id = scr->name();
+            sc.title = QString("Beeldscherm %1 (%2)").arg(sIdx++).arg(scr->name());
+            sc.geometry = scr->geometry();
+            // captureScreen() only grabs the primary screen: other outputs get the placeholder
+            sc.thumbnail = !DisplayBackend::isWayland() ? scr->grabWindow(0)
+                         : scr == QGuiApplication::primaryScreen() ? waylandCap : QPixmap();
+            sources << sc;
         }
-    }
-    ScreenCastPickerDialog dlg(sources, m_dark, this);
-    if (dlg.exec() == QDialog::Accepted && dlg.hasSelection() && m_shareOverlay) {
-        m_shareOverlay->startSharing(dlg.selectedSource());
-        raiseOverlays();
+        for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+            ScreenCastSource wc;
+            wc.kind = ScreenCastSource::Kind::InternalWindow;
+            wc.id = QString("win-%1").arg(it.key());
+            wc.title = it.value()->title();
+            // The share overlay is a top-level window: it needs screen coordinates
+            wc.geometry = QRect(it.value()->mapToGlobal(QPoint(0, 0)), it.value()->size());
+            wc.thumbnail = it.value()->grab();
+            wc.internalWinId = it.key();
+            sources << wc;
+        }
+        if (m_x11) {
+            for (const auto &ew : m_x11->windows()) {
+                if (ew.minimized) continue;
+                ScreenCastSource ec;
+                ec.kind = ScreenCastSource::Kind::ExternalWindow;
+                ec.id = QString("x11-%1").arg(ew.xid);
+                ec.title = ew.title;
+                ec.geometry = ew.geometry;
+                ec.thumbnail = m_x11->captureWindowThumbnail(ew.xid, QSize(170, 88));
+                ec.externalXid = ew.xid;
+                sources << ec;
+            }
+        }
+        auto *dlg = new ScreenCastPickerDialog(sources, m_dark, nullptr);
+        dlg->setWindowFlag(Qt::WindowStaysOnTopHint, true);
+        dlg->setAttribute(Qt::WA_DeleteOnClose, true);
+        s_dlg = dlg;
+        connect(dlg, &QDialog::accepted, this, [this, dlg] {
+            if (dlg->hasSelection() && m_shareOverlay) {
+                // The picker is not modal: the chosen window may have moved or closed since
+                ScreenCastSource src = dlg->selectedSource();
+                if (!revalidateShareSource(src, m_windows.value(src.internalWinId, nullptr))) {
+                    showToast("Schermdeling", "Het gekozen venster is gesloten.");
+                    return;
+                }
+                m_shareOverlay->startSharing(src);
+                raiseOverlays();
+            }
+        });
+        dlg->show();
+        dlg->raise();
+        dlg->activateWindow();
+    };
+    if (DisplayBackend::isWayland()) {
+        m_screenCastPending = true;
+        captureScreen([showPicker](const QPixmap &pm, const QString &) { showPicker(pm); });
+    } else {
+        showPicker(QPixmap());
     }
 }
 
@@ -3310,7 +3371,7 @@ void Desktop::rebuildVirtualDesktopBar()
             });
             m.addAction("Achtergrond kiezen...", this, [this, i] {
                 closeTaskView();
-                const QString wp = QFileDialog::getOpenFileName(this, "Achtergrond voor bureaublad kiezen",
+                const QString wp = QFileDialog::getOpenFileName(nullptr, "Achtergrond voor bureaublad kiezen",
                     QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
                     "Afbeeldingen (*.png *.jpg *.jpeg *.webp)");
                 if (!wp.isEmpty()) setWallpaperForDesktop(i, wp);
@@ -3396,7 +3457,7 @@ void Desktop::rebuildVirtualDesktopBar()
             m.addAction("Bureaublad hernoemen...", this, [this, i, deskName] {
                 closeTaskView();
                 bool ok = false;
-                const QString renamed = QInputDialog::getText(this, "Bureaublad hernoemen",
+                const QString renamed = QInputDialog::getText(nullptr, "Bureaublad hernoemen",
                     "Nieuwe naam voor dit bureaublad:", QLineEdit::Normal, deskName, &ok);
                 if (ok && !renamed.trimmed().isEmpty()) {
                     QSettings("Arento", "ArentoOS").setValue(QString("desktops/name_%1").arg(i), renamed.trimmed());
@@ -3406,7 +3467,7 @@ void Desktop::rebuildVirtualDesktopBar()
             });
             m.addAction("Eigen achtergrond kiezen voor dit bureaublad...", this, [this, i] {
                 closeTaskView();
-                const QString wp = QFileDialog::getOpenFileName(this, "Achtergrond voor bureaublad kiezen",
+                const QString wp = QFileDialog::getOpenFileName(nullptr, "Achtergrond voor bureaublad kiezen",
                     QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
                     "Afbeeldingen (*.png *.jpg *.jpeg *.webp)");
                 if (!wp.isEmpty()) setWallpaperForDesktop(i, wp);
