@@ -1287,6 +1287,7 @@ void QuickSettingsPopup::refreshProjectList()
 void QuickSettingsPopup::setNightLight(bool on)
 {
     const QString gamma = on ? "1.0:0.85:0.65" : "1.0:1.0:1.0";
+    ++AsyncProc::screenGammaRequest(); // a colour filter query still under way is outdated now
     QProcess::startDetached("/bin/sh", {"-c",
         QString("OUT=$(xrandr --query | awk '/ connected/{print $1; exit}'); [ -n \"$OUT\" ] && xrandr --output \"$OUT\" --gamma %1").arg(gamma)});
 }

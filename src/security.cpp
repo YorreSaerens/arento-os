@@ -392,11 +392,17 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
         "TPM2 & Herstelsleutel beheren...", [this] {
             // The volumes come from the last status refresh: no waiting on lsblk here, and no
             // callback that could open a dialog after the window has been closed
+            if (!m_luksDevs.isEmpty() && !QFileInfo::exists(m_luksDevs.first()))
+                m_luksDevs.clear(); // unplugged since the last scan
             if (m_luksDevs.isEmpty()) {
                 // A volume may have been plugged in since: look again. The answer only goes to the
                 // status line, so nothing pops up after the window has been left.
                 m_scanLog->setText("Versleutelde volumes zoeken...");
-                AsyncProc::run("lsblk", {"-rn", "-o", "PATH,FSTYPE"}, this, [this](int code, const QString &out, const QString &) {
+                const int scan = property("luksGen").toInt() + 1; // shared with refreshStatus
+                setProperty("luksGen", scan);
+                AsyncProc::run("lsblk", {"-rn", "-o", "PATH,FSTYPE"}, this, [this, scan](int code, const QString &out, const QString &) {
+                    if (property("luksGen").toInt() != scan)
+                        return;
                     if (code != 0) {
                         m_scanLog->setText("Schijven controleren is mislukt. Probeer het opnieuw.");
                         return;
@@ -482,10 +488,13 @@ void SecurityCenterApp::refreshStatus()
     const bool hasTpm = QFile::exists("/dev/tpmrm0") || QFile::exists("/dev/tpm0");
     const int generation = property("statusGen").toInt() + 1; // a newer refresh wins
     setProperty("statusGen", generation);
-    AsyncProc::run("lsblk", {"-rn", "-o", "PATH,FSTYPE,TYPE"}, this, [this, hasTpm, generation](int, const QString &out, const QString &) {
+    const int scan = property("luksGen").toInt() + 1;
+    setProperty("luksGen", scan);
+    AsyncProc::run("lsblk", {"-rn", "-o", "PATH,FSTYPE,TYPE"}, this, [this, hasTpm, generation, scan](int, const QString &out, const QString &) {
         if (property("statusGen").toInt() != generation)
             return;
-        m_luksDevs = Security::parseLuksDevices(out);
+        if (property("luksGen").toInt() == scan)
+            m_luksDevs = Security::parseLuksDevices(out);
         m_encStatus->parentWidget()->findChild<QPushButton *>()->setEnabled(true);
         bool hasLuks = false; // an opened volume: TYPE (last column) is "crypt"
         for (const QString &ln : out.split('\n', Qt::SkipEmptyParts))

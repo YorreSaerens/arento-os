@@ -3423,7 +3423,7 @@ DiskManagerApp::DiskManagerApp(QWidget *parent)
     scroll->setWidget(m_listBox);
     vl->addWidget(scroll, 1);
 
-    m_status = new QLabel("Schijven geladen via lsblk.", this);
+    m_status = new QLabel(this); // result of the last eject; the scan reports in the list
     m_status->setStyleSheet("font-size: 11px; color: #71717a;");
     vl->addWidget(m_status);
 
@@ -3443,15 +3443,21 @@ void DiskManagerApp::refreshDisks()
     // lsblk can be slow (sleeping disks): the cards appear when it has answered; a newer refresh wins
     const int generation = property("disksGen").toInt() + 1;
     setProperty("disksGen", generation);
-    m_status->setText("Schijven laden...");
+    auto *note = new QLabel("Schijven laden...", m_listBox);
+    vl->addWidget(note);
     AsyncProc::run("lsblk", {"-J", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL,TYPE,RM,HOTPLUG"}, this,
-                   [this, generation, vl = QPointer<QVBoxLayout>(vl)](int code, const QString &lsblkOut, const QString &) {
+                   [this, generation, note = QPointer<QLabel>(note), vl = QPointer<QVBoxLayout>(vl)](int code, const QString &lsblkOut, const QString &) {
         if (!vl || property("disksGen").toInt() != generation)
             return;
         const auto doc = QJsonDocument::fromJson(lsblkOut.toUtf8());
         if (code != 0 || !doc.object().value("blockdevices").isArray()) {
-            m_status->setText("Schijven laden is mislukt (lsblk). Probeer het opnieuw.");
+            if (note)
+                note->setText("Schijven laden is mislukt (lsblk). Probeer het opnieuw.");
             return;
+        }
+        if (note) {
+            note->hide();
+            note->deleteLater();
         }
         {
             auto jsonBool = [](const QJsonValue &v) {
@@ -3529,7 +3535,6 @@ void DiskManagerApp::refreshDisks()
             }
         }
         vl->addStretch();
-        m_status->setText("Schijven geladen via lsblk.");
     }, 5000);
 }
 

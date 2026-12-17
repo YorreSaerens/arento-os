@@ -143,7 +143,6 @@ void togglePrimaryVpn(bool enable, QObject *context, std::function<void(bool fou
     }, 5000);
 }
 
-}
 
 // ============================================================================
 // 1. Wi-Fi, Datalimiet, Verborgen Netwerk & Privé-DNS (DoT)
@@ -456,8 +455,15 @@ QWidget *createHotspotSubpage(bool dark, QWidget *parent)
     qrTimer->setSingleShot(true);
     qrTimer->setInterval(250);
     QObject::connect(qrTimer, &QTimer::timeout, card, refreshQr);
-    QObject::connect(ssidEdit, &QLineEdit::textChanged, qrTimer, [qrTimer] { qrTimer->start(); });
-    QObject::connect(passEdit, &QLineEdit::textChanged, qrTimer, [qrTimer] { qrTimer->start(); });
+    // The code on screen (and one still being made) belongs to the old text: drop it at once
+    auto qrChanged = [qrTimer, qrLbl, qrCap, qrGeneration] {
+        ++*qrGeneration;
+        qrLbl->clear();
+        qrCap->hide();
+        qrTimer->start();
+    };
+    QObject::connect(ssidEdit, &QLineEdit::textChanged, qrTimer, qrChanged);
+    QObject::connect(passEdit, &QLineEdit::textChanged, qrTimer, qrChanged);
     refreshQr();
 
     QObject::connect(startBtn, &QPushButton::clicked, card, [ssidEdit, passEdit, statusLbl]() {

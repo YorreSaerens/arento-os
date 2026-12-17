@@ -3886,13 +3886,15 @@ QWidget *SettingsApp::createProxySubpage()
     connect(saveBtn, &QPushButton::clicked, this, [ed, status] {
         if (SysBackends::applySystemProxy(ed->text())) {
             // The shell launches new apps: update its environment too when Settings is a separate process
-            if (AppProcess::isAppProcess() && !ShellIpc::sendSetting("proxyApply", {QStringLiteral("1")})) {
-                status->setText("Proxy opgeslagen, maar niet direct toegepast in de shell. Meld u opnieuw aan.");
-                return;
-            }
             status->setText(ed->text().trimmed().isEmpty()
                 ? "Proxy uitgeschakeld. Open apps moeten opnieuw worden gestart."
                 : "Proxy ingesteld voor nieuwe apps en bij de volgende aanmelding.");
+            if (AppProcess::isAppProcess()) {
+                ShellIpc::sendSetting("proxyApply", {QStringLiteral("1")}, status, [status](bool accepted) {
+                    if (!accepted)
+                        status->setText("Proxy opgeslagen, maar niet direct toegepast in de shell. Meld u opnieuw aan.");
+                });
+            }
         } else
             status->setText("Ongeldig adres. Gebruik host:poort, bijvoorbeeld proxy.voorbeeld.be:8080.");
     });
