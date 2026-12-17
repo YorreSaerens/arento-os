@@ -963,12 +963,11 @@ void StoreAppV2::showSearchPage(const QString &query)
             if (!safeFhBtn || !safeFhResults || !safeFlathubBox) return;
             // A new search replaces the rows of the previous one
             while (QLayoutItem *item = safeFhResults->takeAt(0)) {
-                while (QLayout *row = item->layout()) {
+                if (QLayout *row = item->layout()) {
                     while (QLayoutItem *cell = row->takeAt(0)) {
                         if (cell->widget()) cell->widget()->deleteLater();
                         delete cell;
                     }
-                    break;
                 }
                 if (item->widget()) item->widget()->deleteLater();
                 delete item;
@@ -976,7 +975,9 @@ void StoreAppV2::showSearchPage(const QString &query)
             safeFhBtn->setEnabled(true); // search again, also after a failure
             if (code != 0) {
                 safeFhBtn->setText(QString("Opnieuw zoeken op Flathub naar \"%1\"...").arg(query));
-                auto *fail = new QLabel("Zoeken op Flathub is mislukt. " + err.left(120).toHtmlEscaped(), safeFlathubBox);
+                auto *fail = new QLabel(safeFlathubBox);
+                fail->setTextFormat(Qt::PlainText);
+                fail->setText("Zoeken op Flathub is mislukt. " + err.left(120));
                 fail->setWordWrap(true);
                 safeFhResults->addWidget(fail);
                 return;
