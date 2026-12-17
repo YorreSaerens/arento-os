@@ -20,6 +20,9 @@
 #include <QFontMetrics>
 #include <QList>
 #include <QSettings>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QDrag>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -261,6 +264,7 @@ StartMenu::StartMenu(QWidget *parent)
     // Initialize pinned list & persisted layout mode (chosen via right-click on the pinned area)
     for (const auto &a : kDefaultStartApps)
         m_pinnedIds << QString::fromLatin1(a.id);
+    loadPinnedState();
     int storedMode = QSettings("Arento", "ArentoOS").value("startmenu/layoutMode", 0).toInt();
     if (storedMode < 0 || storedMode > static_cast<int>(LayoutMode::NoRecommendations))
         storedMode = 0;
@@ -1321,9 +1325,41 @@ QString StartMenu::relativeTimeText(const QDateTime &then, const QDateTime &now)
                                                                             : QStringLiteral("d MMM yyyy"));
 }
 
+void StartMenu::savePinnedState() const
+{
+    QJsonArray folders;
+    for (const StartFolder &f : m_folders)
+        folders.append(QJsonObject{{"id", f.id}, {"name", f.name}, {"apps", QJsonArray::fromStringList(f.appIds)}});
+    QSettings s("Arento", "ArentoOS");
+    s.setValue("startmenu/pinnedIds", m_pinnedIds);
+    s.setValue("startmenu/folders", QString::fromUtf8(QJsonDocument(folders).toJson(QJsonDocument::Compact)));
+}
+
+void StartMenu::loadPinnedState()
+{
+    const QSettings s("Arento", "ArentoOS");
+    if (!s.contains("startmenu/pinnedIds"))
+        return;
+    const QStringList ids = s.value("startmenu/pinnedIds").toStringList();
+    QList<StartFolder> folders;
+    for (const QJsonValue &v : QJsonDocument::fromJson(s.value("startmenu/folders").toString().toUtf8()).array()) {
+        const QJsonObject o = v.toObject();
+        StartFolder f;
+        f.id = o["id"].toString();
+        f.name = o["name"].toString();
+        for (const QJsonValue &a : o["apps"].toArray())
+            f.appIds << a.toString();
+        if (!f.id.isEmpty())
+            folders << f;
+    }
+    m_pinnedIds = ids;
+    m_folders = folders;
+}
+
 void StartMenu::unpinApp(const QString &appId)
 {
     m_pinnedIds.removeAll(appId);
+    savePinnedState();
     rebuildPinnedGrid();
 }
 
@@ -1331,12 +1367,16 @@ QString StartMenu::createFolderFromDrop(const QString &dragAppId, const QString 
 {
     if (dragAppId.isEmpty() || targetAppId.isEmpty() || dragAppId == targetAppId)
         return QString();
+    // "Meer apps" is a menu, not an app, and a folder cannot be dropped into a folder
+    if (dragAppId.startsWith("folder:") || dragAppId.startsWith("userfolder:") || targetAppId == "folder:more")
+        return QString();
 
     // If dropping onto an existing folder, append to it
     for (auto &f : m_folders) {
         if (f.id == targetAppId) {
             if (!f.appIds.contains(dragAppId)) f.appIds << dragAppId;
             m_pinnedIds.removeAll(dragAppId);
+            savePinnedState();
             rebuildPinnedGrid();
             return f.id;
         }
@@ -1346,13 +1386,17 @@ QString StartMenu::createFolderFromDrop(const QString &dragAppId, const QString 
     if (targetIdx < 0) return QString();
 
     StartFolder nf;
-    nf.id = QString("userfolder:%1").arg(m_folders.size() + 1);
+    int nextNo = 1;
+    for (const StartFolder &f : m_folders)
+        nextNo = qMax(nextNo, f.id.section(':', 1).toInt() + 1);
+    nf.id = QString("userfolder:%1").arg(nextNo);
     nf.name = "Map";
     nf.appIds << targetAppId << dragAppId;
     m_folders << nf;
 
     m_pinnedIds[targetIdx] = nf.id;
     m_pinnedIds.removeAll(dragAppId);
+    savePinnedState();
     rebuildPinnedGrid();
     return nf.id;
 }
@@ -1363,6 +1407,7 @@ bool StartMenu::renameFolder(const QString &folderId, const QString &newName)
     for (auto &f : m_folders) {
         if (f.id == folderId) {
             f.name = newName.trimmed();
+            savePinnedState();
             rebuildPinnedGrid();
             return true;
         }

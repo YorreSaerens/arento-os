@@ -12,6 +12,8 @@
 #include "displaybackend.h"
 #include <QDialog>
 #include <QDateTime>
+#include <QUuid>
+#include <QSaveFile>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QKeyEvent>
@@ -2230,6 +2232,18 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
 
     auto *agendaTimer = new QTimer(this);
     connect(agendaTimer, &QTimer::timeout, this, &NotificationCalendarPopup::refreshAgendaAndClocks);
+    m_calendar->setToday(QDate::currentDate()); // remember "today" so the timer can see the day change
+    // The popup may stay alive past midnight: keep the date heading and "today" in step
+    connect(agendaTimer, &QTimer::timeout, this, [this, dateHead, nlLoc] {
+        const QDate today = QDate::currentDate();
+        if (m_calendar && m_calendar->today() != today) {
+            const bool followed = m_calendar->selectedDate() == m_calendar->today();
+            m_calendar->setToday(today);
+            if (followed)
+                m_calendar->setSelectedDate(today);
+        }
+        dateHead->setText(nlLoc.toString(today, "dddd d MMMM"));
+    });
     agendaTimer->start(30000);
     refreshAgendaAndClocks();
 
@@ -2275,10 +2289,15 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
         if (m_focusRunning) {
             m_focusSecondsLeft = m_focusMinutes * 60;
             m_focusTimer->start(1000);
-            // Settings > Focus decides whether a session also silences notifications
-            if (m_dndBtn && QSettings("Arento", "ArentoOS").value("focus/dnd", true).toBool()) {
+            // Settings > Focus decides whether a session also silences notifications. Only what Focus
+            // switched on is switched off again, so a Niet storen set by hand (read from the setting,
+            // the button may be out of date) stays on.
+            QSettings cfg("Arento", "ArentoOS");
+            if (m_dndBtn && cfg.value("focus/dnd", true).toBool()) {
+                const bool wasOn = cfg.value("notifications/dnd", false).toBool();
                 m_dndBtn->setChecked(true);
-                m_dndBtn->setProperty("focusSet", true);
+                cfg.setValue("notifications/dnd", true);
+                m_dndBtn->setProperty("focusSet", !wasOn);
             }
         } else {
             m_focusTimer->stop();
@@ -2365,10 +2384,39 @@ void NotificationCalendarPopup::addCalendarEvent(const QString &timeStr, const Q
 
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir().mkpath(dir);
-    QFile ics(dir + "/calendar.ics");
-    if (ics.open(QIODevice::Append | QIODevice::Text)) {
-        ics.write(QString("BEGIN:VEVENT\nDTSTART:%1T090000Z\nSUMMARY:%2 (%3)\nEND:VEVENT\n")
-                      .arg(todayKey, title.trimmed(), timeStr).toUtf8());
+    const QString icsPath = dir + "/calendar.ics";
+    QString body;
+    QFile old(icsPath);
+    bool readable = true;
+    if (old.exists()) {
+        readable = old.open(QIODevice::ReadOnly);
+        if (readable) {
+            body = QString::fromUtf8(old.readAll());
+            readable = old.error() == QFileDevice::NoError;
+        }
+    }
+    // An existing file that cannot be read is left untouched instead of being overwritten
+    if (readable) {
+        // RFC 5545: wrapper, UID/DTSTAMP, CRLF line ends, escaped text, no newline injection
+        QString summary = QString("%1 (%2)").arg(title.simplified(), timeStr.simplified());
+        summary.replace(QLatin1Char('\\'), QLatin1String("\\\\")).replace(QLatin1Char(';'), QLatin1String("\\;")).replace(QLatin1Char(','), QLatin1String("\\,"));
+        const int endAt = body.lastIndexOf("END:VCALENDAR");
+        if (endAt >= 0) body.truncate(endAt);
+        body.replace("\r\n", "\n").replace("\n", "\r\n");
+        if (!body.isEmpty() && !body.endsWith("\r\n")) body += "\r\n";
+        // Older versions wrote bare VEVENT blocks: keep them inside the new wrapper
+        if (!body.contains("BEGIN:VCALENDAR"))
+            body.prepend("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Arento OS//NL\r\n");
+        QString out;
+        out += QString("BEGIN:VEVENT\r\nUID:%1@arento.os\r\nDTSTAMP:%2\r\nDTSTART:%3T090000Z\r\nSUMMARY:%4\r\nEND:VEVENT\r\n")
+                   .arg(QUuid::createUuid().toString(QUuid::WithoutBraces),
+                        QDateTime::currentDateTimeUtc().toString("yyyyMMdd'T'HHmmss'Z'"), todayKey, summary);
+        out = body + out + "END:VCALENDAR\r\n";
+        QSaveFile sf(icsPath);
+        if (sf.open(QIODevice::WriteOnly)) {
+            sf.write(out.toUtf8());
+            sf.commit();
+        }
     }
     refreshAgendaAndClocks();
 }
@@ -2477,7 +2525,16 @@ SearchPopup::SearchPopup(QWidget *parent)
     auto *vl = new QVBoxLayout(leftCol);
     vl->setContentsMargins(0, 0, 0, 0);
     vl->setSpacing(8);
-    outerCols->addWidget(leftCol, 3);
+    // Many results must scroll instead of running off the fixed-size popup
+    auto *leftScroll = new QScrollArea(this);
+    leftScroll->setWidgetResizable(true);
+    leftScroll->setFrameShape(QFrame::NoFrame);
+    leftScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    leftScroll->setStyleSheet("QScrollArea { background: transparent; border: none; }");
+    leftScroll->viewport()->setAutoFillBackground(false);
+    leftCol->setAttribute(Qt::WA_TranslucentBackground, true);
+    leftScroll->setWidget(leftCol);
+    outerCols->addWidget(leftScroll, 3);
 
     // Rich 2-column Right Preview Pane (path, size, modified date & quick actions)
     m_previewPane = new QWidget(this);
@@ -2607,6 +2664,17 @@ SearchPopup::SearchPopup(QWidget *parent)
     vl->addStretch();
 
     connect(m_input, &QLineEdit::textChanged, this, &SearchPopup::updateResults);
+    // Enter activates the first visible result: apps, then files and actions, then the web search
+    connect(m_input, &QLineEdit::returnPressed, this, [this] {
+        if (m_input->text().trimmed().isEmpty()) return;
+        for (auto *b : m_appBtns) {
+            if (b->isVisible()) { b->click(); return; }
+        }
+        for (auto *b : m_fileResultsBox->findChildren<QPushButton *>()) {
+            if (b->isVisible() && b->isEnabled()) { b->click(); return; }
+        }
+        if (m_webBtn->isVisible()) m_webBtn->click();
+    });
     setDarkTheme(false);
 }
 
@@ -3064,7 +3132,17 @@ WidgetsPopup::WidgetsPopup(QWidget *parent)
     m_pomoTimer->setInterval(1000);
     connect(m_pomoTimer, &QTimer::timeout, this, [this] {
         if (m_pomoRunning && m_pomoSeconds > 0) --m_pomoSeconds;
-        else if (m_pomoSeconds == 0) m_pomoRunning = false;
+        if (m_pomoSeconds == 0) {
+            // Stop at 00:00: the timer must not keep ticking and the button must offer a new start
+            m_pomoRunning = false;
+            m_pomoTimer->stop();
+            if (m_pomoLbl && m_pomoLbl->parentWidget()) {
+                for (auto *b : m_pomoLbl->parentWidget()->findChildren<QPushButton *>()) {
+                    if (b->text() == "Pauze")
+                        b->setText("Start");
+                }
+            }
+        }
         if (m_pomoLbl)
             m_pomoLbl->setText(QString("<b>%1:%2</b>").arg(m_pomoSeconds / 60, 2, 10, QChar('0')).arg(m_pomoSeconds % 60, 2, 10, QChar('0')));
     });
@@ -3244,11 +3322,14 @@ QWidget *WidgetsPopup::buildWidgetCard(const QString &id, QWidget *parent)
         auto addItem = [todoBox, todoVl](const QString &txt, bool save) {
             if (txt.trimmed().isEmpty()) return;
             auto *chk = new QCheckBox(txt.trimmed(), todoBox);
-            connect(chk, &QCheckBox::toggled, chk, [chk, txt](bool done) {
+            // Stored trimmed, so it must be removed trimmed too
+            const QString key = txt.trimmed();
+            connect(chk, &QCheckBox::toggled, chk, [chk, key](bool done) {
                 if (done) {
                     QSettings cfg("Arento", "ArentoOS");
                     QStringList l = cfg.value("widgets/todos").toStringList();
-                    l.removeAll(txt);
+                    for (QString &e : l) e = e.trimmed();
+                    l.removeAll(key);
                     cfg.setValue("widgets/todos", l);
                     chk->deleteLater();
                 }
@@ -3273,6 +3354,10 @@ QWidget *WidgetsPopup::buildWidgetCard(const QString &id, QWidget *parent)
         auto *startB = new QPushButton(m_pomoRunning ? "Pauze" : "Start", card);
         auto *rstB = new QPushButton("Reset", card);
         connect(startB, &QPushButton::clicked, this, [this, startB] {
+            if (!m_pomoRunning && m_pomoSeconds == 0) {
+                m_pomoSeconds = 25 * 60; // finished: start a fresh session
+                if (m_pomoLbl) m_pomoLbl->setText("<b>25:00</b>");
+            }
             m_pomoRunning = !m_pomoRunning;
             startB->setText(m_pomoRunning ? "Pauze" : "Start");
             if (m_pomoRunning) m_pomoTimer->start(); else m_pomoTimer->stop();
