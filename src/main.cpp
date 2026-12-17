@@ -34,6 +34,7 @@
 #include "fluentfont.h"
 #include "taskmanager.h"
 #include "winwindow.h"
+#include "screencast.h"
 #include "acrylic.h"
 #include <QFile>
 #include <functional>
@@ -175,12 +176,37 @@ int main(int argc, char *argv[])
 
     // Multi-process standalone app mode: `arento --app=explorer|settings|store|security|drivers|recovery|eventviewer|devicemanager|ai`
     QString standaloneApp;
+    bool screencastPicker = false;
     for (int i = 1; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
+        if (arg == QLatin1String("--screencast-picker")) {
+            screencastPicker = true;
+            break;
+        }
         if (arg.startsWith("--app=")) {
             standaloneApp = arg.mid(6).trimmed().toLower();
             break;
         }
+    }
+
+    if (screencastPicker) {
+        QList<ScreenCastSource> sources;
+        int idx = 1;
+        for (QScreen *scr : QGuiApplication::screens()) {
+            if (!scr) continue;
+            ScreenCastSource s;
+            s.id = scr->name();
+            s.title = QString("Scherm %1 (%2)").arg(idx++).arg(scr->name());
+            s.kind = ScreenCastSource::Kind::Screen;
+            s.geometry = scr->geometry();
+            sources << s;
+        }
+        ScreenCastPickerDialog dlg(sources, darkInit);
+        if (dlg.exec() == QDialog::Accepted && !dlg.selectedSource().id.isEmpty()) {
+            std::cout << dlg.selectedSource().id.toStdString() << std::endl;
+            return 0;
+        }
+        return 1;
     }
 
     // Bestandsargumenten voor --app=notepad|photos|paint|mediaplayer (xdg-open / %F).
