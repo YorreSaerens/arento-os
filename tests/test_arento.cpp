@@ -7,6 +7,10 @@
 #include <QDir>
 #include <QImage>
 #include <iostream>
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#include <sys/stat.h>
+#endif
 
 #include "security.h"
 #include "network.h"
@@ -358,6 +362,31 @@ int main(int argc, char *argv[])
         const QString rcOut = GlobalHotkeyManager::stripOpenboxKeybinds(rcIn, {"A-Tab", "A-S-Tab", "A-F4"}, &obChanged);
         ARENTO_ASSERT(obChanged && !rcOut.contains("A-Tab") && !rcOut.contains("A-F4") && rcOut.contains("W-d"),
                       "Openbox rc.xml patch removes only Alt+Tab/Alt+F4 keybinds");
+        const QString chain = QStringLiteral("<keyboard>\n  <keybind key=\"A-Tab\">\n    <keybind key=\"x\">"
+                                             "<action name=\"NextWindow\"/></keybind>\n  </keybind>\n"
+                                             "  <keybind key=\"W-d\"/>\n</keyboard>\n");
+        ARENTO_ASSERT(GlobalHotkeyManager::stripOpenboxKeybinds(chain, {"A-Tab"}) ==
+                          QStringLiteral("<keyboard>\n  <keybind key=\"W-d\"/>\n</keyboard>\n"),
+                      "Openbox rc.xml patch removes a nested key chain as a whole");
+        bool commentChanged = false;
+        ARENTO_ASSERT(GlobalHotkeyManager::stripOpenboxKeybinds(
+                          QStringLiteral("<!-- <keybind key=\"Z\"> -->\n<keybind key=\"A-Tab\"/>\n"), {"A-Tab"}, &commentChanged)
+                          == QStringLiteral("<!-- <keybind key=\"Z\"> -->\n") && commentChanged,
+                      "Openbox rc.xml patch ignores keybind tags inside comments");
+
+        const QString mpv = QStringLiteral("vo=gpu\nhwdec=no\n\n[film]\nhwdec=vaapi\n");
+        const QString mpvOn = SettingsApp::mpvConfWithHwdec(mpv, true);
+        ARENTO_ASSERT(mpvOn == QStringLiteral("vo=gpu\nhwdec=auto-safe\n\n[film]\nhwdec=vaapi\n") &&
+                          SettingsApp::mpvConfHwdec(mpvOn) && !SettingsApp::mpvConfHwdec(mpv) &&
+                          SettingsApp::mpvConfHwdec(QStringLiteral("[default]\nhwdec=auto-safe\n")) &&
+                          SettingsApp::mpvConfWithHwdec(QStringLiteral("[film]\nhwdec=vaapi\n[default]\nhwdec=no\n"), true)
+                              == QStringLiteral("[film]\nhwdec=vaapi\n[default]\nhwdec=auto-safe\n"),
+                      "mpv hwdec is set in the global section and profiles keep theirs");
+
+        QString mathTitle, mathAnswer;
+        ARENTO_ASSERT(AppIndex::evaluateInstantAnswer(QStringLiteral("25\u00D748"), mathTitle, mathAnswer) &&
+                          mathAnswer == "1200",
+                      "Search calculator accepts the multiplication sign");
 
         // 8. Phase 4 AppIndex, FileIndex & System Actions unit tests
         const auto sysActs = AppIndex::matchSystemActions("donker");
@@ -1324,6 +1353,43 @@ int main(int argc, char *argv[])
                           FileOps::trashInfoOriginalPath("[Trash Info]\nPath=foto%201.jpg\n", "/media/usb/.Trash-1000") == "/media/usb/foto 1.jpg" &&
                           FileOps::trashInfoOriginalPath("[Other]\nPath=/x\n", "/t").isEmpty(),
                           "FileOps::trashInfoOriginalPath follows the freedesktop Trash spec (Path=, percent-encoding, relative)");
+            {
+                // Per-volume trash (freedesktop spec): $topdir/.Trash-$uid and a sticky $topdir/.Trash/$uid
+                QTemporaryDir vol;
+                const unsigned uid = unsigned(::getuid());
+                const QString top = vol.path();
+                QDir().mkpath(top + "/.Trash-" + QString::number(uid) + "/files");
+                QDir().mkpath(top + "/.Trash/" + QString::number(uid) + "/files");
+                const QStringList noSticky = FileOps::volumeTrashFilesDirs(top, uid);
+                ARENTO_ASSERT(noSticky == QStringList{top + "/.Trash-" + QString::number(uid) + "/files"},
+                              ".Trash without the sticky bit is ignored; .Trash-$uid is found");
+                ::chmod(QFile::encodeName(top + "/.Trash").constData(), 01777);
+                const QStringList both = FileOps::volumeTrashFilesDirs(top, uid);
+                ARENTO_ASSERT(both.size() == 2 && both.contains(top + "/.Trash/" + QString::number(uid) + "/files"),
+                              "A sticky .Trash/$uid is found too");
+                ARENTO_ASSERT(FileOps::isVolumeTrashFilesDir(both.at(0), uid) && FileOps::isVolumeTrashFilesDir(both.at(1), uid) &&
+                              !FileOps::isVolumeTrashFilesDir(top + "/.Trash-" + QString::number(uid + 1) + "/files", uid) &&
+                              !FileOps::isVolumeTrashFilesDir(top + "/files", uid),
+                              "Only this user's per-volume trash folders are recognised");
+                ARENTO_ASSERT(FileOps::trashInfoDirForFiles(top + "/.Trash-7/files") == top + "/.Trash-7/info",
+                              "The info directory is the sibling of the trash files directory");
+                ARENTO_ASSERT(FileOps::isOwnTrashFilesDir(both.at(0), uid) && !FileOps::isOwnTrashFilesDir(both.at(0), uid + 1) &&
+                              FileOps::volumeTrashFilesDirs(top, uid + 1).isEmpty(),
+                              "A trash folder owned by another user is not used");
+                const QString sharedFiles = top + "/.Trash/" + QString::number(uid) + "/files";
+                ARENTO_ASSERT(FileOps::trashInfoOriginalPath("[Trash Info]\nPath=docs/a.txt\n", FileOps::trashRootForFiles(sharedFiles)) == top + "/docs/a.txt" &&
+                              FileOps::trashInfoOriginalPath("[Trash Info]\nPath=docs/a.txt\n",
+                                                             FileOps::trashRootForFiles(top + "/.Trash-" + QString::number(uid) + "/files")) == top + "/docs/a.txt",
+                              "A relative Path= in a per-volume trash is relative to the volume's top directory");
+            }
+            ARENTO_ASSERT(SettingsApp::mpvConfWithHwdec("hwdec=no\n[DEFAULT]\nhwdec=vaapi\n", true).contains("[DEFAULT]\nhwdec=vaapi"),
+                          "mpv profile names are case sensitive: [DEFAULT] is left alone");
+            {
+                bool changed = false;
+                const QString left = GlobalHotkeyManager::stripOpenboxKeybinds(
+                    "<x><![CDATA[printf '<!--']]></x>\n<keybind key=\"A-Tab\">\n</keybind>\n", QStringList{"A-Tab"}, &changed);
+                ARENTO_ASSERT(changed && !left.contains("A-Tab"), "A comment marker inside CDATA hides no keybind");
+            }
             bool rejected = false;
             ARENTO_ASSERT(FileOps::trashInfoOriginalPath("[Trash Info]\nPath=../../x\n", "/media/usb/.Trash-1000", &rejected).isEmpty() &&
                           rejected &&
@@ -1393,6 +1459,41 @@ int main(int argc, char *argv[])
             const FileOpResult sk = skipCopy.runOperation();
             ARENTO_ASSERT(sk.skippedCount == 1 && sk.processedCount == 0 && QFileInfo(srcDir + "/sub/a.txt").size() == 1,
                           "FileOpProgressDialog 'Overslaan' leaves the existing file untouched");
+
+#ifdef Q_OS_UNIX
+            // A relative link stays relative in the copy, and a merge only records what moved
+            const QString from = opsDir.filePath("van"), to = opsDir.filePath("naar");
+            QDir().mkpath(from + "/map");
+            QDir().mkpath(to + "/map");
+            writeFile(from + "/map/nieuw.txt", "n");
+            writeFile(to + "/map/bestaand.txt", "b");
+            ARENTO_ASSERT(::symlink("nieuw.txt", QFile::encodeName(from + "/map/link").constData()) == 0,
+                          "test fixture: relative symlink");
+            QFile::setPermissions(to + "/map", QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+            const auto mapPerms = QFile::permissions(to + "/map");
+            FileOpProgressDialog copyLink(QStringList{from + "/map"}, to, false, false);
+            copyLink.runOperation();
+            char linkText[64] = {0};
+            const auto linkLen = ::readlink(QFile::encodeName(to + "/map/link").constData(), linkText, sizeof(linkText) - 1);
+            ARENTO_ASSERT(linkLen > 0 && QByteArray(linkText) == "nieuw.txt",
+                          "Copying keeps the relative target of a symbolic link");
+            ARENTO_ASSERT(QFile::permissions(to + "/map") == mapPerms,
+                          "Merging into an existing folder keeps that folder's permissions");
+            QFile::remove(to + "/map/link");
+            QFile::remove(to + "/map/nieuw.txt");
+            QFile::setPermissions(from + "/map", QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+            const auto mapSourcePerms = QFile::permissions(from + "/map");
+            FileOpProgressDialog mergeMove(QStringList{from + "/map"}, to, true, false);
+            const FileOpResult mm = mergeMove.runOperation();
+            bool onlyMoved = mm.movedPairs.size() == 2;
+            for (const auto &pr : mm.movedPairs)
+                onlyMoved = onlyMoved && pr.second != to + "/map";
+            ARENTO_ASSERT(onlyMoved && !QFileInfo::exists(from + "/map") && QFileInfo::exists(to + "/map/bestaand.txt"),
+                          "A folder merge records the moved files, not the destination folder");
+            ARENTO_ASSERT(mm.removedDirs.size() == 1 && mm.removedDirs.at(0).first == from + "/map" &&
+                              mm.removedDirs.at(0).second == mapSourcePerms,
+                          "A folder merge records the emptied source folder so Undo can re-create it");
+#endif
         }
 
         ExplorerExtras::FileTagStore::addTag("/tmp/demo.pdf", "Rood");

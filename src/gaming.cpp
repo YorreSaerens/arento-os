@@ -10,6 +10,9 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QSlider>
+#include <QShowEvent>
+#include <QSignalBlocker>
+#include <QPointer>
 #include <QCheckBox>
 #include <QDialog>
 #include <QFileDialog>
@@ -533,6 +536,8 @@ GameBarOverlay::GameBarOverlay(QWidget *parent)
     auto *volSl = new QSlider(Qt::Horizontal, capCard);
     volSl->setRange(0, 100);
     // Real default-sink volume (pactl / wpctl); disabled with a hint when neither exists
+    volSl->setObjectName("gameBarVolume");
+    volLbl->setObjectName("gameBarVolumeLabel");
     SystemVolume::bindSlider(volSl);
     connect(volSl, &QSlider::valueChanged, this, [volLbl](int v) {
         volLbl->setText(QString("Master volume: %1%").arg(v));
@@ -626,6 +631,30 @@ void GameBarOverlay::toggleVisible(const QSize &desktopSize)
     show();
     raise();
     setFocus();
+}
+
+// Re-read the volume each time the bar opens: the label follows the value, and a first query
+// that failed (audio server not up yet) no longer leaves the slider disabled for good
+void GameBarOverlay::showEvent(QShowEvent *e)
+{
+    QWidget::showEvent(e);
+    if (SystemVolume::availableTool() == SystemVolume::Tool::None)
+        return;
+    QPointer<QSlider> slider(findChild<QSlider *>("gameBarVolume"));
+    QPointer<QLabel> label(findChild<QLabel *>("gameBarVolumeLabel"));
+    const int gen = slider ? slider->property("volGen").toInt() : 0;
+    SystemVolume::query(this, [slider, label, gen](int pct) {
+        if (!slider || pct < 0 || slider->property("volGen").toInt() != gen)
+            return;
+        {
+            const QSignalBlocker block(slider);
+            slider->setValue(qMin(pct, slider->maximum()));
+        }
+        slider->setEnabled(true);
+        slider->setToolTip(QString("Volume: %1%").arg(pct));
+        if (label)
+            label->setText(QString("Master volume: %1%").arg(slider->value()));
+    });
 }
 
 void GameBarOverlay::refreshLiveStats()

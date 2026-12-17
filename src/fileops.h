@@ -6,6 +6,7 @@
 #include <QPair>
 #include <QList>
 #include <QElapsedTimer>
+#include <QFileDevice>
 #include <QMutex>
 #include <QPointer>
 #include <QWaitCondition>
@@ -25,6 +26,9 @@ struct FileOpResult {
     int processedCount = 0;
     int skippedCount = 0;
     QList<QPair<QString, QString>> movedPairs; // (src, dst) for Ctrl+Z undo / Trash restore
+    // Emptied source folders removed after a merge, children first, with the permissions they had
+    // (undo re-creates them)
+    QList<QPair<QString, QFileDevice::Permissions>> removedDirs;
     QStringList createdPaths;                  // top-level destinations that were written
     QStringList errors;
 };
@@ -57,6 +61,21 @@ bool isInsideDir(const QString &path, const QString &dir);
 // Move for Undo/Redo: never replaces an existing file or symlink. A case-only rename of the
 // same directory entry (case-insensitive volumes) is allowed.
 bool movePathNoClobber(const QString &from, const QString &to);
+
+// Per-volume trash directories (freedesktop spec): the existing "files" directories of
+// $topdir/.Trash/$uid (only when .Trash is a sticky, non-symlink directory) and $topdir/.Trash-$uid.
+// Only trash directories that pass isOwnTrashFilesDir() are returned.
+QStringList volumeTrashFilesDirs(const QString &mountPoint, unsigned uid);
+// True when the trash directory, its "files" and (if present) its "info" are real directories owned
+// by `uid`: on a shared volume another user can prepare a look-alike whose .trashinfo files would
+// choose where "Terugzetten" writes.
+bool isOwnTrashFilesDir(const QString &filesDir, unsigned uid);
+// The "info" directory belonging to a trash "files" directory (its sibling).
+QString trashInfoDirForFiles(const QString &filesDir);
+// The directory to pass as `trashDir` to trashInfoOriginalPath() for a "files" directory.
+QString trashRootForFiles(const QString &filesDir);
+// True when `dir` is <top>/.Trash-<uid>/files or <top>/.Trash/<uid>/files for this uid (path shape only).
+bool isVolumeTrashFilesDir(const QString &dir, unsigned uid);
 
 // "ongeveer 1 minuut en 5 seconden"-style remaining-time label.
 QString formatRemainingTime(qint64 seconds);
@@ -94,7 +113,9 @@ signals:
 
 private:
     bool processItem(const QString &src, QString &dst);
-    bool copyFile(const QString &src, const QString &dst);
+    // `createdDst` is set when this call itself created `dst` (only then may a rollback delete it)
+    bool transferItem(const QString &src, const QString &dst, bool mergeIntoExistingDir, bool &createdDst);
+    bool copyFile(const QString &src, const QString &dst, bool &createdDst);
     FileOps::ConflictChoice askConflict(const QString &src, const QString &dst);
     void scan(const QString &path, qint64 &bytes, int &files) const;
     qint64 sizeOf(const QString &path, int *files = nullptr) const;

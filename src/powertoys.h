@@ -11,6 +11,9 @@
 class QLabel;
 
 struct ClipboardEntry {
+    // Stable identity: copies keep it, so duplicates of the same text stay distinguishable
+    quint64 id = nextId();
+    static quint64 nextId() { static quint64 n = 0; return ++n; }
     bool isImage = false;
     bool pinned = false;
     QString text;

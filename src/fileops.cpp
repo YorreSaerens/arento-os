@@ -1,5 +1,11 @@
 #include "fileops.h"
 #include "explorerextras.h"
+#include <climits>
+#include <cstdio>
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include <QProcess>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -236,6 +242,70 @@ QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &tr
     return QString();
 }
 
+bool isOwnTrashFilesDir(const QString &filesDir, unsigned uid)
+{
+    const QString files = QDir::cleanPath(filesDir);
+    const QString trashDir = QFileInfo(files).path();
+    const auto ownDir = [uid](const QString &path, bool mayBeMissing) {
+        struct stat st;
+        if (::lstat(QFile::encodeName(path).constData(), &st) != 0)
+            return mayBeMissing && errno == ENOENT;
+        return S_ISDIR(st.st_mode) && st.st_uid == uid;
+    };
+    return ownDir(trashDir, false) && ownDir(files, false) && ownDir(trashDir + QStringLiteral("/info"), true);
+}
+
+QStringList volumeTrashFilesDirs(const QString &mountPoint, unsigned uid)
+{
+    QStringList out;
+    const QString top = QDir::cleanPath(mountPoint);
+    if (top.isEmpty())
+        return out;
+    const QString uidText = QString::number(uid);
+    // Method 1: $topdir/.Trash/$uid, valid only when .Trash is a real directory (no symlink) with the sticky bit
+    const QString shared = top + QStringLiteral("/.Trash");
+    struct stat st;
+    if (::lstat(QFile::encodeName(shared).constData(), &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & S_ISVTX)) {
+        const QString files = shared + QLatin1Char('/') + uidText + QStringLiteral("/files");
+        if (isOwnTrashFilesDir(files, uid))
+            out << files;
+    }
+    // Method 2: $topdir/.Trash-$uid
+    const QString own = top + QStringLiteral("/.Trash-") + uidText;
+    if (isOwnTrashFilesDir(own + QStringLiteral("/files"), uid))
+        out << own + QStringLiteral("/files");
+    return out;
+}
+
+QString trashRootForFiles(const QString &filesDir)
+{
+    const QString trashDir = QFileInfo(QDir::cleanPath(filesDir)).path();
+    const QFileInfo parent(trashDir);
+    // $topdir/.Trash/$uid: the relative Path= of its .trashinfo files is relative to $topdir, the
+    // directory that holds .Trash, so report ".Trash" as the trash directory
+    if (QFileInfo(parent.path()).fileName() == QLatin1String(".Trash"))
+        return parent.path();
+    return trashDir;
+}
+
+QString trashInfoDirForFiles(const QString &filesDir)
+{
+    return QFileInfo(QDir::cleanPath(filesDir)).path() + QStringLiteral("/info");
+}
+
+bool isVolumeTrashFilesDir(const QString &dir, unsigned uid)
+{
+    const QString clean = QDir::cleanPath(dir);
+    const QFileInfo files(clean);
+    if (files.fileName() != QLatin1String("files"))
+        return false;
+    const QString uidText = QString::number(uid);
+    const QFileInfo trash(files.path());
+    if (trash.fileName() == QLatin1String(".Trash-") + uidText)
+        return true;
+    return trash.fileName() == uidText && QFileInfo(trash.path()).fileName() == QLatin1String(".Trash");
+}
+
 QString formatRemainingTime(qint64 seconds)
 {
     if (seconds < 0)
@@ -339,14 +409,22 @@ FileOps::ConflictChoice FileOpWorker::askConflict(const QString &src, const QStr
     return c;
 }
 
-bool FileOpWorker::copyFile(const QString &src, const QString &dst)
+bool FileOpWorker::copyFile(const QString &src, const QString &dst, bool &createdDst)
 {
     const QFileInfo sfi(src);
     m_currentName = sfi.fileName();
     reportProgress();
 
     if (sfi.isSymLink()) {
-        const bool ok = QFile::link(sfi.symLinkTarget(), dst);
+        // Keep the link text itself: symLinkTarget() is absolute, so a relative link in the copy
+        // would point back into the source tree
+        char raw[PATH_MAX];
+        const ssize_t len = ::readlink(QFile::encodeName(src).constData(), raw, sizeof(raw));
+        const QString target = (len > 0 && len < ssize_t(sizeof(raw)))
+                                   ? QFile::decodeName(QByteArray(raw, int(len)))
+                                   : sfi.symLinkTarget();
+        const bool ok = QFile::link(target, dst);
+        createdDst = ok;
         if (!ok) m_result.errors << QStringLiteral("Snelkoppeling kon niet worden gemaakt: %1").arg(dst);
         ++m_filesDone;
         return ok;
@@ -363,10 +441,12 @@ bool FileOpWorker::copyFile(const QString &src, const QString &dst)
         m_result.errors << QStringLiteral("Kan %1 niet lezen: %2").arg(src, in.errorString());
         return false;
     }
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    // NewOnly: a destination that appeared meanwhile is never truncated
+    if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
         m_result.errors << QStringLiteral("Kan %1 niet schrijven: %2").arg(dst, out.errorString());
         return false;
     }
+    createdDst = true;
     // Restrict destination to 0600 before writing sensitive file contents; restore full source permissions on completion
     out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 
@@ -409,6 +489,7 @@ bool FileOpWorker::copyFile(const QString &src, const QString &dst)
 
 // Returns true when `src` has been completely copied/moved to `dst`.
 // `dst` is updated with the final path (e.g. after "Beide behouden").
+// Moves are recorded in movedPairs as they happen, so a partly moved folder can still be undone.
 bool FileOpWorker::processItem(const QString &src, QString &dst)
 {
     using FileOps::ConflictChoice;
@@ -420,14 +501,24 @@ bool FileOpWorker::processItem(const QString &src, QString &dst)
         return false;
     }
     const bool srcIsDir = sfi.isDir() && !sfi.isSymLink();
+    // Do not create an empty destination for a folder whose contents cannot be listed
+    if (srcIsDir && (!sfi.isReadable() || !sfi.isExecutable())) {
+        m_result.errors << QStringLiteral("Kan map %1 niet lezen").arg(src);
+        return false;
+    }
     const QFileInfo dfi(dst);
     bool mergeIntoExistingDir = false;
+    QString backup; // the replaced destination, kept until the replacement has succeeded
 
     if (dfi.exists() || dfi.isSymLink()) {
         if (srcIsDir && dfi.isDir() && !dfi.isSymLink()) {
             // Windows merges folders and asks per conflicting file inside
             mergeIntoExistingDir = true;
         } else {
+            const bool wasDir = dfi.isDir() && !dfi.isSymLink();
+            const bool wasLink = dfi.isSymLink();
+            const qint64 wasSize = dfi.size();
+            const QDateTime wasModified = dfi.lastModified();
             const ConflictChoice c = askConflict(src, dst);
             if (cancelled) return false;
             if (c == ConflictChoice::Skip || c == ConflictChoice::Ask) {
@@ -441,35 +532,101 @@ bool FileOpWorker::processItem(const QString &src, QString &dst)
             if (c == ConflictChoice::KeepBoth) {
                 dst = FileOps::uniqueConflictName(dst, srcIsDir);
             } else { // Replace
-                const bool removed = (dfi.isDir() && !dfi.isSymLink()) ? QDir(dst).removeRecursively()
-                                                                       : QFile::remove(dst);
-                if (!removed) {
-                    m_result.errors << QStringLiteral("Kan %1 niet vervangen").arg(dst);
+                // The user confirmed what the dialog showed: refuse if that changed meanwhile
+                const QFileInfo now(dst);
+                if ((now.exists() || now.isSymLink())
+                    && ((now.isDir() && !now.isSymLink()) != wasDir || now.isSymLink() != wasLink
+                        || now.size() != wasSize || now.lastModified() != wasModified)) {
+                    m_result.errors << QStringLiteral("%1 is intussen gewijzigd en is niet vervangen").arg(dst);
                     return false;
+                }
+                if (now.exists() || now.isSymLink()) {
+                    backup = FileOps::uniqueConflictName(dst + QStringLiteral(".arento-oud"), false);
+                    if (::rename(QFile::encodeName(dst).constData(), QFile::encodeName(backup).constData()) != 0) {
+                        m_result.errors << QStringLiteral("Kan %1 niet vervangen").arg(dst);
+                        return false;
+                    }
                 }
             }
         }
     }
 
+    bool createdDst = false;
+    const bool ok = transferItem(src, dst, mergeIntoExistingDir, createdDst);
+    if (!backup.isEmpty()) {
+        const QFileInfo nfi(dst);
+        const bool newExists = nfi.exists() || nfi.isSymLink();
+        if (ok) {
+            const QFileInfo bfi(backup);
+            const bool removed = (bfi.isDir() && !bfi.isSymLink()) ? QDir(backup).removeRecursively()
+                                                                   : QFile::remove(backup);
+            if (!removed)
+                m_result.errors << QStringLiteral("Vorige versie kon niet worden verwijderd: %1").arg(backup);
+        } else {
+            // A partly moved folder holds the only copy of its files: never delete that one
+            // and a file that another writer put there meanwhile is not ours to delete
+            if (createdDst && newExists && !(m_move && srcIsDir)) {
+                if (nfi.isDir() && !nfi.isSymLink())
+                    QDir(dst).removeRecursively();
+                else
+                    QFile::remove(dst);
+            }
+            const QFileInfo left(dst);
+            if (left.exists() || left.isSymLink()
+                || ::rename(QFile::encodeName(backup).constData(), QFile::encodeName(dst).constData()) != 0)
+                m_result.errors << QStringLiteral("De vorige versie staat in %1").arg(backup);
+        }
+    }
+    return ok;
+}
+
+bool FileOpWorker::transferItem(const QString &src, const QString &dst, bool mergeIntoExistingDir,
+                                bool &createdDst)
+{
+    const QFileInfo sfi(src);
+    const bool srcIsDir = sfi.isDir() && !sfi.isSymLink();
     m_currentName = sfi.fileName();
 
     if (m_move && !mergeIntoExistingDir) {
-        // Fast path: same filesystem rename (no data copy)
+        // Fast path: same filesystem rename (no data copy). QDir::rename() would silently copy
+        // across filesystems, out of reach of Pause and Cancel.
         int files = 0;
         const qint64 bytes = sizeOf(src, &files);
-        if (QDir().rename(src, dst)) {
+        if (!waitWhilePaused())
+            return false;
+        // Never replace a destination that appeared after the conflict check
+        const QByteArray from = QFile::encodeName(src), to = QFile::encodeName(dst);
+        int rc = ::renameat2(AT_FDCWD, from.constData(), AT_FDCWD, to.constData(), RENAME_NOREPLACE);
+        if (rc != 0 && (errno == EINVAL || errno == ENOSYS)) {
+            // Filesystem without RENAME_NOREPLACE: check, then rename
+            const QFileInfo late(dst);
+            if (late.exists() || late.isSymLink())
+                errno = EEXIST;
+            else
+                rc = ::rename(from.constData(), to.constData());
+        }
+        if (rc != 0 && errno == EEXIST) {
+            m_result.errors << QStringLiteral("%1 bestaat intussen en is niet vervangen").arg(dst);
+            return false;
+        }
+        if (rc == 0) {
+            createdDst = true;
             m_bytesDone += bytes;
             m_filesDone += files;
             reportProgress();
+            m_result.movedPairs.append({src, dst});
             return true;
         }
     }
 
     if (srcIsDir) {
+        const bool created = !mergeIntoExistingDir;
+        createdDst = created && !QFileInfo::exists(dst);
         if (!QDir().mkpath(dst)) {
             m_result.errors << QStringLiteral("Kan map %1 niet maken").arg(dst);
             return false;
         }
+        const auto mark = m_result.movedPairs.size();
         bool all = true;
         const auto entries = QDir(src).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
         for (const auto &e : entries) {
@@ -477,18 +634,36 @@ bool FileOpWorker::processItem(const QString &src, QString &dst)
             QString childDst = QDir(dst).filePath(e.fileName());
             all = processItem(e.absoluteFilePath(), childDst) && all;
         }
-        if (all && !cancelled) {
+        if (!all || cancelled)
+            return false;
+        // An existing destination folder keeps its own permissions
+        if (created)
             QFile::setPermissions(dst, QFile::permissions(src));
-            if (m_move && !QDir().rmdir(src))
-                QDir(src).removeRecursively();
+        if (m_move) {
+            // Only an empty folder is removed: files added meanwhile stay where they are
+            const auto srcPermissions = QFile::permissions(src);
+            if (!QDir().rmdir(src)) {
+                m_result.errors << QStringLiteral("Bronmap is niet leeg en is blijven staan: %1").arg(src);
+            } else if (created) {
+                // The whole folder moved to a free destination: undo it as one item
+                m_result.movedPairs.erase(m_result.movedPairs.begin() + mark, m_result.movedPairs.end());
+                m_result.movedPairs.append({src, dst});
+            } else {
+                // Merged into an existing folder: the emptied source folder is gone, undo must re-create it
+                m_result.removedDirs.append({src, srcPermissions});
+            }
         }
-        return all && !cancelled;
+        return true;
     }
 
-    if (!copyFile(src, dst))
+    if (!copyFile(src, dst, createdDst))
         return false;
-    if (m_move && !QFile::remove(src))
-        m_result.errors << QStringLiteral("Bron kon niet worden verwijderd: %1").arg(src);
+    if (m_move) {
+        if (QFile::remove(src))
+            m_result.movedPairs.append({src, dst});
+        else
+            m_result.errors << QStringLiteral("Bron kon niet worden verwijderd: %1").arg(src);
+    }
     return true;
 }
 
@@ -536,8 +711,6 @@ void FileOpWorker::run()
         if (processItem(src, dst)) {
             ++m_result.processedCount;
             m_result.createdPaths << dst;
-            if (m_move)
-                m_result.movedPairs.append({src, dst});
         }
     }
 
@@ -887,7 +1060,8 @@ void FileOpProgressDialog::onProgress(qint64 done, qint64 total, const QString &
 
 void FileOpProgressDialog::onWorkerFinished()
 {
-    if (m_finished) return;
+    // The owner is being torn down: no operationFinished() into half-destroyed receivers
+    if (m_finished || m_destroying) return;
     m_finished = true;
     m_running = false;
     if (m_showTimer) m_showTimer->stop();
