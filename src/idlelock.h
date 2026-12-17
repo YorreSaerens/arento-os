@@ -2,10 +2,13 @@
 
 #include <QObject>
 #include <QHash>
+#include <QPoint>
 #include <QString>
+#include <QStringList>
 #include <QDBusContext>
 #include <QDBusUnixFileDescriptor>
 
+class WaylandIdleNotifier;
 class QTimer;
 class QProcess;
 class QDBusServiceWatcher;
@@ -66,6 +69,9 @@ public:
     // Pure policy, unit tested: what should happen at this idle time.
     static Decision evaluate(qint64 idleMs, int screenOffMinutes, int lockAfterMinutes,
                              bool inhibited, bool locked);
+    // wlr-randr takes no wildcard: one "--output NAME --on/--off" group per output.
+    static QStringList wlrRandrPowerArgs(const QStringList &outputs, bool off,
+                                         const QHash<QString, QPoint> &positions = {});
 
     void setLocked(bool locked);
     bool isLocked() const { return m_locked; }
@@ -91,10 +97,12 @@ private:
     void readSettings();
     void applyServerTimeouts();
     void setScreenOff(bool off);
+    void restoreOutput(const QString &program, const QStringList &args, const QString &name);
     void takeSleepDelayLock();
     void releaseSleepDelayLock();
     void resolveSession();
     void pollLogindIdleInhibit();
+    void pollWaylandIdle();
     void pollXprintidle();
     qint64 serverIdleMs() const;
     bool activeWindowFullscreen() const;
@@ -114,6 +122,12 @@ private:
     bool m_screenIsOff = false;
     bool m_lockFired = false;
     bool m_logindIdleInhibited = false;
+    bool m_waylandMode = false;
+    WaylandIdleNotifier *m_waylandIdle = nullptr; // set in Wayland mode only
+    qint64 m_waylandSessionIdleMs = -1;
+    // Outputs disabled through wlr-randr; they leave QGuiApplication::screens().
+    QStringList m_blankedOutputs;
+    QHash<QString, QPoint> m_outputPositions; // as they were before blanking
     QString m_sessionPath;
     QDBusUnixFileDescriptor m_sleepFd;
 };

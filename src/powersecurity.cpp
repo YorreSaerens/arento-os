@@ -296,7 +296,9 @@ QString networkZoneName(NetworkZone z)
 
 QStringList buildFirewalldZoneCommand(const QString &iface, NetworkZone zone)
 {
-    return {"pkexec", "firewall-cmd", "--zone=" + networkZoneName(zone), "--change-interface=" + iface, "--permanent"};
+    return {"pkexec", "sh", "-c",
+            "firewall-cmd --zone=\"$1\" --change-interface=\"$2\" --permanent && firewall-cmd --reload",
+            "--", networkZoneName(zone), iface};
 }
 
 void setAppFirewallRule(const QString &appId, NetworkZone zone, bool allowOutbound)
@@ -316,7 +318,8 @@ bool isAppFirewallAllowed(const QString &appId, NetworkZone zone)
 
 QStringList buildPersonalDataEncryptionCommand(const QString &username)
 {
-    return {"pkexec", "homectl", "update", username, "--storage=fscrypt"};
+    // `homectl update` does not accept --storage=fscrypt; `homectl create` configures fscrypt storage.
+    return {"pkexec", "homectl", "create", "--storage=fscrypt", "--", username};
 }
 
 QStringList supportedExternalPasskeyManagers()
@@ -350,7 +353,16 @@ QStringList buildTpmPcr7ResealCommand(const QString &luksDev)
 QString generateArentoAppArmorProfile(const QString &binaryPath)
 {
     return QString("#include <tunables/global>\nprofile %1 flags=(attach_disconnected) {\n"
-                   "  #include <abstractions/base>\n  %1 mr,\n  /home/*/.config/Arento/** rw,\n  deny /etc/shadow r,\n}\n")
+                   "  #include <abstractions/base>\n"
+                   "  #include <abstractions/X>\n"
+                   "  #include <abstractions/wayland>\n"
+                   "  #include <abstractions/dbus-session-strict>\n"
+                   "  #include <abstractions/fonts>\n"
+                   "  %1 mr,\n"
+                   "  /home/*/.config/Arento/** rw,\n"
+                   "  /home/*/.cache/arento/** rw,\n"
+                   "  deny /etc/shadow r,\n"
+                   "}\n")
         .arg(binaryPath);
 }
 

@@ -1,4 +1,5 @@
 #include "popups.h"
+#include "displaybackend.h"
 #include "fluentfont.h"
 #include "sysbackends.h"
 #include "icons.h"
@@ -17,6 +18,7 @@
 #include <QJsonObject>
 #include <QSignalBlocker>
 #include <QApplication>
+#include <QScreen>
 #include <QClipboard>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -106,9 +108,67 @@ private:
             w->hide();
     }
 };
+
+// Keeps the layer-shell margins in step with show(), move() and resize
+class LayerPlacementFilter : public QObject
+{
+public:
+    using QObject::QObject;
+
+protected:
+    bool eventFilter(QObject *o, QEvent *e) override
+    {
+        if (e->type() == QEvent::Show || e->type() == QEvent::Move || e->type() == QEvent::Resize) {
+            if (auto *w = qobject_cast<QWidget *>(o))
+                PopupHost::syncPlacement(w);
+        }
+        return false;
+    }
+};
+
+QScreen *placementScreen(const QWidget *w)
+{
+    QScreen *scr = QGuiApplication::screenAt(w->geometry().center());
+    return scr ? scr : QGuiApplication::primaryScreen();
+}
+
+DisplayBackend::LayerSurfaceConfig popupLayerConfig(const QWidget *w, QScreen *scr)
+{
+    DisplayBackend::LayerSurfaceConfig cfg;
+    cfg.role = DisplayBackend::LayerRole::Overlay;
+    cfg.anchors = DisplayBackend::AnchorTop | DisplayBackend::AnchorLeft;
+    cfg.exclusiveZone = 0;
+    cfg.keyboard = w->property("_arento_keyboard").toBool()
+                       ? DisplayBackend::KeyboardInteractivity::OnDemand
+                       : DisplayBackend::KeyboardInteractivity::None;
+    cfg.scope = QStringLiteral("arento-popup");
+    cfg.screen = scr;
+    return cfg;
+}
+
+QMargins popupLayerMargins(const QWidget *w, const QScreen *scr)
+{
+    const QPoint rel = w->pos() - (scr ? scr->geometry().topLeft() : QPoint(0, 0));
+    return QMargins(rel.x(), rel.y(), 0, 0); // margins are signed: slide-in animations start off screen
+}
 } // namespace
 
 namespace PopupHost {
+
+QPoint desktopOrigin(const QWidget *w)
+{
+    if (!w || !w->isWindow() || !w->property("_arento_floating").toBool())
+        return QPoint();
+    QScreen *scr = QGuiApplication::primaryScreen();
+    return scr ? scr->geometry().topLeft() : QPoint();
+}
+
+void syncPlacement(QWidget *w)
+{
+    if (!DisplayBackend::isWayland() || !w || !w->isWindow() || !w->property("_arento_floating").toBool())
+        return;
+    DisplayBackend::updateLayerGeometry(w, popupLayerMargins(w, placementScreen(w)));
+}
 
 void makeFloating(QWidget *w, QObject *owner)
 {
@@ -121,15 +181,19 @@ void makeFloating(QWidget *w, QObject *owner, const Options &opts)
     const bool wasVisible = w->isVisible();
     // No Qt parent => no WM_TRANSIENT_FOR pointing at the DESKTOP-type window.
     w->setParent(nullptr);
-    w->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
-                      | Qt::NoDropShadowWindowHint);
+    Qt::WindowFlags flags = Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
+                            | Qt::NoDropShadowWindowHint;
+    if (!opts.keyboard)
+        flags |= Qt::WindowDoesNotAcceptFocus;
+    w->setWindowFlags(flags);
     if (opts.translucent)
         w->setAttribute(Qt::WA_TranslucentBackground, true);
-    w->setAttribute(Qt::WA_ShowWithoutActivating, false);
+    w->setAttribute(Qt::WA_ShowWithoutActivating, !opts.keyboard);
     if (auto *dlg = qobject_cast<QDialog *>(w))
         dlg->setModal(false);
     w->setProperty("_arento_autohide", opts.autoHide);
     w->setProperty("_arento_floating", true);
+    w->setProperty("_arento_keyboard", opts.keyboard);
     if (opts.autoHide) {
         auto *f = new PopupAutoHideFilter(w);
         w->installEventFilter(f);
@@ -139,6 +203,10 @@ void makeFloating(QWidget *w, QObject *owner, const Options &opts)
         QObject::connect(owner, &QObject::destroyed, w, [guard] {
             if (guard) delete guard.data();
         });
+    }
+    if (DisplayBackend::isWayland()) {
+        DisplayBackend::configureLayerSurface(w, popupLayerConfig(w, QGuiApplication::primaryScreen()));
+        w->installEventFilter(new LayerPlacementFilter(w));
     }
     if (!wasVisible)
         w->hide();
@@ -151,10 +219,20 @@ void present(QWidget *w)
     if (w->isWindow() && w->property("_arento_floating").toBool()) {
         // Make sure the window is never stuck at a transparent opacity.
         w->setWindowOpacity(1.0);
+        if (DisplayBackend::isWayland()) {
+            QScreen *scr = placementScreen(w);
+            // A layer surface cannot change outputs: unmap it first so show() creates one there
+            if (w->isVisible() && w->property("_arento_output").toString() != (scr ? scr->name() : QString()))
+                w->hide();
+            w->setProperty("_arento_output", scr ? scr->name() : QString());
+            DisplayBackend::LayerSurfaceConfig cfg = popupLayerConfig(w, scr);
+            cfg.margins = popupLayerMargins(w, scr);
+            DisplayBackend::configureLayerSurface(w, cfg);
+        }
     }
     w->show();
     w->raise();
-    if (w->isWindow())
+    if (w->isWindow() && !w->testAttribute(Qt::WA_ShowWithoutActivating))
         w->activateWindow();
 }
 
@@ -761,8 +839,10 @@ void QuickSettingsPopup::fitHeightToPage()
     // Grow upwards: the popup sits right above the taskbar
     const int bottom = y() + height();
     setFixedHeight(h);
-    if (isVisible())
+    if (isVisible()) {
         move(x(), bottom - h);
+        PopupHost::syncPlacement(this);
+    }
 }
 
 void QuickSettingsPopup::refreshMediaControls()
@@ -1599,14 +1679,14 @@ void QuickSettingsPopup::refreshVpnList()
     int found = 0;
     if (p.waitForFinished(1200)) {
         for (const QString &ln : QString::fromUtf8(p.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts)) {
-            const QStringList parts = ln.split(':');
+            const QStringList parts = SysBackends::splitNmcliTerse(ln);
             if (parts.size() >= 3 && (parts[1].contains("vpn") || parts[1].contains("wireguard"))) {
                 const QString name = parts[0];
                 const bool active = (parts[2] == "yes");
                 auto *b = new QPushButton(QString("%1  •  %2").arg(name, active ? "Verbonden" : "Verbinden"), m_vpnListBox);
                 b->setObjectName("qsLink");
                 connect(b, &QPushButton::clicked, this, [this, name, active] {
-                    QProcess::startDetached("nmcli", {"con", active ? "down" : "up", name});
+                    QProcess::startDetached("nmcli", {"con", active ? "down" : "up", "id", name});
                     QTimer::singleShot(500, this, &QuickSettingsPopup::refreshVpnList);
                 });
                 vl->addWidget(b);

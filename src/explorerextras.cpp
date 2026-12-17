@@ -146,7 +146,17 @@ QStringList supportedGvfsSchemes()
 
 bool mountGvfsUri(const QString &uri, const QString &user, const QString &password)
 {
-    if (uri.trimmed().isEmpty()) return false;
+    const QString cleanUri = uri.trimmed();
+    if (cleanUri.isEmpty()) return false;
+    bool allowedScheme = false;
+    for (const QString &scheme : supportedGvfsSchemes()) {
+        if (cleanUri.startsWith(scheme, Qt::CaseInsensitive)) {
+            allowedScheme = true;
+            break;
+        }
+    }
+    if (!allowedScheme || cleanUri.contains('\n') || cleanUri.contains('\r') || cleanUri.contains(QChar(0)))
+        return false;
     // Persist password in GNOME Keyring / libsecret via secret-tool when provided
     if (!user.isEmpty() && !password.isEmpty() && !QStandardPaths::findExecutable("secret-tool").isEmpty()) {
         // Asynchronous: an unlock prompt of the keyring must not freeze the caller
@@ -157,13 +167,13 @@ bool mountGvfsUri(const QString &uri, const QString &user, const QString &passwo
                 sp->deleteLater();
         });
         QTimer::singleShot(60000, sp, &QProcess::kill);
-        sp->start("secret-tool", {"store", "--label=Arento GVFS " + uri, "uri", uri, "user", user});
+        sp->start("secret-tool", {"store", "--label=Arento GVFS " + cleanUri, "--", "uri", cleanUri, "user", user});
         sp->write(password.toUtf8());
         sp->closeWriteChannel();
     }
     if (QStandardPaths::findExecutable("gio").isEmpty())
         return false;
-    return QProcess::startDetached("gio", {"mount", uri});
+    return QProcess::startDetached("gio", {"mount", "--", cleanUri});
 }
 
 QList<GvfsMountInfo> parseGvfsMounts(const QString &gioMountOutput)
@@ -205,11 +215,13 @@ QList<FolderUsage> scanLargestFolders(const QString &rootDir, int maxFolders, co
     QDir root(rootDir);
     if (!root.exists()) return list;
 
-    for (const QFileInfo &sub : root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+    // Hidden folders (.cache, .local, .var) count; symlinks would count data that lives elsewhere
+    const QDir::Filters hiddenNoLinks = QDir::Hidden | QDir::NoSymLinks;
+    for (const QFileInfo &sub : root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | hiddenNoLinks)) {
         if (cancel && cancel->load())
             break; // constructing the iterator already walks the tree
         qint64 total = 0;
-        QDirIterator it(sub.absoluteFilePath(), QDir::Files, QDirIterator::Subdirectories);
+        QDirIterator it(sub.absoluteFilePath(), QDir::Files | hiddenNoLinks, QDirIterator::Subdirectories);
         int cap = 0;
         while (it.hasNext() && cap < 4000 && !(cancel && cancel->load())) {
             it.next();
