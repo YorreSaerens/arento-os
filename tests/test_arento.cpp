@@ -1541,6 +1541,17 @@ int main(int argc, char *argv[])
             ARENTO_ASSERT(caHuge == QLatin1String("2") + QString(307, QLatin1Char('0')),
                           "Rekenmachine: Backspace corrigeert ook een invoer die te groot is voor een getal");
 
+            // The number on screen goes along from Standaard to Wetenschappelijk
+            CalculatorAppV2 caModes;
+            const QList<QLabel *> caDisps = caModes.findChildren<QLabel *>("calcDisp");
+            for (QPushButton *b : caDisps.value(0)->parentWidget()->findChildren<QPushButton *>()) {
+                if (b->text() == QLatin1String("7"))
+                    b->click();
+            }
+            caModes.setMode(1, QStringLiteral("Wetenschappelijk"));
+            ARENTO_ASSERT(caDisps.size() == 2 && caDisps.value(1)->text() == QLatin1String("7"),
+                          "Rekenmachine: de waarde gaat mee naar Wetenschappelijk");
+
             SnippingToolApp w11Snip;
             const QList<QPushButton *> w11SnipButtons = w11Snip.findChildren<QPushButton *>();
             const bool w11SnipNew = w11SnipButtons.size() == 1 && w11SnipButtons.first()->text().contains("Nieuw");
