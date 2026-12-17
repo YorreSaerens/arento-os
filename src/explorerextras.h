@@ -1,12 +1,16 @@
 #pragma once
+#include <QDateTime>
 #include <QDialog>
 #include <QFileInfoList>
+#include <QFileSystemModel>
+#include <QHash>
 #include <QList>
 #include <QMap>
 #include <QPair>
 #include <QString>
 #include <QStringList>
 #include <atomic>
+#include <functional>
 #include <memory>
 
 namespace ExplorerExtras {
@@ -20,6 +24,46 @@ struct RichMetadata {
     QString shareStatus;  // Shared via Samba or Private
 };
 RichMetadata probeRichMetadata(const QString &filePath);
+
+// Parsers for the helper programs, by field name so a missing tag cannot shift the others
+QString parseExifJson(const QByteArray &json); // `exiftool -j`
+struct MediaInfo {
+    QString artist;
+    QString album;
+    QString codec;
+    QString fps;
+    qint64 bitRate = 0; // bit/s, 0 = unknown
+    double duration = 0; // seconds, 0 = unknown
+};
+QStringList ffprobeArguments(const QString &filePath);
+MediaInfo parseFfprobeJson(const QByteArray &json);
+// True when `net usershare info` output shares exactly this folder (not merely a path below it)
+bool usershareContains(const QString &usershareInfo, const QString &dirPath);
+
+// Program + arguments that list an archive: unzip for .zip, lsar/unrar for .rar, 7z for .7z, else tar
+QPair<QString, QStringList> archiveListCommand(const QString &path, bool hasLsar, bool hasUnrar);
+QStringList parseArchiveListing(const QString &program, const QString &output);
+// Name without the archive extension ("a.tar.gz" -> "a"); dotfiles and folders keep their full name
+QString archiveBaseName(const QString &path);
+// "<dir>/<base><ext>", or "<base> (2)<ext>", ... when that already exists
+QString unusedPath(const QString &dir, const QString &base, const QString &ext);
+
+// A file name as QFileSystemModel name filter: "[", "]", "*" and "?" are literal characters
+QString escapeNameFilter(const QString &name);
+
+struct SearchOptions {
+    QString text;           // file name (or content) contains this
+    QStringList types;      // "*.ext" patterns, empty = every type
+    qint64 minBytes = 0;
+    QDateTime modifiedSince; // invalid = any date
+    bool subfolders = true;
+    bool hidden = false;
+    bool content = false;    // search inside files instead of in their names
+    int maxScanned = 5000;
+    int maxResults = 500;
+    std::function<bool()> cancelled; // polled between files; may be empty
+};
+QStringList findFiles(const QString &root, const SearchOptions &options);
 
 // 2. Persistent File Tags & Color Labels
 class FileTagStore {
@@ -38,7 +82,11 @@ struct GvfsMountInfo {
     QString scheme;
 };
 QStringList supportedGvfsSchemes();
-bool mountGvfsUri(const QString &uri, const QString &user = QString(), const QString &password = QString());
+// The user name belongs in the URI: gio takes it from there
+QString gvfsUriWithUser(const QString &uri, const QString &user);
+// Runs `gio mount`, answering its prompts with user and password; done(mounted) reports the result
+bool mountGvfsUri(const QString &uri, const QString &user = QString(), const QString &password = QString(),
+                  std::function<void(bool)> done = {});
 QList<GvfsMountInfo> parseGvfsMounts(const QString &gioMountOutput);
 
 // 4. Fast Disk Space Treemap Analyzer ("Grootste mappen" from Deze pc)
@@ -67,6 +115,33 @@ struct TimelineBucket {
 QList<TimelineBucket> groupPhotosByYearMonth(const QFileInfoList &photos);
 
 } // namespace ExplorerExtras
+
+// QFileSystemModel with the extra Details columns: Rechten, Auteur, Afmetingen, Duur, Bitrate
+class ExplorerFsModel : public QFileSystemModel
+{
+public:
+    static constexpr int kFirstExtraColumn = 4;
+    static QStringList extraColumnKeys() { return {"rechten", "auteur", "afmetingen", "duur", "bitrate"}; }
+
+    using QFileSystemModel::QFileSystemModel;
+    int columnCount(const QModelIndex &parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
+    QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override;
+    void sort(int column, Qt::SortOrder order = Qt::AscendingOrder) override;
+
+    // Text of an extra column. Duur and Bitrate come from ffprobe in the background: the text
+    // is empty at first and onReady runs once the value is known.
+    QString extraText(const QFileInfo &info, int column, std::function<void()> onReady = {}) const;
+
+private:
+    void startProbes() const;
+
+    mutable QHash<QString, ExplorerExtras::MediaInfo> m_media;
+    mutable QHash<QString, QList<std::function<void()>>> m_waiting; // queued or running paths
+    mutable QHash<QString, qint64> m_failed; // time of the last failed probe (ms since epoch)
+    mutable QStringList m_queue;
+    mutable int m_running = 0;
+};
 
 // Interactive Squarified Treemap Dialog launched from Deze pc
 class DiskTreemapDialog : public QDialog

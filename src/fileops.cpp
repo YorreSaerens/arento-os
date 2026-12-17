@@ -1,4 +1,5 @@
 #include "fileops.h"
+#include "explorerextras.h"
 #include <climits>
 #include <cstdio>
 #include <cerrno>
@@ -1240,7 +1241,8 @@ ArchiveCompressDialog::ArchiveCompressDialog(const QStringList &sources, const Q
     vl->setSpacing(10);
 
     auto *form = new QFormLayout();
-    const QString baseName = sources.isEmpty() ? QStringLiteral("Archief") : QFileInfo(sources.first()).completeBaseName();
+    const QString baseName = sources.isEmpty() ? QStringLiteral("Archief")
+                                               : ExplorerExtras::archiveBaseName(sources.first());
     m_nameEdit = new QLineEdit(baseName, this);
     m_fmtBox = new QComboBox(this);
     m_fmtBox->addItems({"7-Zip (.7z)", "ZIP (.zip)", "TAR.GZ (.tar.gz)", "TAR.ZST (.tar.zst)"});

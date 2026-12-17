@@ -1,13 +1,21 @@
 #include "explorerextras.h"
+#include "asyncproc.h"
 #include "asynctask.h"
+#include <QCoreApplication>
 #include <QCryptographicHash>
-#include <QFile>
 #include <QTimer>
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QDateTime>
 #include <QImageReader>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcessEnvironment>
+#include <QUrl>
+#include <memory>
 #include <QLocale>
 #include <QPainter>
 #include <QProcess>
@@ -22,6 +30,183 @@
 
 namespace ExplorerExtras {
 
+QString parseExifJson(const QByteArray &json)
+{
+    const QJsonObject o = QJsonDocument::fromJson(json).array().at(0).toObject();
+    const auto value = [&o](const char *key) { return o.value(QLatin1String(key)).toVariant().toString().trimmed(); };
+    QStringList parts;
+    if (!value("ISO").isEmpty()) parts << ("ISO " + value("ISO"));
+    if (!value("FNumber").isEmpty()) parts << ("f/" + value("FNumber"));
+    if (!value("ExposureTime").isEmpty()) parts << (value("ExposureTime") + "s");
+    if (!value("GPSPosition").isEmpty()) parts << ("GPS: " + value("GPSPosition"));
+    return parts.join(QString::fromUtf8(" \u2022 "));
+}
+
+QStringList ffprobeArguments(const QString &filePath)
+{
+    return {"-v", "error", "-of", "json", "-show_entries",
+            "stream=codec_type,codec_name,r_frame_rate,bit_rate:stream_disposition=attached_pic:stream_tags:"
+            "format=duration,bit_rate:format_tags",
+            filePath};
+}
+
+MediaInfo parseFfprobeJson(const QByteArray &json)
+{
+    MediaInfo info;
+    const QJsonObject root = QJsonDocument::fromJson(json).object();
+    const QJsonObject format = root.value("format").toObject();
+
+    // FLAC and OGG write their tags in capitals, and OGG/Opus on the stream instead of the file
+    const auto tag = [](const QJsonObject &owner, const QString &name) {
+        const QJsonObject tags = owner.value("tags").toObject();
+        for (auto it = tags.begin(); it != tags.end(); ++it) {
+            if (it.key().compare(name, Qt::CaseInsensitive) == 0)
+                return it.value().toString().trimmed();
+        }
+        return QString();
+    };
+    info.artist = tag(format, "artist");
+    info.album = tag(format, "album");
+
+    QJsonObject video, audio;
+    for (const QJsonValue &v : root.value("streams").toArray()) {
+        const QJsonObject st = v.toObject();
+        const QString type = st.value("codec_type").toString();
+        const bool cover = st.value("disposition").toObject().value("attached_pic").toInt() == 1;
+        if (type == "video" && !cover && video.isEmpty()) video = st;
+        else if (type == "audio" && audio.isEmpty()) audio = st;
+    }
+    if (info.artist.isEmpty()) info.artist = tag(audio, "artist");
+    if (info.album.isEmpty()) info.album = tag(audio, "album");
+
+    const QJsonObject main = video.isEmpty() ? audio : video;
+    info.codec = main.value("codec_name").toString();
+    const QString fps = video.value("r_frame_rate").toString();
+    if (!fps.startsWith("0/") && !fps.isEmpty()) {
+        const double den = fps.section('/', 1).toDouble();
+        info.fps = den > 0 ? QString::number(fps.section('/', 0, 0).toDouble() / den, 'g', 4) : fps;
+    }
+    // "N/A" converts to 0; FLAC and OGG only report the bit rate of the whole file
+    info.bitRate = main.value("bit_rate").toString().toLongLong();
+    if (info.bitRate <= 0) info.bitRate = format.value("bit_rate").toString().toLongLong();
+    info.duration = format.value("duration").toString().toDouble();
+    return info;
+}
+
+bool usershareContains(const QString &usershareInfo, const QString &dirPath)
+{
+    const QString wanted = QDir::cleanPath(dirPath);
+    for (const QString &line : usershareInfo.split('\n', Qt::SkipEmptyParts)) {
+        const QString l = line.trimmed();
+        if (l.startsWith("path=") && QDir::cleanPath(l.mid(5)) == wanted)
+            return true;
+    }
+    return false;
+}
+
+QPair<QString, QStringList> archiveListCommand(const QString &path, bool hasLsar, bool hasUnrar)
+{
+    const QString lower = path.toLower();
+    if (lower.endsWith(".zip"))
+        return {"unzip", {"-Z1", path}};
+    if (lower.endsWith(".rar")) {
+        if (hasLsar) return {"lsar", {path}};
+        if (hasUnrar) return {"unrar", {"lb", path}};
+    }
+    if (lower.endsWith(".7z") || lower.endsWith(".rar"))
+        return {"7z", {"l", "-ba", "-slt", path}};
+    return {"tar", {"-tf", path}};
+}
+
+QStringList parseArchiveListing(const QString &program, const QString &output)
+{
+    QStringList lines = output.split('\n', Qt::SkipEmptyParts);
+    if (program == "lsar" && !lines.isEmpty())
+        lines.removeFirst(); // "<archive>: <format>"
+    if (program != "7z")
+        return lines;
+    QStringList names;
+    for (const QString &l : lines) {
+        if (l.startsWith("Path = "))
+            names << l.mid(7);
+    }
+    return names;
+}
+
+QString archiveBaseName(const QString &path)
+{
+    const QFileInfo fi(path);
+    const QString name = fi.fileName();
+    if (fi.isDir() || name.startsWith(QLatin1Char('.')))
+        return name; // folders and dotfiles (.bashrc, .env.local) keep their whole name
+    for (const char *ext : {".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2"}) {
+        if (name.size() > int(qstrlen(ext)) && name.endsWith(QLatin1String(ext), Qt::CaseInsensitive))
+            return name.left(name.size() - int(qstrlen(ext)));
+    }
+    const QString base = fi.completeBaseName();
+    return base.isEmpty() ? name : base;
+}
+
+QString unusedPath(const QString &dir, const QString &base, const QString &ext)
+{
+    QString path = QDir(dir).filePath(base + ext);
+    // A dangling symlink does not "exist", but its name is taken
+    for (int n = 2; QFileInfo::exists(path) || QFileInfo(path).isSymLink(); ++n)
+        path = QDir(dir).filePath(QString("%1 (%2)%3").arg(base).arg(n).arg(ext));
+    return path;
+}
+
+QString escapeNameFilter(const QString &name)
+{
+    QString out;
+    out.reserve(name.size());
+    for (const QChar c : name) {
+        if (c == '*' || c == '?' || c == '[' || c == ']')
+            out += QString("[%1]").arg(c);
+        else
+            out += c;
+    }
+    return out;
+}
+
+QStringList findFiles(const QString &root, const SearchOptions &o)
+{
+    QDir::Filters filters = QDir::Files | QDir::NoDotAndDotDot;
+    // Folders only take part in a plain name search
+    if (!o.content && o.types.isEmpty() && o.minBytes <= 0)
+        filters |= QDir::Dirs;
+    if (o.hidden)
+        filters |= QDir::Hidden;
+    QDirIterator it(root, filters, o.subfolders ? QDirIterator::Subdirectories : QDirIterator::NoIteratorFlags);
+    QStringList out;
+    int scanned = 0;
+    while (it.hasNext() && scanned < o.maxScanned && out.size() < o.maxResults
+           && !(o.cancelled && o.cancelled())) {
+        it.next();
+        ++scanned;
+        const QFileInfo fi = it.fileInfo();
+        if (o.minBytes > 0 && fi.size() < o.minBytes) continue;
+        if (o.modifiedSince.isValid() && fi.lastModified() < o.modifiedSince) continue;
+        if (!o.types.isEmpty()) {
+            bool typeOk = false;
+            for (const QString &pattern : o.types)
+                typeOk = typeOk || fi.fileName().endsWith(pattern.mid(1), Qt::CaseInsensitive);
+            if (!typeOk) continue;
+        }
+        if (o.content) {
+            if (fi.size() > 2 * 1024 * 1024) continue;
+            QFile f(fi.absoluteFilePath());
+            if (!f.open(QIODevice::ReadOnly)
+                || !QString::fromUtf8(f.read(128 * 1024)).contains(o.text, Qt::CaseInsensitive))
+                continue;
+        } else if (!o.text.isEmpty() && !fi.fileName().contains(o.text, Qt::CaseInsensitive)) {
+            continue;
+        }
+        out << fi.absoluteFilePath();
+    }
+    return out;
+}
+
 RichMetadata probeRichMetadata(const QString &filePath)
 {
     RichMetadata m;
@@ -33,63 +218,47 @@ RichMetadata probeRichMetadata(const QString &filePath)
     static const QStringList imgExts = {"jpg", "jpeg", "png", "webp", "bmp", "gif", "tiff"};
     static const QStringList audExts = {"mp3", "flac", "ogg", "opus", "wav", "m4a"};
     static const QStringList vidExts = {"mp4", "mkv", "webm", "mov", "avi"};
+    const QString dot = QString::fromUtf8(" \u2022 ");
 
     if (imgExts.contains(ext)) {
         QImageReader reader(filePath);
         const QSize sz = reader.size();
         if (sz.isValid())
-            m.dimensions = QString("%1 × %2 px").arg(sz.width()).arg(sz.height());
+            m.dimensions = QString::fromUtf8("%1 \u00D7 %2 px").arg(sz.width()).arg(sz.height());
 
         if (!QStandardPaths::findExecutable("exiftool").isEmpty()) {
             QProcess p;
-            p.start("exiftool", {"-s3", "-ISO", "-FNumber", "-ExposureTime", "-GPSPosition", filePath});
-            if (p.waitForFinished(800)) {
-                const QStringList lines = QString::fromUtf8(p.readAllStandardOutput()).split('\n');
-                QStringList parts;
-                if (lines.size() >= 1 && !lines[0].trimmed().isEmpty()) parts << ("ISO " + lines[0].trimmed());
-                if (lines.size() >= 2 && !lines[1].trimmed().isEmpty()) parts << ("f/" + lines[1].trimmed());
-                if (lines.size() >= 3 && !lines[2].trimmed().isEmpty()) parts << (lines[2].trimmed() + "s");
-                if (lines.size() >= 4 && !lines[3].trimmed().isEmpty()) parts << ("GPS: " + lines[3].trimmed());
-                m.exifSummary = parts.join(" • ");
-            }
+            p.start("exiftool", {"-j", "-ISO", "-FNumber", "-ExposureTime", "-GPSPosition", filePath});
+            if (p.waitForFinished(800))
+                m.exifSummary = parseExifJson(p.readAllStandardOutput());
         }
     } else if ((audExts.contains(ext) || vidExts.contains(ext)) &&
                !QStandardPaths::findExecutable("ffprobe").isEmpty()) {
         QProcess p;
-        p.start("ffprobe", {"-v", "error", "-show_entries",
-                            "stream=codec_name,r_frame_rate,bit_rate:format_tags=artist,album",
-                            "-of", "default=noprint_wrappers=1", filePath});
+        p.start("ffprobe", ffprobeArguments(filePath));
         if (p.waitForFinished(900)) {
-            const QString out = QString::fromUtf8(p.readAllStandardOutput());
-            QString codec, fps, artist, album, br;
-            for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
-                if (ln.startsWith("codec_name=") && codec.isEmpty()) codec = ln.mid(11).trimmed();
-                else if (ln.startsWith("r_frame_rate=") && fps.isEmpty()) fps = ln.mid(13).trimmed();
-                else if (ln.startsWith("bit_rate=") && br.isEmpty()) br = ln.mid(9).trimmed();
-                else if (ln.startsWith("TAG:artist=")) artist = ln.mid(11).trimmed();
-                else if (ln.startsWith("TAG:album=")) album = ln.mid(10).trimmed();
-            }
+            const MediaInfo info = parseFfprobeJson(p.readAllStandardOutput());
+            QStringList parts;
             if (audExts.contains(ext)) {
-                QStringList ap;
-                if (!artist.isEmpty()) ap << artist;
-                if (!album.isEmpty()) ap << album;
-                if (!br.isEmpty()) ap << QString("%1 kbps").arg(br.toInt() / 1000);
-                m.audioSummary = ap.join(" • ");
+                if (!info.artist.isEmpty()) parts << info.artist;
+                if (!info.album.isEmpty()) parts << info.album;
+                if (info.bitRate >= 1000) parts << QString("%1 kbps").arg(info.bitRate / 1000);
+                m.audioSummary = parts.join(dot);
             } else {
-                QStringList vp;
-                if (!codec.isEmpty()) vp << codec.toUpper();
-                if (!fps.isEmpty() && fps != "0/0") vp << (fps + " fps");
-                m.videoSummary = vp.join(" • ");
+                if (!info.codec.isEmpty()) parts << info.codec.toUpper();
+                if (!info.fps.isEmpty()) parts << (info.fps + " fps");
+                m.videoSummary = parts.join(dot);
             }
         }
     }
 
     // Samba share status
-    m.shareStatus = QStringLiteral("Privé");
+    m.shareStatus = QString::fromUtf8("Priv\u00E9");
     if (fi.isDir() && !QStandardPaths::findExecutable("net").isEmpty()) {
         QProcess p;
         p.start("net", {"usershare", "info"});
-        if (p.waitForFinished(500) && QString::fromUtf8(p.readAllStandardOutput()).contains(fi.absoluteFilePath()))
+        if (p.waitForFinished(500)
+            && usershareContains(QString::fromUtf8(p.readAllStandardOutput()), fi.absoluteFilePath()))
             m.shareStatus = QStringLiteral("Gedeeld via netwerk (SMB)");
     }
     return m;
@@ -144,7 +313,16 @@ QStringList supportedGvfsSchemes()
     return {"smb://", "sftp://", "ftp://", "mtp://", "gphoto2://", "davs://", "google-drive://"};
 }
 
-bool mountGvfsUri(const QString &uri, const QString &user, const QString &password)
+QString gvfsUriWithUser(const QString &uri, const QString &user)
+{
+    QUrl url(uri);
+    if (user.isEmpty() || !url.isValid() || url.host().isEmpty() || !url.userName().isEmpty())
+        return uri;
+    url.setUserName(user);
+    return url.toString(QUrl::FullyEncoded);
+}
+
+bool mountGvfsUri(const QString &uri, const QString &user, const QString &password, std::function<void(bool)> done)
 {
     const QString cleanUri = uri.trimmed();
     if (cleanUri.isEmpty()) return false;
@@ -157,23 +335,56 @@ bool mountGvfsUri(const QString &uri, const QString &user, const QString &passwo
     }
     if (!allowedScheme || cleanUri.contains('\n') || cleanUri.contains('\r') || cleanUri.contains(QChar(0)))
         return false;
-    // Persist password in GNOME Keyring / libsecret via secret-tool when provided
-    if (!user.isEmpty() && !password.isEmpty() && !QStandardPaths::findExecutable("secret-tool").isEmpty()) {
-        // Asynchronous: an unlock prompt of the keyring must not freeze the caller
-        auto *sp = new QProcess(QCoreApplication::instance());
-        QObject::connect(sp, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), sp, &QObject::deleteLater);
-        QObject::connect(sp, &QProcess::errorOccurred, sp, [sp] {
-            if (sp->state() == QProcess::NotRunning)
-                sp->deleteLater();
-        });
-        QTimer::singleShot(60000, sp, &QProcess::kill);
-        sp->start("secret-tool", {"store", "--label=Arento GVFS " + cleanUri, "--", "uri", cleanUri, "user", user});
-        sp->write(password.toUtf8());
-        sp->closeWriteChannel();
-    }
     if (QStandardPaths::findExecutable("gio").isEmpty())
         return false;
-    return QProcess::startDetached("gio", {"mount", "--", cleanUri});
+    // Plain FTP and WebDAV send the password unencrypted: refuse it (anonymous and secure protocols stay possible)
+    if (!password.isEmpty() && (cleanUri.startsWith("ftp://", Qt::CaseInsensitive)
+                                || cleanUri.startsWith("dav://", Qt::CaseInsensitive)))
+        return false;
+
+    // Owned by the application: the mount outlives the Verkenner window that started it
+    auto *proc = new QProcess(QCoreApplication::instance());
+    // The prompts are recognised by their English text
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.remove("LC_ALL");
+    env.insert("LC_MESSAGES", "C");
+    proc->setProcessEnvironment(env);
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+
+    struct State { QString buffer; bool passwordSent = false; bool reported = false; };
+    auto state = std::make_shared<State>();
+    const auto report = [proc, state, done](bool ok) {
+        if (state->reported) return;
+        state->reported = true;
+        if (done) done(ok);
+        proc->deleteLater();
+    };
+    QObject::connect(proc, &QProcess::readyReadStandardOutput, proc, [proc, state, user, password] {
+        state->buffer += QString::fromUtf8(proc->readAllStandardOutput());
+        if (!state->buffer.endsWith(": ")) return; // not waiting at a prompt
+        const QString prompt = state->buffer.section('\n', -1);
+        state->buffer.clear();
+        if (prompt.startsWith("User")) {
+            proc->write((user + '\n').toUtf8());
+        } else if (prompt.startsWith("Domain")) {
+            proc->write("\n"); // keep the default
+        } else if (prompt.startsWith("Password") && !password.isEmpty() && !state->passwordSent) {
+            state->passwordSent = true;
+            proc->write((password + '\n').toUtf8());
+        } else {
+            proc->kill(); // wrong password, or a question that cannot be answered here
+        }
+    });
+    QObject::connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), proc,
+                     [report](int code, QProcess::ExitStatus status) {
+        report(status == QProcess::NormalExit && code == 0);
+    });
+    QObject::connect(proc, &QProcess::errorOccurred, proc, [report](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart) report(false);
+    });
+    QTimer::singleShot(60000, proc, [proc] { proc->kill(); });
+    proc->start("gio", {"mount", "--", gvfsUriWithUser(cleanUri, user)});
+    return true;
 }
 
 QList<GvfsMountInfo> parseGvfsMounts(const QString &gioMountOutput)
@@ -279,6 +490,127 @@ QList<TimelineBucket> groupPhotosByYearMonth(const QFileInfoList &photos)
 }
 
 } // namespace ExplorerExtras
+
+int ExplorerFsModel::columnCount(const QModelIndex &parent) const
+{
+    return parent.column() > 0 ? 0 : kFirstExtraColumn + extraColumnKeys().size();
+}
+
+QVariant ExplorerFsModel::data(const QModelIndex &index, int role) const
+{
+    if (!index.isValid() || index.column() < kFirstExtraColumn)
+        return QFileSystemModel::data(index, role);
+    if (role != Qt::DisplayRole)
+        return QVariant();
+    return extraText(fileInfo(index.siblingAtColumn(0)), index.column());
+}
+
+QVariant ExplorerFsModel::headerData(int section, Qt::Orientation orientation, int role) const
+{
+    if (orientation == Qt::Horizontal && role == Qt::DisplayRole && section >= kFirstExtraColumn) {
+        static const QStringList names = {"Rechten", "Auteur", "Afmetingen", "Duur", "Bitrate"};
+        return names.value(section - kFirstExtraColumn);
+    }
+    return QFileSystemModel::headerData(section, orientation, role);
+}
+
+void ExplorerFsModel::sort(int column, Qt::SortOrder order)
+{
+    // QFileSystemModel only knows how to sort its own four columns
+    if (column < kFirstExtraColumn)
+        QFileSystemModel::sort(column, order);
+}
+
+QString ExplorerFsModel::extraText(const QFileInfo &info, int column, std::function<void()> onReady) const
+{
+    const QString key = extraColumnKeys().value(column - kFirstExtraColumn);
+    if (key == "rechten") {
+        static const QFile::Permission bits[] = {
+            QFile::ReadOwner, QFile::WriteOwner, QFile::ExeOwner, QFile::ReadGroup, QFile::WriteGroup,
+            QFile::ExeGroup, QFile::ReadOther, QFile::WriteOther, QFile::ExeOther};
+        QString out = QStringLiteral("rwxrwxrwx");
+        for (int i = 0; i < 9; ++i) {
+            if (!info.permissions().testFlag(bits[i])) out[i] = '-';
+        }
+        return out;
+    }
+    if (key == "auteur")
+        return info.owner();
+    if (info.isDir())
+        return QString();
+
+    const QString ext = info.suffix().toLower();
+    if (key == "afmetingen") {
+        static const QStringList imgExts = {"jpg", "jpeg", "png", "webp", "bmp", "gif", "tiff"};
+        if (!imgExts.contains(ext)) return QString();
+        const QSize sz = QImageReader(info.absoluteFilePath()).size();
+        return sz.isValid() ? QString::fromUtf8("%1 \u00D7 %2").arg(sz.width()).arg(sz.height()) : QString();
+    }
+
+    static const QStringList mediaExts = {"mp3", "flac", "ogg", "opus", "wav", "m4a",
+                                          "mp4", "mkv", "webm", "mov", "avi"};
+    if (key.isEmpty() || !mediaExts.contains(ext))
+        return QString();
+    const QString path = info.absoluteFilePath();
+    // Path plus version: a replaced file with the same name is probed again
+    const QString mkey = path + QChar(0x1f) + QString::number(info.lastModified().toMSecsSinceEpoch())
+                         + QChar(0x1f) + QString::number(info.size());
+    const auto found = m_media.constFind(mkey);
+    if (found != m_media.constEnd()) {
+        if (key == "bitrate")
+            return found->bitRate >= 1000 ? QString("%1 kbps").arg(found->bitRate / 1000) : QString();
+        const int secs = qRound(found->duration);
+        if (secs <= 0) return QString();
+        return QString("%1:%2:%3").arg(secs / 3600, 2, 10, QChar('0'))
+            .arg(secs / 60 % 60, 2, 10, QChar('0')).arg(secs % 60, 2, 10, QChar('0'));
+    }
+    if (QStandardPaths::findExecutable("ffprobe").isEmpty())
+        return QString();
+    // A failed probe is retried later, not on every repaint
+    const auto failed = m_failed.constFind(mkey);
+    if (failed != m_failed.constEnd() && QDateTime::currentMSecsSinceEpoch() - *failed < 60000)
+        return QString();
+    const bool queued = m_waiting.contains(mkey);
+    auto &waiting = m_waiting[mkey];
+    if (onReady)
+        waiting << std::move(onReady);
+    if (!queued) {
+        m_queue << mkey;
+        startProbes();
+    }
+    return QString();
+}
+
+void ExplorerFsModel::startProbes() const
+{
+    while (m_running < 3 && !m_queue.isEmpty()) {
+        const QString mkey = m_queue.takeFirst();
+        // Cut off only the two version fields: a file name may itself contain U+001F
+        const int sizeAt = mkey.lastIndexOf(QChar(0x1f));
+        const QString path = mkey.left(mkey.lastIndexOf(QChar(0x1f), sizeAt - 1));
+        ++m_running;
+        auto *self = const_cast<ExplorerFsModel *>(this);
+        AsyncProc::run("ffprobe", ExplorerExtras::ffprobeArguments(path), self,
+                       [self, path, mkey](int code, const QString &out, const QString &) {
+            --self->m_running;
+            if (code == 0) {
+                self->m_media.insert(mkey, ExplorerExtras::parseFfprobeJson(out.toUtf8()));
+                self->m_failed.remove(mkey);
+            } else {
+                self->m_failed.insert(mkey, QDateTime::currentMSecsSinceEpoch());
+            }
+            const auto waiting = self->m_waiting.take(mkey);
+            for (const auto &ready : waiting)
+                ready();
+            const QModelIndex idx = self->index(path);
+            if (idx.isValid()) {
+                emit self->dataChanged(idx.siblingAtColumn(kFirstExtraColumn),
+                                       idx.siblingAtColumn(self->columnCount() - 1));
+            }
+            self->startProbes();
+        }, 8000);
+    }
+}
 
 namespace {
 class TreemapCanvas : public QWidget
