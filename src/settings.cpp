@@ -380,7 +380,8 @@ QWidget *makeToggleRow(const QString &iconKey, const QString &title, const QStri
     auto *st = new QLabel(init ? "Aan" : "Uit", card);
     st->setObjectName("cardSub");
     auto *sw = new WinToggleSwitch(init, dark, card);
-    QObject::connect(sw, &QAbstractButton::toggled, card, [st, onChange](bool on) {
+    QObject::connect(sw, &QAbstractButton::toggled, card, [card, st, onChange](bool on) {
+        card->setProperty("userToggled", true); // a state still being read is outdated now
         st->setText(on ? "Aan" : "Uit");
         if (onChange) onChange(on);
     });
@@ -395,6 +396,8 @@ QWidget *makeToggleRow(const QString &iconKey, const QString &title, const QStri
 // Shows a state read from the system on a makeToggleRow() card without running its action
 void showToggleState(QWidget *row, bool on)
 {
+    if (row->property("userToggled").toBool())
+        return; // clicked while the state was being read
     if (auto *sw = row->findChild<QAbstractButton *>()) {
         const QSignalBlocker blocker(sw);
         sw->setChecked(on);
@@ -2583,6 +2586,15 @@ QWidget *SettingsApp::createNetworkPage()
         QProcess::startDetached("nmcli", {"radio", "all", on ? "off" : "on"});
     });
     vl->addWidget(airplaneRow);
+    // Wi-Fi and airplane mode change each other: a click on one outdates the reading of both
+    for (QWidget *row : {wifiRow, airplaneRow}) {
+        if (auto *sw = row->findChild<QAbstractButton *>()) {
+            connect(sw, &QAbstractButton::toggled, page, [wifiRow, airplaneRow] {
+                wifiRow->setProperty("userToggled", true);
+                airplaneRow->setProperty("userToggled", true);
+            });
+        }
+    }
     runQuickCmdAsync("env", {"LC_ALL=C", "nmcli", "-t", "-f", "WIFI,WWAN", "radio"}, page,
                      [wifiRow, airplaneRow](const QString &radios) {
         if (radios.isEmpty())
@@ -3137,7 +3149,9 @@ QWidget *SettingsApp::createInstalledAppsSubpage()
                             if (ln.startsWith(QLatin1String("X-Flatpak=")))
                                 appId = ln.mid(10).trimmed();
                     }
-                    AsyncProc::run("flatpak", {"uninstall", "-y", appId}, this, [this, appName, refresh](int code, const QString &, const QString &err) {
+                    // Name the installation: the same app may be installed per user and system-wide
+                    const QString scope = desktopFile.startsWith(QDir::homePath() + "/") ? "--user" : "--system";
+                    AsyncProc::run("flatpak", {"uninstall", "-y", scope, appId}, this, [this, appName, refresh](int code, const QString &, const QString &err) {
                         if (code == 0) refresh();
                         QMessageBox::information(this, "App verwijderen", code == 0
                             ? appName + " is verwijderd." : "Verwijderen mislukt: " + err.left(200));

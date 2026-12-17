@@ -574,6 +574,8 @@ bool applyKeyboardLayout(const QString &xkb)
                 if (!ln.startsWith(QLatin1String("XKB_DEFAULT_LAYOUT=")))
                     lines << ln;
             in.close();
+        } else if (in.exists()) {
+            return false; // unreadable: overwriting it would drop the other settings
         }
         lines << QStringLiteral("XKB_DEFAULT_LAYOUT=") + xkb;
         QSaveFile out(path);

@@ -29,6 +29,7 @@
 #include <QFileInfo>
 #include <QTemporaryFile>
 #include <QApplication>
+#include <QSignalBlocker>
 #include <QPointer>
 #include <QTimer>
 #include <memory>
@@ -137,6 +138,39 @@ static void withActiveConnection(QObject *ctx, std::function<void(const QString 
                    [onDone](int code, const QString &out, const QString &) {
         onDone(code == 0 ? parseActiveConnection(out) : QString());
     }, 3000);
+}
+
+// Data limit changes run one at a time, so the last click wins. They outlive the page (qApp as
+// context) and the choice is only saved once NetworkManager has accepted it.
+static bool s_meteredRunning = false;
+static int s_meteredWanted = -1; // newest click that still has to be applied
+
+static void applyNextMetered(const QPointer<QCheckBox> &box)
+{
+    if (s_meteredRunning || s_meteredWanted < 0)
+        return;
+    const bool on = s_meteredWanted == 1;
+    s_meteredWanted = -1;
+    s_meteredRunning = true;
+    auto done = [box, on](bool ok) {
+        s_meteredRunning = false;
+        if (ok) {
+            QSettings("Arento", "ArentoOS").setValue("network/metered", on);
+        } else if (s_meteredWanted < 0 && box) {
+            const QSignalBlocker blocker(box.data());
+            box->setChecked(QSettings("Arento", "ArentoOS").value("network/metered", false).toBool());
+        }
+        applyNextMetered(box);
+    };
+    // The connection may have changed since the page was opened
+    withActiveConnection(qApp, [on, done](const QString &con) {
+        if (con.isEmpty()) {
+            done(false);
+            return;
+        }
+        AsyncProc::run("nmcli", {"con", "modify", con, "connection.metered", on ? "yes" : "no"}, qApp,
+                       [done](int code, const QString &, const QString &) { done(code == 0); }, 10000);
+    });
 }
 
 QString localIpAddress()
@@ -294,13 +328,11 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
     auto *meteredCb = new QCheckBox("Verbinding met datalimiet (beperkt achtergrond-updates & downloads)", dnsCard);
     meteredCb->setStyleSheet(QString("color:%1; font-size:13px;").arg(fg));
     meteredCb->setChecked(QSettings("Arento", "ArentoOS").value("network/metered", false).toBool());
-    QObject::connect(meteredCb, &QCheckBox::toggled, dnsCard, [dnsCard](bool on) {
-        QSettings("Arento", "ArentoOS").setValue("network/metered", on);
-        // The connection may have changed since this page was opened
-        withActiveConnection(dnsCard, [on](const QString &activeCon) {
-            if (!activeCon.isEmpty())
-                QProcess::startDetached("nmcli", {"con", "modify", activeCon, "connection.metered", on ? "yes" : "no"});
-        });
+    if (s_meteredWanted >= 0) // a change from an earlier visit is still waiting
+        meteredCb->setChecked(s_meteredWanted == 1);
+    QObject::connect(meteredCb, &QCheckBox::toggled, dnsCard, [meteredCb](bool on) {
+        s_meteredWanted = on ? 1 : 0;
+        applyNextMetered(meteredCb);
     });
     meteredCb->setEnabled(false); // until the connection to apply it to is known
     dl->addWidget(meteredCb);
