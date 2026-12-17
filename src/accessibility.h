@@ -106,11 +106,13 @@ QString currentColorFilter(); // "Uit" when no filter is active
 bool colorFilterEnabled();
 // On restores the last used filter (grayscale the first time, like Windows)
 void setColorFilterEnabled(bool on);
+bool screenReaderAvailable(); // Orca installed
 void setScreenReader(bool enabled);
 bool screenReaderEnabled();
 // Mono audio: remap-sink with one channel on top of the default sink
 void setMonoAudio(bool on);
 bool monoAudioEnabled();
+void selectOutputSink(const QString &sink); // default output; keeps mono audio on the new device
 // Sticky keys through the XKB extension
 void setStickyKeys(bool on);
 bool stickyKeysEnabled();

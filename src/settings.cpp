@@ -1885,7 +1885,7 @@ QWidget *SettingsApp::createSoundSubpage()
     if (!sinks.isEmpty()) {
         vl->addWidget(makeComboRow("sound", "Kies waar u geluid wilt afspelen", "Standaarduitvoerapparaat",
             sinks, 0, m_dark, page, [](const QString &sink) {
-                QProcess::startDetached("pactl", {"set-default-sink", sink});
+                Accessibility::selectOutputSink(sink);
             }));
     }
 
@@ -2275,7 +2275,7 @@ QWidget *SettingsApp::createBluetoothPage()
         sl->addWidget(makeToggleRow("mouse", "Tikken om te klikken", "Enkele tik als linker muisklik", tp.tapToClick, m_dark, sub, [](bool on) {
             auto c = HardwarePro::loadTouchpadConfig(); c.tapToClick = on; HardwarePro::saveTouchpadConfig(c); HardwarePro::applyTouchpadConfig(c);
         }));
-        sl->addWidget(makeToggleRow("mouse", "Tweevinger-rechterklik", "Tik met twee vingers voor contextmenu", tp.twoFingerRightClick, m_dark, sub, [](bool on) {
+        sl->addWidget(makeToggleRow("mouse", "Tweevinger-rechterklik", "Klik met twee vingers op het touchpad voor het contextmenu (tikken regelt u met Tikken om te klikken)", tp.twoFingerRightClick, m_dark, sub, [](bool on) {
             auto c = HardwarePro::loadTouchpadConfig(); c.twoFingerRightClick = on; HardwarePro::saveTouchpadConfig(c); HardwarePro::applyTouchpadConfig(c);
         }));
         sl->addWidget(makeToggleRow("mouse", "Natuurlijk scrollen", "Scrollrichting zoals op een touchscreen", tp.naturalScroll, m_dark, sub, [](bool on) {
@@ -3241,9 +3241,12 @@ QWidget *SettingsApp::createAccessibilityPage()
         }));
     vl->addWidget(makeNavRow("contrast", "Contrastthema's", "Kleurthema's voor slechtzienden, lichtgevoeligheid", page,
         [this] { pushSubpage("Contrastthema's", createContrastThemesSubpage()); }));
-    vl->addWidget(makeToggleRow("mic", "Verteller (Orca / AT-SPI2)", "Schermlezer voor gesproken feedback", false, m_dark, page, [](bool on) {
+    QWidget *narratorRow = makeToggleRow("mic", "Verteller (Orca / AT-SPI2)", "Schermlezer voor gesproken feedback", false, m_dark, page, [](bool on) {
         Accessibility::setScreenReader(on);
-    }));
+    });
+    if (!Accessibility::screenReaderAvailable())
+        disableToggleRow(narratorRow, "Verteller heeft het pakket 'orca' nodig.");
+    vl->addWidget(narratorRow);
 
     vl->addWidget(makeSectionLabel("Gehoor & Interactie", page));
     vl->addWidget(makeToggleRow("keyboard", "Schermtoetsenbord (Win + Ctrl + O)", "Virtueel toetsenbord voor touchscreens en 2-in-1 laptops", false, m_dark, page, [this](bool on) {
@@ -3692,8 +3695,10 @@ QWidget *SettingsApp::createProxySubpage()
     connect(saveBtn, &QPushButton::clicked, this, [ed, status] {
         if (SysBackends::applySystemProxy(ed->text())) {
             // The shell launches new apps: update its environment too when Settings is a separate process
-            if (AppProcess::isAppProcess())
-                ShellIpc::sendSetting("proxyApply", {QStringLiteral("1")});
+            if (AppProcess::isAppProcess() && !ShellIpc::sendSetting("proxyApply", {QStringLiteral("1")})) {
+                status->setText("Proxy opgeslagen, maar niet direct toegepast in de shell. Meld u opnieuw aan.");
+                return;
+            }
             status->setText(ed->text().trimmed().isEmpty()
                 ? "Proxy uitgeschakeld. Open apps moeten opnieuw worden gestart."
                 : "Proxy ingesteld voor nieuwe apps en bij de volgende aanmelding.");

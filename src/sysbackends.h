@@ -97,7 +97,8 @@ bool powerSaverEnabled();
 void setPowerSaver(bool on);
 
 // NetworkManager's own name for the profile made by "nmcli dev wifi hotspot"
-bool isHotspotActive();
+// Active hotspot profile, asynchronously (ok == false: detection failed)
+void queryHotspot(QObject *ctx, std::function<void(bool ok, const QString &uuid)> onDone);
 // Starts (re-using the saved profile and its password) or stops the hotspot; onDone gets
 // false when NetworkManager refused (no Wi-Fi adapter, no permission, nmcli missing).
 void setHotspot(bool on, QObject *ctx, std::function<void(bool ok)> onDone);

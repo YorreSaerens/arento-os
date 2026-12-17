@@ -21,6 +21,8 @@ private:
     QLabel *m_aptLbl = nullptr;
     QLabel *m_fpLbl = nullptr;
     QLabel *m_fwLbl = nullptr;
+    bool m_fwPending = false; // firmware updates found by the last check
+    bool m_fwFailed = false;  // the last firmware check did not work
     QProgressBar *m_bar = nullptr;
     QPushButton *m_checkBtn = nullptr;
     QPushButton *m_instBtn = nullptr;
