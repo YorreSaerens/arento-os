@@ -38,6 +38,7 @@ public:
     void minimizeWindow(unsigned long xid);
     void closeWindow(unsigned long xid) const;
     void minimizeAll();
+    void setShowingDesktop(bool show);
     void snapWindow(unsigned long xid, const QRect &targetRect) const;
     // Live preview of an app window. A window that cannot be grabbed right now (minimized)
     // returns the last preview taken while it was visible, or an empty pixmap.

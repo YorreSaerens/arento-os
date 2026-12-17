@@ -32,6 +32,7 @@ class TaskViewOverlay;
 class WindowThumbCard;
 struct SwitchItem;
 class GestureEngine;
+class QPropertyAnimation;
 class ScreenShareBorderOverlay;
 class DbusNotificationServer;
 class GameBarOverlay;
@@ -171,6 +172,7 @@ private:
     void openOobeWizard();
     void lockScreen();
     void openRunDialog();
+    void openAboutDialog(); // winver
     void showClipboardHistory();
     void showEmojiPicker();
     void openColorPicker();
@@ -193,6 +195,7 @@ private:
     void minimizeWindow(int id);
     // false: the app refused to close and the window stays
     bool closeWindow(int id);
+    void forgetVirtualDesktopState(int winId);
     void onTaskbarWindowClicked(int id);
     void raiseOverlays();
     void applyGlobalTheme(bool dark);
@@ -239,6 +242,12 @@ private:
     QSet<int> m_stickyAllDesktops;
     QMap<int, QString> m_desktopWallpapers;
     QMap<int, QPoint> m_swipeOriginPos;
+    QMap<int, QPointer<QPropertyAnimation>> m_vdeskAnims;
+    QMap<int, QPoint> m_vdeskTargetPos;
+    QSet<int> m_vdeskMinimized;
+    bool m_showDesktopActive = false;
+    QSet<int> m_showDesktopHidden;
+    bool m_switchingDesktopWallpaper = false;
     int m_currentDesktop = 0;
     int m_desktopCount = 2;
     QString m_lastTopologySig;
@@ -305,6 +314,7 @@ private:
     bool m_syncingTheme = false;
     QString m_bgColor = "#0b5cad";
     QPixmap m_wallpaper;
+    QPixmap m_defaultWallpaper;
 
     // Rubber-band desktop selection
     bool m_selecting = false;
@@ -326,6 +336,9 @@ private:
     bool m_snipFlowActive = false;
     bool m_snipFlowFull = false;
     quint64 m_snipFlowId = 0;
+    // A colour picker / screencast picker request is waiting for its screen capture
+    bool m_colorCapturePending = false;
+    bool m_screenCastPending = false;
     QPointer<SnipOverlay> m_snipOverlay;
     // Primary screen as a pixmap (empty with an error text when that is not possible)
     void captureScreen(const std::function<void(const QPixmap &, const QString &)> &done);
