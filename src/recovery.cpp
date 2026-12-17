@@ -106,6 +106,8 @@ UpdateCenterWidget::UpdateCenterWidget(bool dark, QWidget *parent)
 
 void UpdateCenterWidget::checkAllUpdates()
 {
+    if (!m_checkBtn->isEnabled())
+        return; // a check or installation is still running: keep its firmware state
     if (SysBackends::isMeteredConnection()) {
         m_headline->setText("<b style='font-size:17px;'>Gemeten verbinding — automatische downloads gepauzeerd</b>");
         m_aptLbl->setText("Verbonden via een gemeten netwerk (bijv. 4G/hotspot). Klik op 'Alles installeren' om handmatig door te gaan.");
@@ -207,6 +209,7 @@ void UpdateCenterWidget::installAllUpdates()
 {
     m_bar->show();
     m_instBtn->setEnabled(false);
+    m_checkBtn->setEnabled(false);
     m_headline->setText("<b style='font-size:17px;'>Updates installeren...</b>");
 
     // 1. Honor auto-snapshot setting before installing system updates
@@ -239,6 +242,7 @@ void UpdateCenterWidget::installAllUpdates()
         m_fpLbl->setText(fpOk ? "\u2705 Flathub-apps bijgewerkt." : "Flatpak-update niet uitgevoerd.");
         m_bar->hide();
         m_instBtn->setEnabled(true);
+        m_checkBtn->setEnabled(true);
         if (aptOk && fpOk) {
             m_instBtn->hide();
             m_headline->setText(m_fwPending

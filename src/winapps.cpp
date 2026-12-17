@@ -1551,6 +1551,15 @@ void NotepadAppV2::syncPageOrder()
         focus->setFocus();
 }
 
+void NotepadAppV2::closeEvent(QCloseEvent *e)
+{
+    if (!closeTabs(true)) {
+        e->ignore();
+        return;
+    }
+    QWidget::closeEvent(e);
+}
+
 bool NotepadAppV2::closeTabs(bool onlyModified)
 {
     // Back to front so the indices still to visit stay valid (closing the last tab appends a new one)
@@ -2129,6 +2138,26 @@ void CalculatorAppV2::setMode(int page, const QString &title)
 {
     if (!m_stack || page < 0 || page >= m_stack->count())
         return;
+    // Standaard (0) and Wetenschappelijk (1) each keep their own state: like Windows, the
+    // number on screen goes along and a pending operation does not
+    const int from = m_stack->currentIndex();
+    if (from != page && from <= 1 && page <= 1) {
+        const QLabel *src = m_stack->widget(from)->findChild<QLabel *>("calcDisp");
+        QWidget *dst = m_stack->widget(page);
+        bool ok = false;
+        if (src)
+            calcParse(src->text(), &ok);
+        if (ok) {
+            for (QPushButton *b : dst->findChildren<QPushButton *>()) {
+                if (b->text() == QLatin1String("C")) {
+                    b->click();
+                    break;
+                }
+            }
+            if (QLabel *disp = dst->findChild<QLabel *>("calcDisp"))
+                disp->setText(src->text());
+        }
+    }
     m_stack->setCurrentIndex(page);
     m_modeTitle->setText(title);
 }
@@ -2408,12 +2437,7 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
         grid->addWidget(b, r, c, 1, colSpan);
     };
 
-    int rowOff = 0;
-    if (!scientific) {
-        // Standaard keeps a power key (xʸ) above the Windows 11 grid
-        addBtn(QStringLiteral("xʸ"), 0, 0, QStringLiteral("calcOp"), 4);
-        rowOff = 1;
-    }
+    int rowOff = 0; // Standaard is the plain Windows 11 grid; xʸ lives in Wetenschappelijk
     if (scientific) {
         const QStringList sci0 = {"sin", "cos", "tan", "π"};
         const QStringList sci1 = {"log", "ln", "xʸ", "10ˣ"};

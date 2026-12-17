@@ -7,6 +7,8 @@
 #include <QStringList>
 #include <QPair>
 #include <QElapsedTimer>
+#include <QPointer>
+#include <memory>
 
 class QListWidget;
 class QStackedWidget;
@@ -22,6 +24,7 @@ class QPushButton;
 class QButtonGroup;
 class QShowEvent;
 class LiveGraphWidget;
+class QThread;
 
 // Windows 11 (24H2) Taakbeheer: collapsible navigation rail, search box in the
 // title bar, per-page command bar, grouped Processen tree with heat-map cells
@@ -31,6 +34,7 @@ class TaskManager : public QWidget
     Q_OBJECT
 public:
     explicit TaskManager(QWidget *parent = nullptr);
+    ~TaskManager() override;
     void setDarkTheme(bool dark);
 
     struct CoreTicks { quint64 idle = 0; quint64 total = 0; };
@@ -48,6 +52,7 @@ public:
     QStringList navLabels() const;            // rail items, "Instellingen" last
     QStringList commandLabels() const;        // Processen command bar
     QStringList processGroupLabels() const;   // Processen group headers
+    int sampleCount() const { return m_sampleCount; } // process scans shown so far
 
 protected:
     void showEvent(QShowEvent *event) override;
@@ -173,4 +178,14 @@ private:
     bool m_isVm = false;
     QString m_netIface;
     bool m_netWireless = false;
+
+    // /proc is scanned on a worker thread (the first time directly, so the window opens filled).
+    // Typing in the search box only filters the last sample.
+    struct Sample;
+    void applySample(const std::shared_ptr<Sample> &sample);
+    void showProcesses();
+    std::shared_ptr<Sample> m_sample;
+    QPointer<QThread> m_scanThread;
+    bool m_scanPending = false; // refresh() was asked while a scan was running
+    int m_sampleCount = 0;
 };

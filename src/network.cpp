@@ -1,4 +1,6 @@
 #include "network.h"
+#include "asyncproc.h"
+#include "terminalview.h"
 #include "sysbackends.h"
 #include "asyncproc.h"
 #include <functional>
@@ -16,8 +18,12 @@
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QMessageBox>
+#include <QDialog>
+#include <QDir>
 #include <QProcess>
 #include <QSettings>
+#include <QStandardPaths>
+#include <QPainter>
 #include <QPixmap>
 #include <QFileInfo>
 #include <QTemporaryFile>
@@ -30,6 +36,44 @@ static QString runCmd(const QString &prog, const QStringList &args, int timeoutM
     p.start(prog, args);
     if (!p.waitForFinished(timeoutMs)) return {};
     return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+}
+
+QString pickRdpClient(const std::function<bool(const QString &)> &isInstalled)
+{
+    for (const char *name : {"xfreerdp", "remmina", "xfreerdp3"}) {
+        if (isInstalled(QLatin1String(name)))
+            return QLatin1String(name);
+    }
+    return {};
+}
+
+QDialog *startRdpTerminal(const QStringList &command, const QString &host)
+{
+    // No parent: closing the app that started the session must not end it
+    auto *dlg = new QDialog(nullptr, Qt::Window);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowTitle("Extern bureaublad - " + host);
+    dlg->resize(720, 420);
+    auto *layout = new QVBoxLayout(dlg);
+    auto *info = new QLabel("Meld hier aan als om een gebruikersnaam of wachtwoord wordt gevraagd. "
+                            "Dit venster sluiten beëindigt de sessie.", dlg);
+    info->setWordWrap(true);
+    auto *view = new TerminalView(dlg);
+    layout->addWidget(info);
+    layout->addWidget(view, 1);
+    QObject::connect(view, &TerminalView::finished, dlg, [dlg, info](int code) {
+        if (code == 0)
+            dlg->close();
+        else
+            info->setText(QString("De RDP-client is gestopt (code %1). Zie de meldingen hieronder.").arg(code));
+    });
+    if (!view->start(command, QDir::homePath())) {
+        delete dlg;
+        return nullptr;
+    }
+    dlg->show();
+    view->setFocus();
+    return dlg;
 }
 
 static QString cardStyle(bool dark)
@@ -94,7 +138,7 @@ QString activeConnectionName()
     const QString out = runCmd("nmcli", {"-t", "-f", "NAME,DEVICE", "con", "show", "--active"});
     const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
     for (const QString &ln : lines) {
-        const QStringList parts = ln.split(':');
+        const QStringList parts = SysBackends::splitNmcliTerse(ln);
         if (parts.size() >= 2 && parts[1] != "lo" && !parts[0].isEmpty())
             return parts[0];
     }
@@ -108,18 +152,28 @@ QString localIpAddress()
     return ips.isEmpty() ? QString("127.0.0.1") : ips.first();
 }
 
-bool togglePrimaryVpn(bool enable)
+void togglePrimaryVpn(bool enable, QObject *context, std::function<void(bool found)> onDone)
 {
-    const QString out = runCmd("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"});
-    const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
-    for (const QString &ln : lines) {
-        const QStringList parts = ln.split(':');
-        if (parts.size() >= 2 && (parts[1] == "vpn" || parts[1] == "wireguard")) {
-            QProcess::startDetached("nmcli", {"con", enable ? "up" : "down", parts[0]});
-            return true;
+    // Only the latest request may act: a slower, older lookup must not undo a newer choice
+    static int latest = 0;
+    const int request = ++latest;
+    AsyncProc::run("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"}, context,
+                   [enable, request, onDone](int, const QString &out, const QString &) {
+        if (request != latest)
+            return;
+        const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
+        for (const QString &ln : lines) {
+            const QStringList parts = SysBackends::splitNmcliTerse(ln);
+            if (parts.size() >= 2 && (parts[1] == "vpn" || parts[1] == "wireguard")) {
+                QProcess::startDetached("nmcli", {"con", enable ? "up" : "down", "id", parts[0]});
+                if (onDone)
+                    onDone(true);
+                return;
+            }
         }
-    }
-    return false;
+        if (onDone)
+            onDone(false);
+    }, 5000);
 }
 
 // QR code made by qrencode; a null pixmap when it is not installed or fails.
@@ -199,7 +253,7 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         const QString out = runCmd("nmcli", {"-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"});
         const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
         for (const QString &ln : lines) {
-            const QStringList p = ln.split(':');
+            const QStringList p = SysBackends::splitNmcliTerse(ln);
             if (p.size() >= 3 && !p[1].trimmed().isEmpty()) {
                 const bool inUse = (p[0] == "*");
                 const QString sec = p.size() >= 4 && !p[3].isEmpty() ? p[3] : "Open";
@@ -290,18 +344,20 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         .arg(muted, activeCon.isEmpty() ? "actieve verbinding" : activeCon), dnsCard);
     dl->addWidget(dnsMsg);
 
-    QObject::connect(applyDnsBtn, &QPushButton::clicked, dnsCard, [dnsCombo, dotCb, dnsMsg, dnsCard]() {
+    QObject::connect(applyDnsBtn, &QPushButton::clicked, dnsCard, [dnsCombo, dotCb, dnsMsg, dnsCard, applyDnsBtn]() {
         const int idx = dnsCombo->currentIndex();
-        withActiveConnection(dnsCard, [idx, dotCb, dnsMsg](const QString &activeCon) {
+        const bool dot = dotCb->isChecked(); // as chosen at click time
+        applyDnsBtn->setEnabled(false); // requests are handled one after the other
+        withActiveConnection(dnsCard, [idx, dot, dnsMsg, applyDnsBtn](const QString &activeCon) {
         QSettings st("Arento", "ArentoOS");
         st.setValue("network/dnsPreset", idx);
-        st.setValue("network/dot", dotCb->isChecked());
+        st.setValue("network/dot", dot);
         if (activeCon.isEmpty()) {
             dnsMsg->setText("Geen actieve NetworkManager-verbinding gevonden.");
+            applyDnsBtn->setEnabled(true);
             return;
         }
         // Strict DNS-over-TLS needs the server name for certificate checks: "ip#name"
-        const bool dot = dotCb->isChecked();
         auto withSni = [dot](const QString &ips, const QString &sni) {
             if (!dot) return ips;
             QStringList out;
@@ -320,7 +376,8 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         const QStringList modify = {"con", "modify", activeCon, "ipv4.dns", dns,
                                     "ipv4.ignore-auto-dns", dns.isEmpty() ? "no" : "yes",
                                     "connection.dns-over-tls", !dns.isEmpty() && dot ? "2" : "0"};
-        AsyncProc::run("nmcli", modify, dnsMsg, [dnsMsg, activeCon, done](int code, const QString &, const QString &err) {
+        AsyncProc::run("nmcli", modify, dnsMsg, [dnsMsg, activeCon, done, applyDnsBtn](int code, const QString &, const QString &err) {
+            applyDnsBtn->setEnabled(true);
             if (code != 0) {
                 dnsMsg->setText("DNS instellen mislukt: " + err.left(120));
                 return;
@@ -511,10 +568,12 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
     auto refreshVpns = [vpnList]() {
         vpnList->clear();
         const QString active = runCmd("nmcli", {"-t", "-f", "NAME", "con", "show", "--active"});
-        const QStringList activeSet = active.split('\n', Qt::SkipEmptyParts);
+        QStringList activeSet;
+        for (const QString &ln : active.split('\n', Qt::SkipEmptyParts))
+            activeSet << SysBackends::splitNmcliTerse(ln).value(0);
         const QString out = runCmd("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"});
         for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
-            const QStringList p = ln.split(':');
+            const QStringList p = SysBackends::splitNmcliTerse(ln);
             if (p.size() >= 2 && (p[1] == "vpn" || p[1] == "wireguard")) {
                 const bool on = activeSet.contains(p[0]);
                 auto *it = new QListWidgetItem(QString("%1  %2   [%3 — %4]")
@@ -633,17 +692,22 @@ QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
         }
         const bool isRdp = (protoCombo->currentIndex() == 0);
         if (isRdp) {
-            if (!runCmd("which", {"xfreerdp"}).isEmpty()) {
+            const QString client = pickRdpClient([](const QString &name) {
+                return !QStandardPaths::findExecutable(name).isEmpty();
+            });
+            if (client == "remmina") {
+                QProcess::startDetached("remmina", {"-c", "rdp://" + host});
+                clientStatus->setText("<span style='color:#16a34a;'>✓ Remmina RDP gestart naar " + host + ".</span>");
+            } else if (!client.isEmpty()) {
                 QStringList args = {"/v:" + host, "/dynamic-resolution", "+clipboard"};
                 if (!userEdit->text().trimmed().isEmpty())
                     args << ("/u:" + userEdit->text().trimmed());
-                QProcess::startDetached("xfreerdp", args);
-                clientStatus->setText("<span style='color:#16a34a;'>✓ RDP-sessie gestart naar " + host + ".</span>");
-            } else if (!runCmd("which", {"remmina"}).isEmpty()) {
-                QProcess::startDetached("remmina", {"-c", "rdp://" + host});
-                clientStatus->setText("<span style='color:#16a34a;'>✓ Remmina RDP gestart naar " + host + ".</span>");
+                if (startRdpTerminal(QStringList{client} + args, host))
+                    clientStatus->setText("RDP-client geopend voor " + host + ". Meld aan in het sessievenster.");
+                else
+                    clientStatus->setText("De RDP-client kon niet worden gestart.");
             } else {
-                clientStatus->setText("Installeer 'freerdp2-x11' of 'remmina' via Arento Store / terminal.");
+                clientStatus->setText("Installeer 'freerdp3-x11' (of 'freerdp2-x11' / 'remmina') via Arento Store / terminal.");
             }
         } else {
             if (!runCmd("which", {"remmina"}).isEmpty()) {

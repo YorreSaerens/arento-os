@@ -1,5 +1,6 @@
 #include "snapoverlays.h"
 #include "acrylic.h"
+#include "popups.h"
 #include "taskview.h"
 #include "theme.h"
 #include <QPainter>
@@ -251,17 +252,19 @@ void SnapBarOverlay::showAnimated(int desktopWidth)
     m_visibleState = true;
     if (m_revealAnim)
         m_revealAnim->stop();
-    const int targetX = (desktopWidth - width()) / 2;
-    const QPoint endPos(targetX, 10);
+    const QPoint origin = PopupHost::desktopOrigin(this);
+    const int targetX = origin.x() + (desktopWidth - width()) / 2;
+    const QPoint endPos(targetX, origin.y() + 10);
     if (isVisible()) {
         // A fade-out was running: fade back in from where it is, no second slide
         move(endPos);
+        PopupHost::syncPlacement(this);
         raise();
         m_revealAnim = animateReveal(this, m_reveal, 1.0);
         return;
     }
     const bool animate = overlayAnimationMs() > 0;
-    const QPoint startPos = animate ? QPoint(targetX, -height() / 2) : endPos;
+    const QPoint startPos = animate ? QPoint(targetX, origin.y() - height() / 2) : endPos;
     move(startPos);
     show();
     raise();
@@ -272,6 +275,7 @@ void SnapBarOverlay::showAnimated(int desktopWidth)
         anim->setEasingCurve(QEasingCurve::OutCubic);
         anim->setStartValue(startPos);
         anim->setEndValue(endPos);
+        connect(anim, &QVariantAnimation::valueChanged, this, [this] { PopupHost::syncPlacement(this); });
         anim->start(QAbstractAnimation::DeleteWhenStopped);
     }
     m_revealAnim = animateReveal(this, 0.0, 1.0);
@@ -298,7 +302,8 @@ WinWindow::SnapZone SnapBarOverlay::hitTest(const QPoint &desktopPos)
     WinWindow::SnapZone found = WinWindow::SnapNone;
     int group = -1;
     if (isVisible() && m_visibleState) {
-        const QPoint local = mapFromParent(desktopPos);
+        // As a floating top-level, "parent" coordinates are global ones
+        const QPoint local = mapFromParent(desktopPos + PopupHost::desktopOrigin(this));
         for (const auto &t : m_tiles) {
             if (t.rect.adjusted(-2, -2, 2, 2).contains(local)) {
                 found = t.zone;
@@ -324,13 +329,13 @@ void SnapBarOverlay::showInteractive(int desktopWidth)
 
 void SnapBarOverlay::mouseMoveEvent(QMouseEvent *e)
 {
-    hitTest(mapToParent(e->pos()));
+    hitTest(mapToParent(e->pos()) - PopupHost::desktopOrigin(this));
 }
 
 void SnapBarOverlay::mousePressEvent(QMouseEvent *e)
 {
     if (e->button() == Qt::LeftButton) {
-        const WinWindow::SnapZone z = hitTest(mapToParent(e->pos()));
+        const WinWindow::SnapZone z = hitTest(mapToParent(e->pos()) - PopupHost::desktopOrigin(this));
         setAttribute(Qt::WA_TransparentForMouseEvents, true);
         hideAnimated();
         if (z != WinWindow::SnapNone)
@@ -401,7 +406,8 @@ void SnapAssistOverlay::present(const QRect &zoneRect, WinWindow::SnapZone targe
                                 const QList<SnapAssistCandidate> &candidates)
 {
     m_targetZone = targetZone;
-    setGeometry(zoneRect.adjusted(8, 8, -8, -8));
+    setGeometry(zoneRect.adjusted(8, 8, -8, -8).translated(PopupHost::desktopOrigin(this)));
+    PopupHost::syncPlacement(this);
 
     // Old cards may be the sender of the click that led here: delete them later
     for (QWidget *child : findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
@@ -482,6 +488,8 @@ void SnapAssistOverlay::present(const QRect &zoneRect, WinWindow::SnapZone targe
 
     show();
     raise();
+    if (isWindow() && !testAttribute(Qt::WA_ShowWithoutActivating))
+        activateWindow(); // floating: the keyboard must move here from the previous window
     setFocus();
 
     // Fade in (child widgets included) with the shared overlay motion
@@ -580,7 +588,8 @@ void DesktopSwitchHud::showDesktopIndex(int current, int total, const QSize &des
 {
     m_current = current;
     m_total = qMax(1, total);
-    move((desktopSize.width() - width()) / 2, desktopSize.height() - 122);
+    move(PopupHost::desktopOrigin(this) + QPoint((desktopSize.width() - width()) / 2, desktopSize.height() - 122));
+    PopupHost::syncPlacement(this);
     update();
     show();
     raise();
@@ -754,6 +763,30 @@ QPair<QRect, QRect> SnapDividerHandle::computeSplitRects(const QRect &workArea, 
     return {leftRect, rightRect};
 }
 
+bool SnapDividerHandle::pairIsFrontmost(const QList<SnapStackWindow> &topToBottom, int splitX)
+{
+    // Room for window borders and size increments of the two clients
+    constexpr int kSlack = 24;
+    if (topToBottom.size() < 2)
+        return false;
+    int sides = 0;
+    for (int i = 0; i < 2; ++i) {
+        const SnapStackWindow &w = topToBottom.at(i);
+        if (w.side == 0)
+            return false;
+        const int edge = w.side < 0 ? w.geometry.x() + w.geometry.width() : w.geometry.x();
+        if (qAbs(edge - splitX) > kSlack)
+            return false;
+        sides |= w.side < 0 ? 1 : 2;
+    }
+    if (sides != 3)
+        return false;
+    // The two windows must sit side by side, not just share an x edge
+    const QRect &a = topToBottom.at(0).geometry, &b = topToBottom.at(1).geometry;
+    const int overlap = qMin(a.bottom(), b.bottom()) - qMax(a.top(), b.top()) + 1;
+    return overlap * 2 >= qMin(a.height(), b.height());
+}
+
 void SnapDividerHandle::attachToSplit(const QRect &workArea, double initialRatio)
 {
     m_workArea = workArea;
@@ -774,13 +807,19 @@ void SnapDividerHandle::repositionHandle()
 {
     if (!m_workArea.isValid()) return;
     const int splitX = m_workArea.x() + qRound(m_workArea.width() * m_ratio);
-    setGeometry(splitX - 4, m_workArea.y(), 8, m_workArea.height());
+    // A floating handle is positioned in global coordinates
+    setGeometry(QRect(splitX - 4, m_workArea.y(), 8, m_workArea.height())
+                    .translated(PopupHost::desktopOrigin(this)));
+    PopupHost::syncPlacement(this);
 }
 
 void SnapDividerHandle::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
+    // Floating without a compositor: nothing shows through, so paint the whole strip
+    if (isWindow() && !testAttribute(Qt::WA_TranslucentBackground))
+        p.fillRect(rect(), m_dark ? QColor(39, 39, 42) : QColor(212, 212, 216));
     if (m_hovered || m_dragging) {
         p.fillRect(rect(), m_dark ? QColor(20, 20, 24, 210) : QColor(235, 238, 244, 210));
         p.setPen(Qt::NoPen);
@@ -817,7 +856,7 @@ void SnapDividerHandle::mousePressEvent(QMouseEvent *e)
 void SnapDividerHandle::mouseMoveEvent(QMouseEvent *e)
 {
     if (m_dragging && m_workArea.width() > 0) {
-        const QPoint parentPos = mapToParent(e->pos());
+        const QPoint parentPos = mapToParent(e->pos()) - PopupHost::desktopOrigin(this);
         const double nextRatio = qBound(0.25, double(parentPos.x() - m_workArea.x()) / double(m_workArea.width()), 0.75);
         if (qAbs(nextRatio - m_ratio) > 0.002) {
             m_ratio = nextRatio;

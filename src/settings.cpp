@@ -22,6 +22,7 @@
 #include "soundeffects.h"
 #include "theme.h"
 #include "asyncproc.h"
+#include <QSignalBlocker>
 #include <QApplication>
 #include "icons.h"
 #include "gaming.h"
@@ -406,7 +407,8 @@ void startUpdateStatusCheck(QLabel *lbl)
             .arg(st->apt < 0 ? QString("n.v.t.") : QString::number(st->apt),
                  st->flatpak < 0 ? QString("n.v.t.") : QString::number(st->flatpak)));
     };
-    AsyncProc::run("apt", {"list", "--upgradable"}, lbl, [st, finish](int code, const QString &out, const QString &) {
+    // C locale: apt translates the "[upgradable from: ...]" marker counted below
+    AsyncProc::run("env", {"LC_ALL=C", "apt", "list", "--upgradable"}, lbl, [st, finish](int code, const QString &out, const QString &) {
         if (code == 0) {
             int cnt = 0;
             for (const QString &line : out.split('\n', Qt::SkipEmptyParts))
@@ -480,35 +482,29 @@ bool mpvHwdecEnabled()
     QFile f(mpvConfPath());
     if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
         return false;
-    bool on = false;
-    for (const QString &raw : QString::fromUtf8(f.readAll()).split('\n')) {
-        const QString line = raw.trimmed();
-        if (line.startsWith("hwdec="))
-            on = line.mid(6).trimmed() != "no";
-    }
-    return on;
+    return SettingsApp::mpvConfHwdec(QString::fromUtf8(f.readAll()));
 }
 
-void setMpvHwdec(bool on)
+// False when mpv.conf could not be read or written; an unreadable file is never overwritten
+bool setMpvHwdec(bool on)
 {
-    QStringList lines;
+    QString conf;
     QFile in(mpvConfPath());
-    if (in.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        for (const QString &raw : QString::fromUtf8(in.readAll()).split('\n'))
-            if (!raw.trimmed().startsWith("hwdec="))
-                lines << raw;
+    if (in.exists()) {
+        if (!in.open(QIODevice::ReadOnly | QIODevice::Text))
+            return false;
+        conf = QString::fromUtf8(in.readAll());
         in.close();
     }
-    while (!lines.isEmpty() && lines.last().trimmed().isEmpty())
-        lines.removeLast();
-    lines << QString("hwdec=%1").arg(on ? "auto-safe" : "no") << QString();
     QDir().mkpath(QFileInfo(mpvConfPath()).absolutePath());
     QSaveFile out(mpvConfPath());
-    if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        out.write(lines.join('\n').toUtf8());
-        out.commit();
-    }
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Text))
+        return false;
+    out.write(SettingsApp::mpvConfWithHwdec(conf, on).toUtf8());
+    if (!out.commit())
+        return false;
     QSettings("Arento", "ArentoOS").setValue("video/hwDecode", on);
+    return true;
 }
 
 // Firefox as default web browser (xdg-settings); remembers the previous browser to restore it
@@ -520,13 +516,16 @@ QString firefoxDesktopId()
     return {};
 }
 
-QString currentDefaultBrowser()
+// Show the real state on a makeToggleRow() without running its change handler
+void setToggleSilently(QWidget *row, bool on)
 {
-    QProcess p;
-    p.start("xdg-settings", {"get", "default-web-browser"});
-    if (!p.waitForFinished(1500) || p.exitCode() != 0)
-        return {};
-    return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+    if (auto *sw = row->findChild<QAbstractButton *>()) {
+        const QSignalBlocker block(sw);
+        sw->setChecked(on);
+        sw->update();
+    }
+    if (auto *st = row->findChild<QLabel *>("cardSub"))
+        st->setText(on ? "Aan" : "Uit");
 }
 
 QWidget *makeComboRow(const QString &iconKey, const QString &title, const QString &sub,
@@ -654,6 +653,68 @@ void polishWinCombos(QWidget *root)
     }
 }
 } // namespace
+
+void SettingsApp::restoreMonoAudio()
+{
+    // The routing step itself waits for the audio server, which may still be starting after sign-in
+    if (Accessibility::monoAudioEnabled())
+        Accessibility::setMonoAudio(true);
+}
+
+// A line is global until the first [profile] header; [default] returns to the global options
+static bool mpvHeaderIsGlobal(const QString &line)
+{
+    // mpv profile names are case sensitive: [DEFAULT] is an ordinary profile
+    return line == QLatin1String("[default]");
+}
+
+QString SettingsApp::mpvConfWithHwdec(const QString &conf, bool on)
+{
+    const QString setting = QString("hwdec=%1").arg(on ? "auto-safe" : "no");
+    QStringList lines;
+    bool global = true, hasDefault = false;
+    int firstHeader = -1;
+    for (const QString &raw : conf.split('\n')) {
+        const QString line = raw.trimmed();
+        if (line.startsWith('[')) {
+            global = mpvHeaderIsGlobal(line);
+            hasDefault = hasDefault || global;
+            if (firstHeader < 0)
+                firstHeader = int(lines.size());
+        } else if (global && line.startsWith("hwdec=")) {
+            continue;
+        }
+        lines << raw;
+    }
+    while (!lines.isEmpty() && lines.last().trimmed().isEmpty())
+        lines.removeLast();
+    if (!hasDefault && firstHeader >= 0) {
+        // Without a [default] section the global options end at the first profile
+        int at = qMin(firstHeader, int(lines.size()));
+        while (at > 0 && lines.at(at - 1).trimmed().isEmpty())
+            --at;
+        lines.insert(at, setting);
+    } else {
+        // The last assignment wins, so it goes at the very end, in a global section
+        if (!global)
+            lines << "[default]";
+        lines << setting;
+    }
+    return lines.join('\n') + '\n';
+}
+
+bool SettingsApp::mpvConfHwdec(const QString &conf)
+{
+    bool on = false, global = true;
+    for (const QString &raw : conf.split('\n')) {
+        const QString line = raw.trimmed();
+        if (line.startsWith('['))
+            global = mpvHeaderIsGlobal(line);
+        else if (global && line.startsWith("hwdec="))
+            on = line.mid(6).trimmed() != "no";
+    }
+    return on;
+}
 
 SettingsApp::SettingsApp(QWidget *parent)
     : QWidget(parent)
@@ -1191,8 +1252,14 @@ QWidget *SettingsApp::createHomePage()
         const QString newName = QInputDialog::getText(this, "Pc-naam wijzigen",
             "Nieuwe apparaatnaam:", QLineEdit::Normal, QSysInfo::machineHostName(), &ok).trimmed();
         if (ok && !newName.isEmpty()) {
-            QProcess::startDetached("pkexec", {"hostnamectl", "set-hostname", newName});
-            pcNameLbl->setText(QString("<b style='font-size:15px;'>%1</b>").arg(newName));
+            if (!SysBackends::isValidHostName(newName)) {
+                QMessageBox::warning(this, "Ongeldige apparaatnaam",
+                                     "Gebruik alleen letters, cijfers, koppeltekens en punten (max. 64 tekens). "
+                                     "Elk deel tussen punten bevat max. 63 tekens en mag niet beginnen of eindigen met '-'.");
+                return;
+            }
+            QProcess::startDetached("pkexec", {"hostnamectl", "set-hostname", "--", newName});
+            pcNameLbl->setText(QString("<b style='font-size:15px;'>%1</b>").arg(newName.toHtmlEscaped()));
         }
     });
     pcCol->addWidget(pcNameLbl);
@@ -2839,21 +2906,54 @@ QWidget *SettingsApp::createAppsPage()
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
         const QString ffId = firefoxDesktopId();
+        auto rowRef = std::make_shared<QPointer<QWidget>>();
+        auto gen = std::make_shared<int>(0); // a later toggle makes an older query obsolete
+        auto pending = std::make_shared<bool>(false); // switched on, but Firefox not set yet
         auto *ffRow = makeToggleRow("globe", "Firefox Browser", "Webkoppelingen openen (standaardbrowser via xdg-settings)",
-            !ffId.isEmpty() && currentDefaultBrowser() == ffId, m_dark, sub, [ffId](bool on) {
-                QSettings cfg("Arento", "ArentoOS");
+            false, m_dark, sub, [ffId, rowRef, gen, pending](bool on) {
+                const int mine = ++*gen;
                 if (on) {
-                    const QString prev = currentDefaultBrowser();
-                    if (!prev.isEmpty() && prev != ffId) cfg.setValue("apps/previousWebBrowser", prev);
-                    QProcess::startDetached("xdg-settings", {"set", "default-web-browser", ffId});
-                } else {
-                    const QString prev = cfg.value("apps/previousWebBrowser").toString();
-                    if (!prev.isEmpty())
-                        QProcess::startDetached("xdg-settings", {"set", "default-web-browser", prev});
+                    *pending = true;
+                    // qApp as context: the change must happen even if the page is left meanwhile
+                    AsyncProc::run("xdg-settings", {"get", "default-web-browser"}, qApp,
+                                   [ffId, gen, mine, pending](int code, const QString &prev, const QString &) {
+                        if (*gen != mine)
+                            return;
+                        *pending = false;
+                        if (code == 0 && !prev.isEmpty() && prev != ffId)
+                            QSettings("Arento", "ArentoOS").setValue("apps/previousWebBrowser", prev);
+                        QProcess::startDetached("xdg-settings", {"set", "default-web-browser", ffId});
+                    }, 5000);
+                    return;
+                }
+                if (*pending) {
+                    // Switched off before Firefox was set: the default never changed, leave it off
+                    *pending = false;
+                    return;
+                }
+                const QString prev = QSettings("Arento", "ArentoOS").value("apps/previousWebBrowser").toString();
+                if (!prev.isEmpty()) {
+                    QProcess::startDetached("xdg-settings", {"set", "default-web-browser", prev});
+                } else if (*rowRef) {
+                    // Nothing to go back to: Firefox stays the default, so say so
+                    setToggleSilently(*rowRef, true);
+                    QMessageBox::information(rowRef->data(), "Standaardbrowser",
+                        "Firefox blijft de standaardbrowser. Kies eerst een andere browser via Standaard-apps.");
                 }
             });
-        if (ffId.isEmpty())
+        *rowRef = ffRow;
+        if (ffId.isEmpty()) {
             disableToggleRow(ffRow, "Firefox is niet geïnstalleerd (geen firefox.desktop gevonden).");
+        } else {
+            if (auto *sw = ffRow->findChild<QAbstractButton *>())
+                sw->setEnabled(false); // until the current default is known
+            AsyncProc::run("xdg-settings", {"get", "default-web-browser"}, ffRow,
+                           [ffRow, ffId](int code, const QString &current, const QString &) {
+                setToggleSilently(ffRow, code == 0 && current == ffId);
+                if (auto *sw = ffRow->findChild<QAbstractButton *>())
+                    sw->setEnabled(true);
+            }, 5000);
+        }
         sl->addWidget(ffRow);
         sl->addWidget(disableToggleRow(makeToggleRow("apps", "Arento Store", "Pakketkoppelingen openen", false, m_dark, sub),
             "Nog niet beschikbaar: Arento Store kan nog niet als handler voor pakketkoppelingen (appstream:/apt:) worden geregistreerd."));
@@ -2864,8 +2964,17 @@ QWidget *SettingsApp::createAppsPage()
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
-        sl->addWidget(makeToggleRow("video", "Video automatisch optimaliseren", "Hardware-videodecodering gebruiken indien beschikbaar (mpv: hwdec=auto-safe)",
-            mpvHwdecEnabled(), m_dark, sub, [](bool on) { setMpvHwdec(on); }));
+        auto rowRef = std::make_shared<QPointer<QWidget>>();
+        auto *hwRow = makeToggleRow("video", "Video automatisch optimaliseren", "Hardware-videodecodering gebruiken indien beschikbaar (mpv: hwdec=auto-safe)",
+            mpvHwdecEnabled(), m_dark, sub, [rowRef](bool on) {
+                if (setMpvHwdec(on) || !*rowRef)
+                    return;
+                setToggleSilently(*rowRef, !on);
+                QMessageBox::warning(rowRef->data(), "Video afspelen",
+                    "mpv.conf kon niet worden gelezen of opgeslagen; de instelling is niet gewijzigd.");
+            });
+        *rowRef = hwRow;
+        sl->addWidget(hwRow);
         sl->addStretch();
         pushSubpage("Video afspelen", sub);
     }));
@@ -3323,7 +3432,10 @@ QWidget *SettingsApp::createGamingPage()
         }));
 
     vl->addWidget(makeSectionLabel("Gaming-stack & Hardware", page));
-    vl->addWidget(makeInfoCard("Grafische kaart (GPU)", st.gpuName, page));
+    auto *gpuCard = makeInfoCard("Grafische kaart (GPU)", st.gpuName, page);
+    vl->addWidget(gpuCard);
+    if (auto *gpuVal = gpuCard->findChild<QLabel *>("cardVal"))
+        Gaming::queryGpuName(gpuVal, [gpuVal](const QString &gpu) { gpuVal->setText(gpu); });
     vl->addWidget(makeInfoCard("Windows .exe / .msi compatibiliteit",
         QString("Compatibiliteitslaag: %1  •  Vulkan: %2  •  Spelmodus: %3  •  Prestatieoverlay: %4")
             .arg(st.hasWine ? "Gereed" : "Niet geïnstalleerd",
@@ -3714,12 +3826,17 @@ QWidget *SettingsApp::createPrintersSubpage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(8);
 
-    const QString out = runQuickCmd("lpstat", {"-p"});
+    // C locale: the "printer " header prefix checked below is translated otherwise
+    const QString out = runQuickCmd("env", {"LC_ALL=C", "lpstat", "-p"});
     if (out.isEmpty()) {
         vl->addWidget(makeInfoCard("Printers", "Geen printers geconfigureerd (CUPS driverless IPP gereed)", page));
     } else {
         for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
+            if (!ln.startsWith(QLatin1String("printer ")))
+                continue;
             const QString pname = ln.section(' ', 1, 1);
+            if (pname.isEmpty())
+                continue;
             auto *row = new QWidget(page);
             row->setObjectName("card");
             auto *rl = new QHBoxLayout(row);
@@ -4093,6 +4210,11 @@ QWidget *SettingsApp::createOtherUsersSubpage()
         bool ok = false;
         const QString uname = QInputDialog::getText(this, "Gebruiker aanmaken", "Gebruikersnaam (kleine letters):", QLineEdit::Normal, "", &ok);
         if (!ok || uname.trimmed().isEmpty()) return;
+        if (!SysBackends::isValidUserName(uname.trimmed())) {
+            QMessageBox::warning(this, "Ongeldige gebruikersnaam",
+                                 "Begin met een kleine letter of '_' en gebruik daarna alleen kleine letters, cijfers, '_' en '-' (max. 32 tekens).");
+            return;
+        }
         SysBackends::createSystemUser(uname.trimmed(), uname.trimmed(), false, this);
     });
     vl->addWidget(addBtn);

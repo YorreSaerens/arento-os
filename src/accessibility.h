@@ -3,6 +3,7 @@
 #include <QDialog>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 
 class QLabel;
 class QTimer;
@@ -119,5 +120,7 @@ bool stickyKeysEnabled();
 void applyHighContrast(const QString &themeName);
 void setSystemLanguage(const QString &langLabel);
 QString currentSystemLanguage();
+// Where arento_<locale>.qm is looked up, in order of priority, for a binary in `appDir`.
+QStringList translationSearchDirs(const QString &appDir);
 
 } // namespace Accessibility

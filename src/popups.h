@@ -1,5 +1,6 @@
 #pragma once
 #include "snihost.h"
+#include "sysbackends.h"
 #include <QWidget>
 #include <QHash>
 #include <functional>
@@ -31,11 +32,16 @@ namespace PopupHost {
 struct Options {
     bool translucent = true;   // WA_TranslucentBackground (rounded Acrylic popups)
     bool autoHide = true;      // hide on WindowDeactivate / Escape
+    bool keyboard = true;      // false for passive overlays: never takes keyboard focus
 };
 void makeFloating(QWidget *w, QObject *owner, const Options &opts);
 void makeFloating(QWidget *w, QObject *owner);
 // show + raise + activate (top-level aware)
 void present(QWidget *w);
+// Global position of the desktop's (0,0) for a floating widget; (0,0) for child widgets.
+QPoint desktopOrigin(const QWidget *w);
+// Wayland: move()/resize do not reposition a layer surface, so push the position as margins.
+void syncPlacement(QWidget *w);
 // true (once) when w was auto-hidden by deactivation in the last ~350 ms; used by
 // toggle buttons so a click on the opener does not immediately re-open the popup.
 bool consumeRecentAutoHide(QWidget *w);
@@ -103,6 +109,11 @@ private:
     void refreshVpnList();
     void refreshSoundMixer();
     void refreshMediaControls();
+    void showMediaInfo(const QString &title, const QString &artist);
+    void fillBluetoothList(const QList<SysBackends::BluetoothDevice> &devs);
+    void fillVpnList(const QString &nmcliOutput);
+    void fillSinkList(QWidget *box, const QString &pactlOutput);
+    void fillStreamList(QWidget *box, const QString &pactlOutput);
     void setNightLight(bool on);
     // Windows 11 tile pages: 3x2 tiles per page, page dots on the right
     void showTilePage(int index);
@@ -133,6 +144,8 @@ private:
     QLabel *m_mediaTitle = nullptr;
     QLabel *m_mediaSub = nullptr;
     QString m_activeMediaService;
+    int m_vpnGeneration = 0;
+    int m_mediaGeneration = 0; // drops D-Bus replies of a superseded refresh
     bool m_dark = false;
     // True while the tile pages are rebuilt: focus events from dying tiles are ignored
     bool m_rebuildingTiles = false;

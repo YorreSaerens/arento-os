@@ -40,6 +40,8 @@ struct AppStreamComponent {
     bool editorsChoice = false;
 };
 
+// Only direct children of <component> fill the fields; Dutch texts win over untranslated ones.
+// Returns an empty list for a malformed or truncated document.
 QList<AppStreamComponent> parseAppStreamXml(const QByteArray &xmlData);
 QList<AppStreamComponent> filterByCategory(const QList<AppStreamComponent> &all, const QString &category);
 
@@ -57,6 +59,7 @@ QByteArray buildOdrsSubmitJson(const QString &appId, int stars, const QString &s
 // 4. Native APT Progress & .deb / .AppImage Double-Click Install Wizard
 int parseAptStatusFdPercent(const QString &statusLine);
 QStringList buildDebInstallCommand(const QString &debFilePath);
+bool isValidFlatpakId(const QString &id); // Flatpak allows IDs up to 255 characters
 QString generateAppImageDesktopEntry(const QString &appName, const QString &appImagePath, const QString &iconPath);
 
 // 5. Background Update Service + Release Notes
@@ -76,6 +79,12 @@ bool isAppBlockedForChild(const QString &oarsIntensity, int childAge);
 
 // 7. PWA (Web-App) Installer
 QString generatePwaDesktopEntry(const QString &appName, const QString &url, const QString &iconPath, const QString &browserCmd = "chromium");
+
+// 9. Flatpak sandbox permissions ([Context] of the app metadata and of `flatpak override --show`)
+using FlatpakContext = QMap<QString, QStringList>; // key -> tokens, "!name" revokes
+FlatpakContext parseFlatpakContext(const QString &ini);
+// Tokens ("home", "home:ro", "network") granted for one of `names` after applying the layers in order
+QStringList flatpakGrants(const QList<FlatpakContext> &layers, const QString &key, const QStringList &names);
 
 // 8. Arento Flatpak Remote + Open-Source Developer Sponsor Link
 QStringList buildArentoFlatpakRemoteAddCommand();
