@@ -769,14 +769,16 @@ void StoreAppV2::showGamingPage()
     scl->setContentsMargins(16, 12, 16, 12);
     scl->setSpacing(6);
     scl->addWidget(new QLabel("<b>Gaming-runtime & GPU</b>", stackCard));
-    auto *stLbl = new QLabel(
-        QString("GPU: %1  •  Wine: %2  •  GE-Proton/UMU: %3  •  Vulkan: %4  •  GameMode: %5")
-            .arg(gst.gpuName,
+    const auto stackText = [gst](const QString &gpu) {
+        return QString("GPU: %1  •  Wine: %2  •  GE-Proton/UMU: %3  •  Vulkan: %4  •  GameMode: %5")
+            .arg(gpu,
                  gst.hasWine ? "OK" : "Niet geïnstalleerd",
                  (gst.hasProton && gst.hasUmu) ? "Actief" : (gst.hasProton ? "Proton gevonden" : "Niet gedetecteerd"),
                  gst.hasVulkan ? "OK" : "Nee",
-                 gst.hasGameMode ? "OK" : "Nee"),
-        stackCard);
+                 gst.hasGameMode ? "OK" : "Nee");
+    };
+    auto *stLbl = new QLabel(stackText(gst.gpuName), stackCard);
+    Gaming::queryGpuName(stLbl, [stLbl, stackText](const QString &gpu) { stLbl->setText(stackText(gpu)); });
     stLbl->setWordWrap(true);
     stLbl->setObjectName("muted");
     scl->addWidget(stLbl);

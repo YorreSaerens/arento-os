@@ -170,25 +170,6 @@ private:
     QList<QPair<QLabel *, QByteArray>> m_worldClocks;
 };
 
-class StoreApp : public QWidget
-{
-    Q_OBJECT
-public:
-    explicit StoreApp(QWidget *parent = nullptr);
-    void setDarkTheme(bool dark);
-
-signals:
-    void installStarted(const QString &appName);
-
-private:
-    void rebuildCards();
-
-    QLineEdit *m_search = nullptr;
-    QWidget *m_cardsHost = nullptr;
-    QString m_category = "Alles";
-    bool m_dark = false;
-};
-
 class LockScreen : public QWidget
 {
     Q_OBJECT

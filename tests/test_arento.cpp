@@ -80,6 +80,7 @@
 #include <QShortcut>
 #include <QEventLoop>
 #include <QElapsedTimer>
+#include <QProcess>
 #include <QTimer>
 #include <QStackedWidget>
 #include <QPainter>
@@ -2060,6 +2061,26 @@ int main(int argc, char *argv[])
                       !GamingPro::scanWinePrefixes(diskTmp.path()).isEmpty(),
                       "AreWeAntiCheatYet API parser, Wine prefix disk manager & wrestool .exe icon extraction work");
 
+        // Issue #232: no lspci or recorder wait on the GUI thread
+        ARENTO_ASSERT(Gaming::gpuNameFromLspci("00:00.0 Host bridge: Intel\n00:02.0 VGA compatible controller: Intel UHD 620\n")
+                              == "Intel UHD 620"
+                          && Gaming::gpuNameFromLspci("00:00.0 Host bridge: Intel\n").isEmpty(),
+                      "Gaming: GPU-naam uit lspci");
+        {
+            QProcess recorder;
+            recorder.start("sh", {"-c", "read line"}); // quits when it is told "q"
+            recorder.waitForStarted(2000);
+            bool recDone = false;
+            Gaming::stopRecorderAsync(&recorder, 2000, [&] { recDone = true; });
+            const bool returnedFirst = !recDone;
+            QElapsedTimer recClock;
+            recClock.start();
+            while (!recDone && recClock.elapsed() < 3000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            ARENTO_ASSERT(returnedFirst && recDone && recorder.exitCode() == 0,
+                          "Gaming: opname stoppen wacht niet op de GUI-thread");
+        }
+
         // 34. Pillar D: Hardware Pro (NVIDIA MOK, Hybrid GPU, Touchpad, Fn OSD, Lid/Power, Kbd Backlight, fwupd, Stylus, Tablet Mode, Thunderbolt, eGPU, SANE/CUPS, colord)
         const auto mok = HardwarePro::buildNvidiaMokInstallPlan();
         ARENTO_ASSERT(mok.mokutilImportCmd.contains("--import") && mok.uefiMokSteps.size() == 3 &&
@@ -3663,6 +3684,19 @@ int main(int argc, char *argv[])
             ARENTO_ASSERT(tmNoInitialSel && tmGroupUnselectable,
                           "Taakbeheer: geen rij geselecteerd bij start en groepskoppen krijgen geen selectiemarkering");
         }
+        {
+            // Typing only filters the last sample: no new /proc scan per keystroke
+            auto *tmBox = tmWin.findChild<QLineEdit *>("tmSearch");
+            const int tmScans = tmWin.sampleCount();
+            if (tmBox)
+                tmBox->setText("geen-proces-heet-zo");
+            const QStringList tmFiltered = tmWin.processGroupLabels();
+            ARENTO_ASSERT(tmBox && tmScans > 0 && tmWin.sampleCount() == tmScans
+                              && !tmFiltered.isEmpty() && tmFiltered.at(0) == "Apps (0)",
+                          "Taakbeheer: zoeken filtert zonder de processen opnieuw te lezen");
+            if (tmBox)
+                tmBox->clear();
+        }
         const QColor tmHeatLow = TaskManager::heatColor(5.0, false);
         const QColor tmHeatHigh = TaskManager::heatColor(90.0, false);
         ARENTO_ASSERT(tmHeatHigh.lightness() < tmHeatLow.lightness(), "Taakbeheer: hoger gebruik krijgt een donkerdere heatmap-kleur");
@@ -3764,7 +3798,7 @@ int main(int argc, char *argv[])
         delete tmOld; // like Desktop::mergeWindowAsTab: the old window and its title bar go away
         auto *tmSearchBack = tmMerge->findChild<QLineEdit *>("tmSearch");
         if (tmSearchBack)
-            tmSearchBack->setText("arento"); // runs refresh(), which reads the search box
+            tmSearchBack->setText("arento"); // filters the list, which reads the search box
         ARENTO_ASSERT(tmEmbedded && tmSearchBack, "Taakbeheer: zoekvak blijft werken na samenvoegen als tabblad");
         delete tmHost;
     }
