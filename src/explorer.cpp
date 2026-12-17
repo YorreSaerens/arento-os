@@ -282,7 +282,9 @@ public:
         }
         const int indent = index.data(kNavDepthRole).toInt() * kNavIndentPx + kNavChevronPx;
         QStyleOptionViewItem opt(option);
-        opt.rect.adjust(indent, 0, 0, 0);
+        // Long names are elided; the room of the pin stays free so it never leaves the pane
+        opt.rect.adjust(indent, 0, index.data(kNavPinnedRole).toBool() ? -26 : 0, 0);
+        opt.textElideMode = Qt::ElideRight;
         QStyledItemDelegate::paint(painter, opt, index);
 
         const QColor ink = dark ? QColor("#c8c8c8") : QColor("#5f5f5f");
@@ -305,7 +307,8 @@ public:
         if (index.data(kNavSeparatorRole).toBool())
             return QSize(10, 9);
         QSize s = QStyledItemDelegate::sizeHint(option, index);
-        s.rwidth() += index.data(kNavDepthRole).toInt() * kNavIndentPx + kNavChevronPx + 24;
+        // The row is as wide as the pane (the view stretches it), however long the name is
+        s.setWidth(1);
         return s;
     }
 
@@ -919,6 +922,8 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
 
     // 5. Left navigation pane (Windows 11 layout; right-click Unpin / Safe Eject / Netwerk)
     m_places->setObjectName("navPane");
+    // Like Windows 11 the navigation pane never scrolls sideways: long names are elided
+    m_places->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_places->setMinimumWidth(185);
     m_places->setMaximumWidth(260);
     m_places->setIconSize(QSize(16, 16));
@@ -2215,8 +2220,10 @@ void Explorer::addTab(const QString &path)
     closeBtn->setToolTip("Tabblad sluiten (Ctrl+W)");
     closeBtn->setAccessibleName("Tabblad sluiten");
     // Small Fluent "dismiss" glyph; the text glyph stays when the icon font is missing
-    if (FluentFont::tag(closeBtn, "close", 10))
+    if (FluentFont::tag(closeBtn, "close", 10)) {
         FluentFont::retint(closeBtn, m_dark);
+        closeBtn->setText(QString()); // otherwise the tab shows two crosses
+    }
     connect(closeBtn, &QPushButton::clicked, this, [this, closeBtn] {
         for (int i = 0; i < m_tabs->count(); ++i) {
             if (m_tabs->tabButton(i, QTabBar::RightSide) == closeBtn) {

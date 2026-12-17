@@ -1179,6 +1179,9 @@ void TaskManager::setDarkTheme(bool dark)
         "QLabel#tmPageTitle { font-size: 20px; font-weight: 600; }"
         "QToolButton#cmdBtn, QToolButton#tmHamburger { background: transparent; border: none; border-radius: 4px; padding: 6px 10px; font-size: 12px; }"
         "QToolButton#tmHamburger { padding: 6px; }"
+        // Buttons with a drop-down: keep the chevron beside the text, not below it
+        "QToolButton#cmdBtn[popupMode=\"2\"] { padding-right: 24px; }"
+        "QToolButton#cmdBtn::menu-indicator { subcontrol-origin: padding; subcontrol-position: center right; right: 6px; }"
         "QToolButton#cmdBtn:hover, QToolButton#tmHamburger:hover { background: @HOV@; }"
         "QToolButton#cmdBtn:pressed, QToolButton#tmHamburger:pressed { background: @SEL@; }"
         "QToolButton#cmdBtn:disabled { color: @FGSEC@; }"
