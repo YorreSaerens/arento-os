@@ -1543,13 +1543,16 @@ int main(int argc, char *argv[])
 
             // The number on screen goes along from Standaard to Wetenschappelijk
             CalculatorAppV2 caModes;
-            const QList<QLabel *> caDisps = caModes.findChildren<QLabel *>("calcDisp");
-            for (QPushButton *b : caDisps.value(0)->parentWidget()->findChildren<QPushButton *>()) {
+            // By page index: a stacked widget reorders its children, so findChildren is not in page order
+            QStackedWidget *caPages = caModes.findChild<QStackedWidget *>();
+            QLabel *caStdDisp = caPages->widget(0)->findChild<QLabel *>("calcDisp");
+            QLabel *caSciDisp = caPages->widget(1)->findChild<QLabel *>("calcDisp");
+            for (QPushButton *b : caPages->widget(0)->findChildren<QPushButton *>()) {
                 if (b->text() == QLatin1String("7"))
                     b->click();
             }
             caModes.setMode(1, QStringLiteral("Wetenschappelijk"));
-            ARENTO_ASSERT(caDisps.size() == 2 && caDisps.value(1)->text() == QLatin1String("7"),
+            ARENTO_ASSERT(caStdDisp->text() == QLatin1String("7") && caSciDisp->text() == QLatin1String("7"),
                           "Rekenmachine: de waarde gaat mee naar Wetenschappelijk");
 
             SnippingToolApp w11Snip;
