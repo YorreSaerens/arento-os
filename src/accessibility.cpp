@@ -659,33 +659,43 @@ bool screenReaderEnabled()
            && !QStandardPaths::findExecutable("orca").isEmpty();
 }
 
+// Mono audio and output choice share one routing step. It runs under a lock (also across the shell
+// and a separate Settings process) and reads the wanted state when it runs, so an older request
+// can never undo a newer one.
+static void applyAudioRouting(bool mono, const QString &sink)
+{
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + "/arento-audio";
+    QDir().mkpath(dir);
+    auto put = [&dir](const char *name, const QString &value) {
+        QFile f(dir + '/' + name);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            f.write(value.toUtf8() + '\n');
+    };
+    put("mono", mono ? QStringLiteral("1") : QStringLiteral("0"));
+    if (!sink.isEmpty())
+        put("sink", sink);
+    static const char *script =
+        "d=$1; mono=$(cat \"$d/mono\"); s=$(cat \"$d/sink\" 2>/dev/null); rm -f \"$d/sink\"; "
+        "old=$(pactl list short modules | sed -n '/sink_name=arento_mono/ s/.*master=\\([^ \\t]*\\).*/\\1/p' | head -n 1); "
+        "[ -n \"$s\" ] || s=$(pactl get-default-sink); [ \"$s\" = arento_mono ] && s=$old; "
+        "for id in $(pactl list short modules | awk '/sink_name=arento_mono/ {print $1}'); do pactl unload-module \"$id\"; done; "
+        "[ -n \"$s\" ] || exit 0; "
+        "[ \"$mono\" = 1 ] && pactl load-module module-remap-sink sink_name=arento_mono master=\"$s\" channels=1 channel_map=mono "
+        "sink_properties=device.description=Arento-Mono-audio && exec pactl set-default-sink arento_mono; "
+        "pactl set-default-sink \"$s\"";
+    QProcess::startDetached("flock", {dir + "/lock", "/bin/sh", "-c", QString::fromLatin1(script), "sh", dir});
+}
+
 void setMonoAudio(bool on)
 {
     QSettings("Arento", "ArentoOS").setValue("accessibility/monoAudio", on);
-    if (on) {
-        QProcess::startDetached("/bin/sh", {"-c",
-            "pactl list short modules | grep -q 'sink_name=arento_mono' && exit 0; "
-            "m=$(pactl get-default-sink); [ -n \"$m\" ] || exit 1; "
-            "pactl load-module module-remap-sink sink_name=arento_mono master=\"$m\" channels=1 channel_map=mono "
-            "sink_properties=device.description=Arento-Mono-audio && pactl set-default-sink arento_mono"});
-    } else {
-        QProcess::startDetached("/bin/sh", {"-c",
-            "for id in $(pactl list short modules | awk '/sink_name=arento_mono/ {print $1}'); do pactl unload-module \"$id\"; done"});
-    }
+    applyAudioRouting(on, QString());
 }
 
 void selectOutputSink(const QString &sink)
 {
-    if (!monoAudioEnabled() || sink == QLatin1String("arento_mono")) {
-        QProcess::startDetached("pactl", {"set-default-sink", sink});
-        return;
-    }
-    // Keep mono: rebuild the remap sink on top of the newly chosen output
-    QProcess::startDetached("/bin/sh", {"-c",
-        "for id in $(pactl list short modules | awk '/sink_name=arento_mono/ {print $1}'); do pactl unload-module \"$id\"; done; "
-        "pactl load-module module-remap-sink sink_name=arento_mono master=\"$1\" channels=1 channel_map=mono "
-        "sink_properties=device.description=Arento-Mono-audio && pactl set-default-sink arento_mono || pactl set-default-sink \"$1\"",
-        "sh", sink});
+    // Choosing the remap sink itself keeps the current physical output underneath
+    applyAudioRouting(monoAudioEnabled(), sink);
 }
 
 bool monoAudioEnabled()

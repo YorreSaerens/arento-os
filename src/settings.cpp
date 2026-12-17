@@ -453,17 +453,7 @@ void applyVisualEffects(bool on)
 // Mono audio: PulseAudio/PipeWire remap-sink with 1 channel on top of the current default sink
 void setMonoAudio(bool on)
 {
-    QSettings("Arento", "ArentoOS").setValue("accessibility/monoAudio", on);
-    if (on) {
-        QProcess::startDetached("/bin/sh", {"-c",
-            "pactl list short modules | grep -q 'sink_name=arento_mono' && exit 0; "
-            "m=$(pactl get-default-sink); [ -n \"$m\" ] || exit 1; "
-            "pactl load-module module-remap-sink sink_name=arento_mono master=\"$m\" channels=1 channel_map=mono "
-            "sink_properties=device.description=Arento-Mono-audio && pactl set-default-sink arento_mono"});
-    } else {
-        QProcess::startDetached("/bin/sh", {"-c",
-            "for id in $(pactl list short modules | awk '/sink_name=arento_mono/ {print $1}'); do pactl unload-module \"$id\"; done"});
-    }
+    Accessibility::setMonoAudio(on);
 }
 
 // Re-read the taskbar behaviour settings (badges, show-desktop corner) in the shell

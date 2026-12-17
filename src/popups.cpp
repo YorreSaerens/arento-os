@@ -1028,6 +1028,12 @@ void QuickSettingsPopup::syncSubpageSwitches()
     };
     set("magnifier", m_magnifierOpen);
     set("screenReader", Accessibility::screenReaderEnabled());
+    // Checked on every opening: Orca may have been installed meanwhile
+    if (QPushButton *sw = m_switches.value(QStringLiteral("screenReader"))) {
+        const bool available = Accessibility::screenReaderAvailable();
+        sw->setEnabled(available);
+        sw->setToolTip(available ? QString() : QStringLiteral("Verteller heeft het pakket 'orca' nodig."));
+    }
     set("colorFilter", Accessibility::colorFilterEnabled());
     set("captions", tileActive("captions"));
     set("monoAudio", Accessibility::monoAudioEnabled());
@@ -1353,12 +1359,6 @@ QWidget *QuickSettingsPopup::buildAccessibilitySubpage()
     });
     row("screenReader", "Verteller", "Je ingebouwde schermlezer",
         [](bool on) { Accessibility::setScreenReader(on); });
-    if (!Accessibility::screenReaderAvailable()) {
-        if (QPushButton *sw = m_switches.value("screenReader")) {
-            sw->setEnabled(false);
-            sw->setToolTip("Verteller heeft het pakket 'orca' nodig.");
-        }
-    }
     row("colorFilter", "Kleurfilters", "Kleuren eenvoudig onderscheiden",
         [](bool on) { Accessibility::setColorFilterEnabled(on); });
     vl->addSpacing(6);
