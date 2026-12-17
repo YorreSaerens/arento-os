@@ -7,6 +7,9 @@ class QMenu;
 #include <QWidget>
 #include <QStringList>
 #include <QModelIndexList>
+#include <atomic>
+#include <functional>
+#include <memory>
 
 class QFileSystemModel;
 class QListView;
@@ -64,6 +67,15 @@ public:
     static QDir::SortFlags dirSortFlags(int column, Qt::SortOrder order);
     // zip plan for the selected paths: working dir = folder of the selection, args relative to it
     static QPair<QString, QStringList> compressPlan(const QStringList &paths);
+    // Reservation key for an archive being written: the same file reached through a symlink gives one key
+    static QString archiveTargetKey(const QString &path);
+    // Extractor and arguments for an archive; it must never stop to ask for a password
+    static QPair<QString, QStringList> extractPlan(const QString &archive, const QString &outDir);
+    // Runs an archive tool in the background with a cancellable progress window (objectName
+    // "archiveProgress"). onDone(ok, cancelled) is called exactly once, also if the
+    // Explorer that started it is closed meanwhile (guard your captures).
+    static void startArchiveJob(const QString &program, const QStringList &args, const QString &workDir,
+                                const QString &title, std::function<void(bool ok, bool cancelled)> onDone);
     // Which pane selection actions use when split view is on (normally follows focus)
     void setSplitPaneActive(bool split);
     bool splitPaneActive() const { return m_splitPaneFocused; }
@@ -193,6 +205,8 @@ private:
     void updateButtons();
     void updateStatus();
     void updateDetailsPane();
+    // Fills the details text of the pane for path
+    void setDetailsText(const QString &path, const QString &extraMeta);
     QAbstractItemView *activeView() const;
     QModelIndexList selectedFileIndexes() const;
     QString currentDirPath() const;
@@ -275,4 +289,8 @@ private:
     int m_searchMaxDays = 0;
     bool m_searchSubfolders = true;
     bool m_restoringColumns = false;
+    // Bumped to drop the results of superseded background work (shared with the workers)
+    std::shared_ptr<std::atomic_int> m_detailsGeneration = std::make_shared<std::atomic_int>(0);
+    std::shared_ptr<std::atomic_int> m_searchGeneration = std::make_shared<std::atomic_int>(0);
+    std::shared_ptr<std::atomic_int> m_galleryGeneration = std::make_shared<std::atomic_int>(0);
 };
