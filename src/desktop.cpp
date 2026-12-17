@@ -1,4 +1,7 @@
 #include "desktop.h"
+#include "useraccount.h"
+#include <QFrame>
+#include <QSysInfo>
 #include <memory>
 #include "fluentfont.h"
 #include "appprocess.h"
@@ -94,6 +97,10 @@
 #include <QTimer>
 #include <QStyle>
 #include <functional>
+
+#ifndef ARENTO_VERSION
+#define ARENTO_VERSION "0.0.0-dev"
+#endif
 
 namespace {
 void launchDefaultBrowser()
@@ -201,6 +208,7 @@ Desktop::Desktop(QWidget *parent)
                 break;
         }
     }
+    m_defaultWallpaper = m_wallpaper;
 
     m_iconArea->setAttribute(Qt::WA_TranslucentBackground);
     rebuildDesktopIcons();
@@ -783,6 +791,14 @@ Desktop::Desktop(QWidget *parent)
 
 Desktop::~Desktop()
 {
+    // The slide animations belong to the windows, which outlive our members: their destroyed
+    // handler must not reach the maps any more
+    for (auto *w : std::as_const(m_windows)) {
+        if (!w) continue;
+        const auto anims = w->findChildren<QPropertyAnimation *>();
+        for (auto *anim : anims)
+            anim->disconnect(this);
+    }
     for (Taskbar *tb : m_secondaryTaskbars) {
         if (tb && !tb->parent())
             delete tb;
@@ -1215,7 +1231,10 @@ void Desktop::lockScreen()
 
 void Desktop::openRunDialog()
 {
-    FluentRunDialog dlg(m_dark, this);
+    // Parentless top-level dialog: under Openbox a modal dialog transient for
+    // _NET_WM_WINDOW_TYPE_DESKTOP is stacked behind the desktop window.
+    FluentRunDialog dlg(m_dark, nullptr);
+    dlg.setWindowFlag(Qt::WindowStaysOnTopHint, true);
     if (dlg.exec() != QDialog::Accepted)
         return;
     const QString cmd = dlg.command();
@@ -1226,6 +1245,7 @@ void Desktop::openRunDialog()
         return;
     }
     if (cmd == "explorer" || cmd == "verkenner") openExplorerAt();
+    else if (cmd == "winver") openAboutDialog();
     else if (cmd == "taskmgr" || cmd == "taakbeheer") openTaskManager();
     else if (cmd == "eventvwr" || cmd == "logboeken") openEventViewer();
     else if (cmd == "devmgmt" || cmd == "devmgmt.msc" || cmd == "apparaatbeheer") openDeviceManager();
@@ -1295,12 +1315,35 @@ void Desktop::showClipboardHistory()
 
 void Desktop::openColorPicker()
 {
-    auto *scr = QGuiApplication::primaryScreen();
-    const QPixmap pm = scr ? scr->grabWindow(0) : QPixmap();
-    ColorPickerDialog dlg(pm.toImage(), m_dark, this);
-    if (dlg.exec() == QDialog::Accepted && !dlg.pickedHex().isEmpty()) {
-        showToast("Kleurkiezer (Win+Shift+C)", QString("%1 gekopieerd naar klembord.").arg(dlg.pickedHex()));
+    static QPointer<ColorPickerDialog> s_dlg;
+    if (s_dlg) {
+        s_dlg->raise();
+        s_dlg->activateWindow();
+        return;
     }
+    // s_dlg is only set once the (asynchronous) capture returns: guard the request itself
+    if (m_colorCapturePending)
+        return;
+    m_colorCapturePending = true;
+    captureScreen([this](const QPixmap &pm, const QString &err) {
+        m_colorCapturePending = false;
+        // The screen may have been locked while the capture ran
+        if (s_dlg || (m_lockScreen && m_lockScreen->isEngaged())) return;
+        // Without a capture the palette still works: report the error and open it anyway
+        if (pm.isNull() && !err.isEmpty())
+            showToast("Kleurkiezer (Win+Shift+C)", err);
+        auto *dlg = new ColorPickerDialog(pm.toImage(), m_dark, nullptr);
+        dlg->setWindowFlag(Qt::WindowStaysOnTopHint, true);
+        dlg->setAttribute(Qt::WA_DeleteOnClose, true);
+        s_dlg = dlg;
+        connect(dlg, &QDialog::accepted, this, [this, dlg] {
+            if (!dlg->pickedHex().isEmpty())
+                showToast("Kleurkiezer (Win+Shift+C)", QString("%1 gekopieerd naar klembord.").arg(dlg->pickedHex()));
+        });
+        dlg->show();
+        dlg->raise();
+        dlg->activateWindow();
+    });
 }
 
 void Desktop::toggleAlwaysOnTop()
@@ -1374,7 +1417,7 @@ void Desktop::captureScreen(const std::function<void(const QPixmap &, const QStr
                            pm.load(file);
                        tmpDir->remove();
                        done(pm, pm.isNull() ? QStringLiteral("Het scherm kon niet worden vastgelegd.") : QString());
-                   });
+                   }, 10000); // a grim that hangs must not leave a capture request pending forever
 }
 
 bool Desktop::takeScreenshot()
@@ -1631,6 +1674,47 @@ void Desktop::openSecurityCenter()
     openWindow("security", "Arento Beveiliging", sec, QSize(860, 580));
 }
 
+void Desktop::openAboutDialog()
+{
+    auto *about = new QWidget;
+    about->setObjectName("aboutArento");
+    auto *vl = new QVBoxLayout(about);
+    vl->setContentsMargins(28, 22, 28, 18);
+    vl->setSpacing(6);
+    auto line = [about, vl](const QString &text, const QString &style = QString()) {
+        auto *l = new QLabel(text, about);
+        l->setWordWrap(true);
+        l->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        l->setStyleSheet(style);
+        vl->addWidget(l);
+    };
+    line(QStringLiteral("Arento OS"), QStringLiteral("font-size: 26px; font-weight: 600;"));
+    auto *rule = new QFrame(about);
+    rule->setFrameShape(QFrame::HLine);
+    vl->addWidget(rule);
+    line(QStringLiteral("Versie " ARENTO_VERSION));
+    line(QStringLiteral("Basis: %1").arg(QSysInfo::prettyProductName()));
+    line(QStringLiteral("Kernel %1").arg(QSysInfo::kernelVersion()));
+    vl->addSpacing(14);
+    line(QStringLiteral("Vrije software onder de GNU General Public License v3."));
+    line(QStringLiteral("Dit product is in licentie gegeven aan: %1").arg(UserAccount::displayName()));
+    vl->addStretch();
+    auto *ok = new QPushButton(QStringLiteral("OK"), about);
+    ok->setFixedSize(100, 30);
+    ok->setDefault(true);
+    vl->addWidget(ok, 0, Qt::AlignRight);
+    connect(ok, &QPushButton::clicked, about, [about] {
+        for (QWidget *p = about->parentWidget(); p; p = p->parentWidget()) {
+            if (auto *win = qobject_cast<WinWindow *>(p)) {
+                if (!win->closeHostTab(about)) // merged with another app: only this tab goes
+                    emit win->closeRequested(win->id());
+                return;
+            }
+        }
+    });
+    openWindow("winver", "Info over Arento OS", about, QSize(460, 360));
+}
+
 void Desktop::openEventViewer()
 {
     if (AppProcess::launch("eventviewer"))
@@ -1806,6 +1890,7 @@ bool Desktop::runSystemAction(const QString &act)
     else if (act == "security")      openSecurityCenter();
     else if (act == "drivers")       openDriverManager();
     else if (act == "taskmgr")       openTaskManager();
+    else if (act == "winver")        openAboutDialog();
     else if (act == "eventviewer")   openEventViewer();
     else if (act == "devicemanager") openDeviceManager();
     else if (act == "ai")            openAiAssistant();
@@ -1879,6 +1964,8 @@ void Desktop::launchPinnedApp(const QString &appId)
         openDriverManager();
     else if (appId == "security")
         openSecurityCenter();
+    else if (appId == "winver")
+        openAboutDialog();
     else if (appId == "eventviewer")
         openEventViewer();
     else if (appId == "devicemanager")
@@ -1923,6 +2010,8 @@ void Desktop::setBackgroundColor(const QString &hexColor)
 {
     m_bgColor = hexColor;
     m_wallpaper = QPixmap();
+    // A color choice also replaces the default picture, so a desktop switch keeps the color
+    m_defaultWallpaper = QPixmap();
     Acrylic::updateBackdrop(m_wallpaper, QColor(m_bgColor), size());
     update();
     m_taskbar->update();
@@ -1935,6 +2024,8 @@ void Desktop::setWallpaper(const QString &imagePath)
     QPixmap pm(imagePath);
     if (!pm.isNull()) {
         m_wallpaper = pm;
+        if (!m_switchingDesktopWallpaper)
+            m_defaultWallpaper = pm;
         Acrylic::updateBackdrop(m_wallpaper, QColor(m_bgColor), size());
         update();
         m_taskbar->update();
@@ -2467,6 +2558,7 @@ void Desktop::runWinXAction(const QString &a)
 {
     if (a == "installedapps" || a == "power" || a == "system" || a == "network" || a == "settings")
         openSettings();
+    else if (a == "winver")        openAboutDialog();
     else if (a == "eventviewer")   openEventViewer();
     else if (a == "devicemanager") openDeviceManager();
     else if (a == "disks")         openDiskManager();
@@ -2687,6 +2779,15 @@ void Desktop::minimizeWindow(int id)
     }
 }
 
+void Desktop::forgetVirtualDesktopState(int winId)
+{
+    if (auto anim = m_vdeskAnims.take(winId))
+        anim->stop();
+    m_vdeskTargetPos.remove(winId);
+    m_vdeskMinimized.remove(winId);
+    m_showDesktopHidden.remove(winId);
+}
+
 bool Desktop::closeWindow(int id)
 {
     WinWindow *candidate = m_windows.value(id, nullptr);
@@ -2698,6 +2799,7 @@ bool Desktop::closeWindow(int id)
         m_windowAppIds.remove(id);
         m_windowDesktop.remove(id);
         m_stickyAllDesktops.remove(id);
+        forgetVirtualDesktopState(id);
         if (m_snapGroups.contains(id)) {
             const int partner = m_snapGroups.take(id);
             m_snapGroups.remove(partner);
@@ -2999,8 +3101,11 @@ void Desktop::setWallpaperForDesktop(int desktopIndex, const QString &imagePath)
         return;
     m_desktopWallpapers.insert(desktopIndex, imagePath);
     QSettings("Arento", "ArentoOS").setValue(QString("desktops/wallpaper_%1").arg(desktopIndex), imagePath);
-    if (desktopIndex == m_currentDesktop)
+    if (desktopIndex == m_currentDesktop) {
+        m_switchingDesktopWallpaper = true;
         setWallpaper(imagePath);
+        m_switchingDesktopWallpaper = false;
+    }
 }
 
 void Desktop::moveWindowToDesktop(int winId, int targetDesktop)
@@ -3032,7 +3137,10 @@ void Desktop::toggleWindowOnAllDesktops(int winId)
     else m_stickyAllDesktops.remove(winId);
     if (auto *w = m_windows.value(winId, nullptr)) {
         w->setOnAllDesktops(nowSticky);
-        if (nowSticky) w->show();
+        if (nowSticky) {
+            m_vdeskMinimized.remove(winId);
+            w->show();
+        }
     }
     showToast("Virtuele bureaubladen", nowSticky
         ? "Venster wordt nu op alle bureaubladen weergegeven."
@@ -3055,7 +3163,7 @@ void Desktop::mergeWindowAsTab(int winId)
         return;
     }
     bool ok = false;
-    const QString picked = QInputDialog::getItem(this, "Samenvoegen als tabblad",
+    const QString picked = QInputDialog::getItem(nullptr, "Samenvoegen als tabblad",
         "Kies welk venster als tabblad moet worden toegevoegd:", choices, 0, false, &ok);
     if (!ok || !host || !m_windows.contains(winId)) return;
     const int idx = choices.indexOf(picked);
@@ -3066,6 +3174,7 @@ void Desktop::mergeWindowAsTab(int winId)
         m_windowAppIds.remove(otherId);
         m_windowDesktop.remove(otherId);
         m_stickyAllDesktops.remove(otherId);
+        forgetVirtualDesktopState(otherId);
         m_pinnedOnTop.remove(otherId);
         if (m_snapGroups.contains(otherId)) {
             const int partner = m_snapGroups.take(otherId);
@@ -3090,46 +3199,81 @@ void Desktop::mergeWindowAsTab(int winId)
 
 void Desktop::openScreenCastPicker()
 {
-    QList<ScreenCastSource> sources;
-    int sIdx = 1;
-    for (QScreen *scr : QGuiApplication::screens()) {
-        if (!scr) continue;
-        ScreenCastSource sc;
-        sc.kind = ScreenCastSource::Kind::Screen;
-        sc.id = scr->name();
-        sc.title = QString("Beeldscherm %1 (%2)").arg(sIdx++).arg(scr->name());
-        sc.geometry = scr->geometry();
-        sc.thumbnail = scr->grabWindow(0);
-        sources << sc;
+    static QPointer<ScreenCastPickerDialog> s_dlg;
+    if (s_dlg) {
+        s_dlg->raise();
+        s_dlg->activateWindow();
+        return;
     }
-    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
-        ScreenCastSource wc;
-        wc.kind = ScreenCastSource::Kind::InternalWindow;
-        wc.id = QString("win-%1").arg(it.key());
-        wc.title = it.value()->title();
-        // The share overlay is a top-level window: it needs screen coordinates
-        wc.geometry = QRect(it.value()->mapToGlobal(QPoint(0, 0)), it.value()->size());
-        wc.thumbnail = it.value()->grab();
-        wc.internalWinId = it.key();
-        sources << wc;
-    }
-    if (m_x11) {
-        for (const auto &ew : m_x11->windows()) {
-            if (ew.minimized) continue;
-            ScreenCastSource ec;
-            ec.kind = ScreenCastSource::Kind::ExternalWindow;
-            ec.id = QString("x11-%1").arg(ew.xid);
-            ec.title = ew.title;
-            ec.geometry = ew.geometry;
-            ec.thumbnail = m_x11->captureWindowThumbnail(ew.xid, QSize(170, 88));
-            ec.externalXid = ew.xid;
-            sources << ec;
+    if (m_screenCastPending)
+        return;
+    auto showPicker = [this](const QPixmap &waylandCap) {
+        m_screenCastPending = false;
+        // The screen may have been locked while the capture ran
+        if (s_dlg || (m_lockScreen && m_lockScreen->isEngaged())) return;
+        QList<ScreenCastSource> sources;
+        int sIdx = 1;
+        for (QScreen *scr : QGuiApplication::screens()) {
+            if (!scr) continue;
+            ScreenCastSource sc;
+            sc.kind = ScreenCastSource::Kind::Screen;
+            sc.id = scr->name();
+            sc.title = QString("Beeldscherm %1 (%2)").arg(sIdx++).arg(scr->name());
+            sc.geometry = scr->geometry();
+            // captureScreen() only grabs the primary screen: other outputs get the placeholder
+            sc.thumbnail = !DisplayBackend::isWayland() ? scr->grabWindow(0)
+                         : scr == QGuiApplication::primaryScreen() ? waylandCap : QPixmap();
+            sources << sc;
         }
-    }
-    ScreenCastPickerDialog dlg(sources, m_dark, this);
-    if (dlg.exec() == QDialog::Accepted && dlg.hasSelection() && m_shareOverlay) {
-        m_shareOverlay->startSharing(dlg.selectedSource());
-        raiseOverlays();
+        for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+            ScreenCastSource wc;
+            wc.kind = ScreenCastSource::Kind::InternalWindow;
+            wc.id = QString("win-%1").arg(it.key());
+            wc.title = it.value()->title();
+            // The share overlay is a top-level window: it needs screen coordinates
+            wc.geometry = QRect(it.value()->mapToGlobal(QPoint(0, 0)), it.value()->size());
+            wc.thumbnail = it.value()->grab();
+            wc.internalWinId = it.key();
+            sources << wc;
+        }
+        if (m_x11) {
+            for (const auto &ew : m_x11->windows()) {
+                if (ew.minimized) continue;
+                ScreenCastSource ec;
+                ec.kind = ScreenCastSource::Kind::ExternalWindow;
+                ec.id = QString("x11-%1").arg(ew.xid);
+                ec.title = ew.title;
+                ec.geometry = ew.geometry;
+                ec.thumbnail = m_x11->captureWindowThumbnail(ew.xid, QSize(170, 88));
+                ec.externalXid = ew.xid;
+                sources << ec;
+            }
+        }
+        auto *dlg = new ScreenCastPickerDialog(sources, m_dark, nullptr);
+        dlg->setWindowFlag(Qt::WindowStaysOnTopHint, true);
+        dlg->setAttribute(Qt::WA_DeleteOnClose, true);
+        s_dlg = dlg;
+        connect(dlg, &QDialog::accepted, this, [this, dlg] {
+            if (dlg->hasSelection() && m_shareOverlay) {
+                // The picker is not modal: the chosen window may have moved or closed since
+                ScreenCastSource src = dlg->selectedSource();
+                if (!revalidateShareSource(src, m_windows.value(src.internalWinId, nullptr))) {
+                    showToast("Schermdeling", "Het gekozen venster is gesloten.");
+                    return;
+                }
+                m_shareOverlay->startSharing(src);
+                raiseOverlays();
+            }
+        });
+        dlg->show();
+        dlg->raise();
+        dlg->activateWindow();
+    };
+    if (DisplayBackend::isWayland()) {
+        m_screenCastPending = true;
+        captureScreen([showPicker](const QPixmap &pm, const QString &) { showPicker(pm); });
+    } else {
+        showPicker(QPixmap());
     }
 }
 
@@ -3227,7 +3371,7 @@ void Desktop::rebuildVirtualDesktopBar()
             });
             m.addAction("Achtergrond kiezen...", this, [this, i] {
                 closeTaskView();
-                const QString wp = QFileDialog::getOpenFileName(this, "Achtergrond voor bureaublad kiezen",
+                const QString wp = QFileDialog::getOpenFileName(nullptr, "Achtergrond voor bureaublad kiezen",
                     QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
                     "Afbeeldingen (*.png *.jpg *.jpeg *.webp)");
                 if (!wp.isEmpty()) setWallpaperForDesktop(i, wp);
@@ -3313,7 +3457,7 @@ void Desktop::rebuildVirtualDesktopBar()
             m.addAction("Bureaublad hernoemen...", this, [this, i, deskName] {
                 closeTaskView();
                 bool ok = false;
-                const QString renamed = QInputDialog::getText(this, "Bureaublad hernoemen",
+                const QString renamed = QInputDialog::getText(nullptr, "Bureaublad hernoemen",
                     "Nieuwe naam voor dit bureaublad:", QLineEdit::Normal, deskName, &ok);
                 if (ok && !renamed.trimmed().isEmpty()) {
                     QSettings("Arento", "ArentoOS").setValue(QString("desktops/name_%1").arg(i), renamed.trimmed());
@@ -3323,7 +3467,7 @@ void Desktop::rebuildVirtualDesktopBar()
             });
             m.addAction("Eigen achtergrond kiezen voor dit bureaublad...", this, [this, i] {
                 closeTaskView();
-                const QString wp = QFileDialog::getOpenFileName(this, "Achtergrond voor bureaublad kiezen",
+                const QString wp = QFileDialog::getOpenFileName(nullptr, "Achtergrond voor bureaublad kiezen",
                     QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
                     "Afbeeldingen (*.png *.jpg *.jpeg *.webp)");
                 if (!wp.isEmpty()) setWallpaperForDesktop(i, wp);
@@ -3351,23 +3495,83 @@ void Desktop::rebuildVirtualDesktopBar()
 void Desktop::switchVirtualDesktop(int desktopIndex)
 {
     const int nextIdx = qBound(0, desktopIndex, m_desktopCount - 1);
-    const int dir = (nextIdx >= m_currentDesktop) ? 1 : -1;
+    if (nextIdx == m_currentDesktop) {
+        closeTaskView();
+        if (m_vdeskBar)
+            m_vdeskBar->hide();
+        return;
+    }
+
+    const int prevDesktop = m_currentDesktop;
+    const int dir = (nextIdx > prevDesktop) ? 1 : -1;
+
+    // Exit Show Desktop before switching: restore what it hid, so those windows
+    // aren't recorded as minimized and external windows come back too
+    if (m_showDesktopActive) {
+        if (m_x11)
+            m_x11->setShowingDesktop(false);
+        for (int wid : std::as_const(m_showDesktopHidden)) {
+            if (auto *w = m_windows.value(wid, nullptr))
+                w->show();
+        }
+        m_showDesktopActive = false;
+        m_showDesktopHidden.clear();
+    }
+
+    // Record which windows on the leaving desktop were already minimized (hidden)
+    // and cancel any in-flight slide animations so target positions never drift.
+    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+        const int wid = it.key();
+        auto *w = it.value();
+        if (!w) continue;
+        if (auto anim = m_vdeskAnims.take(wid)) {
+            anim->stop();
+            anim->deleteLater();
+            if (m_vdeskTargetPos.contains(wid))
+                w->move(m_vdeskTargetPos.take(wid));
+        }
+        const bool wasOnPrev = (m_windowDesktop.value(wid, 0) == prevDesktop);
+        if (wasOnPrev && !m_stickyAllDesktops.contains(wid)) {
+            if (!w->isVisible())
+                m_vdeskMinimized.insert(wid);
+            else
+                m_vdeskMinimized.remove(wid);
+        }
+    }
+
     m_currentDesktop = nextIdx;
 
-    // Load per-desktop custom wallpaper if configured
+    // Load per-desktop custom wallpaper if configured, or restore default wallpaper
     QString wp = m_desktopWallpapers.value(m_currentDesktop);
     if (wp.isEmpty())
         wp = QSettings("Arento", "ArentoOS").value(QString("desktops/wallpaper_%1").arg(m_currentDesktop)).toString();
-    if (!wp.isEmpty() && QFile::exists(wp))
+    m_switchingDesktopWallpaper = true;
+    if (!wp.isEmpty() && QFile::exists(wp)) {
         setWallpaper(wp);
+    } else {
+        m_wallpaper = m_defaultWallpaper;
+        Acrylic::updateBackdrop(m_wallpaper, QColor(m_bgColor), size());
+        update();
+        m_taskbar->update();
+        for (auto *tb : m_secondaryTaskbars) tb->update();
+        for (auto *win : m_windows) win->update();
+    }
+    m_switchingDesktopWallpaper = false;
 
     for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
-        const bool onThis = (m_windowDesktop.value(it.key(), 0) == m_currentDesktop) ||
-                            m_stickyAllDesktops.contains(it.key());
+        const int wid = it.key();
+        const bool onThis = (m_windowDesktop.value(wid, 0) == m_currentDesktop) ||
+                            m_stickyAllDesktops.contains(wid);
         auto *w = it.value();
+        if (!w) continue;
         if (onThis) {
-            if (!m_stickyAllDesktops.contains(it.key())) {
+            if (m_vdeskMinimized.contains(wid)) {
+                w->hide();
+                continue;
+            }
+            if (!m_stickyAllDesktops.contains(wid)) {
                 const QPoint target = w->pos();
+                m_vdeskTargetPos[wid] = target;
                 w->move(target.x() + dir * 70, target.y());
                 w->show();
                 auto *anim = new QPropertyAnimation(w, "pos", w);
@@ -3375,6 +3579,14 @@ void Desktop::switchVirtualDesktop(int desktopIndex)
                 anim->setEasingCurve(QEasingCurve::OutCubic);
                 anim->setStartValue(QPoint(target.x() + dir * 70, target.y()));
                 anim->setEndValue(target);
+                m_vdeskAnims[wid] = anim;
+                connect(anim, &QObject::destroyed, this, [this, wid] {
+                    // QPointer is already cleared here; a live replacement animation stays
+                    if (m_vdeskAnims.contains(wid) && !m_vdeskAnims.value(wid)) {
+                        m_vdeskAnims.remove(wid);
+                        m_vdeskTargetPos.remove(wid);
+                    }
+                });
                 anim->start(QAbstractAnimation::DeleteWhenStopped);
             } else {
                 w->show();
@@ -3383,6 +3595,19 @@ void Desktop::switchVirtualDesktop(int desktopIndex)
             w->hide();
         }
     }
+
+    // Clear active window state if the previously active window is no longer on this desktop
+    if (m_activeWindowId != -1) {
+        const bool activeOnThis = (m_windowDesktop.value(m_activeWindowId, 0) == m_currentDesktop) ||
+                                  m_stickyAllDesktops.contains(m_activeWindowId);
+        if (!activeOnThis || m_vdeskMinimized.contains(m_activeWindowId)) {
+            m_activeWindowId = -1;
+            m_taskbar->setActiveWindow(-1);
+            for (auto *tb : m_secondaryTaskbars)
+                tb->setActiveWindow(-1);
+        }
+    }
+
     closeTaskView();
     if (m_vdeskBar)
         m_vdeskBar->hide();
@@ -3850,19 +4075,52 @@ void Desktop::hideAppPreview()
 void Desktop::toggleShowDesktop()
 {
     hidePopups();
-    if (m_x11)
-        m_x11->minimizeAll();
+    auto isOnCurrentDesktop = [this](int wid) {
+        return m_windowDesktop.value(wid, 0) == m_currentDesktop || m_stickyAllDesktops.contains(wid);
+    };
+
     bool anyVisible = false;
-    for (auto *w : m_windows) {
-        if (w->isVisible()) { anyVisible = true; break; }
+    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+        if (it.value() && isOnCurrentDesktop(it.key()) && it.value()->isVisible()) {
+            anyVisible = true;
+            break;
+        }
     }
-    for (auto *w : m_windows) {
-        w->setVisible(!anyVisible);
-        if (!anyVisible) w->raise();
+    if (!anyVisible && m_x11 && !m_showDesktopActive) {
+        for (const auto &ew : m_x11->windows()) {
+            if (!ew.minimized) {
+                anyVisible = true;
+                break;
+            }
+        }
     }
-    if (anyVisible) {
+
+    if (anyVisible || !m_showDesktopActive) {
+        // Hiding again within one session keeps what was hidden before, so it all comes back
+        if (!m_showDesktopActive)
+            m_showDesktopHidden.clear();
+        for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+            if (it.value() && isOnCurrentDesktop(it.key()) && it.value()->isVisible()) {
+                m_showDesktopHidden.insert(it.key());
+                it.value()->hide();
+            }
+        }
+        if (m_x11)
+            m_x11->setShowingDesktop(true);
+        m_showDesktopActive = true;
         m_activeWindowId = -1;
         m_taskbar->setActiveWindow(-1);
+    } else {
+        for (int wid : std::as_const(m_showDesktopHidden)) {
+            if (auto *w = m_windows.value(wid, nullptr); w && isOnCurrentDesktop(wid)) {
+                w->show();
+                w->raise();
+            }
+        }
+        m_showDesktopHidden.clear();
+        if (m_x11)
+            m_x11->setShowingDesktop(false);
+        m_showDesktopActive = false;
     }
     raiseOverlays();
 }

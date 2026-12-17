@@ -1,4 +1,5 @@
 #include "network.h"
+#include "asyncproc.h"
 #include "terminalview.h"
 #include "sysbackends.h"
 #include <QRandomGenerator>
@@ -115,18 +116,24 @@ QString localIpAddress()
     return ips.isEmpty() ? QString("127.0.0.1") : ips.first();
 }
 
-bool togglePrimaryVpn(bool enable)
+void togglePrimaryVpn(bool enable, QObject *context)
 {
-    const QString out = runCmd("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"});
-    const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
-    for (const QString &ln : lines) {
-        const QStringList parts = SysBackends::splitNmcliTerse(ln);
-        if (parts.size() >= 2 && (parts[1] == "vpn" || parts[1] == "wireguard")) {
-            QProcess::startDetached("nmcli", {"con", enable ? "up" : "down", "id", parts[0]});
-            return true;
+    // Only the latest request may act: a slower, older lookup must not undo a newer choice
+    static int latest = 0;
+    const int request = ++latest;
+    AsyncProc::run("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"}, context,
+                   [enable, request](int, const QString &out, const QString &) {
+        if (request != latest)
+            return;
+        const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
+        for (const QString &ln : lines) {
+            const QStringList parts = SysBackends::splitNmcliTerse(ln);
+            if (parts.size() >= 2 && (parts[1] == "vpn" || parts[1] == "wireguard")) {
+                QProcess::startDetached("nmcli", {"con", enable ? "up" : "down", "id", parts[0]});
+                return;
+            }
         }
-    }
-    return false;
+    }, 5000);
 }
 
 // Generates a QR code pixmap: uses qrencode if installed, otherwise draws a clean

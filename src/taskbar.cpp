@@ -78,7 +78,7 @@ static QIcon iconForInternalApp(const QString &appId, const QString &title)
     static const QStringList kKnown = {
         "settings", "taskmgr", "explorer", "browser", "terminal", "calculator", "notepad", "sticky",
         "paint", "store", "onlyoffice", "photos", "clock", "snip", "recorder", "disks", "thispc",
-        "camera", "trash", "gaming", "devicemanager", "eventviewer"};
+        "camera", "trash", "gaming", "devicemanager", "eventviewer", "winver"};
     if (kKnown.contains(appId))
         return WinIcons::forAppId(appId, sz);
     if (appId == "settings" || appId == "taskmgr") return WinIcons::settings(sz);
