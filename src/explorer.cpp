@@ -1861,6 +1861,9 @@ void Explorer::openInView(QAbstractItemView *view, const QModelIndex &index)
         m_splitView->clearSelection();
         m_splitView->selectionModel()->clearCurrentIndex();
         m_splitView->setRootIndex(m_splitModel->index(path));
+        // The selection change fired while the old folder was still the root
+        updateDetailsPane();
+        updateStatus();
     } else {
         openItem(index);
     }
