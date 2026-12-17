@@ -1,4 +1,7 @@
 #include "desktop.h"
+#include "useraccount.h"
+#include <QFrame>
+#include <QSysInfo>
 #include <memory>
 #include "fluentfont.h"
 #include "appprocess.h"
@@ -94,6 +97,10 @@
 #include <QTimer>
 #include <QStyle>
 #include <functional>
+
+#ifndef ARENTO_VERSION
+#define ARENTO_VERSION "0.0.0-dev"
+#endif
 
 namespace {
 void launchDefaultBrowser()
@@ -1226,6 +1233,7 @@ void Desktop::openRunDialog()
         return;
     }
     if (cmd == "explorer" || cmd == "verkenner") openExplorerAt();
+    else if (cmd == "winver") openAboutDialog();
     else if (cmd == "taskmgr" || cmd == "taakbeheer") openTaskManager();
     else if (cmd == "eventvwr" || cmd == "logboeken") openEventViewer();
     else if (cmd == "devmgmt" || cmd == "devmgmt.msc" || cmd == "apparaatbeheer") openDeviceManager();
@@ -1631,6 +1639,47 @@ void Desktop::openSecurityCenter()
     openWindow("security", "Arento Beveiliging", sec, QSize(860, 580));
 }
 
+void Desktop::openAboutDialog()
+{
+    auto *about = new QWidget;
+    about->setObjectName("aboutArento");
+    auto *vl = new QVBoxLayout(about);
+    vl->setContentsMargins(28, 22, 28, 18);
+    vl->setSpacing(6);
+    auto line = [about, vl](const QString &text, const QString &style = QString()) {
+        auto *l = new QLabel(text, about);
+        l->setWordWrap(true);
+        l->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        l->setStyleSheet(style);
+        vl->addWidget(l);
+    };
+    line(QStringLiteral("Arento OS"), QStringLiteral("font-size: 26px; font-weight: 600;"));
+    auto *rule = new QFrame(about);
+    rule->setFrameShape(QFrame::HLine);
+    vl->addWidget(rule);
+    line(QStringLiteral("Versie " ARENTO_VERSION));
+    line(QStringLiteral("Basis: %1").arg(QSysInfo::prettyProductName()));
+    line(QStringLiteral("Kernel %1").arg(QSysInfo::kernelVersion()));
+    vl->addSpacing(14);
+    line(QStringLiteral("Vrije software onder de GNU General Public License v3."));
+    line(QStringLiteral("Dit product is in licentie gegeven aan: %1").arg(UserAccount::displayName()));
+    vl->addStretch();
+    auto *ok = new QPushButton(QStringLiteral("OK"), about);
+    ok->setFixedSize(100, 30);
+    ok->setDefault(true);
+    vl->addWidget(ok, 0, Qt::AlignRight);
+    connect(ok, &QPushButton::clicked, about, [about] {
+        for (QWidget *p = about->parentWidget(); p; p = p->parentWidget()) {
+            if (auto *win = qobject_cast<WinWindow *>(p)) {
+                if (!win->closeHostTab(about)) // merged with another app: only this tab goes
+                    emit win->closeRequested(win->id());
+                return;
+            }
+        }
+    });
+    openWindow("winver", "Info over Arento OS", about, QSize(460, 360));
+}
+
 void Desktop::openEventViewer()
 {
     if (AppProcess::launch("eventviewer"))
@@ -1806,6 +1855,7 @@ bool Desktop::runSystemAction(const QString &act)
     else if (act == "security")      openSecurityCenter();
     else if (act == "drivers")       openDriverManager();
     else if (act == "taskmgr")       openTaskManager();
+    else if (act == "winver")        openAboutDialog();
     else if (act == "eventviewer")   openEventViewer();
     else if (act == "devicemanager") openDeviceManager();
     else if (act == "ai")            openAiAssistant();
@@ -1879,6 +1929,8 @@ void Desktop::launchPinnedApp(const QString &appId)
         openDriverManager();
     else if (appId == "security")
         openSecurityCenter();
+    else if (appId == "winver")
+        openAboutDialog();
     else if (appId == "eventviewer")
         openEventViewer();
     else if (appId == "devicemanager")
@@ -2467,6 +2519,7 @@ void Desktop::runWinXAction(const QString &a)
 {
     if (a == "installedapps" || a == "power" || a == "system" || a == "network" || a == "settings")
         openSettings();
+    else if (a == "winver")        openAboutDialog();
     else if (a == "eventviewer")   openEventViewer();
     else if (a == "devicemanager") openDeviceManager();
     else if (a == "disks")         openDiskManager();

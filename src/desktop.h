@@ -171,6 +171,7 @@ private:
     void openOobeWizard();
     void lockScreen();
     void openRunDialog();
+    void openAboutDialog(); // winver
     void showClipboardHistory();
     void showEmojiPicker();
     void openColorPicker();
