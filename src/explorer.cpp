@@ -282,8 +282,12 @@ QString trashFilesDirFor(const QString &dir)
         return trashFilesDir();
     const unsigned uid = unsigned(::getuid());
     if (!dirCanon.isEmpty() && FileOps::isVolumeTrashFilesDir(dirCanon, uid)
-        && FileOps::isOwnTrashFilesDir(dirCanon, uid))
-        return dirCanon;
+        && FileOps::isOwnTrashFilesDir(dirCanon, uid)) {
+        // Only at the top of a volume: a backup copy of a .Trash-$uid folder is an ordinary folder
+        const QString topDir = QFileInfo(FileOps::trashRootForFiles(dirCanon)).path();
+        if (QStorageInfo(topDir).rootPath() == topDir)
+            return dirCanon;
+    }
     return {};
 }
 
@@ -4291,7 +4295,12 @@ void Explorer::restoreFromTrash()
 {
     const auto sel = selectedFileIndexes();
     if (sel.isEmpty()) return;
-    QString filesDir = isVirtualUri(m_currentPath) ? QString() : trashFilesDirFor(m_currentPath);
+    QString filesDir;
+    for (const auto &i : sel) {
+        filesDir = trashFilesDirFor(QFileInfo(m_model->filePath(i)).absolutePath());
+        if (!filesDir.isEmpty())
+            break;
+    }
     if (filesDir.isEmpty())
         filesDir = trashFilesDir();
     filesDir = QDir::cleanPath(filesDir);
@@ -4728,9 +4737,17 @@ void Explorer::undoLastAction()
             recreated.append(d);
     }
     // Owner-only until the files are back, so nothing is exposed and a read-only folder can be filled
+    QList<QPair<QString, QFileDevice::Permissions>> doneDirs, failedDirs;
+    for (const auto &d : u.removedDirs) {
+        if (!recreated.contains(d))
+            doneDirs.append(d);
+    }
     for (const auto &d : std::as_const(recreated)) {
-        if (!QDir().mkpath(d.first))
+        if (!QDir().mkpath(d.first)) {
+            failedDirs.append(d);
             continue;
+        }
+        doneDirs.append(d);
         QFile::setPermissions(d.first, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
         ++undone;
     }
@@ -4774,11 +4791,15 @@ void Explorer::undoLastAction()
     if (!undonePairs.isEmpty() || (u.pairs.isEmpty() && undone > 0)) {
         UndoEntry redoEntry = u;
         redoEntry.pairs = undonePairs;
+        redoEntry.removedDirs = doneDirs;
         m_redoStack.append(redoEntry);
     }
-    if (!remainingPairs.isEmpty()) {
+    // When not a single file came back, the whole entry is retried
+    const bool noneMoved = !u.pairs.isEmpty() && undonePairs.isEmpty();
+    if (!remainingPairs.isEmpty() || !failedDirs.isEmpty()) {
         UndoEntry remEntry = u;
         remEntry.pairs = remainingPairs;
+        remEntry.removedDirs = noneMoved ? u.removedDirs : failedDirs;
         m_undoStack.append(remEntry);
     }
     refreshView();
@@ -4826,18 +4847,28 @@ void Explorer::redoLastAction()
     }
     // Remove the re-created folders again, only when empty (rmdir never touches content)
     // (recorded children-first, so walking forward removes the deepest folder first)
+    QList<QPair<QString, QFileDevice::Permissions>> goneDirs, stillDirs;
     for (const auto &d : u.removedDirs) {
-        if (QDir().rmdir(d.first))
+        if (QDir().rmdir(d.first)) {
             ++redone;
+            goneDirs.append(d);
+        } else if (QFileInfo::exists(d.first)) {
+            stillDirs.append(d);
+        } else {
+            goneDirs.append(d);
+        }
     }
     if (!updatedPairs.isEmpty() || (u.pairs.isEmpty() && redone > 0)) {
         UndoEntry undoEntry = u;
         undoEntry.pairs = updatedPairs;
+        undoEntry.removedDirs = goneDirs;
         m_undoStack.append(undoEntry);
     }
-    if (!remainingPairs.isEmpty()) {
+    const bool noneMoved = !u.pairs.isEmpty() && updatedPairs.isEmpty();
+    if (!remainingPairs.isEmpty() || !stillDirs.isEmpty()) {
         UndoEntry remEntry = u;
         remEntry.pairs = remainingPairs;
+        remEntry.removedDirs = noneMoved ? u.removedDirs : stillDirs;
         m_redoStack.append(remEntry);
     }
     refreshView();
