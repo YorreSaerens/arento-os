@@ -106,11 +106,12 @@ QString ArentoAiApp::matchLocalAction(const QString &prompt)
     const bool command = p.split(' ', Qt::SkipEmptyParts).size() <= 4 || verbRe.match(p).hasMatch();
     if (!command) return QString();
     // "Is het thema licht?" is a question for the model, not a command
-    static const QRegularExpression questionRe("^(is|staat|wat|waarom|hoe|welke|wanneer|heb|zijn|what|why|how|does|are)\\b");
-    if (questionRe.match(p).hasMatch()) return QString();
+    static const QRegularExpression questionRe("^(is|staat|werkt|wat|waarom|hoe|welke|wanneer|heb|zijn|what|why|how|does|are)\\b");
+    if (p.endsWith(QLatin1Char('?')) || questionRe.match(p).hasMatch()) return QString();
 
     // A negated request ("zet donkere modus niet uit", "vergrendel niet") must not run any action
-    static const QRegularExpression notRe("\\b(niet|nooit|not|never|don't)\\b");
+    // Whole words only: "niet-werkende apparaten" describes something and is not a negation
+    static const QRegularExpression notRe("(?<![\\w-])(niet|nooit|geen|not|never|don't)(?![\\w-])");
     if (notRe.match(p).hasMatch()) return QString();
 
     static const QRegularExpression offRe("\\b(uit|uitzetten|uitschakelen|off|disable)\\b");

@@ -81,7 +81,7 @@ HandoffPayload parseHandoffPayload(const QByteArray &json)
 // ============================================================================
 QStringList buildDomainJoinCommand(const QString &domain, const QString &adminUser)
 {
-    return {"pkexec", "realm", "join", "--user=" + adminUser, domain};
+    return {"pkexec", "realm", "join", "--user=" + adminUser, "--", domain};
 }
 
 EnterprisePolicy parsePolicyConf(const QString &iniContent)
@@ -101,14 +101,25 @@ EnterprisePolicy parsePolicyConf(const QString &iniContent)
 
 QString generateKioskSessionDesktop(const QString &appExec)
 {
+    QString cleanExec = appExec;
+    cleanExec.remove('\r');
+    cleanExec.remove('\n');
+    cleanExec.remove(QChar(0));
     return QString("[Desktop Entry]\nName=Arento Kiosk (Toegewezen toegang)\nExec=%1 --kiosk\nType=Application\n")
-        .arg(appExec);
+        .arg(cleanExec);
 }
 
 QString generateRsyslogSiemForwardConfig(const QString &siemHost, int tlsPort)
 {
+    QString cleanHost = siemHost.trimmed();
+    cleanHost.remove('"');
+    cleanHost.remove('\\');
+    cleanHost.remove('\r');
+    cleanHost.remove('\n');
+    cleanHost.remove(QChar(0));
+    const int safePort = (tlsPort >= 1 && tlsPort <= 65535) ? tlsPort : 6514;
     return QString("*.* action(type=\"omfwd\" target=\"%1\" port=\"%2\" protocol=\"tcp\" StreamDriver=\"gtls\" StreamDriverMode=\"1\")\n")
-        .arg(siemHost).arg(tlsPort);
+        .arg(cleanHost).arg(safePort);
 }
 
 QStringList buildDistroboxCreateCommand(const QString &name, const QString &distroImage)
@@ -123,8 +134,10 @@ QStringList buildDistroboxExportAppCommand(const QString &containerName, const Q
 
 QStringList buildDisposableSandboxVmCommand(const QString &baseImagePath, int ramMb)
 {
+    QString escapedPath = baseImagePath;
+    escapedPath.replace(',', QStringLiteral(",,"));
     return {"qemu-system-x86_64", "-enable-kvm", "-m", QString::number(qMax(1024, ramMb)),
-            "-snapshot", "-drive", "file=" + baseImagePath + ",format=qcow2", "-display", "gtk"};
+            "-snapshot", "-drive", "file=" + escapedPath + ",format=qcow2", "-display", "gtk"};
 }
 
 QStringList buildLibvirtUsbPassthroughArgs(const QString &vmName, const QString &usbXmlPath)

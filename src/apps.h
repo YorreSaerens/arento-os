@@ -170,30 +170,12 @@ private:
     QList<QPair<QLabel *, QByteArray>> m_worldClocks;
 };
 
-class StoreApp : public QWidget
-{
-    Q_OBJECT
-public:
-    explicit StoreApp(QWidget *parent = nullptr);
-    void setDarkTheme(bool dark);
-
-signals:
-    void installStarted(const QString &appName);
-
-private:
-    void rebuildCards();
-
-    QLineEdit *m_search = nullptr;
-    QWidget *m_cardsHost = nullptr;
-    QString m_category = "Alles";
-    bool m_dark = false;
-};
-
 class LockScreen : public QWidget
 {
     Q_OBJECT
 public:
     explicit LockScreen(QWidget *parent = nullptr);
+    ~LockScreen() override;
     void setWallpaper(const QPixmap &wp, const QString &bgHex);
     void resetToClock();
     bool isSignInStage() const { return m_inLogin; }
@@ -220,6 +202,7 @@ protected:
     void mousePressEvent(QMouseEvent *e) override;
     void keyPressEvent(QKeyEvent *e) override;
     void wheelEvent(QWheelEvent *e) override;
+    void closeEvent(QCloseEvent *e) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
@@ -232,6 +215,7 @@ private:
     void keepOnTop();
     void refreshStatusIcons();
     void ensureBackdrops();
+    void clearWaylandShields();
     bool accessibilityToolOpen() const;
 
     QPixmap m_wallpaper;
@@ -268,6 +252,7 @@ private:
     bool m_checking = false;
     int m_failedAttempts = 0;
     QTimer *m_guardTimer = nullptr;
+    QVector<QWidget *> m_waylandShields;
 };
 
 // Modern Windows 11 25H2 Fluent Acrylic Win+R Run Dialog (path autocomplete, history & Run as Admin)
