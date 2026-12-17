@@ -1,5 +1,6 @@
 #include "builtinapps.h"
 #include "asyncproc.h"
+#include "network.h"
 #include "security.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -729,9 +730,14 @@ void RdpClientApp::connectCurrent()
         m_status->setText("Vul eerst een computeradres of IP in.");
         return;
     }
-    if (!QStandardPaths::findExecutable("xfreerdp").isEmpty()) {
-        QProcess::startDetached("xfreerdp", buildFreerdpArgs(p));
-        m_status->setText("RDP-sessie gestart met " + p.host);
+    const QString freerdpBin = !QStandardPaths::findExecutable("xfreerdp3").isEmpty()
+                                   ? QStringLiteral("xfreerdp3")
+                                   : QStandardPaths::findExecutable("xfreerdp");
+    if (!freerdpBin.isEmpty()) {
+        if (Network::startRdpTerminal(QStringList{freerdpBin} + buildFreerdpArgs(p), p.host))
+            m_status->setText("RDP-client geopend voor " + p.host + ". Meld aan in het sessievenster.");
+        else
+            m_status->setText("De RDP-client kon niet worden gestart.");
     } else if (!QStandardPaths::findExecutable("rdesktop").isEmpty()) {
         QStringList rdArgs;
         if (!p.user.isEmpty()) rdArgs << "-u" << p.user;
@@ -747,7 +753,7 @@ void RdpClientApp::connectCurrent()
         QProcess::startDetached("rdesktop", rdArgs);
         m_status->setText("RDP-sessie gestart (rdesktop) met " + p.host);
     } else {
-        m_status->setText("xfreerdp is niet geïnstalleerd (installeer freerdp2-x11).");
+        m_status->setText("xfreerdp3/xfreerdp is niet geïnstalleerd (installeer freerdp3-x11, of freerdp2-x11 op Debian 12).");
     }
 }
 

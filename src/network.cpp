@@ -1,4 +1,5 @@
 #include "network.h"
+#include "terminalview.h"
 #include "sysbackends.h"
 #include <QRandomGenerator>
 #include <QTemporaryDir>
@@ -14,8 +15,11 @@
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QMessageBox>
+#include <QDialog>
+#include <QDir>
 #include <QProcess>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QPainter>
 #include <QPixmap>
 #include <QFileInfo>
@@ -30,6 +34,44 @@ static QString runCmd(const QString &prog, const QStringList &args, int timeoutM
     p.start(prog, args);
     if (!p.waitForFinished(timeoutMs)) return {};
     return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+}
+
+QString pickRdpClient(const std::function<bool(const QString &)> &isInstalled)
+{
+    for (const char *name : {"xfreerdp", "remmina", "xfreerdp3"}) {
+        if (isInstalled(QLatin1String(name)))
+            return QLatin1String(name);
+    }
+    return {};
+}
+
+QDialog *startRdpTerminal(const QStringList &command, const QString &host)
+{
+    // No parent: closing the app that started the session must not end it
+    auto *dlg = new QDialog(nullptr, Qt::Window);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowTitle("Extern bureaublad - " + host);
+    dlg->resize(720, 420);
+    auto *layout = new QVBoxLayout(dlg);
+    auto *info = new QLabel("Meld hier aan als om een gebruikersnaam of wachtwoord wordt gevraagd. "
+                            "Dit venster sluiten beëindigt de sessie.", dlg);
+    info->setWordWrap(true);
+    auto *view = new TerminalView(dlg);
+    layout->addWidget(info);
+    layout->addWidget(view, 1);
+    QObject::connect(view, &TerminalView::finished, dlg, [dlg, info](int code) {
+        if (code == 0)
+            dlg->close();
+        else
+            info->setText(QString("De RDP-client is gestopt (code %1). Zie de meldingen hieronder.").arg(code));
+    });
+    if (!view->start(command, QDir::homePath())) {
+        delete dlg;
+        return nullptr;
+    }
+    dlg->show();
+    view->setFocus();
+    return dlg;
 }
 
 static QString cardStyle(bool dark)
@@ -594,17 +636,22 @@ QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
         }
         const bool isRdp = (protoCombo->currentIndex() == 0);
         if (isRdp) {
-            if (!runCmd("which", {"xfreerdp"}).isEmpty()) {
+            const QString client = pickRdpClient([](const QString &name) {
+                return !QStandardPaths::findExecutable(name).isEmpty();
+            });
+            if (client == "remmina") {
+                QProcess::startDetached("remmina", {"-c", "rdp://" + host});
+                clientStatus->setText("<span style='color:#16a34a;'>✓ Remmina RDP gestart naar " + host + ".</span>");
+            } else if (!client.isEmpty()) {
                 QStringList args = {"/v:" + host, "/dynamic-resolution", "+clipboard"};
                 if (!userEdit->text().trimmed().isEmpty())
                     args << ("/u:" + userEdit->text().trimmed());
-                QProcess::startDetached("xfreerdp", args);
-                clientStatus->setText("<span style='color:#16a34a;'>✓ RDP-sessie gestart naar " + host + ".</span>");
-            } else if (!runCmd("which", {"remmina"}).isEmpty()) {
-                QProcess::startDetached("remmina", {"-c", "rdp://" + host});
-                clientStatus->setText("<span style='color:#16a34a;'>✓ Remmina RDP gestart naar " + host + ".</span>");
+                if (startRdpTerminal(QStringList{client} + args, host))
+                    clientStatus->setText("RDP-client geopend voor " + host + ". Meld aan in het sessievenster.");
+                else
+                    clientStatus->setText("De RDP-client kon niet worden gestart.");
             } else {
-                clientStatus->setText("Installeer 'freerdp2-x11' of 'remmina' via Arento Store / terminal.");
+                clientStatus->setText("Installeer 'freerdp3-x11' (of 'freerdp2-x11' / 'remmina') via Arento Store / terminal.");
             }
         } else {
             if (!runCmd("which", {"remmina"}).isEmpty()) {
