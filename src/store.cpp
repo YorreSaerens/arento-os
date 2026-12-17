@@ -1253,13 +1253,15 @@ void StoreAppV2::loadPermissionsAsync(const QString &fid, const QList<QCheckBox 
                     args << (on ? p.onFlag + token : p.offFlag + token.section(':', 0, 0));
                 args << fid;
                 QPointer<QCheckBox> box(chk);
-                AsyncProc::run("flatpak", args, this, [this, fid, args, box, on, confirmed](int code, const QString &, const QString &) {
+                AsyncProc::run("flatpak", args, this, [this, fid, args, restore, box, on, confirmed](int code, const QString &, const QString &) {
                     if (code == 0)
                         *confirmed = on;
                     if (box) {
                         if (code != 0) {
                             const QSignalBlocker block(box);
                             box->setChecked(*confirmed);
+                        } else {
+                            box->setToolTip(on ? "Toegestaan: " + restore.join(", ") : QString("Niet toegestaan"));
                         }
                         box->setEnabled(true);
                     }
