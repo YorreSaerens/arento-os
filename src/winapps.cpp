@@ -82,10 +82,40 @@
 // ============================================================================
 namespace {
 
-// Lets a recorder finish its file after its window is gone, without waiting for it: the process
-// leaves the window, is asked to stop ("q" for ffmpeg, else terminate()), is killed after
-// killAfterMs and deletes itself when it ends.
-void releaseProcess(QProcess *p, int killAfterMs, bool quitWithQ)
+// Recorders that were told to stop and are still finishing their file in the background
+QList<QPointer<QProcess>> &stoppingRecorders()
+{
+    static QList<QPointer<QProcess>> list;
+    return list;
+}
+
+// Runs when the application object goes away: without an event loop no timer would fire and the
+// recorder's pipes would close under it, so wait here (no window is left) until the file is done
+void finishStoppingRecorders()
+{
+    for (const QPointer<QProcess> &p : std::as_const(stoppingRecorders())) {
+        if (!p || p->state() == QProcess::NotRunning || p->waitForFinished(5000))
+            continue;
+        p->terminate();
+        if (!p->waitForFinished(2000)) {
+            p->kill();
+            p->waitForFinished(500);
+        }
+    }
+}
+
+enum class StopSignal { QuitKey, Interrupt, Terminate };
+
+StopSignal stopSignalFor(const QProcess *p)
+{
+    // ffmpeg closes its file after "q", wf-recorder after SIGINT
+    return p->program().contains("ffmpeg") ? StopSignal::QuitKey : StopSignal::Interrupt;
+}
+
+// Stops a recorder without waiting for it. The process no longer belongs to the window (closing it
+// must not kill the recorder half-way): it deletes itself when it ends, gets terminate() after
+// graceMs and kill() two seconds later.
+void stopRecorderDetached(QProcess *p, StopSignal how, int graceMs)
 {
     p->setParent(nullptr);
     if (p->state() == QProcess::NotRunning) {
@@ -95,17 +125,30 @@ void releaseProcess(QProcess *p, int killAfterMs, bool quitWithQ)
     QObject::connect(p, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), p, &QObject::deleteLater);
     QObject::connect(p, &QProcess::errorOccurred, p, [p](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart)
-            p->deleteLater();
+            p->deleteLater(); // no finished() in that case
     });
-    if (quitWithQ) {
-        p->write("q");
+    static const bool waitsAtExit = (qAddPostRoutine(finishStoppingRecorders), true);
+    Q_UNUSED(waitsAtExit)
+    stoppingRecorders().removeIf([](const QPointer<QProcess> &q) { return q.isNull(); });
+    stoppingRecorders() << p;
+
+    if (how == StopSignal::QuitKey) {
+        p->write("q\n");
+        p->waitForBytesWritten(100); // on its way even if the application ends right now
         p->closeWriteChannel();
+    } else if (how == StopSignal::Interrupt && p->processId() > 0) {
+        ::kill(static_cast<pid_t>(p->processId()), SIGINT);
     } else {
         p->terminate();
     }
-    QTimer::singleShot(killAfterMs, p, [p] {
-        if (p->state() != QProcess::NotRunning)
-            p->kill();
+    QTimer::singleShot(graceMs, p, [p] {
+        if (p->state() == QProcess::NotRunning)
+            return;
+        p->terminate();
+        QTimer::singleShot(2000, p, [p] {
+            if (p->state() != QProcess::NotRunning)
+                p->kill();
+        });
     });
 }
 
@@ -701,7 +744,7 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
     saveSc->setContext(Qt::WidgetWithChildrenShortcut);
     connect(saveSc, &QShortcut::activated, saveBtn, &QToolButton::click);
 
-    connect(ocrBtn, &QToolButton::clicked, this, [this] {
+    connect(ocrBtn, &QToolButton::clicked, this, [this, ocrBtn] {
         if (m_canvas->image().isNull()) return;
         if (QStandardPaths::findExecutable("tesseract").isEmpty()) {
             m_status->setText("Installeer 'tesseract-ocr' voor automatische tekstherkenning.");
@@ -713,13 +756,28 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
         const QString tmp = tmpDir->filePath("ocr.png");
         m_canvas->image().save(tmp);
         m_status->setText("Tekst herkennen...");
-        AsyncProc::run("tesseract", {tmp, "stdout"}, this, [this, tmpDir](int code, const QString &txt, const QString &) {
+        ocrBtn->setEnabled(false);
+        // Whatever is copied while tesseract runs must stay on the clipboard
+        auto clipboardChanged = std::make_shared<bool>(false);
+        auto *watch = new QObject(this);
+        connect(QApplication::clipboard(), &QClipboard::dataChanged, watch,
+                [clipboardChanged] { *clipboardChanged = true; });
+        AsyncProc::run("tesseract", {tmp, "stdout"}, this,
+                       [this, ocrBtn, tmpDir, watch, clipboardChanged](int code, const QString &txt, const QString &) {
+            delete watch;
+            ocrBtn->setEnabled(true);
             if (code != 0) {
                 m_status->setText("Tekstherkenning mislukt of duurde te lang.");
                 return;
             }
-            QApplication::clipboard()->setText(txt);
-            m_status->setText(txt.isEmpty() ? "Geen tekst herkend." : "Tekst herkend en gekopieerd naar klembord!");
+            if (txt.isEmpty()) {
+                m_status->setText("Geen tekst herkend.");
+            } else if (*clipboardChanged) {
+                m_status->setText("Tekst herkend, maar het klembord is intussen gewijzigd. Klik nogmaals op Tekst om te kopiëren.");
+            } else {
+                QApplication::clipboard()->setText(txt);
+                m_status->setText("Tekst herkend en gekopieerd naar klembord!");
+            }
         }, 8000);
     });
 
@@ -733,7 +791,7 @@ SnippingToolApp::~SnippingToolApp()
 {
     if (m_recProc) {
         m_recProc->disconnect(this);
-        releaseProcess(m_recProc, 3000, false);
+        stopRecorderDetached(m_recProc, stopSignalFor(m_recProc), 5000);
         m_recProc = nullptr;
     }
 }
@@ -834,47 +892,38 @@ void SnippingToolApp::toggleScreenRecording()
         proc->disconnect(this);
         const QString recPath = m_recPath;
         auto report = [this, recPath](bool ok) {
+            // A newer recording owns the status line; an older one only reports by toast
+            const bool current = !m_recProc && m_recPath == recPath;
             if (ok) {
-                m_status->setText("Schermopname opgeslagen: " + recPath);
+                if (current)
+                    m_status->setText("Schermopname opgeslagen: " + recPath);
                 emit toastRequested("Knipprogramma", "Schermopname opgeslagen in Video's.");
-            } else {
+            } else if (current) {
                 m_status->setText("Schermopname afgebroken of mislukt.");
+            } else {
+                emit toastRequested("Knipprogramma", "Een eerdere schermopname is mislukt.");
             }
         };
-        if (proc->state() == QProcess::Running) {
-            if (proc->program().contains("ffmpeg")) {
-                proc->write("q\n");
-                proc->closeWriteChannel();
-            } else {
-                const qint64 pid = proc->processId();
-                if (pid > 0)
-                    ::kill(static_cast<pid_t>(pid), SIGINT);
-                else
-                    proc->terminate();
-            }
-            // No waiting here: the recorder gets 5 s to finish the file, then 2 s after terminate()
-            QTimer::singleShot(5000, proc, [proc] {
-                if (proc->state() == QProcess::NotRunning) return;
-                proc->terminate();
-                QTimer::singleShot(2000, proc, [proc] {
-                    if (proc->state() != QProcess::NotRunning)
-                        proc->kill();
-                });
-            });
-            connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                    [this, proc, recPath, report](int code, QProcess::ExitStatus st) {
-                proc->deleteLater();
-                report(st == QProcess::NormalExit && code == 0 && QFileInfo(recPath).size() > 0);
-            });
+        if (proc->state() == QProcess::NotRunning) {
+            const bool ok = proc->exitStatus() == QProcess::NormalExit
+                            && proc->exitCode() == 0 && QFileInfo(recPath).size() > 0;
+            proc->deleteLater();
             updateNewButton();
-            m_status->setText("Schermopname wordt afgerond: " + recPath);
+            report(ok);
             return;
         }
-        const bool ok = proc->exitStatus() == QProcess::NormalExit
-                        && proc->exitCode() == 0 && QFileInfo(recPath).size() > 0;
-        proc->deleteLater();
+        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [recPath, report](int code, QProcess::ExitStatus st) {
+            report(st == QProcess::NormalExit && code == 0 && QFileInfo(recPath).size() > 0);
+        });
+        connect(proc, &QProcess::errorOccurred, this, [report](QProcess::ProcessError err) {
+            if (err == QProcess::FailedToStart)
+                report(false);
+        });
+        // No waiting here: the recorder gets 5 s to finish the file
+        stopRecorderDetached(proc, stopSignalFor(proc), 5000);
         updateNewButton();
-        report(ok);
+        m_status->setText("Schermopname wordt afgerond: " + recPath);
         return;
     }
     // A photo snip already handed to the shell must not be grabbed while the video runs
@@ -894,7 +943,12 @@ void SnippingToolApp::toggleScreenRecording()
     m_delayTimer->stop();
     const QString vdir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     QDir().mkpath(vdir);
-    m_recPath = QDir(vdir).filePath("Opname_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".mp4");
+    // A previous recording may still be finishing: never reuse its file
+    const QString stem = QDir(vdir).filePath("Opname_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss"));
+    QString path = stem + ".mp4";
+    for (int n = 2; QFileInfo::exists(path) || path == m_recPath; ++n)
+        path = stem + QString("-%1.mp4").arg(n);
+    m_recPath = path;
     m_recProc = new QProcess(this);
     QProcess *proc = m_recProc;
     connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
@@ -3127,7 +3181,7 @@ SoundRecorderApp::~SoundRecorderApp()
 {
     if (m_proc) {
         m_proc->disconnect(this); // no "recording stopped" handling while being destroyed
-        releaseProcess(m_proc, 1500, false);
+        stopRecorderDetached(m_proc, StopSignal::Terminate, 1500);
         m_proc = nullptr;
     }
 }
@@ -3149,26 +3203,25 @@ void SoundRecorderApp::toggleRecording()
         QProcess *old = m_proc;
         old->disconnect(this);
         m_proc = nullptr;
-        if (old->state() != QProcess::NotRunning) {
-            // No waiting: the recorder closes the WAV file in the background (killed after 1.5 s)
-            old->terminate();
-            connect(old, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), old, &QObject::deleteLater);
-            connect(old, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                    [this] { refreshRecordings(); });
-            QTimer::singleShot(1500, old, [old] {
-                if (old->state() != QProcess::NotRunning)
-                    old->kill();
-            });
-        } else {
-            old->deleteLater();
-        }
         resetRecordingUi();
-        refreshRecordings();
+        if (old->state() == QProcess::NotRunning) {
+            old->deleteLater();
+            refreshRecordings();
+            return;
+        }
+        // The list is refreshed once the recorder has closed the WAV file
+        connect(old, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [this] { refreshRecordings(); });
+        stopRecorderDetached(old, StopSignal::Terminate, 1500);
         return;
     }
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/Opnames";
     QDir().mkpath(dir);
-    m_currentFile = QDir(dir).filePath("Opname_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".wav");
+    const QString stem = QDir(dir).filePath("Opname_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss"));
+    QString path = stem + ".wav";
+    for (int n = 2; QFileInfo::exists(path) || path == m_currentFile; ++n)
+        path = stem + QString("-%1.wav").arg(n);
+    m_currentFile = path;
     m_proc = new QProcess(this);
     // The recorder can end on its own (microphone gone, program missing or crashed): then the
     // stopped state returns and the user is told; no other microphone is picked silently
@@ -3851,7 +3904,7 @@ CameraApp::~CameraApp()
 {
     if (m_videoProc) {
         m_videoProc->disconnect(this);
-        releaseProcess(m_videoProc, 3000, true); // ffmpeg finalizes the MP4 after "q"
+        stopRecorderDetached(m_videoProc, StopSignal::QuitKey, 3000); // ffmpeg finalizes the MP4
         m_videoProc = nullptr;
     }
 }
@@ -3894,18 +3947,28 @@ void CameraApp::capturePhoto()
     }
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
     QDir().mkpath(dir);
-    const QString out = QDir(dir).filePath("Camera_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".jpg");
+    const QString stem = QDir(dir).filePath("Camera_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss"));
+    // ffmpeg writes into a folder that belongs to this attempt and vanishes with it (also when the
+    // window closes); the photo appears in Pictures only when it is complete
+    auto tmpDir = std::make_shared<QTemporaryDir>();
+    if (!tmpDir->isValid()) {
+        m_status->setText("Opname mislukt (geen tijdelijke map).");
+        return;
+    }
+    const QString tmp = tmpDir->filePath("foto.jpg");
     m_shutter->setEnabled(false); // one photo at a time
     m_status->setText("Foto maken...");
-    AsyncProc::run("ffmpeg", {"-y", "-f", "v4l2", "-i", dev, "-frames:v", "1", out}, this,
-                   [this, out](int code, const QString &, const QString &) {
+    AsyncProc::run("ffmpeg", {"-y", "-f", "v4l2", "-i", dev, "-frames:v", "1", tmp}, this,
+                   [this, tmpDir, tmp, stem](int code, const QString &, const QString &) {
         m_shutter->setEnabled(true);
-        const QPixmap pm(out);
-        if (code == 0 && !pm.isNull()) {
+        const QPixmap pm(tmp);
+        QString out = stem + ".jpg";
+        for (int n = 2; QFileInfo::exists(out); ++n)
+            out = stem + QString("-%1.jpg").arg(n);
+        if (code == 0 && !pm.isNull() && QFile::rename(tmp, out)) {
             m_preview->setPixmap(pm.scaled(m_preview->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
             m_status->setText("Foto opgeslagen: " + out);
         } else {
-            QFile::remove(out); // no half-written file from a killed or failed ffmpeg
             m_status->setText("Opname mislukt (controleer ffmpeg & webcam-rechten).");
         }
     }, 4000);

@@ -202,11 +202,16 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         if (wifiList->count() == 0)
             wifiList->addItem("Geen Wi-Fi-netwerken gevonden (bekabelde Ethernet-verbinding actief).");
     };
-    auto doScan = [wifiList, fillWifiList]() {
+    auto scanGeneration = std::make_shared<int>(0); // only the latest scan may show its results
+    auto doScan = [wifiList, fillWifiList, scanGeneration]() {
+        const int generation = ++*scanGeneration;
         wifiList->clear();
         wifiList->addItem("Netwerken zoeken…");
-        AsyncProc::run("nmcli", {"-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"},
-                       wifiList, fillWifiList, 15000);
+        AsyncProc::run("nmcli", {"-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"}, wifiList,
+                       [fillWifiList, scanGeneration, generation](int code, const QString &out, const QString &err) {
+            if (generation == *scanGeneration)
+                fillWifiList(code, out, err);
+        }, 15000);
     };
     QObject::connect(scanBtn, &QPushButton::clicked, wifiCard, doScan);
     QObject::connect(connBtn, &QPushButton::clicked, wifiCard, [wifiList, wStatus, wifiCard]() {
@@ -257,6 +262,7 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         if (!activeCon->isEmpty())
             QProcess::startDetached("nmcli", {"con", "modify", *activeCon, "connection.metered", on ? "yes" : "no"});
     });
+    meteredCb->setEnabled(false); // until the connection to apply it to is known
     dl->addWidget(meteredCb);
 
     auto *dnsRow = new QHBoxLayout();
@@ -273,6 +279,7 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
     dotCb->setChecked(QSettings("Arento", "ArentoOS").value("network/dot", true).toBool());
     auto *applyDnsBtn = new QPushButton("DNS toepassen", dnsCard);
     applyDnsBtn->setStyleSheet(primaryBtnStyle());
+    applyDnsBtn->setEnabled(false);
     dnsRow->addWidget(dnsCombo, 1);
     dnsRow->addWidget(dotCb);
     dnsRow->addWidget(applyDnsBtn);
@@ -282,7 +289,13 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         .arg(muted), dnsCard);
     dl->addWidget(dnsMsg);
 
+    // One DNS change at a time, also across a reopened page: the last one applied must win
+    static bool dnsChangeRunning = false;
     QObject::connect(applyDnsBtn, &QPushButton::clicked, dnsCard, [dnsCombo, dotCb, dnsMsg, activeCon]() {
+        if (dnsChangeRunning) {
+            dnsMsg->setText("Er wordt nog een DNS-wijziging toegepast. Probeer het zo meteen opnieuw.");
+            return;
+        }
         const int idx = dnsCombo->currentIndex();
         QSettings st("Arento", "ArentoOS");
         st.setValue("network/dnsPreset", idx);
@@ -309,7 +322,9 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         dnsMsg->setText("DNS toepassen…");
         // qApp as context: closing the page must not kill the change half-way
         QPointer<QLabel> msg(dnsMsg);
+        dnsChangeRunning = true;
         AsyncProc::run("nmcli", args, qApp, [msg, con, done](int code, const QString &, const QString &) {
+            dnsChangeRunning = false;
             if (code == 0)
                 QProcess::startDetached("nmcli", {"con", "up", con});
             if (msg)
@@ -321,8 +336,10 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
     vl->addStretch();
 
     AsyncProc::run("nmcli", {"-t", "-f", "NAME,DEVICE", "con", "show", "--active"}, page,
-                   [activeCon, wStatus, dnsMsg, muted](int, const QString &out, const QString &) {
+                   [activeCon, wStatus, dnsMsg, muted, meteredCb, applyDnsBtn](int, const QString &out, const QString &) {
         *activeCon = parseActiveConnection(out);
+        meteredCb->setEnabled(true);
+        applyDnsBtn->setEnabled(true);
         wStatus->setText(QString("<span style='color:%1;font-size:12px;'>Actieve verbinding: <b>%2</b></span>")
             .arg(muted, activeCon->isEmpty() ? QStringLiteral("Geen") : activeCon->toHtmlEscaped()));
         if (!activeCon->isEmpty())

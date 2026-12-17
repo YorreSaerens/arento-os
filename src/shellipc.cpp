@@ -77,21 +77,35 @@ void ShellIpc::forwardToRunningShellAsync(const QString &appId, const QStringLis
                                           std::function<void(bool)> done)
 {
     auto bus = QDBusConnection::sessionBus();
-    auto *iface = bus.isConnected() ? bus.interface() : nullptr;
-    if (!iface || !iface->isServiceRegistered(QString::fromLatin1(kService)).value()) {
+    if (!bus.isConnected()) {
         if (done) done(false);
         return;
     }
+    // No registration check first (that would block): without a shell the call itself fails
     QDBusMessage msg = QDBusMessage::createMethodCall(QString::fromLatin1(kService), QString::fromLatin1(kPath),
                                                       QString::fromLatin1(kInterface), QStringLiteral("OpenApp"));
     msg << appId << files;
+    msg.setAutoStartService(false);
     auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg, 5000), context);
-    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, context, [done](QDBusPendingCallWatcher *w) {
+    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, context, [context, done](QDBusPendingCallWatcher *w) {
         w->deleteLater();
         const QDBusPendingReply<bool> reply = *w;
-        // A timeout does not withdraw the request (see forwardToRunningShell)
-        const bool accepted = reply.isError() ? reply.error().type() == QDBusError::NoReply : reply.value();
-        if (done) done(accepted);
+        if (!reply.isError() || reply.error().type() != QDBusError::NoReply) {
+            if (done) done(!reply.isError() && reply.value());
+            return;
+        }
+        // NoReply: a busy shell still carries the request out later, but a shell that went away
+        // does not (see forwardToRunningShell). Ask the bus which of the two it is.
+        QDBusMessage ask = QDBusMessage::createMethodCall(
+            QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
+            QStringLiteral("org.freedesktop.DBus"), QStringLiteral("NameHasOwner"));
+        ask << QString::fromLatin1(kService);
+        auto *owner = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(ask, 5000), context);
+        QObject::connect(owner, &QDBusPendingCallWatcher::finished, context, [done](QDBusPendingCallWatcher *o) {
+            o->deleteLater();
+            const QDBusPendingReply<bool> there = *o;
+            if (done) done(!there.isError() && there.value());
+        });
     });
 }
 

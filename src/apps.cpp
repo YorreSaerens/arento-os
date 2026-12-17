@@ -4098,11 +4098,15 @@ OobeWizard::OobeWizard(QWidget *parent)
     l1->addLayout(wifiRow);
 
     // Two nmcli calls one after the other, both asynchronous: the wizard stays responsive
-    auto scanWifi = [wifiList, netStatus]() {
+    auto scanGeneration = std::make_shared<int>(0); // only the latest scan may show its results
+    auto scanWifi = [wifiList, netStatus, scanGeneration]() {
+        const int generation = ++*scanGeneration;
         wifiList->clear();
         wifiList->addItem("Netwerken zoeken...");
         AsyncProc::run("nmcli", {"-t", "-f", "TYPE,STATE,CONNECTION", "dev"}, wifiList,
-                       [wifiList, netStatus](int, const QString &stOut, const QString &) {
+                       [wifiList, netStatus, scanGeneration, generation](int, const QString &stOut, const QString &) {
+            if (generation != *scanGeneration)
+                return;
             bool wiredConnected = false;
             QString activeName;
             const QStringList stLines = stOut.split('\n', Qt::SkipEmptyParts);
@@ -4118,7 +4122,9 @@ OobeWizard::OobeWizard(QWidget *parent)
                 : "Geen actieve verbinding gevonden — kies een Wi-Fi-netwerk of klik Volgende.");
 
             AsyncProc::run("nmcli", {"-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list"}, wifiList,
-                           [wifiList, wiredConnected](int, const QString &wpOut, const QString &) {
+                           [wifiList, wiredConnected, scanGeneration, generation](int, const QString &wpOut, const QString &) {
+                if (generation != *scanGeneration)
+                    return;
                 wifiList->clear();
                 const QStringList lines = wpOut.split('\n', Qt::SkipEmptyParts);
                 for (const QString &ln : lines) {

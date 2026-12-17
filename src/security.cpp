@@ -469,7 +469,11 @@ void SecurityCenterApp::refreshStatus()
     // 4. LUKS2 & TPM 2.0
     // lsblk is asked without blocking; the TPM check is only a file test
     const bool hasTpm = QFile::exists("/dev/tpmrm0") || QFile::exists("/dev/tpm0");
-    AsyncProc::run("lsblk", {"-o", "TYPE"}, this, [this, hasTpm](int, const QString &out, const QString &) {
+    const int generation = property("statusGen").toInt() + 1; // a newer refresh wins
+    setProperty("statusGen", generation);
+    AsyncProc::run("lsblk", {"-o", "TYPE"}, this, [this, hasTpm, generation](int, const QString &out, const QString &) {
+        if (property("statusGen").toInt() != generation)
+            return;
         const bool hasLuks = out.contains("crypt");
         m_encStatus->setText(QString("LUKS2-schijfversleuteling: %1\nTPM 2.0-chip: %2")
             .arg(hasLuks ? "\u2705 Actief" : "Niet versleuteld (beschikbaar bij installatie via Calamares)",

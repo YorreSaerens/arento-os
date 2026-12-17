@@ -257,7 +257,11 @@ void runBackground(QObject *context, std::function<T()> work, std::function<void
 void applyNightLightGamma(bool on, int strengthPct)
 {
     // qApp as context: the setting must still be applied when the page is closed meanwhile
-    runQuickCmdAsync("xrandr", {"--listmonitors"}, qApp, [on, strengthPct](const QString &out) {
+    static int latest = 0; // an older request must not undo a newer switch or slider position
+    const int request = ++latest;
+    runQuickCmdAsync("xrandr", {"--listmonitors"}, qApp, [on, strengthPct, request](const QString &out) {
+        if (request != latest)
+            return;
         const auto lines = out.split('\n', Qt::SkipEmptyParts);
         if (lines.size() < 2) return;
         const QString mon = lines[1].simplified().split(' ').last();
@@ -2231,13 +2235,15 @@ QWidget *SettingsApp::createStorageSubpage()
         return bytes / (1024.0 * 1024.0);
     };
     auto *senseLbl = new QLabel("Op te ruimen (miniatuurcache + Prullenbak): berekenen…", senseCard);
-    runBackground<double>(senseLbl, calcReclaimMb, [senseLbl](const double &mb) {
-        senseLbl->setText(QString("Op te ruimen (miniatuurcache + Prullenbak): %1 MB").arg(mb, 0, 'f', 1));
+    auto senseGeneration = std::make_shared<int>(0); // a scan from before a clean-up is out of date
+    runBackground<double>(senseLbl, calcReclaimMb, [senseLbl, senseGeneration](const double &mb) {
+        if (*senseGeneration == 0)
+            senseLbl->setText(QString("Op te ruimen (miniatuurcache + Prullenbak): %1 MB").arg(mb, 0, 'f', 1));
     });
     senseLbl->setStyleSheet("font-size: 11px; color: #71717a;");
     auto *cleanBtn = new QPushButton("Tijdelijke bestanden & Prullenbak nu opschonen", senseCard);
     cleanBtn->setObjectName("actionBtn");
-    connect(cleanBtn, &QPushButton::clicked, this, [this, senseLbl, calcReclaimMb] {
+    connect(cleanBtn, &QPushButton::clicked, this, [this, senseLbl, calcReclaimMb, senseGeneration] {
         if (QMessageBox::warning(this, "Prullenbak & cache legen",
                 "Weet u zeker dat u alle tijdelijke miniatuurcaches en de volledige Prullenbak definitief wilt verwijderen?",
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
@@ -2247,8 +2253,10 @@ QWidget *SettingsApp::createStorageSubpage()
         QDir(QDir::homePath() + "/.local/share/Trash/info").removeRecursively();
         QDir().mkpath(QDir::homePath() + "/.local/share/Trash/files");
         QDir().mkpath(QDir::homePath() + "/.local/share/Trash/info");
-        runBackground<double>(senseLbl, calcReclaimMb, [senseLbl](const double &mb) {
-            senseLbl->setText(QString("Opgeschoond! Resterend: %1 MB").arg(mb, 0, 'f', 1));
+        const int generation = ++*senseGeneration;
+        runBackground<double>(senseLbl, calcReclaimMb, [senseLbl, senseGeneration, generation](const double &mb) {
+            if (generation == *senseGeneration)
+                senseLbl->setText(QString("Opgeschoond! Resterend: %1 MB").arg(mb, 0, 'f', 1));
         });
     });
     scl->addWidget(senseLbl);
@@ -2985,8 +2993,12 @@ QWidget *SettingsApp::createAppsPage()
             auto *ffRow = makeToggleRow("globe", "Firefox Browser", "Webkoppelingen openen (standaardbrowser via xdg-settings)",
                 !ffId.isEmpty() && current == ffId, m_dark, sub, [ffId](bool on) {
                     QSettings cfg("Arento", "ArentoOS");
+                    static int latest = 0; // switching off again cancels a pending "on"
+                    const int request = ++latest;
                     if (on) {
-                        runQuickCmdAsync("xdg-settings", {"get", "default-web-browser"}, qApp, [ffId](const QString &prev) {
+                        runQuickCmdAsync("xdg-settings", {"get", "default-web-browser"}, qApp, [ffId, request](const QString &prev) {
+                            if (request != latest)
+                                return;
                             if (!prev.isEmpty() && prev != ffId)
                                 QSettings("Arento", "ArentoOS").setValue("apps/previousWebBrowser", prev);
                             QProcess::startDetached("xdg-settings", {"set", "default-web-browser", ffId});
