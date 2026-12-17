@@ -244,11 +244,14 @@ Desktop::Desktop(QWidget *parent)
         }
         const QString txt = cb->text().trimmed();
         if (!txt.isEmpty()) {
-            for (int i = m_clipHistory.size() - 1; i >= 0; --i) {
-                if (!m_clipHistory[i].isImage && m_clipHistory[i].text == txt && !m_clipHistory[i].pinned)
-                    m_clipHistory.removeAt(i);
-            }
             ClipboardEntry entry;
+            for (int i = m_clipHistory.size() - 1; i >= 0; --i) {
+                if (!m_clipHistory[i].isImage && m_clipHistory[i].text == txt && !m_clipHistory[i].pinned) {
+                    // Same text copied again keeps its identity: an open history dialog still refers to it
+                    entry.id = m_clipHistory[i].id;
+                    m_clipHistory.removeAt(i);
+                }
+            }
             entry.isImage = false;
             entry.text = txt;
             m_clipHistory.prepend(entry);

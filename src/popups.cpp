@@ -273,8 +273,10 @@ void bindSlider(QSlider *slider)
     slider->setEnabled(false); // until the real value is known
     slider->setToolTip("Volume wordt gelezen...");
     QPointer<QSlider> guard(slider);
-    query(slider, [guard](int pct) {
-        if (!guard) return;
+    // "volGen" counts user changes: an answer to a query started before one is stale
+    const int gen = slider->property("volGen").toInt();
+    query(slider, [guard, gen](int pct) {
+        if (!guard || guard->property("volGen").toInt() != gen) return;
         if (pct < 0) {
             guard->setEnabled(false);
             guard->setToolTip("Geen audioserver bereikbaar (pactl/wpctl gaf geen volume terug)");
@@ -286,6 +288,7 @@ void bindSlider(QSlider *slider)
         guard->setToolTip(QString("Volume: %1%").arg(pct));
     });
     QObject::connect(slider, &QSlider::valueChanged, slider, [slider](int v) {
+        slider->setProperty("volGen", slider->property("volGen").toInt() + 1);
         SystemVolume::set(v);
         slider->setToolTip(QString("Volume: %1%").arg(v));
     });

@@ -480,10 +480,6 @@ GameBarOverlay::GameBarOverlay(QWidget *parent)
     volSl->setObjectName("gameBarVolume");
     volLbl->setObjectName("gameBarVolumeLabel");
     SystemVolume::bindSlider(volSl);
-    // A user change makes older volume answers obsolete (see showEvent)
-    connect(volSl, &QSlider::valueChanged, volSl, [volSl] {
-        volSl->setProperty("volGen", volSl->property("volGen").toInt() + 1);
-    });
     connect(volSl, &QSlider::valueChanged, this, [volLbl](int v) {
         volLbl->setText(QString("Master volume: %1%").arg(v));
     });

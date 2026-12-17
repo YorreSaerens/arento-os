@@ -52,7 +52,12 @@ QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &tr
 
 // Per-volume trash directories (freedesktop spec): the existing "files" directories of
 // $topdir/.Trash/$uid (only when .Trash is a sticky, non-symlink directory) and $topdir/.Trash-$uid.
+// Only trash directories that pass isOwnTrashFilesDir() are returned.
 QStringList volumeTrashFilesDirs(const QString &mountPoint, unsigned uid);
+// True when the trash directory, its "files" and (if present) its "info" are real directories owned
+// by `uid`: on a shared volume another user can prepare a look-alike whose .trashinfo files would
+// choose where "Terugzetten" writes.
+bool isOwnTrashFilesDir(const QString &filesDir, unsigned uid);
 // The "info" directory belonging to a trash "files" directory (its sibling).
 QString trashInfoDirForFiles(const QString &filesDir);
 // The directory to pass as `trashDir` to trashInfoOriginalPath() for a "files" directory.
@@ -96,8 +101,9 @@ signals:
 
 private:
     bool processItem(const QString &src, QString &dst);
-    bool transferItem(const QString &src, const QString &dst, bool mergeIntoExistingDir);
-    bool copyFile(const QString &src, const QString &dst);
+    // `createdDst` is set when this call itself created `dst` (only then may a rollback delete it)
+    bool transferItem(const QString &src, const QString &dst, bool mergeIntoExistingDir, bool &createdDst);
+    bool copyFile(const QString &src, const QString &dst, bool &createdDst);
     FileOps::ConflictChoice askConflict(const QString &src, const QString &dst);
     void scan(const QString &path, qint64 &bytes, int &files) const;
     qint64 sizeOf(const QString &path, int *files = nullptr) const;

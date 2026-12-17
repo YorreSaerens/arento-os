@@ -258,7 +258,9 @@ QString trashFilesDirFor(const QString &dir)
     const QString dirCanon = QFileInfo(dir).canonicalFilePath();
     if (!canon.isEmpty() && dirCanon == canon)
         return trashFilesDir();
-    if (!dirCanon.isEmpty() && FileOps::isVolumeTrashFilesDir(dirCanon, unsigned(::getuid())))
+    const unsigned uid = unsigned(::getuid());
+    if (!dirCanon.isEmpty() && FileOps::isVolumeTrashFilesDir(dirCanon, uid)
+        && FileOps::isOwnTrashFilesDir(dirCanon, uid))
         return dirCanon;
     return {};
 }

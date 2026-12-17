@@ -1210,11 +1210,22 @@ int main(int argc, char *argv[])
                               "Only this user's per-volume trash folders are recognised");
                 ARENTO_ASSERT(FileOps::trashInfoDirForFiles(top + "/.Trash-7/files") == top + "/.Trash-7/info",
                               "The info directory is the sibling of the trash files directory");
+                ARENTO_ASSERT(FileOps::isOwnTrashFilesDir(both.at(0), uid) && !FileOps::isOwnTrashFilesDir(both.at(0), uid + 1) &&
+                              FileOps::volumeTrashFilesDirs(top, uid + 1).isEmpty(),
+                              "A trash folder owned by another user is not used");
                 const QString sharedFiles = top + "/.Trash/" + QString::number(uid) + "/files";
                 ARENTO_ASSERT(FileOps::trashInfoOriginalPath("[Trash Info]\nPath=docs/a.txt\n", FileOps::trashRootForFiles(sharedFiles)) == top + "/docs/a.txt" &&
                               FileOps::trashInfoOriginalPath("[Trash Info]\nPath=docs/a.txt\n",
                                                              FileOps::trashRootForFiles(top + "/.Trash-" + QString::number(uid) + "/files")) == top + "/docs/a.txt",
                               "A relative Path= in a per-volume trash is relative to the volume's top directory");
+            }
+            ARENTO_ASSERT(SettingsApp::mpvConfWithHwdec("hwdec=no\n[DEFAULT]\nhwdec=vaapi\n", true).contains("[DEFAULT]\nhwdec=vaapi"),
+                          "mpv profile names are case sensitive: [DEFAULT] is left alone");
+            {
+                bool changed = false;
+                const QString left = GlobalHotkeyManager::stripOpenboxKeybinds(
+                    "<x><![CDATA[printf '<!--']]></x>\n<keybind key=\"A-Tab\">\n</keybind>\n", QStringList{"A-Tab"}, &changed);
+                ARENTO_ASSERT(changed && !left.contains("A-Tab"), "A comment marker inside CDATA hides no keybind");
             }
             ARENTO_ASSERT(FileOps::formatRemainingTime(65).contains("1 minuut") && FileOps::formatRemainingTime(-1) == "Berekenen...",
                           "FileOps::formatRemainingTime renders Dutch remaining-time labels");

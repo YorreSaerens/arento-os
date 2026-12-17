@@ -692,7 +692,8 @@ void SettingsApp::restoreMonoAudio()
 // A line is global until the first [profile] header; [default] returns to the global options
 static bool mpvHeaderIsGlobal(const QString &line)
 {
-    return line.compare(QLatin1String("[default]"), Qt::CaseInsensitive) == 0;
+    // mpv profile names are case sensitive: [DEFAULT] is an ordinary profile
+    return line == QLatin1String("[default]");
 }
 
 QString SettingsApp::mpvConfWithHwdec(const QString &conf, bool on)
@@ -3006,19 +3007,27 @@ QWidget *SettingsApp::createAppsPage()
         const QString ffId = firefoxDesktopId();
         auto rowRef = std::make_shared<QPointer<QWidget>>();
         auto gen = std::make_shared<int>(0); // a later toggle makes an older query obsolete
+        auto pending = std::make_shared<bool>(false); // switched on, but Firefox not set yet
         auto *ffRow = makeToggleRow("globe", "Firefox Browser", "Webkoppelingen openen (standaardbrowser via xdg-settings)",
-            false, m_dark, sub, [ffId, rowRef, gen](bool on) {
+            false, m_dark, sub, [ffId, rowRef, gen, pending](bool on) {
                 const int mine = ++*gen;
                 if (on) {
+                    *pending = true;
                     // qApp as context: the change must happen even if the page is left meanwhile
                     AsyncProc::run("xdg-settings", {"get", "default-web-browser"}, qApp,
-                                   [ffId, gen, mine](int code, const QString &prev, const QString &) {
+                                   [ffId, gen, mine, pending](int code, const QString &prev, const QString &) {
                         if (*gen != mine)
                             return;
+                        *pending = false;
                         if (code == 0 && !prev.isEmpty() && prev != ffId)
                             QSettings("Arento", "ArentoOS").setValue("apps/previousWebBrowser", prev);
                         QProcess::startDetached("xdg-settings", {"set", "default-web-browser", ffId});
                     }, 5000);
+                    return;
+                }
+                if (*pending) {
+                    // Switched off before Firefox was set: the default never changed, leave it off
+                    *pending = false;
                     return;
                 }
                 const QString prev = QSettings("Arento", "ArentoOS").value("apps/previousWebBrowser").toString();

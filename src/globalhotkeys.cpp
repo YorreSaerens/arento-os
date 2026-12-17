@@ -121,13 +121,22 @@ QString GlobalHotkeyManager::stripOpenboxKeybinds(const QString &rcXml, const QS
                                         QRegularExpression::CaseInsensitiveOption);
     QString out = rcXml;
     bool any = false;
-    // Same text with XML comments blanked out, so commented-out keybinds are not counted
+    // Same text with XML comments and CDATA sections blanked out, so commented-out keybinds are not
+    // counted and a "<!--" that is plain CDATA text does not hide what follows. Whichever of the two
+    // opens first wins (each is plain text inside the other).
     auto masked = [](const QString &s) {
         QString m = s;
         qsizetype i = 0;
-        while ((i = m.indexOf(QLatin1String("<!--"), i)) >= 0) {
-            qsizetype e = m.indexOf(QLatin1String("-->"), i + 4);
-            e = e < 0 ? m.size() : e + 3;
+        for (;;) {
+            const qsizetype comment = s.indexOf(QLatin1String("<!--"), i);
+            const qsizetype cdata = s.indexOf(QLatin1String("<![CDATA["), i);
+            if (comment < 0 && cdata < 0)
+                break;
+            const bool isComment = cdata < 0 || (comment >= 0 && comment < cdata);
+            i = isComment ? comment : cdata;
+            qsizetype e = isComment ? s.indexOf(QLatin1String("-->"), i + 4)
+                                    : s.indexOf(QLatin1String("]]>"), i + 9);
+            e = e < 0 ? s.size() : e + 3;
             for (qsizetype k = i; k < e; ++k)
                 if (m.at(k) != '\n') m[k] = ' ';
             i = e;

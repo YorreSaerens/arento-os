@@ -189,6 +189,19 @@ QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &tr
     return QString();
 }
 
+bool isOwnTrashFilesDir(const QString &filesDir, unsigned uid)
+{
+    const QString files = QDir::cleanPath(filesDir);
+    const QString trashDir = QFileInfo(files).path();
+    const auto ownDir = [uid](const QString &path, bool mayBeMissing) {
+        struct stat st;
+        if (::lstat(QFile::encodeName(path).constData(), &st) != 0)
+            return mayBeMissing && errno == ENOENT;
+        return S_ISDIR(st.st_mode) && st.st_uid == uid;
+    };
+    return ownDir(trashDir, false) && ownDir(files, false) && ownDir(trashDir + QStringLiteral("/info"), true);
+}
+
 QStringList volumeTrashFilesDirs(const QString &mountPoint, unsigned uid)
 {
     QStringList out;
@@ -201,13 +214,12 @@ QStringList volumeTrashFilesDirs(const QString &mountPoint, unsigned uid)
     struct stat st;
     if (::lstat(QFile::encodeName(shared).constData(), &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & S_ISVTX)) {
         const QString files = shared + QLatin1Char('/') + uidText + QStringLiteral("/files");
-        const QFileInfo fi(files);
-        if (fi.isDir() && !QFileInfo(shared + QLatin1Char('/') + uidText).isSymLink())
+        if (isOwnTrashFilesDir(files, uid))
             out << files;
     }
     // Method 2: $topdir/.Trash-$uid
     const QString own = top + QStringLiteral("/.Trash-") + uidText;
-    if (!QFileInfo(own).isSymLink() && QFileInfo(own + QStringLiteral("/files")).isDir())
+    if (isOwnTrashFilesDir(own + QStringLiteral("/files"), uid))
         out << own + QStringLiteral("/files");
     return out;
 }
@@ -344,7 +356,7 @@ FileOps::ConflictChoice FileOpWorker::askConflict(const QString &src, const QStr
     return c;
 }
 
-bool FileOpWorker::copyFile(const QString &src, const QString &dst)
+bool FileOpWorker::copyFile(const QString &src, const QString &dst, bool &createdDst)
 {
     const QFileInfo sfi(src);
     m_currentName = sfi.fileName();
@@ -359,6 +371,7 @@ bool FileOpWorker::copyFile(const QString &src, const QString &dst)
                                    ? QFile::decodeName(QByteArray(raw, int(len)))
                                    : sfi.symLinkTarget();
         const bool ok = QFile::link(target, dst);
+        createdDst = ok;
         if (!ok) m_result.errors << QStringLiteral("Snelkoppeling kon niet worden gemaakt: %1").arg(dst);
         ++m_filesDone;
         return ok;
@@ -380,6 +393,7 @@ bool FileOpWorker::copyFile(const QString &src, const QString &dst)
         m_result.errors << QStringLiteral("Kan %1 niet schrijven: %2").arg(dst, out.errorString());
         return false;
     }
+    createdDst = true;
     // Restrict destination to 0600 before writing sensitive file contents; restore full source permissions on completion
     out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 
@@ -484,7 +498,8 @@ bool FileOpWorker::processItem(const QString &src, QString &dst)
         }
     }
 
-    const bool ok = transferItem(src, dst, mergeIntoExistingDir);
+    bool createdDst = false;
+    const bool ok = transferItem(src, dst, mergeIntoExistingDir, createdDst);
     if (!backup.isEmpty()) {
         const QFileInfo nfi(dst);
         const bool newExists = nfi.exists() || nfi.isSymLink();
@@ -496,7 +511,8 @@ bool FileOpWorker::processItem(const QString &src, QString &dst)
                 m_result.errors << QStringLiteral("Vorige versie kon niet worden verwijderd: %1").arg(backup);
         } else {
             // A partly moved folder holds the only copy of its files: never delete that one
-            if (newExists && !(m_move && srcIsDir)) {
+            // and a file that another writer put there meanwhile is not ours to delete
+            if (createdDst && newExists && !(m_move && srcIsDir)) {
                 if (nfi.isDir() && !nfi.isSymLink())
                     QDir(dst).removeRecursively();
                 else
@@ -511,7 +527,8 @@ bool FileOpWorker::processItem(const QString &src, QString &dst)
     return ok;
 }
 
-bool FileOpWorker::transferItem(const QString &src, const QString &dst, bool mergeIntoExistingDir)
+bool FileOpWorker::transferItem(const QString &src, const QString &dst, bool mergeIntoExistingDir,
+                                bool &createdDst)
 {
     const QFileInfo sfi(src);
     const bool srcIsDir = sfi.isDir() && !sfi.isSymLink();
@@ -540,6 +557,7 @@ bool FileOpWorker::transferItem(const QString &src, const QString &dst, bool mer
             return false;
         }
         if (rc == 0) {
+            createdDst = true;
             m_bytesDone += bytes;
             m_filesDone += files;
             reportProgress();
@@ -550,6 +568,7 @@ bool FileOpWorker::transferItem(const QString &src, const QString &dst, bool mer
 
     if (srcIsDir) {
         const bool created = !mergeIntoExistingDir;
+        createdDst = created && !QFileInfo::exists(dst);
         if (!QDir().mkpath(dst)) {
             m_result.errors << QStringLiteral("Kan map %1 niet maken").arg(dst);
             return false;
@@ -583,7 +602,7 @@ bool FileOpWorker::transferItem(const QString &src, const QString &dst, bool mer
         return true;
     }
 
-    if (!copyFile(src, dst))
+    if (!copyFile(src, dst, createdDst))
         return false;
     if (m_move) {
         if (QFile::remove(src))
