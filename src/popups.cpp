@@ -1874,6 +1874,7 @@ void QuickSettingsPopup::rebuildScrollableTiles()
             if (id == QLatin1String("airplane")) { // also switches both radios
                 ++m_actionGen["wifi"];
                 ++m_actionGen["bluetooth"];
+                ++m_actionGen["hotspot"];
             }
             if (momentary) {
                 if (arr)

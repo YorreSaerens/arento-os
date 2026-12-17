@@ -349,7 +349,12 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         const int idx = dnsCombo->currentIndex();
         const bool dot = dotCb->isChecked(); // as chosen at click time
         applyDnsBtn->setEnabled(false); // requests are handled one after the other
-        withActiveConnection(nullptr, [idx, dot, dnsMsg = QPointer<QLabel>(dnsMsg), applyDnsBtn = QPointer<QPushButton>(applyDnsBtn)](const QString &activeCon) {
+        // Across page instances too: only the newest request may change the profile
+        static int latest = 0;
+        const int request = ++latest;
+        withActiveConnection(nullptr, [request, idx, dot, dnsMsg = QPointer<QLabel>(dnsMsg), applyDnsBtn = QPointer<QPushButton>(applyDnsBtn)](const QString &activeCon) {
+        if (request != latest)
+            return;
         if (activeCon.isEmpty()) {
             if (dnsMsg)
                 dnsMsg->setText("Geen actieve NetworkManager-verbinding gevonden.");
@@ -379,7 +384,7 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         // Not bound to the page: "modify" and "up" must both run even when the user navigates away
         const QPointer<QLabel> msg = dnsMsg;
         const QPointer<QPushButton> button = applyDnsBtn;
-        AsyncProc::run("nmcli", modify, nullptr, [msg, button, idx, dot, activeCon, done](int code, const QString &, const QString &err) {
+        AsyncProc::run("nmcli", modify, nullptr, [request, msg, button, idx, dot, activeCon, done](int code, const QString &, const QString &err) {
             if (button)
                 button->setEnabled(true);
             if (code != 0) {
@@ -387,6 +392,8 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
                     msg->setText("DNS instellen mislukt: " + err.left(120));
                 return;
             }
+            if (request != latest)
+                return; // a newer choice is being applied
             QSettings st("Arento", "ArentoOS");
             st.setValue("network/dnsPreset", idx);
             st.setValue("network/dot", dot);
