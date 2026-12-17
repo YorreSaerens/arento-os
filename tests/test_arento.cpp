@@ -4006,6 +4006,13 @@ int main(int argc, char *argv[])
                               == Explorer::archiveTargetKey(keyTmp.path() + "/real/nieuw/a.zip"),
                       "Verkenner: een archiefdoel via een symlink krijgt dezelfde reserveringssleutel");
 
+        QDir(keyTmp.path()).mkpath("other/sub");
+        ARENTO_ASSERT(QFile::link(keyTmp.path() + "/other/sub", keyTmp.path() + "/deep"),
+                      "Verkenner: testsymlink naar submap aanmaken");
+        ARENTO_ASSERT(Explorer::archiveTargetKey(keyTmp.path() + "/deep/../a.zip")
+                          == Explorer::archiveTargetKey(keyTmp.path() + "/other/a.zip"),
+                      "Verkenner: \"..\" na een symlink geldt voor het echte doel van de link");
+
         QTemporaryDir paneTmp;
         QDir(paneTmp.path()).mkpath("sub");
         auto touchFile = [&](const QString &rel, int bytes) {

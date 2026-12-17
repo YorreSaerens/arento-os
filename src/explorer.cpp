@@ -4121,17 +4121,26 @@ void Explorer::compressSelected()
 
 QString Explorer::archiveTargetKey(const QString &path)
 {
-    const QFileInfo target(QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
-    // Resolve symlinks in the deepest existing folder; missing folders and the file name follow as is
-    QString dir = target.path();
-    QString rest = target.fileName();
-    while (!QFileInfo::exists(dir) && !QDir(dir).isRoot()) {
-        const QFileInfo missing(dir);
-        rest = missing.fileName() + '/' + rest;
-        dir = missing.path();
+    // Walk the path as the kernel does: a symlinked folder is followed before a ".." after it is
+    // applied, so no lexical cleanPath() up front. Missing folders and the file name stay as is.
+    const QString full = QDir::isAbsolutePath(path) ? path : QDir::currentPath() + '/' + path;
+    QStringList parts = full.split('/', Qt::SkipEmptyParts);
+    if (parts.isEmpty())
+        return QDir::rootPath();
+    const QString name = parts.takeLast();
+    QString dir = QDir::rootPath();
+    for (const QString &part : std::as_const(parts)) {
+        if (part == ".") continue;
+        if (part == "..") {
+            dir = QFileInfo(dir).path(); // dir is already physical here
+            continue;
+        }
+        dir = QDir(dir).filePath(part);
+        const QString canonical = QFileInfo(dir).canonicalFilePath();
+        if (!canonical.isEmpty())
+            dir = canonical;
     }
-    const QString canonical = QFileInfo(dir).canonicalFilePath();
-    return QDir::cleanPath(QDir(canonical.isEmpty() ? dir : canonical).filePath(rest));
+    return QDir::cleanPath(QDir(dir).filePath(name));
 }
 
 QPair<QString, QStringList> Explorer::compressPlan(const QStringList &paths)
