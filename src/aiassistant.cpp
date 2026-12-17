@@ -113,6 +113,10 @@ QString ArentoAiApp::matchLocalAction(const QString &prompt)
     const bool off = offRe.match(p).hasMatch();
     static const QRegularExpression darkRe("donker|dark mode|nachtmodus");
     static const QRegularExpression lightRe("\\blicht(e)? (modus|thema)|thema (op )?licht|light mode|dagmodus");
+    // "zet donkere modus niet uit" must not switch anything: leave negated theme requests to the model
+    static const QRegularExpression notRe("\\b(niet|not|don't)\\b");
+    if ((darkRe.match(p).hasMatch() || lightRe.match(p).hasMatch()) && notRe.match(p).hasMatch())
+        return QString();
     if (darkRe.match(p).hasMatch()) return off ? "dark_off" : "dark_on";
     if (lightRe.match(p).hasMatch()) return off ? "dark_on" : "dark_off";
     if (p.contains("vergrendel") || p.contains("lock screen")) return "lock";

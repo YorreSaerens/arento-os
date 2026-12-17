@@ -2933,8 +2933,10 @@ QWidget *WidgetsPopup::buildWidgetCard(const QString &id, QWidget *parent)
         auto *startB = new QPushButton(m_pomoRunning ? "Pauze" : "Start", card);
         auto *rstB = new QPushButton("Reset", card);
         connect(startB, &QPushButton::clicked, this, [this, startB] {
-            if (!m_pomoRunning && m_pomoSeconds == 0)
+            if (!m_pomoRunning && m_pomoSeconds == 0) {
                 m_pomoSeconds = 25 * 60; // finished: start a fresh session
+                if (m_pomoLbl) m_pomoLbl->setText("<b>25:00</b>");
+            }
             m_pomoRunning = !m_pomoRunning;
             startB->setText(m_pomoRunning ? "Pauze" : "Start");
             if (m_pomoRunning) m_pomoTimer->start(); else m_pomoTimer->stop();
