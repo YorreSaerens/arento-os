@@ -1192,8 +1192,14 @@ QWidget *SettingsApp::createHomePage()
         const QString newName = QInputDialog::getText(this, "Pc-naam wijzigen",
             "Nieuwe apparaatnaam:", QLineEdit::Normal, QSysInfo::machineHostName(), &ok).trimmed();
         if (ok && !newName.isEmpty()) {
-            QProcess::startDetached("pkexec", {"hostnamectl", "set-hostname", newName});
-            pcNameLbl->setText(QString("<b style='font-size:15px;'>%1</b>").arg(newName));
+            if (!SysBackends::isValidHostName(newName)) {
+                QMessageBox::warning(this, "Ongeldige apparaatnaam",
+                                     "Gebruik alleen letters, cijfers, koppeltekens en punten (max. 64 tekens). "
+                                     "Elk deel tussen punten bevat max. 63 tekens en mag niet beginnen of eindigen met '-'.");
+                return;
+            }
+            QProcess::startDetached("pkexec", {"hostnamectl", "set-hostname", "--", newName});
+            pcNameLbl->setText(QString("<b style='font-size:15px;'>%1</b>").arg(newName.toHtmlEscaped()));
         }
     });
     pcCol->addWidget(pcNameLbl);
@@ -4297,6 +4303,11 @@ QWidget *SettingsApp::createOtherUsersSubpage()
         bool ok = false;
         const QString uname = QInputDialog::getText(this, "Gebruiker aanmaken", "Gebruikersnaam (kleine letters):", QLineEdit::Normal, "", &ok);
         if (!ok || uname.trimmed().isEmpty()) return;
+        if (!SysBackends::isValidUserName(uname.trimmed())) {
+            QMessageBox::warning(this, "Ongeldige gebruikersnaam",
+                                 "Begin met een kleine letter of '_' en gebruik daarna alleen kleine letters, cijfers, '_' en '-' (max. 32 tekens).");
+            return;
+        }
         SysBackends::createSystemUser(uname.trimmed(), uname.trimmed(), false, this);
     });
     vl->addWidget(addBtn);

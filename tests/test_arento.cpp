@@ -1878,6 +1878,23 @@ int main(int argc, char *argv[])
                       StorePro::buildArentoFlatpakRemoteAddCommand().contains("arento-os"),
                       "ODRS reviews, APT status-fd, OARS parental control, PWA installer & Arento Flatpak remote work");
 
+        // Input validation keeps legitimate values (#148)
+        ARENTO_ASSERT(SysBackends::isValidHostName("workstation") &&
+                      SysBackends::isValidHostName("workstation.example.com") &&
+                      !SysBackends::isValidHostName("-workstation") &&
+                      !SysBackends::isValidHostName("workstation..example") &&
+                      !SysBackends::isValidHostName("workstation.") &&
+                      !SysBackends::isValidHostName(QString(64, 'a')) &&
+                      SysBackends::isValidUserName("jan_smet") && !SysBackends::isValidUserName("jan.smet"),
+                      "Host names accept FQDNs and user names are validated");
+        const QString longFlatpakId = "org.example." + QString(243, 'A');
+        ARENTO_ASSERT(StorePro::isValidFlatpakId(longFlatpakId) &&
+                      !StorePro::isValidFlatpakId(longFlatpakId + "A") &&
+                      !StorePro::isValidFlatpakId("--from=evil") &&
+                      StorePro::buildDebInstallCommand("/tmp/pakket.deb ").last() == "/tmp/pakket.deb " &&
+                      StorePro::buildDebInstallCommand("-pakket.deb").last() == "./-pakket.deb",
+                      "Flatpak IDs up to 255 characters and exact .deb paths are preserved");
+
         // 33. Pillar C: Gaming Pro (Gamescope, GE-Proton, Launch Profiles, 1% Lows, Controller Hub, 8 Launchers, Prefixes, Anti-Cheat, .exe Icons)
         const auto geRels = GamingPro::parseGeProtonReleasesJson(
             "[{\"tag_name\":\"GE-Proton9-20\",\"assets\":[{\"browser_download_url\":\"https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton9-20/GE-Proton9-20.tar.gz\",\"size\":400000000}]}]");

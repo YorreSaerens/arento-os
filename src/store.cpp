@@ -1,4 +1,5 @@
 #include "store.h"
+#include "storepro.h"
 #include <memory>
 #include "icons.h"
 #include "asyncproc.h"
@@ -27,6 +28,7 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QRegularExpression>
+#include <QUrl>
 #include <QVector>
 #include <QIcon>
 #include <QPixmap>
@@ -446,11 +448,29 @@ void StoreAppV2::installEntry(const StoreEntry &e, QProgressBar *bar, QLabel *st
             }
             proc->deleteLater();
         });
-        proc->start("bash", {"-c", QString("flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo && flatpak install -y --user flathub %1").arg(e.flatpakId)});
+        if (!StorePro::isValidFlatpakId(e.flatpakId)) {
+            bar->hide();
+            actionBtn->setEnabled(true);
+            statusLbl->setText("Ongeldige Flatpak-ID.");
+            proc->deleteLater();
+            return;
+        }
+        proc->start("sh", {"-c",
+                           "flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
+                           " && flatpak install -y --user -- flathub \"$1\"",
+                           "--", e.flatpakId});
     } else if (!e.aptPkg.isEmpty()) {
+        static const QRegularExpression validAptRe(QStringLiteral("^[a-z0-9][a-z0-9+.\\-]{0,127}$"));
+        if (!validAptRe.match(e.aptPkg).hasMatch()) {
+            statusLbl->setText("Ongeldige APT-pakketnaam.");
+            return;
+        }
         statusLbl->setText(QString("%1 installeren via APT...").arg(e.name));
         emit toastRequested("Arento Store", QString("%1 installeren via APT...").arg(e.name));
-        QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c", QString("sudo apt update && sudo apt install -y %1 && echo 'Klaar!' || echo 'Mislukt'; read -p 'Druk op Enter...'").arg(e.aptPkg)});
+        QProcess::startDetached("x-terminal-emulator",
+                                {"-e", "sh", "-c",
+                                 "sudo apt update && sudo apt install -y -- \"$1\" && echo 'Klaar!' || echo 'Mislukt'; read -r -p 'Druk op Enter...'",
+                                 "--", e.aptPkg});
     }
 }
 
@@ -1187,7 +1207,12 @@ void StoreAppV2::processQueueNext()
             emit toastRequested("Arento Store", QString("%1 is geïnstalleerd!").arg(cur.name));
         processQueueNext();
     });
-    proc->start("flatpak", {"install", "-y", "--user", "--noninteractive", "flathub", cur.flatpakId});
+    if (!StorePro::isValidFlatpakId(cur.flatpakId)) {
+        proc->deleteLater();
+        processQueueNext();
+        return;
+    }
+    proc->start("flatpak", {"install", "-y", "--user", "--noninteractive", "--", "flathub", cur.flatpakId});
 }
 
 void StoreAppV2::installLocalPackage()
@@ -1398,12 +1423,21 @@ void StoreAppV2::loadRemoteDetailsAsync(const StoreEntry &e, QLabel *metaLbl, QL
                     }
                     onDlDone();
                 });
-                dl->start("curl", {"-sL", "--max-time", "5", "-o", localFile, imgUrl});
+                const QUrl parsedImg(imgUrl);
+                if (!parsedImg.isValid() || parsedImg.scheme() != QLatin1String("https") || parsedImg.host().isEmpty()) {
+                    dl->deleteLater();
+                    onDlDone();
+                    continue;
+                }
+                dl->start("curl", {"-sL", "--proto", "=https", "--proto-redir", "=https",
+                                   "--max-time", "5", "-o", localFile, "--", imgUrl});
             }
             ++count;
         }
         if (*pendingDls == 0 && *loadedShots == 0)
             setShotsPlaceholder(pShots, "Geen schermafbeeldingen beschikbaar.");
     });
-    apiProc->start("curl", {"-sL", "--max-time", "4", "https://flathub.org/api/v2/appstream/" + fid});
+    apiProc->start("curl", {"-sL", "--proto", "=https", "--proto-redir", "=https",
+                            "--max-time", "4", "--",
+                            "https://flathub.org/api/v2/appstream/" + QString::fromUtf8(QUrl::toPercentEncoding(fid))});
 }

@@ -292,9 +292,9 @@ void OnScreenKeyboard::sendKey(const QString &text, bool isSpecial)
         return;
     }
     if (isSpecial)
-        QProcess::startDetached("xdotool", {"key", "--clearmodifiers", text});
+        QProcess::startDetached("xdotool", {"key", "--clearmodifiers", "--", text});
     else
-        QProcess::startDetached("xdotool", {"type", "--clearmodifiers", text});
+        QProcess::startDetached("xdotool", {"type", "--clearmodifiers", "--", text});
 }
 
 void OnScreenKeyboard::mousePressEvent(QMouseEvent *e)
