@@ -4140,7 +4140,10 @@ QString Explorer::archiveTargetKey(const QString &path)
         if (!canonical.isEmpty())
             dir = canonical;
     }
-    return QDir::cleanPath(QDir(dir).filePath(name));
+    const QString target = QDir::cleanPath(QDir(dir).filePath(name));
+    // An existing file symlink is written through: reserve the file it points to
+    const QString canonical = QFileInfo(target).canonicalFilePath();
+    return canonical.isEmpty() ? target : canonical;
 }
 
 QPair<QString, QStringList> Explorer::compressPlan(const QStringList &paths)
