@@ -4417,9 +4417,19 @@ void Explorer::undoLastAction()
     const UndoEntry u = m_undoStack.takeLast();
     int undone = 0;
     // Folders that a merge-move emptied and removed come back first (empty, parents as needed)
-    for (const QString &d : u.removedDirs) {
-        if (QDir().mkpath(d))
-            ++undone;
+    // Only folders that are gone now get their old permissions back: decide that before mkpath,
+    // which also creates a removed parent while making its child
+    QList<QPair<QString, QFileDevice::Permissions>> recreated;
+    for (const auto &d : u.removedDirs) {
+        if (!QFileInfo::exists(d.first))
+            recreated.append(d);
+    }
+    // Owner-only until the files are back, so nothing is exposed and a read-only folder can be filled
+    for (const auto &d : std::as_const(recreated)) {
+        if (!QDir().mkpath(d.first))
+            continue;
+        QFile::setPermissions(d.first, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        ++undone;
     }
     for (const auto &pr : u.pairs) {
         const QString &origPath = pr.first;
@@ -4445,6 +4455,9 @@ void Explorer::undoLastAction()
             }
         }
     }
+    // Children first, so a restrictive parent is closed last
+    for (const auto &d : std::as_const(recreated))
+        QFile::setPermissions(d.first, d.second);
     if (undone > 0)
         m_redoStack.append(u);
     refreshView();
@@ -4471,8 +4484,8 @@ void Explorer::redoLastAction()
     }
     // Remove the re-created folders again, only when empty (rmdir never touches content)
     // (recorded children-first, so walking forward removes the deepest folder first)
-    for (const QString &d : u.removedDirs) {
-        if (QDir().rmdir(d))
+    for (const auto &d : u.removedDirs) {
+        if (QDir().rmdir(d.first))
             ++redone;
     }
     if (redone > 0)

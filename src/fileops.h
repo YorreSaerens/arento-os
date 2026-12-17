@@ -6,6 +6,7 @@
 #include <QPair>
 #include <QList>
 #include <QElapsedTimer>
+#include <QFileDevice>
 #include <QMutex>
 #include <QPointer>
 #include <QWaitCondition>
@@ -25,7 +26,9 @@ struct FileOpResult {
     int processedCount = 0;
     int skippedCount = 0;
     QList<QPair<QString, QString>> movedPairs; // (src, dst) for Ctrl+Z undo / Trash restore
-    QStringList removedDirs;                   // emptied source folders that were removed after a merge (undo re-creates them)
+    // Emptied source folders removed after a merge, children first, with the permissions they had
+    // (undo re-creates them)
+    QList<QPair<QString, QFileDevice::Permissions>> removedDirs;
     QStringList createdPaths;                  // top-level destinations that were written
     QStringList errors;
 };

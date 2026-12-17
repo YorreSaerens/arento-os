@@ -1,4 +1,5 @@
 #pragma once
+#include <QFileDevice>
 #include <QDir>
 #include <QPair>
 class QMenu;
@@ -127,7 +128,8 @@ private:
         enum Kind { Move, Rename, Trash, NewFolder };
         Kind kind;
         QList<QPair<QString, QString>> pairs; // (oldPath, newPath)
-        QStringList removedDirs;              // empty folders removed by a merge-move (undo re-creates them)
+        // Empty folders removed by a merge-move, with their permissions (undo re-creates them)
+        QList<QPair<QString, QFileDevice::Permissions>> removedDirs;
     };
 
     void addTab(const QString &path);

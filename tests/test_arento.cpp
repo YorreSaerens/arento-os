@@ -1285,6 +1285,8 @@ int main(int argc, char *argv[])
                           "Merging into an existing folder keeps that folder's permissions");
             QFile::remove(to + "/map/link");
             QFile::remove(to + "/map/nieuw.txt");
+            QFile::setPermissions(from + "/map", QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+            const auto mapSourcePerms = QFile::permissions(from + "/map");
             FileOpProgressDialog mergeMove(QStringList{from + "/map"}, to, true, false);
             const FileOpResult mm = mergeMove.runOperation();
             bool onlyMoved = mm.movedPairs.size() == 2;
@@ -1292,7 +1294,8 @@ int main(int argc, char *argv[])
                 onlyMoved = onlyMoved && pr.second != to + "/map";
             ARENTO_ASSERT(onlyMoved && !QFileInfo::exists(from + "/map") && QFileInfo::exists(to + "/map/bestaand.txt"),
                           "A folder merge records the moved files, not the destination folder");
-            ARENTO_ASSERT(mm.removedDirs == QStringList{from + "/map"},
+            ARENTO_ASSERT(mm.removedDirs.size() == 1 && mm.removedDirs.at(0).first == from + "/map" &&
+                              mm.removedDirs.at(0).second == mapSourcePerms,
                           "A folder merge records the emptied source folder so Undo can re-create it");
 #endif
         }

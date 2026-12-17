@@ -588,6 +588,7 @@ bool FileOpWorker::transferItem(const QString &src, const QString &dst, bool mer
             QFile::setPermissions(dst, QFile::permissions(src));
         if (m_move) {
             // Only an empty folder is removed: files added meanwhile stay where they are
+            const auto srcPermissions = QFile::permissions(src);
             if (!QDir().rmdir(src)) {
                 m_result.errors << QStringLiteral("Bronmap is niet leeg en is blijven staan: %1").arg(src);
             } else if (created) {
@@ -596,7 +597,7 @@ bool FileOpWorker::transferItem(const QString &src, const QString &dst, bool mer
                 m_result.movedPairs.append({src, dst});
             } else {
                 // Merged into an existing folder: the emptied source folder is gone, undo must re-create it
-                m_result.removedDirs << src;
+                m_result.removedDirs.append({src, srcPermissions});
             }
         }
         return true;
