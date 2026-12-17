@@ -429,6 +429,81 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(jumpActs.size() == 1 && jumpActs[0].id == "new-private-window" &&
                       jumpActs[0].execCmd == "firefox --private-window",
                       "AppIndex::parseDesktopActions extracts external app Jump Lists");
+        const auto codeActs = AppIndex::parseDesktopActions(
+            "[Desktop Action open]\nName=Open\nExec=viewer %u --format=%%F %F\n");
+        ARENTO_ASSERT(codeActs.size() == 1 && codeActs[0].execCmd == "viewer  --format=%F",
+                      "AppIndex Jump List actions drop field codes and keep an escaped percent sign");
+
+        {
+            QTemporaryDir apps;
+            QDir(apps.path()).mkpath("user");
+            QDir(apps.path()).mkpath("system");
+            const auto writeFile = [&apps](const QString &rel, const QByteArray &data) {
+                QFile out(apps.path() + "/" + rel);
+                if (out.open(QIODevice::WriteOnly)) out.write(data);
+            };
+            writeFile("system/editor.desktop", "[Desktop Entry]\nName=Editor\nExec=editor %F\n");
+            writeFile("user/editor.desktop",
+                      "[Desktop Entry]\nName=Mijn editor\nExec=myeditor\nTerminal=true\nPath=/tmp\n");
+            writeFile("system/gone.desktop", "[Desktop Entry]\nName=Weg\nExec=weg\n");
+            writeFile("user/gone.desktop", "[Desktop Entry]\nName=Weg\nExec=weg\nHidden=true\n");
+            const auto found = AppIndex::scanApplicationDirs({apps.path() + "/user", apps.path() + "/system"});
+            ARENTO_ASSERT(found.size() == 1 && found[0].name == "Mijn editor" && found[0].workingDir == "/tmp",
+                          "AppIndex::scanApplicationDirs lets user overrides and Hidden=true win");
+            ARENTO_ASSERT(AppIndex::launchCommand(found[0]) ==
+                              (QStringList{"x-terminal-emulator", "-e", "myeditor"}),
+                          "AppIndex::launchCommand runs Terminal=true entries in a terminal");
+
+            // Same Name but another file: stays; Path= escapes are decoded
+            writeFile("system/other.desktop", "[Desktop Entry]\nName=Mijn editor\nExec=other\nPath=/tmp/My\\sProject\n");
+            const auto found2 = AppIndex::scanApplicationDirs({apps.path() + "/user", apps.path() + "/system"});
+            bool sawEscaped = false;
+            for (const auto &fe : found2)
+                sawEscaped = sawEscaped || fe.workingDir == "/tmp/My Project";
+            ARENTO_ASSERT(found2.size() == 2 && sawEscaped,
+                          "AppIndex keeps entries that only share a Name and decodes Path= escapes");
+            QFile::remove(apps.path() + "/system/other.desktop");
+
+            QDir(apps.path()).mkpath("docs/sub");
+            QDir(apps.path()).mkpath("downloads");
+            writeFile("docs/sub/a.txt", "a");
+            writeFile("docs/sub/b.txt", "b");
+            writeFile("downloads/c.txt", "c");
+            const auto indexed = AppIndex::collectIndexFiles({apps.path() + "/docs", apps.path() + "/downloads"}, 2);
+            ARENTO_ASSERT(indexed.size() == 3 && indexed.last().endsWith("/c.txt"),
+                          "AppIndex::collectIndexFiles caps every root on its own");
+
+            // The entry used last comes first, wherever it stands in recently-used.xbel
+            QDir().mkpath(QDir::homePath() + "/.local/share");
+            const QString xbelPath = QDir::homePath() + "/.local/share/recently-used.xbel";
+            QByteArray previous;
+            const bool hadXbel = QFile::exists(xbelPath);
+            { QFile in(xbelPath); if (in.open(QIODevice::ReadOnly)) previous = in.readAll(); }
+            {
+                QFile out(xbelPath);
+                if (out.open(QIODevice::WriteOnly))
+                    out.write(QString("<?xml version=\"1.0\"?><xbel>"
+                                      "<bookmark href=\"file://%1/docs/sub/a.txt\" visited=\"2026-05-02T10:00:00Z\"/>"
+                                      "<bookmark href=\"file://%1/docs/sub/b.txt\" visited=\"2026-05-01T10:00:00Z\"/>"
+                                      "</xbel>").arg(apps.path()).toUtf8());
+            }
+            const auto recent = AppIndex::recentFiles(5);
+            ARENTO_ASSERT(recent.size() == 2 && recent[0].endsWith("/a.txt"),
+                          "AppIndex::recentFiles sorts on the last use");
+            if (hadXbel) {
+                QFile out(xbelPath);
+                if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) out.write(previous);
+            } else {
+                QFile::remove(xbelPath);
+            }
+
+            const QImage folderImg = WinIcons::forAppId("unknown-app-id", 32).pixmap(32, 32).toImage();
+            for (const auto &b : AppIndex::builtinApps()) {
+                if (b.id == "explorer") continue;
+                if (WinIcons::forAppId(b.id, 32).pixmap(32, 32).toImage() == folderImg)
+                    ARENTO_ASSERT(false, qPrintable("WinIcons::forAppId has no own icon for " + b.id));
+            }
+        }
 
         Security::setPin("123456");
         ARENTO_ASSERT(Security::hasPinConfigured() && Security::verifyPin("123456") && !Security::verifyPin("000000"),

@@ -729,6 +729,22 @@ QIcon forAppId(const QString &id, int sz)
     if (id == "camera") return fluentGlyph("camera", sz, QColor("#0067c0"));
     if (id == "trash") return trash(sz);
     if (id == "gaming") return gaming(sz);
+    if (id == "security") return privacyShield(sz);
+    if (id == "weather") return weather(sz);
+    if (id == "contacts") return account(sz);
+    const QColor blue("#0067c0");
+    if (id == "drivers") return fluentGlyph("properties", sz, blue);
+    if (id == "ai") return fluentGlyph("star", sz, QColor("#7c3aed"));
+    if (id == "mediaplayer") return fluentGlyph("run", sz, QColor("#ea580c"));
+    if (id == "maps") return fluentGlyph("location", sz, QColor("#059669"));
+    if (id == "mail") return fluentGlyph("mail", sz, blue);
+    if (id == "phonelink") return fluentGlyph("phone", sz, blue);
+    if (id == "rdp") return fluentGlyph("cast", sz, blue);
+    if (id == "eventviewer") return fluentGlyph("details", sz, blue);
+    if (id == "services") return fluentGlyph("settings", sz, QColor("#52525b"));
+    if (id == "crashes") return fluentGlyph("info", sz, QColor("#dc2626"));
+    if (id == "feedback") return fluentGlyph("edit", sz, blue);
+    if (id == "tips") return fluentGlyph("apps", sz, QColor("#ca8a04"));
     return folder(sz);
 }
 

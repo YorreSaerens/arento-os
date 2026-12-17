@@ -527,10 +527,10 @@ Taskbar::Taskbar(QWidget *parent)
                 if (!matched.isEmpty()) {
                     const auto jActs = AppIndex::desktopActionsForFile(matched.first().desktopFile);
                     for (const auto &ja : jActs) {
-                        m.addAction(ja.name, this, [cmd = ja.execCmd] {
-                            QStringList p = QProcess::splitCommand(cmd);
-                            if (!p.isEmpty()) QProcess::startDetached(p.first(), p.mid(1));
-                        });
+                        // Same Terminal= and Path= handling as the app itself
+                        DesktopAppEntry action = matched.first();
+                        action.execCmd = ja.execCmd;
+                        m.addAction(ja.name, this, [action] { AppIndex::launchApp(action); });
                     }
                     if (!jActs.isEmpty()) m.addSeparator();
                 }

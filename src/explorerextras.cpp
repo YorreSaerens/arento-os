@@ -188,9 +188,11 @@ QList<FolderUsage> scanLargestFolders(const QString &rootDir, int maxFolders)
     QDir root(rootDir);
     if (!root.exists()) return list;
 
-    for (const QFileInfo &sub : root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+    // Hidden folders (.cache, .local, .var) count; symlinks would count data that lives elsewhere
+    const QDir::Filters hiddenNoLinks = QDir::Hidden | QDir::NoSymLinks;
+    for (const QFileInfo &sub : root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | hiddenNoLinks)) {
         qint64 total = 0;
-        QDirIterator it(sub.absoluteFilePath(), QDir::Files, QDirIterator::Subdirectories);
+        QDirIterator it(sub.absoluteFilePath(), QDir::Files | hiddenNoLinks, QDirIterator::Subdirectories);
         int cap = 0;
         while (it.hasNext() && cap < 4000) {
             it.next();
