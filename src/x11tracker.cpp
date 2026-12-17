@@ -273,11 +273,32 @@ void X11WindowTracker::poll()
                     unsigned int ww = 0, wh = 0, bw = 0, depth = 0;
                     if (XGetGeometry(d->display, w, &rootRet, &x, &y, &ww, &wh, &bw, &depth)) {
                         if (XTranslateCoordinates(d->display, w, d->root, 0, 0, &rx, &ry, &childRet)) {
-                            qreal dpr = 1.0;
-                            if (auto *scr = QGuiApplication::primaryScreen())
-                                dpr = qMax<qreal>(1.0, scr->devicePixelRatio());
-                            ew.geometry = QRect(qRound(rx / dpr), qRound(ry / dpr),
-                                                qRound(ww / dpr), qRound(wh / dpr));
+                            // Qt keeps each QScreen's origin in native pixels and only scales
+                            // the screen's logical size by its per-monitor DPR.
+                            const QPoint nativeCenter(rx + static_cast<int>(ww) / 2,
+                                                      ry + static_cast<int>(wh) / 2);
+                            QScreen *matchScr = nullptr;
+                            for (QScreen *scr : QGuiApplication::screens()) {
+                                if (!scr) continue;
+                                const QRect sg = scr->geometry();
+                                const qreal sdpr = qMax<qreal>(1.0, scr->devicePixelRatio());
+                                const QRect nativeBounds(sg.topLeft(),
+                                                         QSize(qRound(sg.width() * sdpr),
+                                                               qRound(sg.height() * sdpr)));
+                                if (nativeBounds.contains(nativeCenter)) {
+                                    matchScr = scr;
+                                    break;
+                                }
+                            }
+                            if (!matchScr)
+                                matchScr = QGuiApplication::primaryScreen();
+                            const qreal dpr = matchScr ? qMax<qreal>(1.0, matchScr->devicePixelRatio()) : 1.0;
+                            const QPoint scrOrigin = matchScr ? matchScr->geometry().topLeft() : QPoint(0, 0);
+                            ew.nativeGeometry = QRect(rx, ry, static_cast<int>(ww), static_cast<int>(wh));
+                            ew.geometry = QRect(scrOrigin.x() + qRound((rx - scrOrigin.x()) / dpr),
+                                                scrOrigin.y() + qRound((ry - scrOrigin.y()) / dpr),
+                                                qRound(ww / dpr),
+                                                qRound(wh / dpr));
                         }
                     }
                 }
@@ -435,13 +456,17 @@ void X11WindowTracker::snapWindow(unsigned long xid, const QRect &targetRect) co
     ev.xclient.data.l[2] = static_cast<long>(maxH);
     XSendEvent(d->display, d->root, False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
 
-    // Convert logical Qt coordinates to native HiDPI screen pixels
-    qreal dpr = 1.0;
-    if (auto *scr = QGuiApplication::primaryScreen())
-        dpr = qMax<qreal>(1.0, scr->devicePixelRatio());
+    // Convert logical Qt coordinates to native HiDPI screen pixels using the target screen's DPR.
+    // Qt's screen geometry origin is already in native pixels; only the offset within the screen
+    // and the window dimensions scale by that screen's DPR.
+    QScreen *scr = QGuiApplication::screenAt(targetRect.center());
+    if (!scr)
+        scr = QGuiApplication::primaryScreen();
+    const qreal dpr = scr ? qMax<qreal>(1.0, scr->devicePixelRatio()) : 1.0;
+    const QPoint scrOrigin = scr ? scr->geometry().topLeft() : QPoint(0, 0);
 
-    const int nx = qRound(targetRect.x() * dpr);
-    const int ny = qRound(targetRect.y() * dpr);
+    const int nx = scrOrigin.x() + qRound((targetRect.x() - scrOrigin.x()) * dpr);
+    const int ny = scrOrigin.y() + qRound((targetRect.y() - scrOrigin.y()) * dpr);
     const unsigned int nw = static_cast<unsigned int>(qMax(200, qRound(targetRect.width() * dpr)));
     const unsigned int nh = static_cast<unsigned int>(qMax(160, qRound(targetRect.height() * dpr)));
 

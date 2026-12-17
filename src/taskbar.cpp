@@ -7,6 +7,8 @@
 #include "appindex.h"
 #include "asyncproc.h"
 #include "displaybackend.h"
+#include <QGuiApplication>
+#include <QScreen>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QPushButton>
@@ -968,8 +970,24 @@ QList<ExternalWindow> Taskbar::filterWindowsForScreen(const QList<ExternalWindow
 {
     if (!onlyThisScreen || !screenRect.isValid())
         return all;
+    QRect nativeScreenRect;
+    for (QScreen *scr : QGuiApplication::screens()) {
+        if (scr && scr->geometry() == screenRect) {
+            const qreal dpr = qMax<qreal>(1.0, scr->devicePixelRatio());
+            nativeScreenRect = QRect(screenRect.topLeft(),
+                                     QSize(qRound(screenRect.width() * dpr),
+                                           qRound(screenRect.height() * dpr)));
+            break;
+        }
+    }
     QList<ExternalWindow> filtered;
     for (const auto &ew : all) {
+        if (nativeScreenRect.isValid() && ew.nativeGeometry.isValid()) {
+            if (nativeScreenRect.contains(ew.nativeGeometry.center())
+                || nativeScreenRect.intersects(ew.nativeGeometry))
+                filtered << ew;
+            continue;
+        }
         if (!ew.geometry.isValid()) {
             filtered << ew;
             continue;

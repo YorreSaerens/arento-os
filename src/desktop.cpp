@@ -412,7 +412,7 @@ Desktop::Desktop(QWidget *parent)
             m_windows[m_activeWindowId]->snapTo(zone);
         } else if (m_x11 && m_x11->activeWindowXid() != 0) {
             const unsigned long xid = m_x11->activeWindowXid();
-            m_x11->snapWindow(xid, zoneToRect(zone));
+            m_x11->snapWindow(xid, zoneToRect(zone).translated(mapToGlobal(QPoint(0, 0))));
             if (m_lastSnappedExtXid != 0 && m_lastSnappedExtXid != xid) {
                 m_extSnapGroups.insert(xid, m_lastSnappedExtXid);
                 m_extSnapGroups.insert(m_lastSnappedExtXid, xid);
@@ -542,7 +542,7 @@ Desktop::Desktop(QWidget *parent)
         const bool chosenIsRight = (zone == WinWindow::SnapRight || zone == WinWindow::SnapRightOneThird);
         const bool chosenIsLeft  = (zone == WinWindow::SnapLeft  || zone == WinWindow::SnapLeftTwoThirds);
         if (chosenIsLeft || chosenIsRight) {
-            m_x11->snapWindow(xid, chosenIsLeft ? split.first : split.second);
+            m_x11->snapWindow(xid, (chosenIsLeft ? split.first : split.second).translated(mapToGlobal(QPoint(0, 0))));
             m_snapPair = {};
             if (m_lastSnappedExtXid != 0 && m_lastSnappedExtXid != xid) {
                 m_extSnapGroups.insert(xid, m_lastSnappedExtXid);
@@ -678,7 +678,7 @@ Desktop::Desktop(QWidget *parent)
             if (m_windows.contains(m_activeWindowId))
                 m_windows[m_activeWindowId]->snapTo(WinWindow::SnapLeft);
             else if (m_x11 && m_x11->activeWindowXid() != 0)
-                m_x11->snapWindow(m_x11->activeWindowXid(), QRect(0, 0, wa.width() / 2, wa.height()));
+                m_x11->snapWindow(m_x11->activeWindowXid(), QRect(0, 0, wa.width() / 2, wa.height()).translated(mapToGlobal(QPoint(0, 0))));
             break;
         }
         case GlobalHotkeyManager::ActSnapRight: {
@@ -686,7 +686,7 @@ Desktop::Desktop(QWidget *parent)
             if (m_windows.contains(m_activeWindowId))
                 m_windows[m_activeWindowId]->snapTo(WinWindow::SnapRight);
             else if (m_x11 && m_x11->activeWindowXid() != 0)
-                m_x11->snapWindow(m_x11->activeWindowXid(), QRect(wa.width() / 2, 0, wa.width() - wa.width() / 2, wa.height()));
+                m_x11->snapWindow(m_x11->activeWindowXid(), QRect(wa.width() / 2, 0, wa.width() - wa.width() / 2, wa.height()).translated(mapToGlobal(QPoint(0, 0))));
             break;
         }
         case GlobalHotkeyManager::ActSnapUp: {
@@ -694,7 +694,7 @@ Desktop::Desktop(QWidget *parent)
             if (m_windows.contains(m_activeWindowId) && !m_windows[m_activeWindowId]->isMaximizedState())
                 m_windows[m_activeWindowId]->toggleMaximize();
             else if (m_x11 && m_x11->activeWindowXid() != 0)
-                m_x11->snapWindow(m_x11->activeWindowXid(), wa);
+                m_x11->snapWindow(m_x11->activeWindowXid(), wa.translated(mapToGlobal(QPoint(0, 0))));
             break;
         }
         case GlobalHotkeyManager::ActTaskView:
@@ -4077,7 +4077,7 @@ void Desktop::onExternalWindowSnapped(unsigned long xid, int zoneInt)
         }
     };
 
-    m_x11->snapWindow(xid, zoneRect(zone));
+    m_x11->snapWindow(xid, zoneRect(zone).translated(mapToGlobal(QPoint(0, 0))));
     m_lastSnappedExtXid = xid;
 
     WinWindow::SnapZone opposite = WinWindow::SnapNone;
@@ -4158,9 +4158,9 @@ void Desktop::applySnapSplitRatio(double ratio)
             rw->setGeometry(rects.second);
     }
     if (m_x11 && m_snapPair.leftExtXid != 0)
-        m_x11->snapWindow(m_snapPair.leftExtXid, rects.first);
+        m_x11->snapWindow(m_snapPair.leftExtXid, rects.first.translated(mapToGlobal(QPoint(0, 0))));
     if (m_x11 && m_snapPair.rightExtXid != 0)
-        m_x11->snapWindow(m_snapPair.rightExtXid, rects.second);
+        m_x11->snapWindow(m_snapPair.rightExtXid, rects.second.translated(mapToGlobal(QPoint(0, 0))));
 }
 
 void Desktop::onAeroShake(int id)
@@ -4477,17 +4477,17 @@ void Desktop::keyPressEvent(QKeyEvent *e)
             if (m_windows.contains(m_activeWindowId))
                 m_windows[m_activeWindowId]->snapTo(WinWindow::SnapLeft);
             else if (m_x11 && m_x11->activeWindowXid() != 0)
-                m_x11->snapWindow(m_x11->activeWindowXid(), QRect(0, 0, workArea.width() / 2, workArea.height()));
+                m_x11->snapWindow(m_x11->activeWindowXid(), QRect(0, 0, workArea.width() / 2, workArea.height()).translated(mapToGlobal(QPoint(0, 0))));
         } else if (e->key() == Qt::Key_Right) {
             if (m_windows.contains(m_activeWindowId))
                 m_windows[m_activeWindowId]->snapTo(WinWindow::SnapRight);
             else if (m_x11 && m_x11->activeWindowXid() != 0)
-                m_x11->snapWindow(m_x11->activeWindowXid(), QRect(workArea.width() / 2, 0, workArea.width() - workArea.width() / 2, workArea.height()));
+                m_x11->snapWindow(m_x11->activeWindowXid(), QRect(workArea.width() / 2, 0, workArea.width() - workArea.width() / 2, workArea.height()).translated(mapToGlobal(QPoint(0, 0))));
         } else if (e->key() == Qt::Key_Up) {
             if (m_windows.contains(m_activeWindowId) && !m_windows[m_activeWindowId]->isMaximizedState())
                 m_windows[m_activeWindowId]->toggleMaximize();
             else if (m_x11 && m_x11->activeWindowXid() != 0)
-                m_x11->snapWindow(m_x11->activeWindowXid(), workArea);
+                m_x11->snapWindow(m_x11->activeWindowXid(), workArea.translated(mapToGlobal(QPoint(0, 0))));
         }
     } else if ((mods & Qt::AltModifier) && (e->key() == Qt::Key_Tab || e->key() == Qt::Key_Backtab)) {
         stepAltTab((e->key() == Qt::Key_Backtab || (mods & Qt::ShiftModifier)) ? -1 : +1);
