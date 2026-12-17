@@ -3,6 +3,8 @@
 #include <QDBusConnectionInterface>
 #include <QDBusError>
 #include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QDir>
 #include <QFileInfo>
 #include <QUrl>
@@ -71,6 +73,42 @@ bool ShellIpc::forwardToRunningShell(const QString &appId, const QStringList &fi
         && reply.arguments().constFirst().toBool();
 }
 
+void ShellIpc::forwardToRunningShellAsync(const QString &appId, const QStringList &files, QObject *context,
+                                          std::function<void(bool)> done)
+{
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        if (done) done(false);
+        return;
+    }
+    // No registration check first (that would block): without a shell the call itself fails
+    QDBusMessage msg = QDBusMessage::createMethodCall(QString::fromLatin1(kService), QString::fromLatin1(kPath),
+                                                      QString::fromLatin1(kInterface), QStringLiteral("OpenApp"));
+    msg << appId << files;
+    msg.setAutoStartService(false);
+    auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg, 5000), context);
+    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, context, [context, done](QDBusPendingCallWatcher *w) {
+        w->deleteLater();
+        const QDBusPendingReply<bool> reply = *w;
+        if (!reply.isError() || reply.error().type() != QDBusError::NoReply) {
+            if (done) done(!reply.isError() && reply.value());
+            return;
+        }
+        // NoReply: a busy shell still carries the request out later, but a shell that went away
+        // does not (see forwardToRunningShell). Ask the bus which of the two it is.
+        QDBusMessage ask = QDBusMessage::createMethodCall(
+            QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
+            QStringLiteral("org.freedesktop.DBus"), QStringLiteral("NameHasOwner"));
+        ask << QString::fromLatin1(kService);
+        auto *owner = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(ask, 5000), context);
+        QObject::connect(owner, &QDBusPendingCallWatcher::finished, context, [done](QDBusPendingCallWatcher *o) {
+            o->deleteLater();
+            const QDBusPendingReply<bool> there = *o;
+            if (done) done(!there.isError() && there.value());
+        });
+    });
+}
+
 bool ShellIpc::isKnownSetting(const QString &key)
 {
     static const QStringList keys = {"theme", "wallpaper", "backgroundColor", "taskbarAlignment",
@@ -80,19 +118,26 @@ bool ShellIpc::isKnownSetting(const QString &key)
     return keys.contains(key);
 }
 
-bool ShellIpc::sendSetting(const QString &key, const QStringList &values)
+void ShellIpc::sendSetting(const QString &key, const QStringList &values, QObject *context,
+                           std::function<void(bool)> done)
 {
-    if (!isKnownSetting(key))
-        return false;
     auto bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected())
-        return false;
+    if (!isKnownSetting(key) || !bus.isConnected()) {
+        if (done) done(false);
+        return;
+    }
     QDBusMessage msg = QDBusMessage::createMethodCall(QString::fromLatin1(kService), QString::fromLatin1(kPath),
                                                       QString::fromLatin1(kInterface), QStringLiteral("ApplySetting"));
     msg << key << values;
-    const QDBusMessage reply = bus.call(msg, QDBus::Block, 3000);
-    return reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()
-        && reply.arguments().constFirst().toBool();
+    const QDBusPendingCall call = bus.asyncCall(msg, 3000);
+    if (!done || !context)
+        return;
+    auto *watcher = new QDBusPendingCallWatcher(call, context);
+    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, context, [done](QDBusPendingCallWatcher *w) {
+        w->deleteLater();
+        const QDBusPendingReply<bool> reply = *w;
+        done(!reply.isError() && reply.value());
+    });
 }
 
 bool ShellIpc::notify(const QString &appName, const QString &summary, const QString &body)
@@ -122,9 +167,12 @@ bool ShellIpc::ApplySetting(const QString &key, const QStringList &values)
 {
     if (!isKnownSetting(key))
         return false;
+    const bool outer = m_refused; // a nested call must not wipe the outer verdict
     m_refused = false;
     emit settingRequested(key, values);
-    return !m_refused;
+    const bool accepted = !m_refused;
+    m_refused = outer;
+    return accepted;
 }
 
 ThemeFollower::ThemeFollower(QObject *parent)

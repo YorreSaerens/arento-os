@@ -4036,45 +4036,52 @@ OobeWizard::OobeWizard(QWidget *parent)
     wifiRow->addWidget(wifiScanBtn);
     l1->addLayout(wifiRow);
 
-    auto scanWifi = [wifiList, netStatus]() {
+    // Two nmcli calls one after the other, both asynchronous: the wizard stays responsive
+    auto scanGeneration = std::make_shared<int>(0); // only the latest scan may show its results
+    auto scanWifi = [wifiList, netStatus, scanGeneration]() {
+        const int generation = ++*scanGeneration;
         wifiList->clear();
-        QProcess st;
-        st.start("nmcli", {"-t", "-f", "TYPE,STATE,CONNECTION", "dev"});
-        bool wiredConnected = false;
-        QString activeName;
-        if (st.waitForFinished(2000)) {
-            const QStringList lines = QString::fromUtf8(st.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
-            for (const QString &ln : lines) {
+        wifiList->addItem("Netwerken zoeken...");
+        AsyncProc::run("nmcli", {"-t", "-f", "TYPE,STATE,CONNECTION", "dev"}, wifiList,
+                       [wifiList, netStatus, scanGeneration, generation](int, const QString &stOut, const QString &) {
+            if (generation != *scanGeneration)
+                return;
+            bool wiredConnected = false;
+            QString activeName;
+            const QStringList stLines = stOut.split('\n', Qt::SkipEmptyParts);
+            for (const QString &ln : stLines) {
                 const QStringList parts = SysBackends::splitNmcliTerse(ln);
                 if (parts.size() >= 3 && parts[1] == "connected") {
                     wiredConnected = true;
                     activeName = parts[2] + " (" + parts[0] + ")";
                 }
             }
-        }
-        netStatus->setText(wiredConnected
-            ? QString("✓ Verbonden met: %1").arg(activeName)
-            : "Geen actieve verbinding gevonden — kies een Wi-Fi-netwerk of klik Volgende.");
+            netStatus->setText(wiredConnected
+                ? QString("✓ Verbonden met: %1").arg(activeName)
+                : "Geen actieve verbinding gevonden — kies een Wi-Fi-netwerk of klik Volgende.");
 
-        QProcess wp;
-        wp.start("nmcli", {"-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list"});
-        if (wp.waitForFinished(3000)) {
-            const QStringList lines = QString::fromUtf8(wp.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
-            for (const QString &ln : lines) {
-                const QStringList parts = SysBackends::splitNmcliTerse(ln);
-                if (parts.size() >= 2 && !parts[0].trimmed().isEmpty()) {
-                    const QString sec = parts.size() >= 3 && !parts[2].isEmpty() ? parts[2] : "Open";
-                    auto *it = new QListWidgetItem(QString("📶  %1   (%2%  •  %3)").arg(parts[0], parts[1], sec));
-                    it->setData(Qt::UserRole, parts[0]);
-                    wifiList->addItem(it);
+            AsyncProc::run("nmcli", {"-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list"}, wifiList,
+                           [wifiList, wiredConnected, scanGeneration, generation](int, const QString &wpOut, const QString &) {
+                if (generation != *scanGeneration)
+                    return;
+                wifiList->clear();
+                const QStringList lines = wpOut.split('\n', Qt::SkipEmptyParts);
+                for (const QString &ln : lines) {
+                    const QStringList parts = SysBackends::splitNmcliTerse(ln);
+                    if (parts.size() >= 2 && !parts[0].trimmed().isEmpty()) {
+                        const QString sec = parts.size() >= 3 && !parts[2].isEmpty() ? parts[2] : "Open";
+                        auto *it = new QListWidgetItem(QString("📶  %1   (%2%  •  %3)").arg(parts[0], parts[1], sec));
+                        it->setData(Qt::UserRole, parts[0]);
+                        wifiList->addItem(it);
+                    }
                 }
-            }
-        }
-        if (wifiList->count() == 0) {
-            wifiList->addItem(wiredConnected
-                ? "Bekabelde Ethernet-verbinding actief (geen Wi-Fi-adapter vereist)"
-                : "Geen Wi-Fi-netwerken in bereik — je kunt deze stap veilig overslaan.");
-        }
+                if (wifiList->count() == 0) {
+                    wifiList->addItem(wiredConnected
+                        ? "Bekabelde Ethernet-verbinding actief (geen Wi-Fi-adapter vereist)"
+                        : "Geen Wi-Fi-netwerken in bereik — je kunt deze stap veilig overslaan.");
+                }
+            }, 15000);
+        }, 5000);
     };
     connect(wifiScanBtn, &QPushButton::clicked, this, scanWifi);
     connect(wifiConnBtn, &QPushButton::clicked, this, [wifiList, wifiPass, netStatus] {

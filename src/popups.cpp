@@ -1920,6 +1920,8 @@ void QuickSettingsPopup::rebuildScrollableTiles()
                 SysBackends::setAirplaneMode(on);
                 setTileState("wifi", !on);
                 setTileState("bluetooth", !on);
+                if (on)
+                    setTileState("hotspot", false); // the radio goes off, so does the hotspot
             };
         } else if (id == "nightlight") {
             iconFn = WinIcons::nightLight; caption = "Nachtlamp";
@@ -3007,6 +3009,7 @@ KeyboardPopup::KeyboardPopup(QWidget *parent)
         const QString sLbl = k.shortLbl;
         const QString xkb = k.xkb;
         const int myIdx = idx;
+        b->setProperty("xkb", xkb);
         connect(b, &QPushButton::clicked, this, [this, myIdx, sLbl, xkb] {
             if (!SysBackends::applyKeyboardLayout(xkb))
                 return; // keep the previous selection
@@ -3040,6 +3043,16 @@ KeyboardPopup::KeyboardPopup(QWidget *parent)
 
     outer->addWidget(body, 1);
     outer->addWidget(footer);
+}
+
+void KeyboardPopup::showEvent(QShowEvent *event)
+{
+    // The layout may have been changed in Settings since the last time
+    const QString saved = SysBackends::savedKeyboardLayout();
+    for (int i = 0; i < m_items.size(); ++i)
+        if (m_items[i]->property("xkb").toString() == saved)
+            setActiveIndex(i);
+    QWidget::showEvent(event);
 }
 
 void KeyboardPopup::setActiveIndex(int idx)

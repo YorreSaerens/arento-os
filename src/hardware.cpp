@@ -1,4 +1,5 @@
 #include "hardware.h"
+#include "asyncproc.h"
 #include "fluentfont.h"
 #include "acrylic.h"
 #include "popups.h"
@@ -17,15 +18,9 @@
 
 namespace Hardware {
 
-QList<HardwareDevice> scanPciDevices()
+QList<HardwareDevice> parsePciDevices(const QString &text)
 {
     QList<HardwareDevice> out;
-    QProcess p;
-    p.start("lspci", {"-nnk"});
-    if (!p.waitForFinished(2000))
-        return out;
-
-    const QString text = QString::fromUtf8(p.readAllStandardOutput());
     HardwareDevice cur;
     bool active = false;
     auto flush = [&] {
@@ -73,37 +68,6 @@ QList<HardwareDevice> scanPciDevices()
         }
     }
     flush();
-    return out;
-}
-
-QStringList scanBluetoothBattery()
-{
-    QStringList out;
-    QProcess p;
-    p.start("upower", {"-d"});
-    if (!p.waitForFinished(1200))
-        return out;
-    bool isExternalDevice = false;
-    QString model;
-    for (const QString &ln : QString::fromUtf8(p.readAllStandardOutput()).split('\n')) {
-        if (ln.startsWith("Device:")) {
-            const QString devPath = ln.mid(7).trimmed();
-            // Skip internal laptop batteries, AC line power, and synthetic DisplayDevice
-            isExternalDevice = !devPath.contains("battery_BAT", Qt::CaseInsensitive)
-                               && !devPath.contains("line_power_", Qt::CaseInsensitive)
-                               && !devPath.endsWith("DisplayDevice");
-            model.clear();
-            continue;
-        }
-        if (!isExternalDevice)
-            continue;
-        const QString t = ln.trimmed();
-        if (t.startsWith("model:")) model = t.mid(6).trimmed();
-        else if (t.startsWith("percentage:") && !model.isEmpty()) {
-            out << QString("%1 — %2").arg(model, t.mid(11).trimmed());
-            model.clear();
-        }
-    }
     return out;
 }
 
@@ -309,15 +273,16 @@ DriverManagerApp::DriverManagerApp(QWidget *parent)
     bundleRow->addWidget(fwBtn);
     vl->addLayout(bundleRow);
 
-    // Secure Boot MOK check for NVIDIA kernel modules
-    QProcess sb;
-    sb.start("mokutil", {"--sb-state"});
-    if (sb.waitForFinished(600) && QString::fromUtf8(sb.readAllStandardOutput()).contains("SecureBoot enabled", Qt::CaseInsensitive)) {
+    // Secure Boot MOK check for NVIDIA kernel modules: the warning appears here once mokutil answers
+    const int sbIndex = vl->count();
+    AsyncProc::run("mokutil", {"--sb-state"}, this, [this, vl, sbIndex](int, const QString &out, const QString &) {
+        if (!out.contains("SecureBoot enabled", Qt::CaseInsensitive))
+            return;
         auto *sbWarn = new QLabel("<b>Secure Boot actief:</b> Bij installatie van propriëtaire NVIDIA-drivers is een eenmalige MOK-sleutelregistratie bij herstart vereist.", this);
         sbWarn->setWordWrap(true);
         sbWarn->setStyleSheet("background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; border-radius: 6px; padding: 6px 10px; font-size: 11px;");
-        vl->addWidget(sbWarn);
-    }
+        vl->insertWidget(qMin(sbIndex, vl->count()), sbWarn);
+    }, 3000);
 
     m_status = new QLabel("Klaar.", this);
     m_status->setStyleSheet("font-size: 11px; color: #71717a;");
@@ -331,52 +296,59 @@ void DriverManagerApp::refreshDevices()
 {
     auto *vl = qobject_cast<QVBoxLayout *>(m_listBox->layout());
     if (!vl) return;
-    while (QLayoutItem *it = vl->takeAt(0)) {
-        if (it->widget()) it->widget()->deleteLater();
-        delete it;
-    }
-
-    const auto devs = Hardware::scanPciDevices();
-    for (const auto &d : devs) {
-        auto *card = new QWidget(m_listBox);
-        card->setObjectName("drvCard");
-        auto *hl = new QHBoxLayout(card);
-        hl->setContentsMargins(16, 12, 16, 12);
-        hl->setSpacing(12);
-
-        auto *info = new QVBoxLayout();
-        info->setSpacing(3);
-        info->addWidget(new QLabel(QString("<b>%1</b>  —  %2").arg(d.category, d.name), card));
-        auto *drv = new QLabel(QString("Actief kernel-stuurprogramma: <b>%1</b>")
-            .arg(d.driverInUse.isEmpty() ? "Standaard / niet geladen" : d.driverInUse), card);
-        drv->setStyleSheet("font-size: 11px; color: #71717a;");
-        info->addWidget(drv);
-        hl->addLayout(info, 1);
-
-        if (!d.recommendedPkg.isEmpty()) {
-            auto *ib = new QPushButton("Driver installeren", card);
-            ib->setObjectName("primaryBtn");
-            ib->setFocusPolicy(Qt::NoFocus);
-            const QString pkg = d.recommendedPkg;
-            connect(ib, &QPushButton::clicked, this, [this, pkg] {
-                m_status->setText("Stuurprogramma installeren: " + pkg);
-                QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c",
-                    QString("sudo apt-get update && sudo apt-get install -y %1; read -p 'Klaar. Druk op Enter...'").arg(pkg)});
-            });
-            hl->addWidget(ib);
-        } else if (!d.driverInUse.isEmpty()) {
-            auto *ok = new QLabel("Geïnstalleerd", card);
-            ok->setStyleSheet("background: #dcfce7; color: #15803d; border-radius: 5px; padding: 4px 10px; font-size: 11px; font-weight: bold;");
-            hl->addWidget(ok);
-        } else {
-            auto *warn = new QLabel("Geen driver geladen", card);
-            warn->setStyleSheet("background: #fef3c7; color: #b45309; border-radius: 5px; padding: 4px 10px; font-size: 11px; font-weight: bold;");
-            hl->addWidget(warn);
+    // lspci can be slow: the cards appear when it has answered; a newer scan wins
+    const int generation = property("scanGen").toInt() + 1;
+    setProperty("scanGen", generation);
+    m_status->setText("Hardware scannen...");
+    AsyncProc::run("lspci", {"-nnk"}, this, [this, vl, generation](int code, const QString &lspciOut, const QString &) {
+        if (property("scanGen").toInt() != generation)
+            return;
+        while (QLayoutItem *it = vl->takeAt(0)) {
+            if (it->widget()) it->widget()->deleteLater();
+            delete it;
         }
-        vl->addWidget(card);
-    }
-    vl->addStretch();
-    m_status->setText(QString("%1 PCI-hardwareapparaat/apparaten gedetecteerd.").arg(devs.size()));
+        const auto devs = code == 0 ? Hardware::parsePciDevices(lspciOut) : QList<HardwareDevice>();
+        for (const auto &d : devs) {
+            auto *card = new QWidget(m_listBox);
+            card->setObjectName("drvCard");
+            auto *hl = new QHBoxLayout(card);
+            hl->setContentsMargins(16, 12, 16, 12);
+            hl->setSpacing(12);
+
+            auto *info = new QVBoxLayout();
+            info->setSpacing(3);
+            info->addWidget(new QLabel(QString("<b>%1</b>  —  %2").arg(d.category, d.name), card));
+            auto *drv = new QLabel(QString("Actief kernel-stuurprogramma: <b>%1</b>")
+                .arg(d.driverInUse.isEmpty() ? "Standaard / niet geladen" : d.driverInUse), card);
+            drv->setStyleSheet("font-size: 11px; color: #71717a;");
+            info->addWidget(drv);
+            hl->addLayout(info, 1);
+
+            if (!d.recommendedPkg.isEmpty()) {
+                auto *ib = new QPushButton("Driver installeren", card);
+                ib->setObjectName("primaryBtn");
+                ib->setFocusPolicy(Qt::NoFocus);
+                const QString pkg = d.recommendedPkg;
+                connect(ib, &QPushButton::clicked, this, [this, pkg] {
+                    m_status->setText("Stuurprogramma installeren: " + pkg);
+                    QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c",
+                        QString("sudo apt-get update && sudo apt-get install -y %1; read -p 'Klaar. Druk op Enter...'").arg(pkg)});
+                });
+                hl->addWidget(ib);
+            } else if (!d.driverInUse.isEmpty()) {
+                auto *ok = new QLabel("Geïnstalleerd", card);
+                ok->setStyleSheet("background: #dcfce7; color: #15803d; border-radius: 5px; padding: 4px 10px; font-size: 11px; font-weight: bold;");
+                hl->addWidget(ok);
+            } else {
+                auto *warn = new QLabel("Geen driver geladen", card);
+                warn->setStyleSheet("background: #fef3c7; color: #b45309; border-radius: 5px; padding: 4px 10px; font-size: 11px; font-weight: bold;");
+                hl->addWidget(warn);
+            }
+            vl->addWidget(card);
+        }
+        vl->addStretch();
+        m_status->setText(QString("%1 PCI-hardwareapparaat/apparaten gedetecteerd.").arg(devs.size()));
+    }, 5000);
 }
 
 void DriverManagerApp::setDarkTheme(bool dark)

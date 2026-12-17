@@ -604,12 +604,10 @@ void EmojiPickerDialog::populateGrid(QWidget *container, const QString &filter, 
 // ============================================================================
 namespace Accessibility {
 
-static QString primaryOutputName()
+// Name of the first connected output in the text of `xrandr --query`
+static QString primaryOutputName(const QString &xrandrOutput)
 {
-    QProcess p;
-    p.start("xrandr", {"--query"});
-    if (!p.waitForFinished(2000)) return {};
-    for (const QString &ln : QString::fromUtf8(p.readAllStandardOutput()).split('\n')) {
+    for (const QString &ln : xrandrOutput.split('\n')) {
         if (ln.contains(" connected"))
             return ln.split(' ').first();
     }
@@ -622,9 +620,6 @@ void applyColorFilter(const QString &mode)
     cfg.setValue("accessibility/colorFilter", mode);
     if (mode != QLatin1String("Uit"))
         cfg.setValue("accessibility/lastColorFilter", mode);
-    const QString out = primaryOutputName();
-    if (out.isEmpty()) return;
-
     // Color-blindness / visual comfort gamma profiles via xrandr
     QString gamma = "1.0:1.0:1.0";
     if (mode == "Deuteranopie")     gamma = "1.05:0.82:1.0";
@@ -632,7 +627,15 @@ void applyColorFilter(const QString &mode)
     else if (mode == "Tritanopie")  gamma = "1.0:0.96:0.78";
     else if (mode == "Grijswaarden") gamma = "0.92:0.92:0.92";
 
-    QProcess::startDetached("xrandr", {"--output", out, "--gamma", gamma});
+    // Asynchronous: the output name comes from xrandr, the filter follows when it has answered
+    const int request = ++AsyncProc::screenGammaRequest();
+    AsyncProc::run("xrandr", {"--query"}, qApp, [gamma, request](int, const QString &xrandrOut, const QString &) {
+        if (request != AsyncProc::screenGammaRequest())
+            return;
+        const QString out = primaryOutputName(xrandrOut);
+        if (!out.isEmpty())
+            QProcess::startDetached("xrandr", {"--output", out, "--gamma", gamma});
+    }, 3000);
 }
 
 QString currentColorFilter()

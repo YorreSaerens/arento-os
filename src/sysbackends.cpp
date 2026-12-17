@@ -526,6 +526,7 @@ int nightLightStrength()
 
 void setNightLight(bool on, int strengthPct)
 {
+    ++AsyncProc::screenGammaRequest(); // a colour filter query still under way is outdated now
     QSettings cfg("Arento", "ArentoOS");
     cfg.setValue("display/nightlight", on);
     if (strengthPct >= 0)

@@ -225,13 +225,38 @@ private:
     QVBoxLayout *m_bodyLayout = nullptr;
 };
 
-QString runQuickCmd(const QString &prog, const QStringList &args, int timeoutMs = 1500)
+// Output of a program without blocking the GUI: onDone(text) runs on the GUI thread, and not at
+// all once `context` is gone. A program that hangs is killed after timeoutMs (empty text).
+void runQuickCmdAsync(const QString &prog, const QStringList &args, QObject *context,
+                      std::function<void(const QString &)> onDone, int timeoutMs = 3000)
 {
-    QProcess p;
-    p.start(prog, args);
-    if (p.waitForFinished(timeoutMs))
-        return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
-    return QString();
+    AsyncProc::run(prog, args, context, [onDone](int, const QString &out, const QString &) {
+        onDone(out);
+    }, timeoutMs);
+}
+
+// Placeholder in a page whose rows are built (build(layout, output)) once the program has answered
+QWidget *makeAsyncRows(QWidget *parent, const QString &prog, const QStringList &args,
+                       std::function<void(QVBoxLayout *, const QString &)> build, int spacing = 8)
+{
+    auto *box = new QWidget(parent);
+    auto *lay = new QVBoxLayout(box);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(spacing);
+    runQuickCmdAsync(prog, args, box, [lay, build](const QString &out) { build(lay, out); });
+    return box;
+}
+
+// Slow work (several programs, D-Bus, big directory scans) on a worker thread: work() must not
+// touch widgets; done(result) runs on the GUI thread, and not at all once `context` is gone.
+template <typename T>
+void runBackground(QObject *context, std::function<T()> work, std::function<void(const T &)> done)
+{
+    auto result = std::make_shared<T>();
+    QThread *th = QThread::create([result, work] { *result = work(); });
+    QObject::connect(th, &QThread::finished, th, &QObject::deleteLater);
+    QObject::connect(th, &QThread::finished, context, [result, done] { done(*result); });
+    th->start();
 }
 
 void applyNightLightGamma(bool on, int strengthPct)
@@ -268,14 +293,12 @@ QString readCpuModel()
     return QString("%1-core Processor").arg(QThread::idealThreadCount());
 }
 
-QStringList queryXrandrModes()
+QStringList parseXrandrModes(const QString &xrandrOut)
 {
     QStringList modes;
-    QProcess proc;
-    proc.start("xrandr", {"--query"});
-    if (proc.waitForFinished(1500)) {
+    {
         const QRegularExpression re("^\\s*(\\d{3,4}x\\d{3,4})\\s+");
-        for (const QString &line : QString::fromUtf8(proc.readAllStandardOutput()).split('\n')) {
+        for (const QString &line : xrandrOut.split('\n')) {
             const auto m = re.match(line);
             if (m.hasMatch() && !modes.contains(m.captured(1)))
                 modes << m.captured(1);
@@ -286,13 +309,11 @@ QStringList queryXrandrModes()
     return modes;
 }
 
-QStringList queryAudioSinks()
+QStringList parseAudioSinks(const QString &pactlOut)
 {
     QStringList sinks;
-    QProcess proc;
-    proc.start("pactl", {"list", "short", "sinks"});
-    if (proc.waitForFinished(1500)) {
-        for (const QString &line : QString::fromUtf8(proc.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts)) {
+    {
+        for (const QString &line : pactlOut.split('\n', Qt::SkipEmptyParts)) {
             const auto cols = line.split('\t');
             if (cols.size() >= 2)
                 sinks << cols[1].trimmed();
@@ -369,6 +390,18 @@ QWidget *makeToggleRow(const QString &iconKey, const QString &title, const QStri
     hl->addSpacing(6);
     hl->addWidget(sw);
     return card;
+}
+
+// Shows a state read from the system on a makeToggleRow() card without running its action
+void showToggleState(QWidget *row, bool on)
+{
+    if (auto *sw = row->findChild<QAbstractButton *>()) {
+        const QSignalBlocker blocker(sw);
+        sw->setChecked(on);
+        sw->update();
+    }
+    if (auto *state = row->findChild<QLabel *>(QStringLiteral("cardSub")))
+        state->setText(on ? "Aan" : "Uit");
 }
 
 // Grey out a toggle that cannot work on this system and explain why (instead of a fake switch)
@@ -1266,12 +1299,15 @@ QWidget *SettingsApp::createHomePage()
     pcCol->addWidget(pcSubLbl);
     pcCol->addWidget(renameBtn);
 
-    const auto homeConn = SysBackends::queryNmConnectivity();
-    const bool homeUp = homeConn == SysBackends::ConnectivityState::Full || homeConn == SysBackends::ConnectivityState::Limited
-                        || homeConn == SysBackends::ConnectivityState::Portal;
-    auto *wifiInfo = new QLabel(QString("<b>Netwerk</b><br><span style='color:%1;'>%2</span>")
-        .arg(homeUp ? "#16a34a" : (homeConn == SysBackends::ConnectivityState::Unknown ? "#71717a" : "#dc2626"),
-             homeUp ? "Verbonden" : (homeConn == SysBackends::ConnectivityState::Unknown ? "Onbekend" : "Niet verbonden")), page);
+    auto *wifiInfo = new QLabel("<b>Netwerk</b><br><span style='color:#71717a;'>Controleren\u2026</span>", page);
+    runBackground<SysBackends::ConnectivityState>(wifiInfo, [] { return SysBackends::queryNmConnectivity(); },
+        [wifiInfo](const SysBackends::ConnectivityState &conn) {
+        const bool unknown = conn == SysBackends::ConnectivityState::Unknown;
+        const bool up = !unknown && conn != SysBackends::ConnectivityState::None;
+        wifiInfo->setText(QString("<b>Netwerk</b><br><span style='color:%1;'>%2</span>")
+            .arg(up ? "#16a34a" : (unknown ? "#71717a" : "#dc2626"),
+                 up ? "Verbonden" : (unknown ? "Onbekend" : "Niet verbonden")));
+    });
     auto *updInfo = new QLabel(page);
     startUpdateStatusCheck(updInfo);
     topRow->addWidget(thumb);
@@ -1339,10 +1375,15 @@ QWidget *SettingsApp::createHomePage()
         }));
     layout->addWidget(persCard);
 
-    layout->addWidget(makeToggleRow("bluetooth", "Bluetooth", "Apparaten detecteren en verbinden",
-        runQuickCmd("env", {"LC_ALL=C", "bluetoothctl", "show"}).contains("Powered: yes"), m_dark, page, [](bool on) {
+    QWidget *homeBtRow = makeToggleRow("bluetooth", "Bluetooth", "Apparaten detecteren en verbinden",
+        false, m_dark, page, [](bool on) {
         QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"});
-    }));
+    });
+    layout->addWidget(homeBtRow);
+    runQuickCmdAsync("env", {"LC_ALL=C", "bluetoothctl", "show"}, page, [homeBtRow](const QString &out) {
+        if (!out.isEmpty())
+            showToggleState(homeBtRow, out.contains("Powered: yes"));
+    });
     layout->addStretch();
     return page;
 }
@@ -1637,54 +1678,57 @@ QWidget *SettingsApp::createDisplaySubpage()
             }
         }));
 
-    const QStringList modes = queryXrandrModes();
-    int curIdx = 0;
-    if (auto *scr = QGuiApplication::primaryScreen()) {
-        const QString cur = QString("%1x%2").arg(scr->geometry().width()).arg(scr->geometry().height());
-        curIdx = qMax(0, modes.indexOf(cur));
-    }
-    vl->addWidget(makeComboRow("display", "Beeldschermresolutie", "Pas de schermresolutie aan (met 15s terugdraai-beveiliging)",
-        modes, curIdx, m_dark, page, [this](const QString &m) {
-            QString prevMode;
-            if (auto *scr = QGuiApplication::primaryScreen())
-                prevMode = QString("%1x%2").arg(scr->geometry().width()).arg(scr->geometry().height());
-            if (m == prevMode || m.isEmpty()) return;
-            QProcess::startDetached("xrandr", {"-s", m});
-            QSettings("Arento", "ArentoOS").setValue("display/resolution", m);
+    // xrandr answers later: the row appears when it has
+    vl->addWidget(makeAsyncRows(page, "xrandr", {"--query"}, [this, page](QVBoxLayout *rows, const QString &xrandrOut) {
+        const QStringList modes = parseXrandrModes(xrandrOut);
+        int curIdx = 0;
+        if (auto *scr = QGuiApplication::primaryScreen()) {
+            const QString cur = QString("%1x%2").arg(scr->geometry().width()).arg(scr->geometry().height());
+            curIdx = qMax(0, modes.indexOf(cur));
+        }
+        rows->addWidget(makeComboRow("display", "Beeldschermresolutie", "Pas de schermresolutie aan (met 15s terugdraai-beveiliging)",
+            modes, curIdx, m_dark, page, [this](const QString &m) {
+                QString prevMode;
+                if (auto *scr = QGuiApplication::primaryScreen())
+                    prevMode = QString("%1x%2").arg(scr->geometry().width()).arg(scr->geometry().height());
+                if (m == prevMode || m.isEmpty()) return;
+                QProcess::startDetached("xrandr", {"-s", m});
+                QSettings("Arento", "ArentoOS").setValue("display/resolution", m);
 
-            // Windows 11 15-second keep/revert confirmation dialog
-            QDialog dlg(this);
-            dlg.setWindowTitle("Beeldscherminstellingen behouden?");
-            dlg.setFixedWidth(400);
-            auto *dl = new QVBoxLayout(&dlg);
-            dl->setContentsMargins(18, 16, 18, 16);
-            int secs = 15;
-            auto *msg = new QLabel(QString("<b>Wil je de resolutie %1 behouden?</b><br>"
-                "Herstelt automatisch naar %2 over %3 seconden.").arg(m, prevMode).arg(secs), &dlg);
-            msg->setWordWrap(true);
-            dl->addWidget(msg);
-            auto *btns = new QHBoxLayout();
-            auto *keepBtn = new QPushButton("Wijzigingen behouden", &dlg);
-            keepBtn->setStyleSheet("background:#0067c0; color:white; border:none; border-radius:6px; padding:7px 14px; font-weight:bold;");
-            auto *revBtn = new QPushButton("Terugdraaien", &dlg);
-            btns->addStretch();
-            btns->addWidget(keepBtn);
-            btns->addWidget(revBtn);
-            dl->addLayout(btns);
-            QTimer cd(&dlg);
-            connect(&cd, &QTimer::timeout, &dlg, [&] {
-                if (--secs <= 0) { cd.stop(); dlg.reject(); }
-                else msg->setText(QString("<b>Wil je de resolutie %1 behouden?</b><br>"
-                    "Herstelt automatisch naar %2 over %3 seconden.").arg(m, prevMode).arg(secs));
-            });
-            connect(keepBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
-            connect(revBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
-            cd.start(1000);
-            if (dlg.exec() != QDialog::Accepted && !prevMode.isEmpty()) {
-                QProcess::startDetached("xrandr", {"-s", prevMode});
-                QSettings("Arento", "ArentoOS").setValue("display/resolution", prevMode);
-            }
-        }));
+                // Windows 11 15-second keep/revert confirmation dialog
+                QDialog dlg(this);
+                dlg.setWindowTitle("Beeldscherminstellingen behouden?");
+                dlg.setFixedWidth(400);
+                auto *dl = new QVBoxLayout(&dlg);
+                dl->setContentsMargins(18, 16, 18, 16);
+                int secs = 15;
+                auto *msg = new QLabel(QString("<b>Wil je de resolutie %1 behouden?</b><br>"
+                    "Herstelt automatisch naar %2 over %3 seconden.").arg(m, prevMode).arg(secs), &dlg);
+                msg->setWordWrap(true);
+                dl->addWidget(msg);
+                auto *btns = new QHBoxLayout();
+                auto *keepBtn = new QPushButton("Wijzigingen behouden", &dlg);
+                keepBtn->setStyleSheet("background:#0067c0; color:white; border:none; border-radius:6px; padding:7px 14px; font-weight:bold;");
+                auto *revBtn = new QPushButton("Terugdraaien", &dlg);
+                btns->addStretch();
+                btns->addWidget(keepBtn);
+                btns->addWidget(revBtn);
+                dl->addLayout(btns);
+                QTimer cd(&dlg);
+                connect(&cd, &QTimer::timeout, &dlg, [&] {
+                    if (--secs <= 0) { cd.stop(); dlg.reject(); }
+                    else msg->setText(QString("<b>Wil je de resolutie %1 behouden?</b><br>"
+                        "Herstelt automatisch naar %2 over %3 seconden.").arg(m, prevMode).arg(secs));
+                });
+                connect(keepBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+                connect(revBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+                cd.start(1000);
+                if (dlg.exec() != QDialog::Accepted && !prevMode.isEmpty()) {
+                    QProcess::startDetached("xrandr", {"-s", prevMode});
+                    QSettings("Arento", "ArentoOS").setValue("display/resolution", prevMode);
+                }
+            }));
+    }));
 
     vl->addWidget(makeComboRow("rotate", "Beeldschermstand", "Schermoriëntatie wijzigen",
         {"Liggend", "Staand", "Liggend (gespiegeld)", "Staand (gespiegeld)"}, 0, m_dark, page, [](const QString &ori) {
@@ -1898,52 +1942,45 @@ QWidget *SettingsApp::createAdvancedDisplaySubpage()
         if (scr->refreshRate() > 1.0) hz = scr->refreshRate();
     }
 
-    // Query live xrandr refresh rates & VRR capability
-    QStringList rates = {"60 Hz"};
-    bool vrrSupported = false;
-    {
-        QProcess xp;
-        xp.start("xrandr", {"--prop"});
-        if (xp.waitForFinished(1200)) {
-            const QString out = QString::fromUtf8(xp.readAllStandardOutput());
-            vrrSupported = out.contains("vrr_capable: 1");
-            const QString curMode = QString("%1x%2").arg(
-                QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry().width() : 1280).arg(
-                QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry().height() : 800);
-            for (const QString &line : out.split('\n')) {
-                if (line.trimmed().startsWith(curMode + " ")) {
-                    rates.clear();
-                    const QStringList toks = line.trimmed().split(QRegularExpression("\\s+"));
-                    for (int i = 1; i < toks.size(); ++i) {
-                        QString r = toks[i];
-                        r.remove('*').remove('+');
-                        bool ok = false;
-                        const double rv = r.toDouble(&ok);
-                        if (ok && rv >= 24.0)
-                            rates << QString("%1 Hz").arg(rv, 0, 'f', 0);
-                    }
-                    rates.removeDuplicates();
-                    if (rates.isEmpty()) rates << "60 Hz";
-                    break;
-                }
-            }
-        }
-    }
-
     vl->addWidget(makeInfoCard("Beeldscherm", outName, page));
     vl->addWidget(makeInfoCard("Bureaubladmodus", QString("%1, %2 Hz").arg(res).arg(hz, 0, 'f', 0), page));
-    vl->addWidget(makeComboRow("display", "Kies een vernieuwingsfrequentie", "Een hogere frequentie zorgt voor vloeiendere bewegingen",
-        rates, 0, m_dark, page, [outName](const QString &val) {
-            const QString num = val.section(' ', 0, 0);
-            QProcess::startDetached("xrandr", {"--output", outName, "--rate", num});
-        }));
-    vl->addWidget(makeToggleRow("hdr", "Variabele vernieuwingsfrequentie (VRR / FreeSync / G-Sync)",
-        vrrSupported ? "Ondersteund door uw beeldscherm en GPU-stuurprogramma"
-                     : "Niet ondersteund door het huidige beeldscherm",
-        vrrSupported, m_dark, page, [outName, vrrSupported](bool on) {
-            if (vrrSupported)
-                QProcess::startDetached("xrandr", {"--output", outName, "--set", "vrr_capable", on ? "1" : "0"});
-        }));
+    // Live xrandr refresh rates & VRR capability: the two rows appear when xrandr has answered
+    vl->addWidget(makeAsyncRows(page, "xrandr", {"--prop"}, [this, page, outName](QVBoxLayout *rows, const QString &out) {
+        QStringList rates = {"60 Hz"};
+        const bool vrrSupported = out.contains("vrr_capable: 1");
+        const QString curMode = QString("%1x%2").arg(
+            QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry().width() : 1280).arg(
+            QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry().height() : 800);
+        for (const QString &line : out.split('\n')) {
+            if (line.trimmed().startsWith(curMode + " ")) {
+                rates.clear();
+                const QStringList toks = line.trimmed().split(QRegularExpression("\\s+"));
+                for (int i = 1; i < toks.size(); ++i) {
+                    QString r = toks[i];
+                    r.remove('*').remove('+');
+                    bool ok = false;
+                    const double rv = r.toDouble(&ok);
+                    if (ok && rv >= 24.0)
+                        rates << QString("%1 Hz").arg(rv, 0, 'f', 0);
+                }
+                rates.removeDuplicates();
+                if (rates.isEmpty()) rates << "60 Hz";
+                break;
+            }
+        }
+        rows->addWidget(makeComboRow("display", "Kies een vernieuwingsfrequentie", "Een hogere frequentie zorgt voor vloeiendere bewegingen",
+            rates, 0, m_dark, page, [outName](const QString &val) {
+                const QString num = val.section(' ', 0, 0);
+                QProcess::startDetached("xrandr", {"--output", outName, "--rate", num});
+            }));
+        rows->addWidget(makeToggleRow("hdr", "Variabele vernieuwingsfrequentie (VRR / FreeSync / G-Sync)",
+            vrrSupported ? "Ondersteund door uw beeldscherm en GPU-stuurprogramma"
+                         : "Niet ondersteund door het huidige beeldscherm",
+            vrrSupported, m_dark, page, [outName, vrrSupported](bool on) {
+                if (vrrSupported)
+                    QProcess::startDetached("xrandr", {"--output", outName, "--set", "vrr_capable", on ? "1" : "0"});
+            }));
+    }));
     vl->addWidget(makeInfoCard("Bitdiepte", "8-bits (24-bits RGB)", page));
     vl->addWidget(makeInfoCard("Kleurindeling", "RGB", page));
     vl->addWidget(makeInfoCard("Kleurruimte", "Standaard dynamisch bereik (SDR)", page));
@@ -1959,13 +1996,15 @@ QWidget *SettingsApp::createSoundSubpage()
     vl->setSpacing(8);
 
     vl->addWidget(makeSectionLabel("Uitvoer", page));
-    const QStringList sinks = queryAudioSinks();
-    if (!sinks.isEmpty()) {
-        vl->addWidget(makeComboRow("sound", "Kies waar u geluid wilt afspelen", "Standaarduitvoerapparaat",
-            sinks, 0, m_dark, page, [](const QString &sink) {
-                Accessibility::selectOutputSink(sink);
-            }));
-    }
+    vl->addWidget(makeAsyncRows(page, "pactl", {"list", "short", "sinks"}, [this, page](QVBoxLayout *rows, const QString &out) {
+        const QStringList sinks = parseAudioSinks(out);
+        if (!sinks.isEmpty()) {
+            rows->addWidget(makeComboRow("sound", "Kies waar u geluid wilt afspelen", "Standaarduitvoerapparaat",
+                sinks, 0, m_dark, page, [](const QString &sink) {
+                    Accessibility::selectOutputSink(sink);
+                }));
+        }
+    }));
 
     auto *volCard = new QWidget(page);
     volCard->setObjectName("card");
@@ -2120,25 +2159,38 @@ QWidget *SettingsApp::createSoundSubpage()
     auto *rl = new QVBoxLayout(routeCard);
     rl->setContentsMargins(16, 12, 16, 12);
     rl->setSpacing(6);
-    const auto outDevs = SystemDepth::listAudioDevices(false);
-    const auto inDevs = SystemDepth::listAudioDevices(true);
-    const auto appStreams = SystemDepth::listPerAppAudioStreams();
-    if (appStreams.isEmpty()) {
-        rl->addWidget(new QLabel("Geen actieve app-audiostreams gevonden. Start bijv. een game of Discord om per app een uitvoer-/invoerapparaat te kiezen.", routeCard));
-    } else {
-        for (const auto &st : appStreams) {
-            auto *row = new QHBoxLayout();
-            row->addWidget(new QLabel(QString("<b>%1</b> (%2)").arg(st.appName.toHtmlEscaped(), st.isInput ? "Invoer" : "Uitvoer"), routeCard), 1);
-            auto *devBox = new QComboBox(routeCard);
-            const auto &devs = st.isInput ? inDevs : outDevs;
-            for (const auto &d : devs) devBox->addItem(d.description, d.id);
-            connect(devBox, QOverload<int>::of(&QComboBox::currentIndexChanged), routeCard, [devBox, id = st.id, isIn = st.isInput](int idx) {
-                if (idx >= 0) SystemDepth::routeAppAudioStream(id, devBox->itemData(idx).toString(), isIn);
-            });
-            row->addWidget(devBox);
-            rl->addLayout(row);
+    // pactl runs three times: on a worker thread, the card fills in when they are done
+    struct AudioRouting {
+        QList<SystemDepth::AudioDeviceInfo> outDevs, inDevs;
+        QList<SystemDepth::AudioAppStream> appStreams;
+    };
+    auto *routeHint = new QLabel("Audio-apparaten zoeken…", routeCard);
+    rl->addWidget(routeHint);
+    runBackground<AudioRouting>(routeCard, [] {
+        return AudioRouting{SystemDepth::listAudioDevices(false), SystemDepth::listAudioDevices(true),
+                            SystemDepth::listPerAppAudioStreams()};
+    }, [routeCard, rl, routeHint](const AudioRouting &audio) {
+        routeHint->deleteLater();
+        const auto &outDevs = audio.outDevs;
+        const auto &inDevs = audio.inDevs;
+        const auto &appStreams = audio.appStreams;
+        if (appStreams.isEmpty()) {
+            rl->addWidget(new QLabel("Geen actieve app-audiostreams gevonden. Start bijv. een game of Discord om per app een uitvoer-/invoerapparaat te kiezen.", routeCard));
+        } else {
+            for (const auto &st : appStreams) {
+                auto *row = new QHBoxLayout();
+                row->addWidget(new QLabel(QString("<b>%1</b> (%2)").arg(st.appName.toHtmlEscaped(), st.isInput ? "Invoer" : "Uitvoer"), routeCard), 1);
+                auto *devBox = new QComboBox(routeCard);
+                const auto &devs = st.isInput ? inDevs : outDevs;
+                for (const auto &d : devs) devBox->addItem(d.description, d.id);
+                QObject::connect(devBox, QOverload<int>::of(&QComboBox::currentIndexChanged), routeCard, [devBox, id = st.id, isIn = st.isInput](int idx) {
+                    if (idx >= 0) SystemDepth::routeAppAudioStream(id, devBox->itemData(idx).toString(), isIn);
+                });
+                row->addWidget(devBox);
+                rl->addLayout(row);
+            }
         }
-    }
+    });
     vl->addWidget(routeCard);
     vl->addStretch();
     return page;
@@ -2179,7 +2231,7 @@ QWidget *SettingsApp::createStorageSubpage()
     scl->setContentsMargins(16, 12, 16, 12);
     scl->setSpacing(6);
     scl->addWidget(new QLabel("<b>Opslaggevoel (Storage Sense)</b>", senseCard));
-    auto calcReclaimMb = []() -> double {
+    auto calcReclaimMb = []() -> double { // scans directories: only on a worker thread
         qint64 bytes = 0;
         for (const QString &d : QStringList{QDir::homePath() + "/.cache/thumbnails",
                                             QDir::homePath() + "/.local/share/Trash/files"}) {
@@ -2188,11 +2240,16 @@ QWidget *SettingsApp::createStorageSubpage()
         }
         return bytes / (1024.0 * 1024.0);
     };
-    auto *senseLbl = new QLabel(QString("Op te ruimen (miniatuurcache + Prullenbak): %1 MB").arg(calcReclaimMb(), 0, 'f', 1), senseCard);
+    auto *senseLbl = new QLabel("Op te ruimen (miniatuurcache + Prullenbak): berekenen…", senseCard);
+    auto senseGeneration = std::make_shared<int>(0); // a scan from before a clean-up is out of date
+    runBackground<double>(senseLbl, calcReclaimMb, [senseLbl, senseGeneration](const double &mb) {
+        if (*senseGeneration == 0)
+            senseLbl->setText(QString("Op te ruimen (miniatuurcache + Prullenbak): %1 MB").arg(mb, 0, 'f', 1));
+    });
     senseLbl->setStyleSheet("font-size: 11px; color: #71717a;");
     auto *cleanBtn = new QPushButton("Tijdelijke bestanden & Prullenbak nu opschonen", senseCard);
     cleanBtn->setObjectName("actionBtn");
-    connect(cleanBtn, &QPushButton::clicked, this, [this, senseLbl, calcReclaimMb] {
+    connect(cleanBtn, &QPushButton::clicked, this, [this, senseLbl, calcReclaimMb, senseGeneration] {
         if (QMessageBox::warning(this, "Prullenbak & cache legen",
                 "Weet u zeker dat u alle tijdelijke miniatuurcaches en de volledige Prullenbak definitief wilt verwijderen?",
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
@@ -2202,7 +2259,11 @@ QWidget *SettingsApp::createStorageSubpage()
         QDir(QDir::homePath() + "/.local/share/Trash/info").removeRecursively();
         QDir().mkpath(QDir::homePath() + "/.local/share/Trash/files");
         QDir().mkpath(QDir::homePath() + "/.local/share/Trash/info");
-        senseLbl->setText(QString("Opgeschoond! Resterend: %1 MB").arg(calcReclaimMb(), 0, 'f', 1));
+        const int generation = ++*senseGeneration;
+        runBackground<double>(senseLbl, calcReclaimMb, [senseLbl, senseGeneration, generation](const double &mb) {
+            if (generation == *senseGeneration)
+                senseLbl->setText(QString("Opgeschoond! Resterend: %1 MB").arg(mb, 0, 'f', 1));
+        });
     });
     scl->addWidget(senseLbl);
     scl->addWidget(cleanBtn, 0, Qt::AlignLeft);
@@ -2223,32 +2284,24 @@ QWidget *SettingsApp::createStorageSubpage()
 
     // Disk Usage by Category (Apps, Documenten, Afbeeldingen, Video's, Tijdelijke bestanden, Systeem)
     vl->addWidget(makeSectionLabel("Schijfgebruik per categorie", page));
-    // Measured off the UI thread: a big home folder takes a while
-    auto *catHost = new QWidget(page);
-    auto *catLayout = new QVBoxLayout(catHost);
-    catLayout->setContentsMargins(0, 0, 0, 0);
-    catLayout->setSpacing(6);
-    catLayout->addWidget(makeInfoCard("Schijfgebruik", "Berekenen...", catHost));
-    vl->addWidget(catHost);
-    QPointer<QWidget> catGuard(catHost);
-    QThread *scanThread = QThread::create([catGuard] {
-        const auto result = SettingsPro::scanDiskUsageByCategory();
-        QMetaObject::invokeMethod(qApp, [catGuard, result] {
-            if (!catGuard) return;
-            auto *lay = qobject_cast<QVBoxLayout *>(catGuard->layout());
-            while (QLayoutItem *it = lay->takeAt(0)) {
-                if (it->widget()) it->widget()->deleteLater();
-                delete it;
-            }
-            lay->addWidget(new SettingsPro::DiskCategoryBarWidget(result, catGuard));
-            for (const auto &c : result) {
-                const double mb = c.bytes / (1024.0 * 1024.0);
-                lay->addWidget(makeInfoCard(c.name, QString("%1 MB").arg(mb, 0, 'f', 1), catGuard));
-            }
-        }, Qt::QueuedConnection);
+    // Scans the home folder: on a worker thread, the bar and cards appear when it is done
+    auto *catBox = new QWidget(page);
+    auto *catLay = new QVBoxLayout(catBox);
+    catLay->setContentsMargins(0, 0, 0, 0);
+    catLay->setSpacing(10);
+    auto *catHint = new QLabel("Schijfgebruik berekenen…", catBox);
+    catHint->setStyleSheet("font-size: 11px; color: #71717a;");
+    catLay->addWidget(catHint);
+    vl->addWidget(catBox);
+    runBackground<QList<SettingsPro::DiskCategoryUsage>>(catBox, [] { return SettingsPro::scanDiskUsageByCategory(); },
+        [catBox, catLay, catHint](const QList<SettingsPro::DiskCategoryUsage> &cats) {
+        catHint->deleteLater();
+        catLay->addWidget(new SettingsPro::DiskCategoryBarWidget(cats, catBox));
+        for (const auto &c : cats) {
+            const double mb = c.bytes / (1024.0 * 1024.0);
+            catLay->addWidget(makeInfoCard(c.name, QString("%1 MB").arg(mb, 0, 'f', 1), catBox));
+        }
     });
-    connect(scanThread, &QThread::finished, scanThread, &QObject::deleteLater);
-    scanThread->start();
     vl->addStretch();
     return page;
 }
@@ -2323,11 +2376,16 @@ QWidget *SettingsApp::createBluetoothPage()
     vl->addLayout(tileRow);
     vl->addSpacing(6);
 
-    vl->addWidget(makeToggleRow("bluetooth", "Bluetooth", "Detecteerbaar als " + QSysInfo::machineHostName(),
-        runQuickCmd("env", {"LC_ALL=C", "bluetoothctl", "show"}).contains("Powered: yes"), m_dark, page, [](bool on) {
+    QWidget *btRow = makeToggleRow("bluetooth", "Bluetooth", "Detecteerbaar als " + QSysInfo::machineHostName(),
+        false, m_dark, page, [](bool on) {
             QSettings("Arento", "ArentoOS").setValue("bt/enabled", on);
             SysBackends::bluezSetPowered(on);
-        }));
+        });
+    vl->addWidget(btRow);
+    runQuickCmdAsync("env", {"LC_ALL=C", "bluetoothctl", "show"}, page, [btRow](const QString &out) {
+        if (!out.isEmpty())
+            showToggleState(btRow, out.contains("Powered: yes"));
+    });
 
     // Live BlueZ D-Bus device list with Battery1 % & PIN Pairing; follows scans, pairing and connecting
     auto *btHost = new QWidget(page);
@@ -2474,49 +2532,64 @@ QWidget *SettingsApp::createNetworkPage()
     nhl->setSpacing(16);
     auto *netIc = new QLabel(netHdr);
     netIc->setPixmap(WinIcons::network(36, QColor("#0067c0")).pixmap(36, 36));
-    const auto nmConn = SysBackends::queryNmConnectivity();
-    QString connStr = "Verbonden met internet";
-    QString connColor = "#16a34a";
-    if (nmConn == SysBackends::ConnectivityState::Portal) {
-        connStr = "Captive Portal gedetecteerd — aanmelden vereist";
-        connColor = "#d97706";
-    } else if (nmConn == SysBackends::ConnectivityState::Limited) {
-        connStr = "Beperkte verbinding (geen internettoegang)";
-        connColor = "#d97706";
-    } else if (nmConn == SysBackends::ConnectivityState::None) {
-        connStr = "Niet verbonden";
-        connColor = "#dc2626";
-    } else if (nmConn == SysBackends::ConnectivityState::Unknown) {
-        connStr = "Verbindingsstatus onbekend";
-        connColor = "#71717a";
-    }
-    auto *netTxt = new QLabel(QString("<b style='font-size:15px;'>Ethernet / Wi-Fi</b><br><span style='color:%1;font-size:12px;'>\u25CF %2</span>")
-                                  .arg(connColor, connStr), netHdr);
+    auto *netTxt = new QLabel("<b style='font-size:15px;'>Ethernet / Wi-Fi</b><br><span style='color:#71717a;font-size:12px;'>\u25CF Controleren\u2026</span>", netHdr);
     nhl->addWidget(netIc);
     nhl->addWidget(netTxt, 1);
     vl->addWidget(netHdr);
     vl->addSpacing(6);
 
-    vl->addWidget(makeInfoCard("Verbindingsstatus", connStr, page));
-    if (nmConn == SysBackends::ConnectivityState::Portal) {
-        auto *portalBtn = new QPushButton("Captive Portal openen in browser", page);
-        portalBtn->setObjectName("actionBtn");
-        connect(portalBtn, &QPushButton::clicked, this, [] {
-            QProcess::startDetached("xdg-open", {"http://nmcheck.gnome.org/"});
-        });
-        vl->addWidget(portalBtn);
-    }
-    const QString radios = runQuickCmd("env", {"LC_ALL=C", "nmcli", "-t", "-f", "WIFI,WWAN", "radio"});
-    const bool wifiOn = radios.startsWith("enabled");
-    const bool airplaneOn = radios.startsWith("disabled:disabled");
-    vl->addWidget(makeToggleRow("bluetooth", "Wi-Fi", "Verbinding maken met draadloze netwerken", wifiOn, m_dark, page, [](bool on) {
+    // NetworkManager is asked on a worker thread: the status appears when it has answered
+    auto *connHost = new QWidget(page);
+    auto *connBox = new QVBoxLayout(connHost);
+    connBox->setContentsMargins(0, 0, 0, 0);
+    connBox->setSpacing(8);
+    vl->addWidget(connHost);
+    runBackground<SysBackends::ConnectivityState>(connHost, [] { return SysBackends::queryNmConnectivity(); },
+        [this, connHost, connBox, netTxt](const SysBackends::ConnectivityState &nmConn) {
+        QString connStr = "Verbonden met internet";
+        QString connColor = "#16a34a";
+        if (nmConn == SysBackends::ConnectivityState::Portal) {
+            connStr = "Captive Portal gedetecteerd — aanmelden vereist";
+            connColor = "#d97706";
+        } else if (nmConn == SysBackends::ConnectivityState::Limited) {
+            connStr = "Beperkte verbinding (geen internettoegang)";
+            connColor = "#d97706";
+        } else if (nmConn == SysBackends::ConnectivityState::None) {
+            connStr = "Niet verbonden";
+            connColor = "#dc2626";
+        } else if (nmConn == SysBackends::ConnectivityState::Unknown) {
+            connStr = "Verbindingsstatus onbekend";
+            connColor = "#71717a";
+        }
+        netTxt->setText(QString("<b style='font-size:15px;'>Ethernet / Wi-Fi</b><br><span style='color:%1;font-size:12px;'>\u25CF %2</span>")
+                            .arg(connColor, connStr));
+        connBox->addWidget(makeInfoCard("Verbindingsstatus", connStr, connHost));
+        if (nmConn == SysBackends::ConnectivityState::Portal) {
+            auto *portalBtn = new QPushButton("Captive Portal openen in browser", connHost);
+            portalBtn->setObjectName("actionBtn");
+            connect(portalBtn, &QPushButton::clicked, this, [] {
+                QProcess::startDetached("xdg-open", {"http://nmcheck.gnome.org/"});
+            });
+            connBox->addWidget(portalBtn);
+        }
+    });
+    QWidget *wifiRow = makeToggleRow("bluetooth", "Wi-Fi", "Verbinding maken met draadloze netwerken", true, m_dark, page, [](bool on) {
         QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"});
-    }));
+    });
+    vl->addWidget(wifiRow);
     vl->addWidget(makeNavRow("wifi", "Wi-Fi, Datalimiet & Privé-DNS", "Netwerken scannen, verborgen netwerken, Cloudflare/Quad9 DNS-over-TLS", page,
         [this] { pushSubpage("Wi-Fi & DNS", Network::createWifiAdvancedSubpage(m_dark)); }));
-    vl->addWidget(makeToggleRow("airplane", "Vliegtuigstand", "Alle draadloze communicatie stoppen", airplaneOn, m_dark, page, [](bool on) {
+    QWidget *airplaneRow = makeToggleRow("airplane", "Vliegtuigstand", "Alle draadloze communicatie stoppen", false, m_dark, page, [](bool on) {
         QProcess::startDetached("nmcli", {"radio", "all", on ? "off" : "on"});
-    }));
+    });
+    vl->addWidget(airplaneRow);
+    runQuickCmdAsync("env", {"LC_ALL=C", "nmcli", "-t", "-f", "WIFI,WWAN", "radio"}, page,
+                     [wifiRow, airplaneRow](const QString &radios) {
+        if (radios.isEmpty())
+            return;
+        showToggleState(wifiRow, radios.startsWith("enabled"));
+        showToggleState(airplaneRow, radios.startsWith("disabled:disabled"));
+    });
     vl->addWidget(makeNavRow("globe", "Ethernet", "IP-adres, interface en verbindingsdetails", page,
         [this] { pushSubpage("Ethernet", createEthernetSubpage()); }));
     vl->addWidget(makeNavRow("lock", "VPN (WireGuard & OpenVPN)", "Importeer .conf / .ovpn profielen met 1 klik", page,
@@ -3329,8 +3402,9 @@ QWidget *SettingsApp::createTimeLanguagePage()
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
-        const QString srcs = runQuickCmd("pactl", {"list", "short", "sources"});
-        sl->addWidget(makeInfoCard("Invoerapparaten", srcs.isEmpty() ? "Geen microfoon gevonden" : srcs.split('\n').first().left(60), sub));
+        sl->addWidget(makeAsyncRows(sub, "pactl", {"list", "short", "sources"}, [sub](QVBoxLayout *rows, const QString &srcs) {
+            rows->addWidget(makeInfoCard("Invoerapparaten", srcs.isEmpty() ? "Geen microfoon gevonden" : srcs.split('\n').first().left(60), sub));
+        }));
         sl->addStretch();
         pushSubpage("Spraak", sub);
     }));
@@ -3648,31 +3722,37 @@ QWidget *SettingsApp::createPrivacyPage()
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
         sl->setSpacing(8);
-        const auto apps = SystemDepth::listInstalledPermissionApps();
-        for (const auto &app : apps) {
-            auto *card = new QWidget(sub);
-            card->setObjectName("card");
-            auto *cl = new QVBoxLayout(card);
-            cl->setContentsMargins(14, 10, 14, 10);
-            cl->setSpacing(6);
-            cl->addWidget(new QLabel(QString("<b>%1</b>  <span style='color:#71717a;font-size:11px;'>(%2)</span>")
-                .arg(app.displayName.toHtmlEscaped(), app.appId.toHtmlEscaped()), card));
-            auto *grid = new QGridLayout();
-            grid->setSpacing(6);
-            for (int p = 0; p <= static_cast<int>(SystemDepth::AppPermission::Network); ++p) {
-                const auto perm = static_cast<SystemDepth::AppPermission>(p);
-                auto *cb = new QCheckBox(SystemDepth::permissionLabel(perm), card);
-                cb->setChecked(app.grants.value(perm, false));
-                connect(cb, &QCheckBox::toggled, card, [id = app.appId, perm](bool on) {
-                    SystemDepth::setAppPermission(id, perm, on);
-                });
-                grid->addWidget(cb, p / 4, p % 4);
-            }
-            cl->addLayout(grid);
-            sl->addWidget(card);
-        }
+        // flatpak list may be slow: the page opens at once and the apps are added when it has answered
+        auto *hint = new QLabel("Apps zoeken...", sub);
+        sl->addWidget(hint);
         sl->addStretch();
         pushSubpage("App-machtigingen per app", sub);
+        runBackground<QList<SystemDepth::AppPermissionEntry>>(sub, [] { return SystemDepth::listInstalledPermissionApps(); },
+            [sub, sl, hint](const QList<SystemDepth::AppPermissionEntry> &apps) {
+            hint->deleteLater();
+            for (const auto &app : apps) {
+                auto *card = new QWidget(sub);
+                card->setObjectName("card");
+                auto *cl = new QVBoxLayout(card);
+                cl->setContentsMargins(14, 10, 14, 10);
+                cl->setSpacing(6);
+                cl->addWidget(new QLabel(QString("<b>%1</b>  <span style='color:#71717a;font-size:11px;'>(%2)</span>")
+                    .arg(app.displayName.toHtmlEscaped(), app.appId.toHtmlEscaped()), card));
+                auto *grid = new QGridLayout();
+                grid->setSpacing(6);
+                for (int p = 0; p <= static_cast<int>(SystemDepth::AppPermission::Network); ++p) {
+                    const auto perm = static_cast<SystemDepth::AppPermission>(p);
+                    auto *cb = new QCheckBox(SystemDepth::permissionLabel(perm), card);
+                    cb->setChecked(app.grants.value(perm, false));
+                    QObject::connect(cb, &QCheckBox::toggled, card, [id = app.appId, perm](bool on) {
+                        SystemDepth::setAppPermission(id, perm, on);
+                    });
+                    grid->addWidget(cb, p / 4, p % 4);
+                }
+                cl->addLayout(grid);
+                sl->insertWidget(sl->count() - 1, card); // before the stretch
+            }
+        });
     }));
     vl->addWidget(makeNavRow("lock", "Malware-quarantaine",
         "Bestanden die door de virusscanner in quarantaine zijn geplaatst",
@@ -3827,32 +3907,33 @@ QWidget *SettingsApp::createPrintersSubpage()
     vl->setSpacing(8);
 
     // C locale: the "printer " header prefix checked below is translated otherwise
-    const QString out = runQuickCmd("env", {"LC_ALL=C", "lpstat", "-p"});
-    if (out.isEmpty()) {
-        vl->addWidget(makeInfoCard("Printers", "Geen printers geconfigureerd (CUPS driverless IPP gereed)", page));
-    } else {
-        for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
-            if (!ln.startsWith(QLatin1String("printer ")))
-                continue;
-            const QString pname = ln.section(' ', 1, 1);
-            if (pname.isEmpty())
-                continue;
-            auto *row = new QWidget(page);
-            row->setObjectName("card");
-            auto *rl = new QHBoxLayout(row);
-            rl->setContentsMargins(14, 10, 14, 10);
-            rl->addWidget(new QLabel("<b>" + pname + "</b><br><span style='color:#71717a;font-size:11px;'>" + ln.left(70) + "</span>", row), 1);
-            auto *defBtn = new QPushButton("Standaard", row);
-            defBtn->setObjectName("secondaryBtn");
-            auto *tstBtn = new QPushButton("Testpagina", row);
-            tstBtn->setObjectName("secondaryBtn");
-            connect(defBtn, &QPushButton::clicked, this, [pname] { QProcess::startDetached("lpoptions", {"-d", pname}); });
-            connect(tstBtn, &QPushButton::clicked, this, [pname] { QProcess::startDetached("lp", {"-d", pname, "/usr/share/cups/data/testprint"}); });
-            rl->addWidget(defBtn);
-            rl->addWidget(tstBtn);
-            vl->addWidget(row);
+    vl->addWidget(makeAsyncRows(page, "env", {"LC_ALL=C", "lpstat", "-p"}, [page](QVBoxLayout *rows, const QString &out) {
+        if (out.isEmpty()) {
+            rows->addWidget(makeInfoCard("Printers", "Geen printers geconfigureerd (CUPS driverless IPP gereed)", page));
+        } else {
+            for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
+                if (!ln.startsWith(QLatin1String("printer ")))
+                    continue;
+                const QString pname = ln.section(' ', 1, 1);
+                if (pname.isEmpty())
+                    continue;
+                auto *row = new QWidget(page);
+                row->setObjectName("card");
+                auto *rl = new QHBoxLayout(row);
+                rl->setContentsMargins(14, 10, 14, 10);
+                rl->addWidget(new QLabel("<b>" + pname + "</b><br><span style='color:#71717a;font-size:11px;'>" + ln.left(70) + "</span>", row), 1);
+                auto *defBtn = new QPushButton("Standaard", row);
+                defBtn->setObjectName("secondaryBtn");
+                auto *tstBtn = new QPushButton("Testpagina", row);
+                tstBtn->setObjectName("secondaryBtn");
+                QObject::connect(defBtn, &QPushButton::clicked, page, [pname] { QProcess::startDetached("lpoptions", {"-d", pname}); });
+                QObject::connect(tstBtn, &QPushButton::clicked, page, [pname] { QProcess::startDetached("lp", {"-d", pname, "/usr/share/cups/data/testprint"}); });
+                rl->addWidget(defBtn);
+                rl->addWidget(tstBtn);
+                rows->addWidget(row);
+            }
         }
-    }
+    }));
     auto *cupsBtn = new QPushButton("CUPS Printerbeheer openen in browser", page);
     cupsBtn->setObjectName("actionBtn");
     cupsBtn->setFixedWidth(280);
@@ -3871,18 +3952,19 @@ QWidget *SettingsApp::createUsbSubpage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(6);
 
-    const QString out = runQuickCmd("lsusb", {});
-    if (out.isEmpty()) {
-        vl->addWidget(makeInfoCard("USB-apparaten", "Geen USB-apparaten gedetecteerd (of lsusb niet geïnstalleerd)", page));
-    } else {
-        int cnt = 0;
-        for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
-            if (cnt++ >= 14) break;
-            const int idIdx = ln.indexOf("ID ");
-            const QString desc = (idIdx >= 0 && ln.size() > idIdx + 13) ? ln.mid(idIdx + 13).trimmed() : ln;
-            vl->addWidget(makeInfoCard(QString("USB %1").arg(cnt), desc.left(70), page));
+    vl->addWidget(makeAsyncRows(page, "lsusb", {}, [page](QVBoxLayout *rows, const QString &out) {
+        if (out.isEmpty()) {
+            rows->addWidget(makeInfoCard("USB-apparaten", "Geen USB-apparaten gedetecteerd (of lsusb niet geïnstalleerd)", page));
+        } else {
+            int cnt = 0;
+            for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
+                if (cnt++ >= 14) break;
+                const int idIdx = ln.indexOf("ID ");
+                const QString desc = (idIdx >= 0 && ln.size() > idIdx + 13) ? ln.mid(idIdx + 13).trimmed() : ln;
+                rows->addWidget(makeInfoCard(QString("USB %1").arg(cnt), desc.left(70), page));
+            }
         }
-    }
+    }, 6));
     vl->addStretch();
     return page;
 }
@@ -3912,16 +3994,17 @@ QWidget *SettingsApp::createEthernetSubpage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(6);
 
-    const QString out = runQuickCmd("ip", {"-4", "-o", "addr", "show"});
-    if (out.isEmpty()) {
-        vl->addWidget(makeInfoCard("Netwerkinterfaces", "Geen IPv4-adres gevonden", page));
-    } else {
-        for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
-            const auto parts = ln.simplified().split(' ');
-            if (parts.size() >= 4 && parts[1] != "lo")
-                vl->addWidget(makeInfoCard("Interface " + parts[1], parts[3], page));
+    vl->addWidget(makeAsyncRows(page, "ip", {"-4", "-o", "addr", "show"}, [page](QVBoxLayout *rows, const QString &out) {
+        if (out.isEmpty()) {
+            rows->addWidget(makeInfoCard("Netwerkinterfaces", "Geen IPv4-adres gevonden", page));
+        } else {
+            for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
+                const auto parts = ln.simplified().split(' ');
+                if (parts.size() >= 4 && parts[1] != "lo")
+                    rows->addWidget(makeInfoCard("Interface " + parts[1], parts[3], page));
+            }
         }
-    }
+    }, 6));
     vl->addStretch();
     return page;
 }
@@ -3948,13 +4031,15 @@ QWidget *SettingsApp::createProxySubpage()
     connect(saveBtn, &QPushButton::clicked, this, [ed, status] {
         if (SysBackends::applySystemProxy(ed->text())) {
             // The shell launches new apps: update its environment too when Settings is a separate process
-            if (AppProcess::isAppProcess() && !ShellIpc::sendSetting("proxyApply", {QStringLiteral("1")})) {
-                status->setText("Proxy opgeslagen, maar niet direct toegepast in de shell. Meld u opnieuw aan.");
-                return;
-            }
             status->setText(ed->text().trimmed().isEmpty()
                 ? "Proxy uitgeschakeld. Open apps moeten opnieuw worden gestart."
                 : "Proxy ingesteld voor nieuwe apps en bij de volgende aanmelding.");
+            if (AppProcess::isAppProcess()) {
+                ShellIpc::sendSetting("proxyApply", {QStringLiteral("1")}, status, [status](bool accepted) {
+                    if (!accepted)
+                        status->setText("Proxy opgeslagen, maar niet direct toegepast in de shell. Meld u opnieuw aan.");
+                });
+            }
         } else
             status->setText("Ongeldig adres. Gebruik host:poort, bijvoorbeeld proxy.voorbeeld.be:8080.");
     });
@@ -4220,37 +4305,45 @@ QWidget *SettingsApp::createOtherUsersSubpage()
     vl->addWidget(addBtn);
 
 
-    const auto accUsers = SysBackends::listAccountsServiceUsers();
-    if (!accUsers.isEmpty()) {
-        for (const auto &u : accUsers) {
-            auto *card = new QWidget(page);
-            card->setObjectName("card");
-            auto *cl = new QHBoxLayout(card);
-            cl->setContentsMargins(14, 10, 14, 10);
-            cl->addWidget(new QLabel(QString("<b>%1</b> (%2)<br><span style='color:#71717a;font-size:11px;'>%3</span>")
-                .arg(u.realName.toHtmlEscaped(), u.userName.toHtmlEscaped(), u.isAdmin ? "Beheerder" : "Standaardgebruiker"), card), 1);
-            auto *picBtn = new QPushButton("Profielfoto...", card);
-            picBtn->setObjectName("secondaryBtn");
-            connect(picBtn, &QPushButton::clicked, this, [this, obj = u.objectPath] {
-                const QString f = QFileDialog::getOpenFileName(this, "Profielfoto kiezen", QDir::homePath(), "Afbeeldingen (*.png *.jpg *.jpeg)");
-                if (!f.isEmpty()) SysBackends::setUserProfileIcon(obj, f);
-            });
-            cl->addWidget(picBtn);
-            vl->addWidget(card);
-        }
-    } else {
-        QFile f("/etc/passwd");
-        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            for (const QString &ln : QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts)) {
-                const auto cols = ln.split(':');
-                if (cols.size() >= 6) {
-                    const int uid = cols[2].toInt();
-                    if (uid >= 1000 && uid < 65534)
-                        vl->addWidget(makeInfoCard(cols[0], QString("UID %1  •  %2").arg(uid).arg(cols[5]), page));
+    // AccountsService is asked on a worker thread: the user list appears when it has answered
+    auto *accHost = new QWidget(page);
+    auto *accBox = new QVBoxLayout(accHost);
+    accBox->setContentsMargins(0, 0, 0, 0);
+    accBox->setSpacing(8);
+    vl->addWidget(accHost);
+    runBackground<QList<SysBackends::SystemUser>>(accHost, [] { return SysBackends::listAccountsServiceUsers(); },
+        [this, accHost, accBox](const QList<SysBackends::SystemUser> &accUsers) {
+        if (!accUsers.isEmpty()) {
+            for (const auto &u : accUsers) {
+                auto *card = new QWidget(accHost);
+                card->setObjectName("card");
+                auto *cl = new QHBoxLayout(card);
+                cl->setContentsMargins(14, 10, 14, 10);
+                cl->addWidget(new QLabel(QString("<b>%1</b> (%2)<br><span style='color:#71717a;font-size:11px;'>%3</span>")
+                    .arg(u.realName.toHtmlEscaped(), u.userName.toHtmlEscaped(), u.isAdmin ? "Beheerder" : "Standaardgebruiker"), card), 1);
+                auto *picBtn = new QPushButton("Profielfoto...", card);
+                picBtn->setObjectName("secondaryBtn");
+                connect(picBtn, &QPushButton::clicked, this, [this, obj = u.objectPath] {
+                    const QString f = QFileDialog::getOpenFileName(this, "Profielfoto kiezen", QDir::homePath(), "Afbeeldingen (*.png *.jpg *.jpeg)");
+                    if (!f.isEmpty()) SysBackends::setUserProfileIcon(obj, f);
+                });
+                cl->addWidget(picBtn);
+                accBox->addWidget(card);
+            }
+        } else {
+            QFile f("/etc/passwd");
+            if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                for (const QString &ln : QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts)) {
+                    const auto cols = ln.split(':');
+                    if (cols.size() >= 6) {
+                        const int uid = cols[2].toInt();
+                        if (uid >= 1000 && uid < 65534)
+                            accBox->addWidget(makeInfoCard(cols[0], QString("UID %1  •  %2").arg(uid).arg(cols[5]), accHost));
+                    }
                 }
             }
         }
-    }
+    });
     vl->addStretch();
     return page;
 }

@@ -82,6 +82,86 @@
 // ============================================================================
 namespace {
 
+// Recorders that were told to stop and are still finishing their file in the background
+QList<QPointer<QProcess>> &stoppingRecorders()
+{
+    static QList<QPointer<QProcess>> list;
+    return list;
+}
+
+// The stopped (but still running) recorder that is writing this file, if any
+QProcess *recorderStillWriting(const QString &path)
+{
+    for (const QPointer<QProcess> &p : std::as_const(stoppingRecorders())) {
+        if (p && p->state() != QProcess::NotRunning && p->arguments().contains(path))
+            return p;
+    }
+    return nullptr;
+}
+
+// Runs when the application object goes away: without an event loop no timer would fire and the
+// recorder's pipes would close under it, so wait here (no window is left) until the file is done
+void finishStoppingRecorders()
+{
+    for (const QPointer<QProcess> &p : std::as_const(stoppingRecorders())) {
+        if (!p || p->state() == QProcess::NotRunning || p->waitForFinished(5000))
+            continue;
+        p->terminate();
+        if (!p->waitForFinished(2000)) {
+            p->kill();
+            p->waitForFinished(500);
+        }
+    }
+}
+
+enum class StopSignal { QuitKey, Interrupt, Terminate };
+
+StopSignal stopSignalFor(const QProcess *p)
+{
+    // ffmpeg closes its file after "q", wf-recorder after SIGINT
+    return p->program().contains("ffmpeg") ? StopSignal::QuitKey : StopSignal::Interrupt;
+}
+
+// Stops a recorder without waiting for it. The process no longer belongs to the window (closing it
+// must not kill the recorder half-way): it deletes itself when it ends, gets terminate() after
+// graceMs and kill() two seconds later.
+void stopRecorderDetached(QProcess *p, StopSignal how, int graceMs)
+{
+    p->setParent(nullptr);
+    if (p->state() == QProcess::NotRunning) {
+        p->deleteLater();
+        return;
+    }
+    QObject::connect(p, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), p, &QObject::deleteLater);
+    QObject::connect(p, &QProcess::errorOccurred, p, [p](QProcess::ProcessError e) {
+        if (e == QProcess::FailedToStart)
+            p->deleteLater(); // no finished() in that case
+    });
+    static const bool waitsAtExit = (qAddPostRoutine(finishStoppingRecorders), true);
+    Q_UNUSED(waitsAtExit)
+    stoppingRecorders().removeIf([](const QPointer<QProcess> &q) { return q.isNull(); });
+    stoppingRecorders() << p;
+
+    if (how == StopSignal::QuitKey) {
+        p->write("q\n");
+        p->waitForBytesWritten(100); // on its way even if the application ends right now
+        p->closeWriteChannel();
+    } else if (how == StopSignal::Interrupt && p->processId() > 0) {
+        ::kill(static_cast<pid_t>(p->processId()), SIGINT);
+    } else {
+        p->terminate();
+    }
+    QTimer::singleShot(graceMs, p, [p] {
+        if (p->state() == QProcess::NotRunning)
+            return;
+        p->terminate();
+        QTimer::singleShot(2000, p, [p] {
+            if (p->state() != QProcess::NotRunning)
+                p->kill();
+        });
+    });
+}
+
 QColor themeInk(bool dark)
 {
     return dark ? QColor("#f3f3f3") : QColor("#1a1a1a");
@@ -674,23 +754,41 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
     saveSc->setContext(Qt::WidgetWithChildrenShortcut);
     connect(saveSc, &QShortcut::activated, saveBtn, &QToolButton::click);
 
-    connect(ocrBtn, &QToolButton::clicked, this, [this] {
+    connect(ocrBtn, &QToolButton::clicked, this, [this, ocrBtn] {
         if (m_canvas->image().isNull()) return;
         if (QStandardPaths::findExecutable("tesseract").isEmpty()) {
             m_status->setText("Installeer 'tesseract-ocr' voor automatische tekstherkenning.");
             return;
         }
-        QTemporaryDir tmpDir;
-        if (!tmpDir.isValid()) return;
-        const QString tmp = tmpDir.filePath("ocr.png");
+        // The folder lives until tesseract is done (the lambda keeps it)
+        auto tmpDir = std::make_shared<QTemporaryDir>();
+        if (!tmpDir->isValid()) return;
+        const QString tmp = tmpDir->filePath("ocr.png");
         m_canvas->image().save(tmp);
-        QProcess p;
-        p.start("tesseract", {tmp, "stdout"});
-        if (p.waitForFinished(8000)) {
-            const QString txt = QString::fromUtf8(p.readAllStandardOutput()).trimmed();
-            QApplication::clipboard()->setText(txt);
-            m_status->setText(txt.isEmpty() ? "Geen tekst herkend." : "Tekst herkend en gekopieerd naar klembord!");
-        }
+        m_status->setText("Tekst herkennen...");
+        ocrBtn->setEnabled(false);
+        // Whatever is copied while tesseract runs must stay on the clipboard
+        auto clipboardChanged = std::make_shared<bool>(false);
+        auto *watch = new QObject(this);
+        connect(QApplication::clipboard(), &QClipboard::dataChanged, watch,
+                [clipboardChanged] { *clipboardChanged = true; });
+        AsyncProc::run("tesseract", {tmp, "stdout"}, this,
+                       [this, ocrBtn, tmpDir, watch, clipboardChanged](int code, const QString &txt, const QString &) {
+            delete watch;
+            ocrBtn->setEnabled(true);
+            if (code != 0) {
+                m_status->setText("Tekstherkenning mislukt of duurde te lang.");
+                return;
+            }
+            if (txt.isEmpty()) {
+                m_status->setText("Geen tekst herkend.");
+            } else if (*clipboardChanged) {
+                m_status->setText("Tekst herkend, maar het klembord is intussen gewijzigd. Klik nogmaals op Tekst om te kopiëren.");
+            } else {
+                QApplication::clipboard()->setText(txt);
+                m_status->setText("Tekst herkend en gekopieerd naar klembord!");
+            }
+        }, 8000);
     });
 
     setSnipMode(0);
@@ -702,8 +800,9 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
 SnippingToolApp::~SnippingToolApp()
 {
     if (m_recProc) {
-        m_recProc->terminate();
-        m_recProc->waitForFinished(1000);
+        m_recProc->disconnect(this);
+        stopRecorderDetached(m_recProc, stopSignalFor(m_recProc), 5000);
+        m_recProc = nullptr;
     }
 }
 
@@ -801,42 +900,41 @@ void SnippingToolApp::toggleScreenRecording()
         QProcess *proc = m_recProc;
         m_recProc = nullptr;
         proc->disconnect(this);
-        if (proc->state() == QProcess::Running) {
-            if (proc->program().contains("ffmpeg")) {
-                proc->write("q\n");
-                proc->closeWriteChannel();
-                if (!proc->waitForFinished(5000)) {
-                    proc->terminate();
-                    proc->waitForFinished(2000);
-                }
+        const QString recPath = m_recPath;
+        auto report = [this, recPath](bool ok) {
+            // A newer recording owns the status line; an older one only reports by toast
+            const bool current = !m_recProc && m_recPath == recPath;
+            if (ok) {
+                if (current)
+                    m_status->setText("Schermopname opgeslagen: " + recPath);
+                emit toastRequested("Knipprogramma", "Schermopname opgeslagen in Video's.");
+            } else if (current) {
+                m_status->setText("Schermopname afgebroken of mislukt.");
             } else {
-                const qint64 pid = proc->processId();
-                if (pid > 0)
-                    ::kill(static_cast<pid_t>(pid), SIGINT);
-                else
-                    proc->terminate();
-                if (!proc->waitForFinished(3000)) {
-                    proc->terminate();
-                    proc->waitForFinished(2000);
-                }
+                emit toastRequested("Knipprogramma", "Een eerdere schermopname is mislukt.");
             }
-        }
-        const bool stillRunning = (proc->state() != QProcess::NotRunning);
-        const bool ok = !stillRunning && proc->exitStatus() == QProcess::NormalExit
-                        && proc->exitCode() == 0 && QFileInfo(m_recPath).size() > 0;
-        if (stillRunning)
-            connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), proc, &QObject::deleteLater);
-        else
+        };
+        if (proc->state() == QProcess::NotRunning) {
+            const bool ok = proc->exitStatus() == QProcess::NormalExit
+                            && proc->exitCode() == 0 && QFileInfo(recPath).size() > 0;
             proc->deleteLater();
-        updateNewButton();
-        if (ok) {
-            m_status->setText("Schermopname opgeslagen: " + m_recPath);
-            emit toastRequested("Knipprogramma", "Schermopname opgeslagen in Video's.");
-        } else if (stillRunning) {
-            m_status->setText("Schermopname wordt afgerond: " + m_recPath);
-        } else {
-            m_status->setText("Schermopname afgebroken of mislukt.");
+            updateNewButton();
+            report(ok);
+            return;
         }
+        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [recPath, report](int code, QProcess::ExitStatus st) {
+            report(st == QProcess::NormalExit && code == 0 && QFileInfo(recPath).size() > 0);
+        });
+        connect(proc, &QProcess::errorOccurred, this, [report](QProcess::ProcessError err) {
+            if (err == QProcess::FailedToStart)
+                report(false);
+        });
+        updateNewButton();
+        // Set first: a recorder that failed to start can report that while it is being stopped
+        m_status->setText("Schermopname wordt afgerond: " + recPath);
+        // No waiting here: the recorder gets 5 s to finish the file
+        stopRecorderDetached(proc, stopSignalFor(proc), 5000);
         return;
     }
     // A photo snip already handed to the shell must not be grabbed while the video runs
@@ -856,7 +954,12 @@ void SnippingToolApp::toggleScreenRecording()
     m_delayTimer->stop();
     const QString vdir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     QDir().mkpath(vdir);
-    m_recPath = QDir(vdir).filePath("Opname_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".mp4");
+    // A previous recording may still be finishing: never reuse its file
+    const QString stem = QDir(vdir).filePath("Opname_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss"));
+    QString path = stem + ".mp4";
+    for (int n = 2; QFileInfo::exists(path) || path == m_recPath; ++n)
+        path = stem + QString("-%1.mp4").arg(n);
+    m_recPath = path;
     m_recProc = new QProcess(this);
     QProcess *proc = m_recProc;
     connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
@@ -3137,8 +3240,8 @@ SoundRecorderApp::~SoundRecorderApp()
 {
     if (m_proc) {
         m_proc->disconnect(this); // no "recording stopped" handling while being destroyed
-        m_proc->terminate();
-        m_proc->waitForFinished(500);
+        stopRecorderDetached(m_proc, StopSignal::Terminate, 1500);
+        m_proc = nullptr;
     }
 }
 
@@ -3156,18 +3259,28 @@ void SoundRecorderApp::toggleRecording()
 {
     if (m_proc) {
         // Stopped by the user: no "recording stopped" message from finished()
-        m_proc->disconnect(this);
-        m_proc->terminate();
-        m_proc->waitForFinished(1500);
-        m_proc->deleteLater();
+        QProcess *old = m_proc;
+        old->disconnect(this);
         m_proc = nullptr;
         resetRecordingUi();
+        if (old->state() == QProcess::NotRunning) {
+            old->deleteLater();
+            refreshRecordings();
+            return;
+        }
+        stopRecorderDetached(old, StopSignal::Terminate, 1500);
+        // Also for a recorder that has not created its file yet, which the refresh below cannot see
+        connect(old, &QProcess::finished, this, &SoundRecorderApp::refreshRecordings, Qt::UniqueConnection);
         refreshRecordings();
         return;
     }
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/Opnames";
     QDir().mkpath(dir);
-    m_currentFile = QDir(dir).filePath("Opname_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".wav");
+    const QString stem = QDir(dir).filePath("Opname_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss"));
+    QString path = stem + ".wav";
+    for (int n = 2; QFileInfo::exists(path) || path == m_currentFile; ++n)
+        path = stem + QString("-%1.wav").arg(n);
+    m_currentFile = path;
     m_proc = new QProcess(this);
     // The recorder can end on its own (microphone gone, program missing or crashed): then the
     // stopped state returns and the user is told; no other microphone is picked silently
@@ -3255,6 +3368,15 @@ void SoundRecorderApp::refreshRecordings()
     m_list->clear();
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/Opnames";
     for (const QFileInfo &fi : QDir(dir).entryInfoList({"*.wav", "*.mp3", "*.flac"}, QDir::Files, QDir::Time)) {
+        const QString path = fi.absoluteFilePath();
+        if (m_proc && path == m_currentFile)
+            continue; // being recorded: cannot be played yet
+        if (QProcess *writing = recorderStillWriting(path)) {
+            // Every window that leaves the file out refreshes when it is finished
+            connect(writing, &QProcess::finished, this, &SoundRecorderApp::refreshRecordings,
+                    Qt::UniqueConnection);
+            continue;
+        }
         auto *it = new QListWidgetItem(QString("%1\n%2  •  %3 kB")
                                            .arg(fi.completeBaseName(),
                                                 fi.lastModified().toString("d-M-yyyy HH:mm"))
@@ -3325,7 +3447,7 @@ DiskManagerApp::DiskManagerApp(QWidget *parent)
     scroll->setWidget(m_listBox);
     vl->addWidget(scroll, 1);
 
-    m_status = new QLabel("Schijven geladen via lsblk.", this);
+    m_status = new QLabel(this); // result of the last eject; the scan reports in the list
     m_status->setStyleSheet("font-size: 11px; color: #71717a;");
     vl->addWidget(m_status);
 
@@ -3342,85 +3464,102 @@ void DiskManagerApp::refreshDisks()
         delete it;
     }
 
-    QProcess p;
-    p.start("lsblk", {"-J", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL,TYPE,RM,HOTPLUG"});
-    if (p.waitForFinished(2500)) {
-        auto jsonBool = [](const QJsonValue &v) {
-            if (v.isBool()) return v.toBool();
-            if (v.isDouble()) return v.toInt() != 0;
-            const QString s = v.toString().trimmed().toLower();
-            return s == "1" || s == "true";
-        };
-        const auto doc = QJsonDocument::fromJson(p.readAllStandardOutput());
-        const auto devs = doc.object().value("blockdevices").toArray();
-        for (const auto &dv : devs) {
-            const auto d = dv.toObject();
-            if (d["type"].toString() == "loop") continue;
-            const bool diskRemovable = jsonBool(d["rm"]) || jsonBool(d["hotplug"]);
-            auto *card = new QWidget(m_listBox);
-            card->setObjectName("diskCard");
-            auto *cl = new QVBoxLayout(card);
-            cl->setContentsMargins(14, 12, 14, 12);
-            cl->setSpacing(6);
+    // lsblk can be slow (sleeping disks): the cards appear when it has answered; a newer refresh wins
+    const int generation = property("disksGen").toInt() + 1;
+    setProperty("disksGen", generation);
+    auto *note = new QLabel("Schijven laden...", m_listBox);
+    vl->addWidget(note);
+    AsyncProc::run("lsblk", {"-J", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL,TYPE,RM,HOTPLUG"}, this,
+                   [this, generation, note = QPointer<QLabel>(note), vl = QPointer<QVBoxLayout>(vl)](int code, const QString &lsblkOut, const QString &) {
+        if (!vl || property("disksGen").toInt() != generation)
+            return;
+        const auto doc = QJsonDocument::fromJson(lsblkOut.toUtf8());
+        if (code != 0 || !doc.object().value("blockdevices").isArray()) {
+            if (note)
+                note->setText("Schijven laden is mislukt (lsblk). Probeer het opnieuw.");
+            return;
+        }
+        if (note) {
+            note->hide();
+            note->deleteLater();
+        }
+        {
+            auto jsonBool = [](const QJsonValue &v) {
+                if (v.isBool()) return v.toBool();
+                if (v.isDouble()) return v.toInt() != 0;
+                const QString s = v.toString().trimmed().toLower();
+                return s == "1" || s == "true";
+            };
+            const auto devs = doc.object().value("blockdevices").toArray();
+            for (const auto &dv : devs) {
+                const auto d = dv.toObject();
+                if (d["type"].toString() == "loop") continue;
+                const bool diskRemovable = jsonBool(d["rm"]) || jsonBool(d["hotplug"]);
+                auto *card = new QWidget(m_listBox);
+                card->setObjectName("diskCard");
+                auto *cl = new QVBoxLayout(card);
+                cl->setContentsMargins(14, 12, 14, 12);
+                cl->setSpacing(6);
 
-            const QString model = d["model"].toString().trimmed();
-            cl->addWidget(new QLabel(QString("<b>/dev/%1</b>  •  %2  %3")
-                .arg(d["name"].toString(), d["size"].toString(), model.isEmpty() ? "" : "(" + model + ")"), card));
+                const QString model = d["model"].toString().trimmed();
+                cl->addWidget(new QLabel(QString("<b>/dev/%1</b>  •  %2  %3")
+                    .arg(d["name"].toString(), d["size"].toString(), model.isEmpty() ? "" : "(" + model + ")"), card));
 
-            auto *partRow = new QHBoxLayout();
-            partRow->setSpacing(6);
-            const auto children = d["children"].toArray();
-            if (children.isEmpty()) {
-                auto *b = new QLabel(QString("Niet-gepartitioneerd / %1").arg(d["size"].toString()), card);
-                b->setStyleSheet("background: rgba(128,128,128,28); padding: 8px 12px; border-radius: 6px; font-size: 11px;");
-                partRow->addWidget(b, 1);
-            } else {
-                for (const auto &cv : children) {
-                    const auto c = cv.toObject();
-                    const QString mnt = c["mountpoint"].toString();
-                    const QString fs = c["fstype"].toString("raw");
-                    auto *pb = new QLabel(QString("<b>/dev/%1</b><br>%2 • %3%4")
-                        .arg(c["name"].toString(), c["size"].toString(), fs, mnt.isEmpty() ? "" : "<br>" + mnt), card);
-                    pb->setStyleSheet(mnt == "/"
-                        ? "background: rgba(0,103,192,32); border: 1px solid #0067c0; border-radius: 6px; padding: 8px 10px; font-size: 11px;"
-                        : "background: rgba(22,163,74,24); border: 1px solid #16a34a; border-radius: 6px; padding: 8px 10px; font-size: 11px;");
-                    partRow->addWidget(pb, 1);
+                auto *partRow = new QHBoxLayout();
+                partRow->setSpacing(6);
+                const auto children = d["children"].toArray();
+                if (children.isEmpty()) {
+                    auto *b = new QLabel(QString("Niet-gepartitioneerd / %1").arg(d["size"].toString()), card);
+                    b->setStyleSheet("background: rgba(128,128,128,28); padding: 8px 12px; border-radius: 6px; font-size: 11px;");
+                    partRow->addWidget(b, 1);
+                } else {
+                    for (const auto &cv : children) {
+                        const auto c = cv.toObject();
+                        const QString mnt = c["mountpoint"].toString();
+                        const QString fs = c["fstype"].toString("raw");
+                        auto *pb = new QLabel(QString("<b>/dev/%1</b><br>%2 • %3%4")
+                            .arg(c["name"].toString(), c["size"].toString(), fs, mnt.isEmpty() ? "" : "<br>" + mnt), card);
+                        pb->setStyleSheet(mnt == "/"
+                            ? "background: rgba(0,103,192,32); border: 1px solid #0067c0; border-radius: 6px; padding: 8px 10px; font-size: 11px;"
+                            : "background: rgba(22,163,74,24); border: 1px solid #16a34a; border-radius: 6px; padding: 8px 10px; font-size: 11px;");
+                        partRow->addWidget(pb, 1);
 
-                    // UDisks2 Safe Eject only for genuinely removable/hotplug non-system partitions
-                    const bool partRemovable = diskRemovable || jsonBool(c["rm"]) || jsonBool(c["hotplug"]);
-                    const bool isSystemMount = mnt == "/" || mnt == "[SWAP]" || mnt.startsWith("/boot")
-                        || mnt == "/home" || mnt == "/var" || mnt == "/usr" || mnt == "/etc" || mnt == "/opt";
-                    if (partRemovable && !mnt.isEmpty() && !isSystemMount) {
-                        const QString devPath = "/dev/" + c["name"].toString();
-                        auto *ejBtn = new QPushButton("Uitwerpen", card);
-                        ejBtn->setFocusPolicy(Qt::NoFocus);
-                        QPointer<DiskManagerApp> self(this);
-                        QPointer<QPushButton> safeBtn(ejBtn);
-                        connect(ejBtn, &QPushButton::clicked, this, [self, safeBtn, devPath] {
-                            if (!self) return;
-                            if (safeBtn) safeBtn->setEnabled(false);
-                            self->m_status->setText("Ontkoppelen via UDisks2: " + devPath + "...");
-                            AsyncProc::run("udisksctl", {"unmount", "-b", devPath}, self,
-                                           [self, safeBtn, devPath](int code, const QString &, const QString &err) {
+                        // UDisks2 Safe Eject only for genuinely removable/hotplug non-system partitions
+                        const bool partRemovable = diskRemovable || jsonBool(c["rm"]) || jsonBool(c["hotplug"]);
+                        const bool isSystemMount = mnt == "/" || mnt == "[SWAP]" || mnt.startsWith("/boot")
+                            || mnt == "/home" || mnt == "/var" || mnt == "/usr" || mnt == "/etc" || mnt == "/opt";
+                        if (partRemovable && !mnt.isEmpty() && !isSystemMount) {
+                            const QString devPath = "/dev/" + c["name"].toString();
+                            auto *ejBtn = new QPushButton("Uitwerpen", card);
+                            ejBtn->setFocusPolicy(Qt::NoFocus);
+                            QPointer<DiskManagerApp> self(this);
+                            QPointer<QPushButton> safeBtn(ejBtn);
+                            connect(ejBtn, &QPushButton::clicked, this, [self, safeBtn, devPath] {
                                 if (!self) return;
-                                if (code == 0) {
-                                    self->m_status->setText("Veilig ontkoppeld via UDisks2: " + devPath);
-                                    self->refreshDisks();
-                                } else {
-                                    if (safeBtn) safeBtn->setEnabled(true);
-                                    self->m_status->setText("Ontkoppelen mislukt voor " + devPath + ": " + err.trimmed());
-                                }
+                                if (safeBtn) safeBtn->setEnabled(false);
+                                self->m_status->setText("Ontkoppelen via UDisks2: " + devPath + "...");
+                                AsyncProc::run("udisksctl", {"unmount", "-b", devPath}, self,
+                                               [self, safeBtn, devPath](int code, const QString &, const QString &err) {
+                                    if (!self) return;
+                                    if (code == 0) {
+                                        self->m_status->setText("Veilig ontkoppeld via UDisks2: " + devPath);
+                                        self->refreshDisks();
+                                    } else {
+                                        if (safeBtn) safeBtn->setEnabled(true);
+                                        self->m_status->setText("Ontkoppelen mislukt voor " + devPath + ": " + err.trimmed());
+                                    }
+                                });
                             });
-                        });
-                        partRow->addWidget(ejBtn);
+                            partRow->addWidget(ejBtn);
+                        }
                     }
                 }
+                cl->addLayout(partRow);
+                vl->addWidget(card);
             }
-            cl->addLayout(partRow);
-            vl->addWidget(card);
         }
-    }
-    vl->addStretch();
+        vl->addStretch();
+    }, 5000);
 }
 
 void DiskManagerApp::setDarkTheme(bool dark)
@@ -3843,11 +3982,8 @@ CameraApp::~CameraApp()
 {
     if (m_videoProc) {
         m_videoProc->disconnect(this);
-        m_videoProc->write("q"); // let ffmpeg finalize the MP4
-        if (!m_videoProc->waitForFinished(2000)) {
-            m_videoProc->terminate();
-            m_videoProc->waitForFinished(1000);
-        }
+        stopRecorderDetached(m_videoProc, StopSignal::QuitKey, 3000); // ffmpeg finalizes the MP4
+        m_videoProc = nullptr;
     }
 }
 
@@ -3889,16 +4025,31 @@ void CameraApp::capturePhoto()
     }
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
     QDir().mkpath(dir);
-    const QString out = QDir(dir).filePath("Camera_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".jpg");
-    QProcess p;
-    p.start("ffmpeg", {"-y", "-f", "v4l2", "-i", dev, "-frames:v", "1", out});
-    if (p.waitForFinished(4000) && QFile::exists(out)) {
-        QPixmap pm(out);
-        m_preview->setPixmap(pm.scaled(m_preview->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        m_status->setText("Foto opgeslagen: " + out);
-    } else {
-        m_status->setText("Opname mislukt (controleer ffmpeg & webcam-rechten).");
+    const QString stem = QDir(dir).filePath("Camera_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss"));
+    // ffmpeg writes into a folder that belongs to this attempt and vanishes with it (also when the
+    // window closes); the photo appears in Pictures only when it is complete
+    auto tmpDir = std::make_shared<QTemporaryDir>();
+    if (!tmpDir->isValid()) {
+        m_status->setText("Opname mislukt (geen tijdelijke map).");
+        return;
     }
+    const QString tmp = tmpDir->filePath("foto.jpg");
+    m_shutter->setEnabled(false); // one photo at a time
+    m_status->setText("Foto maken...");
+    AsyncProc::run("ffmpeg", {"-y", "-f", "v4l2", "-i", dev, "-frames:v", "1", tmp}, this,
+                   [this, tmpDir, tmp, stem](int code, const QString &, const QString &) {
+        m_shutter->setEnabled(true);
+        const QPixmap pm(tmp);
+        QString out = stem + ".jpg";
+        for (int n = 2; QFileInfo::exists(out); ++n)
+            out = stem + QString("-%1.jpg").arg(n);
+        if (code == 0 && !pm.isNull() && QFile::rename(tmp, out)) {
+            m_preview->setPixmap(pm.scaled(m_preview->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            m_status->setText("Foto opgeslagen: " + out);
+        } else {
+            m_status->setText("Opname mislukt (controleer ffmpeg & webcam-rechten).");
+        }
+    }, 4000);
 }
 
 void CameraApp::setRecordingUi(bool recording)

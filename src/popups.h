@@ -255,6 +255,9 @@ signals:
     void layoutSelected(const QString &shortLabel, const QString &xkbCode);
     void openSettingsRequested();
 
+protected:
+    void showEvent(QShowEvent *event) override;
+
 private:
     void setActiveIndex(int idx);
     QList<QPushButton *> m_items;

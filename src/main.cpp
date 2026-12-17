@@ -253,25 +253,29 @@ int main(int argc, char *argv[])
             w = np;
         } else if (standaloneApp == "photos") {
             auto *pv = themed(new PhotoViewer(fileArgs.value(0)), darkInit, applyDark);
-            QObject::connect(pv, &PhotoViewer::wallpaperSelected, pv, [](const QString &wp) {
-                if (ShellIpc::sendSetting("wallpaper", {wp}))
-                    ShellIpc::notify("Foto's", "Foto's", "Bureaubladachtergrond bijgewerkt.");
+            QObject::connect(pv, &PhotoViewer::wallpaperSelected, pv, [pv](const QString &wp) {
+                ShellIpc::sendSetting("wallpaper", {wp}, pv, [](bool accepted) {
+                    if (accepted)
+                        ShellIpc::notify("Foto's", "Foto's", "Bureaubladachtergrond bijgewerkt.");
+                });
             });
             // "Openen met > Paint" when separate app processes are off: the running shell opens
             // it, else Paint opens in this process (no extra process needed).
             QObject::connect(pv, &PhotoViewer::openWithRequested, pv, [pv](const QString &appId, const QStringList &files) {
-                if (ShellIpc::forwardToRunningShell(appId, files) || appId != QLatin1String("paint"))
-                    return;
-                auto *pa = new PaintApp;
-                pa->setAttribute(Qt::WA_DeleteOnClose);
-                pa->setDarkTheme(QSettings("Arento", "ArentoOS").value("theme/dark", false).toBool());
-                if (!files.isEmpty() && !pa->openImage(files.first())) {
-                    delete pa; // never shown: no empty Paint document for a photo that did not open
-                    pv->showInfo(QStringLiteral("Paint kan de foto niet openen."));
-                    return;
-                }
-                pa->resize(980, 640);
-                pa->show();
+                ShellIpc::forwardToRunningShellAsync(appId, files, pv, [pv, appId, files](bool forwarded) {
+                    if (forwarded || appId != QLatin1String("paint"))
+                        return;
+                    auto *pa = new PaintApp;
+                    pa->setAttribute(Qt::WA_DeleteOnClose);
+                    pa->setDarkTheme(QSettings("Arento", "ArentoOS").value("theme/dark", false).toBool());
+                    if (!files.isEmpty() && !pa->openImage(files.first())) {
+                        delete pa; // never shown: no empty Paint document for a photo that did not open
+                        pv->showInfo(QStringLiteral("Paint kan de foto niet openen."));
+                        return;
+                    }
+                    pa->resize(980, 640);
+                    pa->show();
+                });
             });
             w = pv;
         } else if (standaloneApp == "paint") {
@@ -285,11 +289,13 @@ int main(int argc, char *argv[])
             w = pa;
         } else if (standaloneApp == "explorer") {
             auto *ex = themed(new Explorer(startDir), darkInit, applyDark);
-            QObject::connect(ex, &Explorer::openImageRequested, ex, [](const QString &path) {
+            QObject::connect(ex, &Explorer::openImageRequested, ex, [ex](const QString &path) {
                 // Foto's lives in the shell: hand the file over, else open it on our own.
-                if (!ShellIpc::forwardToRunningShell("photos", {path}))
-                    QProcess::startDetached(QCoreApplication::applicationFilePath(),
-                                            {"--app=photos", "--standalone", "--", path});
+                ShellIpc::forwardToRunningShellAsync("photos", {path}, ex, [path](bool forwarded) {
+                    if (!forwarded)
+                        QProcess::startDetached(QCoreApplication::applicationFilePath(),
+                                                {"--app=photos", "--standalone", "--", path});
+                });
             });
             QObject::connect(ex, &Explorer::detachTabRequested, ex, [](const QString &path) {
                 QProcess::startDetached(QCoreApplication::applicationFilePath(),
@@ -301,9 +307,11 @@ int main(int argc, char *argv[])
             if (!startDir.isEmpty())
                 st->openPage(startDir); // --dir=<page> picks the Settings page
             // Changes that the shell has to carry out go over org.arento.Shell.ApplySetting
-            QObject::connect(st, &SettingsApp::themeChanged, st, [&applyDark](bool dark) {
-                if (!ShellIpc::sendSetting("theme", {boolArg(dark)}) && applyDark)
-                    applyDark(dark); // no shell running: at least restyle this window
+            QObject::connect(st, &SettingsApp::themeChanged, st, [st, &applyDark](bool dark) {
+                ShellIpc::sendSetting("theme", {boolArg(dark)}, st, [&applyDark, dark](bool accepted) {
+                    if (!accepted && applyDark)
+                        applyDark(dark); // no shell running: at least restyle this window
+                });
             });
             QObject::connect(st, &SettingsApp::wallpaperChanged, st, [](const QString &p) {
                 ShellIpc::sendSetting("wallpaper", {p});
@@ -398,11 +406,12 @@ int main(int argc, char *argv[])
                              [sn](bool captured, const QString &error) { sn->snipRequestFinished(captured, error); });
             QObject::connect(sn, &SnippingToolApp::newSnipRequested, sn, [sn](bool fullScreen) {
                 // true only means the shell received the request, not that a knipsel was made
-                const bool accepted = ShellIpc::sendSetting(
-                    "systemAction", {fullScreen ? QStringLiteral("snip_full") : QStringLiteral("snip")});
-                if (!accepted)
-                    sn->snipRequestFinished(false, QStringLiteral("De shell heeft de schermopname niet aangenomen. "
-                                                                  "Mogelijk loopt er al een andere. Probeer het opnieuw."));
+                ShellIpc::sendSetting("systemAction", {fullScreen ? QStringLiteral("snip_full") : QStringLiteral("snip")},
+                                      sn, [sn](bool accepted) {
+                    if (!accepted)
+                        sn->snipRequestFinished(false, QStringLiteral("De shell heeft de schermopname niet aangenomen. "
+                                                                      "Mogelijk loopt er al een andere. Probeer het opnieuw."));
+                });
             });
             QObject::connect(sn, &SnippingToolApp::snipRequestCancelled, sn, [] {
                 ShellIpc::sendSetting("systemAction", {QStringLiteral("snip_cancel")});
