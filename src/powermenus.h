@@ -97,7 +97,7 @@ protected:
 
 private:
     void choose(const QString &action);
-    void moveFocus(int delta);
+    void moveFocus(int delta, bool withCorners = false);
     QPixmap m_backdrop;
     QWidget *m_column = nullptr;
     QList<QPushButton *> m_buttons;
