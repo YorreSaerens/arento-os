@@ -1254,6 +1254,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     });
     connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString &t) {
         m_searchQuery = t.trimmed();
+        m_contentSearch = false;
         applyNameFilters();
     });
     connect(m_places, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
@@ -2236,16 +2237,22 @@ bool Explorer::searchActive() const
     return !m_searchQuery.isEmpty() || !m_typeFilters.isEmpty() || m_searchMinMb > 0 || m_searchMaxDays > 0;
 }
 
+// Size, date, subfolder and name-plus-type searches cannot be expressed as name filters
+bool Explorer::searchNeedsScan() const
+{
+    const bool deep = m_searchSubfolders && (!m_searchQuery.isEmpty() || m_searchMinMb > 0 || m_searchMaxDays > 0);
+    return searchActive() && (deep || m_searchMinMb > 0 || m_searchMaxDays > 0
+                              || (!m_searchQuery.isEmpty() && !m_typeFilters.isEmpty()));
+}
+
 void Explorer::applyNameFilters()
 {
     if (isVirtualUri(m_currentPath) || !QDir(m_currentPath).exists()) {
         m_model->setNameFilters({});
         return;
     }
-    // Size, date, subfolder and name-plus-type searches cannot be expressed as name filters: scan
     const bool deep = m_searchSubfolders && (!m_searchQuery.isEmpty() || m_searchMinMb > 0 || m_searchMaxDays > 0);
-    const bool needScan = searchActive() && (deep || m_searchMinMb > 0 || m_searchMaxDays > 0
-                                             || (!m_searchQuery.isEmpty() && !m_typeFilters.isEmpty()));
+    const bool needScan = searchNeedsScan();
     if (m_groupByMode != GroupByMode::None && !needScan) {
         m_model->setNameFilters({});
         rebuildGroupedView();
@@ -2535,8 +2542,12 @@ void Explorer::setExtraColumnVisible(const QString &colKey, bool visible)
     if (m_groupedTree) {
         m_groupedTree->setColumnHidden(4 + idx, !visible);
         // Hidden columns are not filled: rebuild to fill the one that appears
-        if (visible && m_viewStack->currentIndex() == 5)
-            applyNameFilters();
+        if (visible && m_viewStack->currentIndex() == 5) {
+            if (m_contentSearch && !m_searchQuery.isEmpty())
+                runContentSearch();
+            else
+                applyNameFilters();
+        }
     }
 }
 
@@ -2628,6 +2639,17 @@ QStringList Explorer::groupedItemNames() const
 void Explorer::rebuildGroupedView()
 {
     if (!m_groupedTree) return;
+    // Sorting, regrouping and F5 must keep an active search instead of listing the folder again
+    if (!isVirtualUri(m_currentPath) && QDir(m_currentPath).exists()) {
+        if (m_contentSearch && !m_searchQuery.isEmpty()) {
+            runContentSearch();
+            return;
+        }
+        if (searchNeedsScan()) {
+            applyNameFilters();
+            return;
+        }
+    }
     m_groupedTree->clear();
     static const QStringList extraKeys = {"rechten", "auteur", "afmetingen", "duur", "bitrate"};
     for (int i = 0; i < extraKeys.size(); ++i)
@@ -3643,6 +3665,9 @@ QStringList Explorer::clipboardFilePaths(bool *cut) const
             return paths;
         }
     }
+    // Other content on the clipboard has replaced our own selection: do not fall back to it
+    if (md && !md->formats().isEmpty() && md->text() != m_clipPaths.join('\n'))
+        return {};
     return m_clipPaths;
 }
 
@@ -3858,7 +3883,12 @@ void Explorer::pasteClipboardInto(const QString &dir)
             const FileOpResult res = dlg->result();
             QSet<QString> moved;
             for (const auto &pr : res.movedPairs)
-                moved.insert(QDir::cleanPath(pr.first));
+            {
+                // A move across file systems is also listed when removing the source failed
+                const QFileInfo src(pr.first);
+                if (!src.exists() && !src.isSymLink())
+                    moved.insert(QDir::cleanPath(pr.first));
+            }
             QStringList remaining;
             for (const QString &p : paths) {
                 if (!moved.contains(QDir::cleanPath(p)))
@@ -4649,6 +4679,7 @@ void Explorer::runContentSearch()
     if (isVirtualUri(m_currentPath) || m_searchQuery.isEmpty())
         return;
     const QString needle = m_searchQuery;
+    m_contentSearch = true;
     ExplorerExtras::SearchOptions options;
     options.text = needle;
     options.types = m_typeFilters;

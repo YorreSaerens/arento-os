@@ -323,8 +323,9 @@ bool mountGvfsUri(const QString &uri, const QString &user, const QString &passwo
     if (uri.trimmed().isEmpty()) return false;
     if (QStandardPaths::findExecutable("gio").isEmpty())
         return false;
-    // Plain FTP sends the password unencrypted: refuse it (anonymous FTP and secure protocols stay possible)
-    if (!password.isEmpty() && uri.trimmed().startsWith("ftp://", Qt::CaseInsensitive))
+    // Plain FTP and WebDAV send the password unencrypted: refuse it (anonymous and secure protocols stay possible)
+    if (!password.isEmpty() && (uri.trimmed().startsWith("ftp://", Qt::CaseInsensitive)
+                                || uri.trimmed().startsWith("dav://", Qt::CaseInsensitive)))
         return false;
 
     // Owned by the application: the mount outlives the Verkenner window that started it
@@ -543,7 +544,9 @@ void ExplorerFsModel::startProbes() const
 {
     while (m_running < 3 && !m_queue.isEmpty()) {
         const QString mkey = m_queue.takeFirst();
-        const QString path = mkey.section(QChar(0x1f), 0, 0);
+        // Cut off only the two version fields: a file name may itself contain U+001F
+        const int sizeAt = mkey.lastIndexOf(QChar(0x1f));
+        const QString path = mkey.left(mkey.lastIndexOf(QChar(0x1f), sizeAt - 1));
         ++m_running;
         auto *self = const_cast<ExplorerFsModel *>(this);
         AsyncProc::run("ffprobe", ExplorerExtras::ffprobeArguments(path), self,

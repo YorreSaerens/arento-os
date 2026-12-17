@@ -180,6 +180,7 @@ private:
     void setViewMode(int mode);
     void toggleDetailsPane();
     void applyNameFilters();
+    bool searchNeedsScan() const;
     bool searchActive() const;
     void showSearchResults(const QStringList &paths);
     void addGroupedItem(QTreeWidgetItem *parent, const QString &path, const QString &label);
@@ -283,5 +284,6 @@ private:
     int m_searchMaxDays = 0;
     bool m_searchSubfolders = true;
     bool m_showingResults = false; // the grouped page holds search results
+    bool m_contentSearch = false;  // the last search was a content search (Enter)
     bool m_restoringColumns = false;
 };
