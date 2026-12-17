@@ -1069,7 +1069,8 @@ void StartMenu::applyRecommendationLayout()
         return;
     // Rows of two, as many as fit the panel height (see homeRows)
     const int recRows = homeRows().recs;
-    m_recSection->setVisible(recRows > 0);
+    const bool showRecent = QSettings("Arento", "ArentoOS").value("startmenu/showRecent", true).toBool();
+    m_recSection->setVisible(recRows > 0 && showRecent);
     for (int i = 0; i < m_recItems.size(); ++i)
         m_recItems.at(i)->setVisible(i < recRows * 2);
 }
@@ -1281,6 +1282,17 @@ void StartMenu::setPinnedPage(int page)
         return;
     m_pinPage = page;
     rebuildPinnedGrid();
+}
+
+void StartMenu::applySettings()
+{
+    if (!m_phonePanel || !m_mainPanel)
+        return;
+    const bool phoneLink = isPhoneLinkPanelEnabled();
+    m_phonePanel->setVisible(phoneLink);
+    const int extra = phoneLink ? kPhonePanelWidth + (layout() ? layout()->spacing() : 0) : 0;
+    setFixedSize(m_panelSize.width() + extra, m_panelSize.height());
+    applyRecommendationLayout();
 }
 
 bool StartMenu::isPhoneLinkPanelEnabled() const

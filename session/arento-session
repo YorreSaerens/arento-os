@@ -81,6 +81,9 @@ export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
 # Apply user-selected display language (from Settings -> Tijd en taal)
 # shellcheck disable=SC1091
 [ -f "$HOME/.config/arento/locale.env" ] && . "$HOME/.config/arento/locale.env"
+# Proxy chosen in Settings -> Netwerk
+# shellcheck disable=SC1091
+[ -f "$HOME/.config/arento/proxy.env" ] && . "$HOME/.config/arento/proxy.env"
 
 dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
     XDG_CONFIG_DIRS QT_QPA_PLATFORMTHEME XCURSOR_THEME XCURSOR_SIZE LANG LC_ALL 2>/dev/null || true

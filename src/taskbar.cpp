@@ -7,6 +7,7 @@
 #include "appindex.h"
 #include "asyncproc.h"
 #include "displaybackend.h"
+#include <QApplication>
 #include <QGuiApplication>
 #include <QScreen>
 #include <QHBoxLayout>
@@ -110,6 +111,9 @@ static QIcon iconForInternalApp(const QString &appId, const QString &title)
     p.end();
     return QIcon(pm);
 }
+
+// Settings > Taakbalk > "Badges weergeven in taakbalk-apps"
+static bool s_showBadges = true;
 
 class TaskbarAppButton : public QPushButton
 {
@@ -329,7 +333,7 @@ protected:
         }
 
         // 2. Unread notification counter badge (red/blue pill with exact digit)
-        if (m_badgeCount > 0) {
+        if (m_badgeCount > 0 && s_showBadges) {
             const QString txt = m_badgeCount > 99 ? QStringLiteral("99+") : QString::number(m_badgeCount);
             const int bw = txt.size() >= 3 ? 22 : (txt.size() == 2 ? 18 : 15);
             const QRect br(width() - bw - 2, 2, bw, 15);
@@ -758,6 +762,7 @@ Taskbar::Taskbar(QWidget *parent)
     m_overflowSniServices = tbCfg.value("tray/overflowServices").toStringList();
     if (m_compact) setFixedHeight(40);
     if (m_combineMode == 1) setCombineMode(1);
+    applyBehaviourSettings();
 
     // Subscribe to Unity LauncherEntry D-Bus updates (Firefox, Steam, Telegram, qBittorrent)
     QDBusConnection::sessionBus().connect(
@@ -1283,6 +1288,30 @@ bool Taskbar::eventFilter(QObject *watched, QEvent *event)
         emit volumeWheelDelta(delta);
         return true;
     }
+    // Start dragging a tray icon (towards the ^ chevron)
+    const QString dragService = watched->property("sniService").toString();
+    if (!dragService.isEmpty()) {
+        auto *btn = static_cast<QPushButton *>(watched);
+        if (event->type() == QEvent::MouseButtonPress) {
+            auto *me = static_cast<QMouseEvent *>(event);
+            if (me->button() == Qt::LeftButton)
+                btn->setProperty("dragStart", me->position().toPoint());
+        } else if (event->type() == QEvent::MouseMove) {
+            auto *me = static_cast<QMouseEvent *>(event);
+            const QPoint start = btn->property("dragStart").toPoint();
+            if ((me->buttons() & Qt::LeftButton)
+                && (me->position().toPoint() - start).manhattanLength() >= QApplication::startDragDistance()) {
+                btn->setDown(false); // the drag is not a click
+                auto *drag = new QDrag(btn);
+                auto *mime = new QMimeData;
+                mime->setData("application/x-arento-sni-service", dragService.toUtf8());
+                drag->setMimeData(mime);
+                drag->setPixmap(btn->icon().pixmap(16, 16));
+                drag->exec(Qt::MoveAction);
+                return true;
+            }
+        }
+    }
     // Drag-and-drop SNI tray icons onto the overflow chevron (^) to hide them persistently
     if (watched == m_chevronBtn) {
         if (event->type() == QEvent::DragEnter) {
@@ -1388,6 +1417,28 @@ bool Taskbar::isTrayItemOverflow(const QString &service) const
     return m_overflowSniServices.contains(service);
 }
 
+void Taskbar::applyBehaviourSettings()
+{
+    QSettings c("Arento", "ArentoOS");
+    s_showBadges = c.value("taskbar/showBadges", true).toBool();
+    const bool corner = c.value("taskbar/showDesktopCorner", true).toBool();
+    m_showDesktopBtn->setEnabled(corner);
+    m_showDesktopBtn->setToolTip(corner ? QStringLiteral("Bureaublad weergeven") : QString());
+    update();
+    for (QWidget *w : findChildren<QWidget *>())
+        w->update();
+}
+
+QList<SniTrayItem> Taskbar::overflowTrayItems() const
+{
+    QList<SniTrayItem> out;
+    for (const SniTrayItem &item : m_allSniItems) {
+        if (m_overflowSniServices.contains(item.service))
+            out << item;
+    }
+    return out;
+}
+
 void Taskbar::rebuildSniTray()
 {
     if (!m_sniBox) return;
@@ -1415,6 +1466,9 @@ void Taskbar::rebuildSniTray()
         btn->setContextMenuPolicy(Qt::CustomContextMenu);
         const QString svc = item.service;
         const QString path = item.objectPath;
+        // Dragging the icon onto the ^ chevron hides it (see eventFilter)
+        btn->setProperty("sniService", svc);
+        btn->installEventFilter(this);
         connect(btn, &QPushButton::clicked, this, [this, btn, svc, path] {
             const QPoint gp = btn->mapToGlobal(btn->rect().center());
             emit sniItemActivated(svc, path, gp.x(), gp.y());

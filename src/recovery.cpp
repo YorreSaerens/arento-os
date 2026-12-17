@@ -1,6 +1,7 @@
 #include "recovery.h"
 #include "security.h"
 #include "sysbackends.h"
+#include "asyncproc.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -105,6 +106,8 @@ UpdateCenterWidget::UpdateCenterWidget(bool dark, QWidget *parent)
 
 void UpdateCenterWidget::checkAllUpdates()
 {
+    if (!m_checkBtn->isEnabled())
+        return; // a check or installation is still running: keep its firmware state
     if (SysBackends::isMeteredConnection()) {
         m_headline->setText("<b style='font-size:17px;'>Gemeten verbinding — automatische downloads gepauzeerd</b>");
         m_aptLbl->setText("Verbonden via een gemeten netwerk (bijv. 4G/hotspot). Klik op 'Alles installeren' om handmatig door te gaan.");
@@ -116,15 +119,19 @@ void UpdateCenterWidget::checkAllUpdates()
     m_instBtn->setEnabled(false);
     m_headline->setText("<b style='font-size:17px;'>Controleren op updates...</b>");
 
-    auto pending = std::make_shared<int>(2);
+    const QString fwupdmgr = QStandardPaths::findExecutable("fwupdmgr");
+    auto pending = std::make_shared<int>(fwupdmgr.isEmpty() ? 2 : 3);
+    m_fwPending = false;
+    m_fwFailed = false;
     auto completeOne = [this, pending]() {
         if (--(*pending) > 0) return;
         m_bar->hide();
         m_checkBtn->setEnabled(true);
         m_instBtn->setEnabled(true);
-        m_headline->setText(!m_instBtn->isHidden()
+        m_headline->setText(!m_instBtn->isHidden() || m_fwPending
             ? "<b style='font-size:17px;'>Updates beschikbaar</b>"
-            : "<b style='font-size:17px;'>U bent up-to-date</b>");
+            : m_fwFailed ? "<b style='font-size:17px;'>Controle onvolledig: firmware niet gecontroleerd</b>"
+                         : "<b style='font-size:17px;'>U bent up-to-date</b>");
         QSettings("Arento", "ArentoOS").setValue("update/lastCheck", QDateTime::currentDateTime().toString("dd-MM-yyyy HH:mm"));
     };
 
@@ -177,17 +184,32 @@ void UpdateCenterWidget::checkAllUpdates()
     fpP->start("flatpak", {"remote-ls", "--updates", "--user", "--columns=application"});
 
     // 3. Check LVFS firmware
-    if (QStandardPaths::findExecutable("fwupdmgr").isEmpty()) {
-        m_fwLbl->setText("LVFS Firmware-service (fwupd) optioneel beschikbaar voor BIOS/UEFI-updates.");
-    } else {
-        m_fwLbl->setText("\u2705 fwupd actief — hardwarefirmware up-to-date.");
+    if (fwupdmgr.isEmpty()) {
+        m_fwLbl->setText("fwupd is niet geïnstalleerd: firmware wordt niet gecontroleerd.");
+        return;
     }
+    m_fwLbl->setText("Firmware controleren...");
+    // Exit codes of "fwupdmgr get-updates": 0 = updates available, 2 = nothing to do
+    AsyncProc::run(fwupdmgr, {"get-updates", "--no-unreported-check", "--no-metadata-check"}, this,
+                   [this, completeOne](int code, const QString &, const QString &) {
+        if (code == 0) {
+            m_fwPending = true;
+            m_fwLbl->setText("Firmware-update(s) beschikbaar. Installeren met: fwupdmgr update");
+        } else if (code == 2) {
+            m_fwLbl->setText("Geen firmware-updates beschikbaar voor deze hardware.");
+        } else {
+            m_fwFailed = true;
+            m_fwLbl->setText("De firmwarecontrole is mislukt (fwupdmgr get-updates).");
+        }
+        completeOne();
+    }, 30000);
 }
 
 void UpdateCenterWidget::installAllUpdates()
 {
     m_bar->show();
     m_instBtn->setEnabled(false);
+    m_checkBtn->setEnabled(false);
     m_headline->setText("<b style='font-size:17px;'>Updates installeren...</b>");
 
     // 1. Honor auto-snapshot setting before installing system updates
@@ -220,9 +242,13 @@ void UpdateCenterWidget::installAllUpdates()
         m_fpLbl->setText(fpOk ? "\u2705 Flathub-apps bijgewerkt." : "Flatpak-update niet uitgevoerd.");
         m_bar->hide();
         m_instBtn->setEnabled(true);
+        m_checkBtn->setEnabled(true);
         if (aptOk && fpOk) {
             m_instBtn->hide();
-            m_headline->setText("<b style='font-size:17px;'>U bent up-to-date</b>");
+            m_headline->setText(m_fwPending
+                ? "<b style='font-size:17px;'>Pakketten bijgewerkt, firmware-update nog beschikbaar</b>"
+                : m_fwFailed ? "<b style='font-size:17px;'>Pakketten bijgewerkt, firmware niet gecontroleerd</b>"
+                             : "<b style='font-size:17px;'>U bent up-to-date</b>");
         } else {
             m_headline->setText("<b style='font-size:17px;'>Updates gedeeltelijk uitgevoerd</b>");
         }
