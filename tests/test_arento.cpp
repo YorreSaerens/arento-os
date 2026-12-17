@@ -3996,6 +3996,16 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(plan.first == "/A/sub" && plan.second == planArgs,
                       "Verkenner: comprimeren werkt in de map van de selectie, niet in de huidige map");
 
+        QTemporaryDir keyTmp;
+        QDir(keyTmp.path()).mkpath("real");
+        ARENTO_ASSERT(QFile::link(keyTmp.path() + "/real", keyTmp.path() + "/link"),
+                      "Verkenner: testsymlink aanmaken");
+        ARENTO_ASSERT(Explorer::archiveTargetKey(keyTmp.path() + "/link/a.zip")
+                              == Explorer::archiveTargetKey(keyTmp.path() + "/real/a.zip")
+                          && Explorer::archiveTargetKey(keyTmp.path() + "/link/nieuw/a.zip")
+                              == Explorer::archiveTargetKey(keyTmp.path() + "/real/nieuw/a.zip"),
+                      "Verkenner: een archiefdoel via een symlink krijgt dezelfde reserveringssleutel");
+
         QTemporaryDir paneTmp;
         QDir(paneTmp.path()).mkpath("sub");
         auto touchFile = [&](const QString &rel, int bytes) {

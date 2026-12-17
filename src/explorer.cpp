@@ -102,7 +102,7 @@ bool isVirtualUri(const QString &p)
         || p.startsWith(kTagUriPrefix) || p == kGvfsConnectUri;
 }
 
-// Archives being written right now (absolute paths): two tools must never write the same file
+// Archives being written right now (archiveTargetKey paths): two tools must never write the same file
 QSet<QString> &busyArchiveTargets()
 {
     static QSet<QString> targets;
@@ -3349,7 +3349,7 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
             const auto opts = dlg.options();
             const auto cmd = FileOps::buildArchiveCommand(opts);
             const QString outName = QFileInfo(opts.outputPath).fileName();
-            const QString target = QDir::cleanPath(QFileInfo(opts.outputPath).absoluteFilePath());
+            const QString target = archiveTargetKey(opts.outputPath);
             if (busyArchiveTargets().contains(target)) {
                 m_status->setText("Comprimeren naar " + outName + " is al bezig");
                 return;
@@ -4100,7 +4100,7 @@ void Explorer::compressSelected()
     const QString zipName = plan.second.at(1);
     // Two zip runs writing the same archive would overwrite each other
     auto &busy = busyArchiveTargets();
-    const QString target = QDir::cleanPath(QDir(plan.first).absoluteFilePath(zipName));
+    const QString target = archiveTargetKey(QDir(plan.first).absoluteFilePath(zipName));
     if (busy.contains(target)) {
         m_status->setText("Comprimeren naar " + zipName + " is al bezig");
         return;
@@ -4117,6 +4117,21 @@ void Explorer::compressSelected()
                                    : cancelled ? "Comprimeren naar " + zipName + " is geannuleerd"
                                                : "Comprimeren naar " + zipName + " is mislukt");
     });
+}
+
+QString Explorer::archiveTargetKey(const QString &path)
+{
+    const QFileInfo target(QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
+    // Resolve symlinks in the deepest existing folder; missing folders and the file name follow as is
+    QString dir = target.path();
+    QString rest = target.fileName();
+    while (!QFileInfo::exists(dir) && !QDir(dir).isRoot()) {
+        const QFileInfo missing(dir);
+        rest = missing.fileName() + '/' + rest;
+        dir = missing.path();
+    }
+    const QString canonical = QFileInfo(dir).canonicalFilePath();
+    return QDir::cleanPath(QDir(canonical.isEmpty() ? dir : canonical).filePath(rest));
 }
 
 QPair<QString, QStringList> Explorer::compressPlan(const QStringList &paths)
