@@ -9,6 +9,7 @@
 #include <QDBusMessage>
 #include <QDBusPendingCall>
 #include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QDBusReply>
 #include <QDBusArgument>
 #include <QDBusObjectPath>
@@ -36,19 +37,16 @@ namespace SysBackends {
 using InterfaceMap = QMap<QString, QVariantMap>;
 using ManagedObjectsMap = QMap<QDBusObjectPath, InterfaceMap>;
 
-QList<BluetoothDevice> listBluezDevices()
+static QDBusMessage bluezObjectsCall()
+{
+    return QDBusMessage::createMethodCall(
+        "org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
+}
+
+// Devices from the GetManagedObjects reply (a{oa{sa{sv}}})
+static QList<BluetoothDevice> parseBluezObjects(const QDBusArgument &arg)
 {
     QList<BluetoothDevice> out;
-    QDBusConnection bus = QDBusConnection::systemBus();
-    if (!bus.isConnected()) return out;
-
-    QDBusMessage call = QDBusMessage::createMethodCall(
-        "org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
-    QDBusMessage reply = bus.call(call, QDBus::Block, 1200);
-    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty())
-        return out;
-
-    const QDBusArgument arg = reply.arguments().first().value<QDBusArgument>();
     arg.beginMap();
     while (!arg.atEnd()) {
         arg.beginMapEntry();
@@ -84,6 +82,37 @@ QList<BluetoothDevice> listBluezDevices()
     }
     arg.endMap();
     return out;
+}
+
+QList<BluetoothDevice> listBluezDevices()
+{
+    QDBusConnection bus = QDBusConnection::systemBus();
+    if (!bus.isConnected()) return {};
+
+    const QDBusMessage reply = bus.call(bluezObjectsCall(), QDBus::Block, 1200);
+    if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty())
+        return {};
+    return parseBluezObjects(reply.arguments().first().value<QDBusArgument>());
+}
+
+void listBluezDevicesAsync(QObject *ctx, std::function<void(const QList<BluetoothDevice> &)> cb)
+{
+    QDBusConnection bus = QDBusConnection::systemBus();
+    if (!bus.isConnected()) {
+        QTimer::singleShot(0, ctx, [cb] {
+            if (cb) cb({});
+        });
+        return;
+    }
+    auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(bluezObjectsCall(), 1200), ctx);
+    QObject::connect(watcher, &QDBusPendingCallWatcher::finished, ctx, [cb](QDBusPendingCallWatcher *call) {
+        call->deleteLater();
+        const QDBusMessage reply = call->reply();
+        QList<BluetoothDevice> devs;
+        if (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty())
+            devs = parseBluezObjects(reply.arguments().first().value<QDBusArgument>());
+        if (cb) cb(devs);
+    });
 }
 
 bool bluezPairWithPinConfirm(const BluetoothDevice &dev, QWidget *parent)
@@ -124,15 +153,38 @@ bool bluezPairWithPinConfirm(const BluetoothDevice &dev, QWidget *parent)
 
 bool bluezConnect(const QString &objectPath, bool connect)
 {
-    QDBusInterface iface("org.bluez", objectPath, "org.bluez.Device1", QDBusConnection::systemBus());
-    if (!iface.isValid()) return false;
-    iface.asyncCall(connect ? "Connect" : "Disconnect");
+    // No QDBusInterface: its constructor introspects the device synchronously
+    auto bus = QDBusConnection::systemBus();
+    if (!bus.isConnected()) return false;
+    bus.asyncCall(QDBusMessage::createMethodCall("org.bluez", objectPath, "org.bluez.Device1",
+                                                 connect ? "Connect" : "Disconnect"));
     return true;
 }
 
 bool bluezSetPowered(bool on)
 {
-    QDBusInterface adapter("org.bluez", "/org/bluez/hci0", "org.freedesktop.DBus.Properties", QDBusConnection::systemBus());
+    QString adapterPath = QStringLiteral("/org/bluez/hci0");
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.bluez"), QStringLiteral("/"),
+        QStringLiteral("org.freedesktop.DBus.ObjectManager"), QStringLiteral("GetManagedObjects"));
+    QDBusMessage rep = QDBusConnection::systemBus().call(msg, QDBus::Block, 600);
+    if (rep.type() == QDBusMessage::ReplyMessage && !rep.arguments().isEmpty()) {
+        const auto arg = rep.arguments().first().value<QDBusArgument>();
+        arg.beginMap();
+        while (!arg.atEnd()) {
+            QDBusObjectPath p;
+            QVariantMap ifaces;
+            arg.beginMapEntry();
+            arg >> p >> ifaces;
+            arg.endMapEntry();
+            if (ifaces.contains(QStringLiteral("org.bluez.Adapter1"))) {
+                adapterPath = p.path();
+                break;
+            }
+        }
+        arg.endMap();
+    }
+    QDBusInterface adapter("org.bluez", adapterPath, "org.freedesktop.DBus.Properties", QDBusConnection::systemBus());
     if (adapter.isValid()) {
         adapter.asyncCall("Set", "org.bluez.Adapter1", "Powered", QVariant::fromValue(QDBusVariant(on)));
         return true;
@@ -268,13 +320,30 @@ bool setUserProfileIcon(const QString &userObjPath, const QString &iconPath)
     return rep.type() != QDBusMessage::ErrorMessage;
 }
 
+bool isValidHostName(const QString &name)
+{
+    if (name.size() > 64) return false; // Linux HOST_NAME_MAX
+    static const QRegularExpression hostRe(QStringLiteral(
+        "\\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\z"));
+    return hostRe.match(name).hasMatch();
+}
+
+bool isValidUserName(const QString &name)
+{
+    static const QRegularExpression userRe(QStringLiteral("\\A[a-z_][a-z0-9_-]{0,31}\\z"));
+    return userRe.match(name).hasMatch();
+}
+
 bool createSystemUser(const QString &userName, const QString &realName, bool isAdmin, QWidget *parent)
 {
-    if (userName.trimmed().isEmpty()) return false;
-    QStringList args = {"-m", "-c", realName.isEmpty() ? userName : realName};
+    const QString cleanUser = userName.trimmed();
+    if (!isValidUserName(cleanUser)) return false;
+    QString cleanReal = realName.isEmpty() ? cleanUser : realName;
+    cleanReal.remove(QRegularExpression(QStringLiteral("[:\\r\\n\\x00]")));
+    QStringList args = {"-m", "-s", "/bin/bash", "-c", cleanReal};
     if (isAdmin) args << "-G" << "sudo";
-    args << userName.trimmed();
-    return Security::runElevatedCommand("Gebruiker aanmaken: " + userName, "useradd", args, parent);
+    args << "--" << cleanUser;
+    return Security::runElevatedCommand("Gebruiker aanmaken: " + cleanUser, "useradd", args, parent);
 }
 
 // ============================================================================
@@ -306,12 +375,37 @@ bool isMeteredConnection()
     return (m == 1 || m == 3);
 }
 
+QStringList splitNmcliTerse(const QString &line)
+{
+    QStringList parts;
+    QString cur;
+    bool escaped = false;
+    for (int i = 0; i < line.size(); ++i) {
+        const QChar ch = line.at(i);
+        if (escaped) {
+            cur.append(ch);
+            escaped = false;
+        } else if (ch == QLatin1Char('\\')) {
+            escaped = true;
+        } else if (ch == QLatin1Char(':')) {
+            parts.append(cur);
+            cur.clear();
+        } else {
+            cur.append(ch);
+        }
+    }
+    if (escaped)
+        cur.append(QLatin1Char('\\'));
+    parts.append(cur);
+    return parts;
+}
+
 QList<WifiEntry> parseNmcliWifi(const QString &output)
 {
     QList<WifiEntry> out;
     QSet<QString> seen;
     for (const QString &raw : output.split('\n', Qt::SkipEmptyParts)) {
-        const QStringList p = raw.split(':');
+        const QStringList p = splitNmcliTerse(raw);
         if (p.size() < 4) continue;
         WifiEntry w;
         w.inUse    = p[0].trimmed() == "*";
@@ -419,7 +513,25 @@ bool setBacklightBrightness(int percent)
     const int pct = qBound(10, percent, 100);
     const QStringList backlights = QDir("/sys/class/backlight").entryList(QDir::Dirs | QDir::NoDotAndDotDot);
     if (!backlights.isEmpty()) {
-        const QString dev = backlights.first();
+        // Prefer real hardware raw/GPU backlights over firmware/platform acpi_video0
+        auto rankBacklight = [](const QString &name) -> int {
+            QFile tf("/sys/class/backlight/" + name + "/type");
+            if (tf.open(QIODevice::ReadOnly)) {
+                const QString t = QString::fromUtf8(tf.readAll()).trimmed();
+                if (t == QLatin1String("raw")) return 0;
+                if (t == QLatin1String("platform")) return 1;
+                if (t == QLatin1String("firmware")) return 2;
+            }
+            if (name.startsWith("intel_") || name.startsWith("amdgpu_") || name.startsWith("nvidia_") || name.startsWith("radeon_"))
+                return 0;
+            return 3;
+        };
+        QString dev = backlights.first();
+        int bestRank = rankBacklight(dev);
+        for (const QString &cand : backlights) {
+            const int r = rankBacklight(cand);
+            if (r < bestRank) { bestRank = r; dev = cand; }
+        }
         QFile mf("/sys/class/backlight/" + dev + "/max_brightness");
         if (mf.open(QIODevice::ReadOnly)) {
             const uint maxVal = QString::fromUtf8(mf.readAll()).trimmed().toUInt();
@@ -571,6 +683,26 @@ void queryHotspot(QObject *ctx, std::function<void(bool ok, const QString &uuid)
 static int s_hotspotGeneration = 0;
 static bool s_hotspotWanted = false;
 
+// "down" commands still running, and what has to wait for them (GUI thread only)
+static int s_hotspotDowns = 0;
+static QList<std::function<void()>> s_afterHotspotDown;
+
+static void hotspotDown(const QString &uuid, std::function<void(int code)> onDone)
+{
+    ++s_hotspotDowns;
+    // No context object: the bookkeeping has to run even when the caller is gone
+    AsyncProc::run("nmcli", {"con", "down", "uuid", uuid}, nullptr,
+                   [onDone](int code, const QString &, const QString &) {
+        onDone(code);
+        if (--s_hotspotDowns > 0)
+            return;
+        const auto waiting = s_afterHotspotDown;
+        s_afterHotspotDown.clear();
+        for (const auto &fn : waiting)
+            fn();
+    }, 30000);
+}
+
 void setHotspot(bool on, QObject *ctx, std::function<void(bool ok)> onDone)
 {
     auto report = [onDone](bool ok) {
@@ -588,8 +720,10 @@ void setHotspot(bool on, QObject *ctx, std::function<void(bool ok)> onDone)
                 report(ok); // failed detection is not the same as "already off"
                 return;
             }
-            AsyncProc::run("nmcli", {"con", "down", "uuid", uuid}, guard.data(),
-                           [report](int code, const QString &, const QString &) { report(code == 0); }, 30000);
+            hotspotDown(uuid, [guard, report](int code) {
+                if (guard)
+                    report(code == 0);
+            });
         });
         return;
     }
@@ -603,8 +737,7 @@ void setHotspot(bool on, QObject *ctx, std::function<void(bool ok)> onDone)
             return;
         findHotspotProfile(true, guard.data(), [guard](bool ok, const QString &uuid) {
             if (ok && !uuid.isEmpty() && !s_hotspotWanted)
-                AsyncProc::run("nmcli", {"con", "down", "uuid", uuid}, guard.data(),
-                               [](int, const QString &, const QString &) {}, 30000);
+                hotspotDown(uuid, [](int) {});
         });
     };
     auto create = [guard, finish]() {
@@ -615,25 +748,33 @@ void setHotspot(bool on, QObject *ctx, std::function<void(bool ok)> onDone)
         AsyncProc::run("nmcli", {"dev", "wifi", "hotspot", "ssid", ssid}, guard.data(),
                        [finish](int c, const QString &, const QString &) { finish(c); }, 30000);
     };
-    findHotspotProfile(false, ctx, [guard, report, finish, create, generation](bool ok, const QString &uuid) {
-        if (generation != s_hotspotGeneration)
+    auto start = [guard, report, finish, create, generation]() {
+        if (generation != s_hotspotGeneration || !guard)
             return;
-        if (!ok) {
-            report(false);
-            return;
-        }
-        if (uuid.isEmpty()) {
-            create();
-            return;
-        }
-        AsyncProc::run("nmcli", {"con", "up", "uuid", uuid}, guard.data(),
-                       [finish, create, generation](int code, const QString &, const QString &) {
-            if (code != 0 && generation == s_hotspotGeneration)
+        findHotspotProfile(false, guard.data(), [guard, report, finish, create, generation](bool ok, const QString &uuid) {
+            if (generation != s_hotspotGeneration)
+                return;
+            if (!ok) {
+                report(false);
+                return;
+            }
+            if (uuid.isEmpty()) {
                 create();
-            else
-                finish(code);
-        }, 30000);
-    });
+                return;
+            }
+            AsyncProc::run("nmcli", {"con", "up", "uuid", uuid}, guard.data(),
+                           [finish, create, generation](int code, const QString &, const QString &) {
+                if (code != 0 && generation == s_hotspotGeneration)
+                    create();
+                else
+                    finish(code);
+            }, 30000);
+        });
+    };
+    if (s_hotspotDowns > 0)
+        s_afterHotspotDown.append(start);
+    else
+        start();
 }
 
 // ============================================================================

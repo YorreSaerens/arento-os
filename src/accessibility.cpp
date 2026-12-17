@@ -27,6 +27,7 @@
 #include <QSettings>
 #include <QFile>
 #include <QDir>
+#include <QSaveFile>
 
 // ============================================================================
 // 1. MagnifierOverlay (Windows 11 Vergrootglas — Win + '+' / '-')
@@ -292,9 +293,9 @@ void OnScreenKeyboard::sendKey(const QString &text, bool isSpecial)
         return;
     }
     if (isSpecial)
-        QProcess::startDetached("xdotool", {"key", "--clearmodifiers", text});
+        QProcess::startDetached("xdotool", {"key", "--clearmodifiers", "--", text});
     else
-        QProcess::startDetached("xdotool", {"type", "--clearmodifiers", text});
+        QProcess::startDetached("xdotool", {"type", "--clearmodifiers", "--", text});
 }
 
 void OnScreenKeyboard::mousePressEvent(QMouseEvent *e)
@@ -667,15 +668,20 @@ static void applyAudioRouting(bool mono, const QString &sink)
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + "/arento-audio";
     QDir().mkpath(dir);
     auto put = [&dir](const char *name, const QString &value) {
-        QFile f(dir + '/' + name);
-        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        // Atomic replace: a running worker never sees a half-written choice
+        QSaveFile f(dir + '/' + name);
+        if (f.open(QIODevice::WriteOnly)) {
             f.write(value.toUtf8() + '\n');
+            f.commit();
+        }
     };
     put("mono", mono ? QStringLiteral("1") : QStringLiteral("0"));
     if (!sink.isEmpty())
         put("sink", sink);
     static const char *script =
-        "d=$1; mono=$(cat \"$d/mono\"); s=$(cat \"$d/sink\" 2>/dev/null); rm -f \"$d/sink\"; "
+        "d=$1; for i in $(seq 1 30); do pactl get-default-sink >/dev/null 2>&1 && break; sleep 1; done; "
+        // Renaming takes the choice over atomically: one written afterwards stays for its own worker
+        "mono=$(cat \"$d/mono\"); s=; mv -f \"$d/sink\" \"$d/sink.use\" 2>/dev/null && s=$(cat \"$d/sink.use\"); rm -f \"$d/sink.use\"; "
         "old=$(pactl list short modules | sed -n '/sink_name=arento_mono/ s/.*master=\\([^ \\t]*\\).*/\\1/p' | head -n 1); "
         "[ -n \"$s\" ] || s=$(pactl get-default-sink); [ \"$s\" = arento_mono ] && s=$old; "
         "for id in $(pactl list short modules | awk '/sink_name=arento_mono/ {print $1}'); do pactl unload-module \"$id\"; done; "
@@ -768,6 +774,20 @@ void setSystemLanguage(const QString &langLabel)
 QString currentSystemLanguage()
 {
     return QSettings("Arento", "ArentoOS").value("locale/language", "Nederlands (België)").toString();
+}
+
+QStringList translationSearchDirs(const QString &appDir)
+{
+    // The build tree and the binary's own prefix come first, so a catalogue left behind in
+    // /usr/share by an older install cannot shadow the one installed with this binary.
+    QStringList dirs{appDir + "/translations",
+                     QDir::cleanPath(appDir + "/../share/arento/translations")};
+#ifdef ARENTO_INSTALL_PREFIX
+    dirs << QDir::cleanPath(QStringLiteral(ARENTO_INSTALL_PREFIX) + "/share/arento/translations");
+#endif
+    dirs << "/usr/local/share/arento/translations" << "/usr/share/arento/translations";
+    dirs.removeDuplicates();
+    return dirs;
 }
 
 } // namespace Accessibility

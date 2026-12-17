@@ -5,6 +5,7 @@
 #include <QStringList>
 
 class QSocketNotifier;
+class QTimer;
 
 // Real X11 root-window global hotkey manager using XGrabKey + QSocketNotifier on X11 fd.
 // Works even when Firefox, Terminal, Steam, or a fullscreen game has focus!
@@ -25,6 +26,8 @@ public:
     bool registerHotkey(int actionId, unsigned int keysym, unsigned int modifiers);
     void unregisterAll();
     int registeredCount() const { return m_grabs.size(); }
+    // Physical Escape key state, whichever window has focus
+    bool escapeIsDown();
 
     enum ActionId {
         ActExplorer = 1,
@@ -79,6 +82,7 @@ signals:
 
 private:
     void processX11Events();
+    void notePointerButtons();
 
     struct GrabEntry {
         unsigned int keycode = 0;
@@ -89,6 +93,7 @@ private:
     QList<unsigned int> m_superKeycodes;
     bool m_superDown = false;
     bool m_superUsed = false;
+    QTimer *m_superPoll = nullptr; // watches the mouse buttons while Super is held
     void *m_display = nullptr; // Display*
     QSocketNotifier *m_notifier = nullptr;
 };

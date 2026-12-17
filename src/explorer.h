@@ -1,4 +1,5 @@
 #pragma once
+#include <QFileDevice>
 #include <QDir>
 #include <QPair>
 class QMenu;
@@ -7,8 +8,12 @@ class QMenu;
 #include <QWidget>
 #include <QStringList>
 #include <QModelIndexList>
+#include <atomic>
+#include <functional>
+#include <memory>
 
-class QFileSystemModel;
+class ExplorerFsModel;
+class QTreeWidgetItem;
 class QListView;
 class QTreeView;
 class QTreeWidget;
@@ -64,6 +69,15 @@ public:
     static QDir::SortFlags dirSortFlags(int column, Qt::SortOrder order);
     // zip plan for the selected paths: working dir = folder of the selection, args relative to it
     static QPair<QString, QStringList> compressPlan(const QStringList &paths);
+    // Reservation key for an archive being written: the same file reached through a symlink gives one key
+    static QString archiveTargetKey(const QString &path);
+    // Extractor and arguments for an archive; it must never stop to ask for a password
+    static QPair<QString, QStringList> extractPlan(const QString &archive, const QString &outDir);
+    // Runs an archive tool in the background with a cancellable progress window (objectName
+    // "archiveProgress"). onDone(ok, cancelled) is called exactly once, also if the
+    // Explorer that started it is closed meanwhile (guard your captures).
+    static void startArchiveJob(const QString &program, const QStringList &args, const QString &workDir,
+                                const QString &title, std::function<void(bool ok, bool cancelled)> onDone);
     // Which pane selection actions use when split view is on (normally follows focus)
     void setSplitPaneActive(bool split);
     bool splitPaneActive() const { return m_splitPaneFocused; }
@@ -127,6 +141,8 @@ private:
         enum Kind { Move, Rename, Trash, NewFolder };
         Kind kind;
         QList<QPair<QString, QString>> pairs; // (oldPath, newPath)
+        // Empty folders removed by a merge-move, with their permissions (undo re-creates them)
+        QList<QPair<QString, QFileDevice::Permissions>> removedDirs;
     };
 
     void addTab(const QString &path);
@@ -181,6 +197,15 @@ private:
     void setViewMode(int mode);
     void toggleDetailsPane();
     void applyNameFilters();
+    bool searchNeedsScan() const;
+    bool searchActive() const;
+    void showSearchResults(const QStringList &paths);
+    // Headers and rows of the grouped page by the chosen group mode; labels are relative to labelBase
+    void addGroups(const QStringList &paths, const QDir *labelBase);
+    void addGroupedItem(QTreeWidgetItem *parent, const QString &path, const QString &label);
+    // Open a file or folder from any of the file views (Enter, double-click)
+    void openInView(QAbstractItemView *view, const QModelIndex &index);
+    void openGroupedItem(QTreeWidgetItem *item);
     void rebuildBreadcrumbs(const QString &path);
     void rebuildThisPcPage();
     void rebuildGalleryPage();
@@ -195,6 +220,8 @@ private:
     void updateButtons();
     void updateStatus();
     void updateDetailsPane();
+    // Fills the details text of the pane for path
+    void setDetailsText(const QString &path, const QString &extraMeta);
     QAbstractItemView *activeView() const;
     QModelIndexList selectedFileIndexes() const;
     QString currentDirPath() const;
@@ -216,7 +243,8 @@ private:
     SavedTitleBar m_savedTitleBar;
     bool m_thisPcExpanded = true;
     QList<TabState> m_tabStates;
-    QFileSystemModel *m_model;
+    ExplorerFsModel *m_model;
+    ExplorerFsModel *m_splitModel; // own model: search filters of the main pane stay there
     QWidget *m_homePills = nullptr;
     QWidget *m_trashBar = nullptr;
     QStackedWidget *m_pathStack = nullptr;
@@ -276,5 +304,11 @@ private:
     int m_searchMinMb = 0;
     int m_searchMaxDays = 0;
     bool m_searchSubfolders = true;
+    bool m_showingResults = false; // the grouped page holds search results
+    bool m_contentSearch = false;  // the last search was a content search (Enter)
     bool m_restoringColumns = false;
+    // Bumped to drop the results of superseded background work (shared with the workers)
+    std::shared_ptr<std::atomic_int> m_detailsGeneration = std::make_shared<std::atomic_int>(0);
+    std::shared_ptr<std::atomic_int> m_searchGeneration = std::make_shared<std::atomic_int>(0);
+    std::shared_ptr<std::atomic_int> m_galleryGeneration = std::make_shared<std::atomic_int>(0);
 };

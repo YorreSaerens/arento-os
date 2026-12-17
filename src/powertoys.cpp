@@ -484,18 +484,22 @@ void ClipboardHistoryDialog::rebuildList()
         auto *pinBtn = new QPushButton(e.pinned ? "📌" : "📍", card);
         pinBtn->setFixedWidth(34);
         pinBtn->setToolTip(e.pinned ? "Losmaken" : "Vastpinnen");
-        connect(pinBtn, &QPushButton::clicked, this, [this, idx] {
-            if (idx >= 0 && idx < m_entries.size()) {
-                m_entries[idx].pinned = !m_entries[idx].pinned;
-                rebuildList();
+        // Act on the entry this card shows: the history can grow while the dialog is open,
+        // which shifts every index
+        const ClipboardEntry entry = e;
+        connect(pinBtn, &QPushButton::clicked, this, [this, entry] {
+            for (ClipboardEntry &cur : m_entries) {
+                if (cur.id == entry.id) {
+                    cur.pinned = !cur.pinned;
+                    break;
+                }
             }
+            rebuildList();
         });
 
         auto *useBtn = new QPushButton("Kopieer", card);
         useBtn->setStyleSheet("background:#0067c0; color:white; border:none; border-radius:6px; padding:5px 10px; font-weight:bold;");
-        connect(useBtn, &QPushButton::clicked, this, [this, idx] {
-            if (idx < 0 || idx >= m_entries.size()) return;
-            const auto entry = m_entries[idx];
+        connect(useBtn, &QPushButton::clicked, this, [this, entry] {
             if (entry.isImage) {
                 QApplication::clipboard()->setPixmap(entry.image);
                 emit entryChosen("Afbeelding teruggezet op klembord.");
