@@ -3,6 +3,8 @@ project(ArentoOS VERSION 0.20.1 LANGUAGES CXX)
 
 # Single source of truth for the Arento OS version (Settings, `arento version`, D-Bus notifications)
 add_compile_definitions(ARENTO_VERSION="${PROJECT_VERSION}")
+# Extra translation lookup location for builds configured with a custom prefix
+add_compile_definitions(ARENTO_INSTALL_PREFIX="${CMAKE_INSTALL_PREFIX}")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -195,8 +197,16 @@ if(ARENTO_SH)
 endif()
 
 if(Qt6LinguistTools_FOUND)
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/translations")
+    set_source_files_properties(
+        translations/arento_en.ts translations/arento_nl.ts
+        PROPERTIES OUTPUT_LOCATION "${CMAKE_CURRENT_BINARY_DIR}/translations"
+    )
     qt6_add_lrelease(arento
         TS_FILES translations/arento_en.ts translations/arento_nl.ts
         QM_FILES_OUTPUT_VARIABLE ARENTO_QM_FILES
     )
+    add_custom_target(arento_translations ALL DEPENDS ${ARENTO_QM_FILES})
+    add_dependencies(arento arento_translations)
+    install(FILES ${ARENTO_QM_FILES} DESTINATION share/arento/translations)
 endif()
