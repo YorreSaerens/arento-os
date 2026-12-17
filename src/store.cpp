@@ -4,6 +4,7 @@
 #include "icons.h"
 #include "asyncproc.h"
 #include <QPointer>
+#include <QTimer>
 #include <algorithm>
 #include "gaming.h"
 #include <QVBoxLayout>
@@ -30,6 +31,7 @@
 #include <QRegularExpression>
 #include <QUrl>
 #include <QVector>
+#include <QSignalBlocker>
 #include <QIcon>
 #include <QPixmap>
 
@@ -291,7 +293,7 @@ StoreAppV2::StoreAppV2(QWidget *parent)
         connect(syncProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
                 [this, syncProc](int code, QProcess::ExitStatus) {
             syncProc->deleteLater();
-            if (code == 0 && m_search->text().trimmed().isEmpty())
+            if (code == 0 && m_detailId.isEmpty() && m_search->text().trimmed().isEmpty())
                 selectNav(m_activeNav);
         });
         syncProc->start("flatpak", {"update", "--user", "--appstream"});
@@ -346,22 +348,33 @@ void StoreAppV2::setDarkTheme(bool dark)
     }
 }
 
-void StoreAppV2::refreshInstalledCache()
+void StoreAppV2::refreshInstalledCache(std::function<void()> then)
 {
-    if (QStandardPaths::findExecutable("flatpak").isEmpty())
+    if (QStandardPaths::findExecutable("flatpak").isEmpty()) {
+        if (then) then();
         return;
+    }
     QPointer<StoreAppV2> self(this);
     AsyncProc::run("flatpak", {"list", "--app", "--columns=application"}, this,
-                   [self](int code, const QString &out, const QString &) {
-        if (!self || code != 0) return;
+                   [self, then](int code, const QString &out, const QString &) {
+        if (!self) return;
         QSet<QString> next;
         for (const QString &ln : out.split('\n', Qt::SkipEmptyParts))
             next.insert(ln.trimmed());
-        if (next != self->m_installedFlatpaks) {
+        if (code == 0 && next != self->m_installedFlatpaks) {
             self->m_installedFlatpaks = next;
-            if (self->m_activeNav == 3) // refresh Library if currently visible
-                self->showLibraryPage();
+            // Rebuild the visible page; a detail page only when its own status changed
+            bool stale = self->m_detailId.isEmpty();
+            for (const StoreEntry &e : self->m_catalog) {
+                if (e.id == self->m_detailId)
+                    stale = self->isInstalled(e) != self->m_detailInstalled;
+            }
+            if (stale && self->m_reshow) {
+                const auto reshow = self->m_reshow; // the call replaces m_reshow
+                reshow();
+            }
         }
+        if (then) then();
     });
 }
 
@@ -438,12 +451,12 @@ void StoreAppV2::installEntry(const StoreEntry &e, QProgressBar *bar, QLabel *st
                 [this, proc, e, safeBar, safeLbl, safeBtn](int code, QProcess::ExitStatus st) {
             if (safeBar) safeBar->hide();
             if (safeBtn) safeBtn->setEnabled(true);
-            refreshInstalledCache();
             if (st == QProcess::NormalExit && code == 0) {
                 if (safeLbl) safeLbl->setText(QString("%1 is geïnstalleerd!").arg(e.name));
                 emit toastRequested("Arento Store", QString("%1 is geïnstalleerd en klaar voor gebruik.").arg(e.name));
-                if (safeBar) showDetailPage(e);
+                refreshInstalledCache([this, e, safeBar] { if (safeBar) showDetailPage(e); });
             } else {
+                refreshInstalledCache();
                 if (safeLbl) safeLbl->setText("Installatie mislukt. Controleer je internetverbinding.");
             }
             proc->deleteLater();
@@ -496,11 +509,11 @@ void StoreAppV2::uninstallEntry(const StoreEntry &e, QProgressBar *bar, QLabel *
                 [this, proc, e, safeBar, safeLbl, safeBtn](int code, QProcess::ExitStatus st) {
             if (safeBar) safeBar->hide();
             if (safeBtn) safeBtn->setEnabled(true);
-            refreshInstalledCache();
             if (st == QProcess::NormalExit && code == 0) {
                 emit toastRequested("Arento Store", QString("%1 is verwijderd.").arg(e.name));
-                if (safeBar) showDetailPage(e);
+                refreshInstalledCache([this, e, safeBar] { if (safeBar) showDetailPage(e); });
             } else {
+                refreshInstalledCache();
                 if (safeLbl) safeLbl->setText("Verwijderen mislukt.");
             }
             proc->deleteLater();
@@ -647,6 +660,8 @@ QWidget *StoreAppV2::makeAppCard(const StoreEntry &e, QWidget *parent)
 
 void StoreAppV2::showHomePage()
 {
+    m_detailId.clear();
+    m_reshow = [this] { showHomePage(); };
     auto *page = new QWidget;
     auto *vl = new QVBoxLayout(page);
     vl->setContentsMargins(24, 20, 24, 28);
@@ -711,6 +726,8 @@ void StoreAppV2::showAppsPage(const QString &categoryFilter)
 {
     if (!categoryFilter.isEmpty())
         m_activeCategory = categoryFilter;
+    m_detailId.clear();
+    m_reshow = [this] { showAppsPage(); };
 
     auto *page = new QWidget;
     auto *vl = new QVBoxLayout(page);
@@ -747,6 +764,8 @@ void StoreAppV2::showAppsPage(const QString &categoryFilter)
 
 void StoreAppV2::showGamingPage()
 {
+    m_detailId.clear();
+    m_reshow = [this] { showGamingPage(); };
     auto *page = new QWidget;
     auto *vl = new QVBoxLayout(page);
     vl->setContentsMargins(24, 20, 24, 28);
@@ -834,6 +853,8 @@ void StoreAppV2::showGamingPage()
 
 void StoreAppV2::showLibraryPage()
 {
+    m_detailId.clear();
+    m_reshow = [this] { showLibraryPage(); };
     auto *page = new QWidget;
     auto *vl = new QVBoxLayout(page);
     vl->setContentsMargins(24, 20, 24, 28);
@@ -920,6 +941,8 @@ void StoreAppV2::showLibraryPage()
 
 void StoreAppV2::showSearchPage(const QString &query)
 {
+    m_detailId.clear();
+    m_reshow = [this, query] { showSearchPage(query); };
     const QString q = query.toLower();
     auto *page = new QWidget;
     auto *vl = new QVBoxLayout(page);
@@ -955,10 +978,32 @@ void StoreAppV2::showSearchPage(const QString &query)
         if (!safeFhBtn || !safeFhResults || !safeFlathubBox) return;
         safeFhBtn->setText("Zoeken op Flathub...");
         safeFhBtn->setEnabled(false);
+        m_liveSearchQuery = query; // a page rebuild (cache refresh) repeats this search
         AsyncProc::run("flatpak", {"search", "--columns=name,description,application", "--", query}, safeFlathubBox,
-                       [this, safeFhBtn, safeFhResults, safeFlathubBox](int, const QString &out, const QString &) {
+                       [this, query, safeFhBtn, safeFhResults, safeFlathubBox](int code, const QString &out, const QString &err) {
             if (!safeFhBtn || !safeFhResults || !safeFlathubBox) return;
-            safeFhBtn->setText("Flathub-resultaten:");
+            // A new search replaces the rows of the previous one
+            while (QLayoutItem *item = safeFhResults->takeAt(0)) {
+                if (QLayout *row = item->layout()) {
+                    while (QLayoutItem *cell = row->takeAt(0)) {
+                        if (cell->widget()) cell->widget()->deleteLater();
+                        delete cell;
+                    }
+                }
+                if (item->widget()) item->widget()->deleteLater();
+                delete item;
+            }
+            safeFhBtn->setEnabled(true); // search again, also after a failure
+            if (code != 0) {
+                safeFhBtn->setText(QString("Opnieuw zoeken op Flathub naar \"%1\"...").arg(query));
+                auto *fail = new QLabel(safeFlathubBox);
+                fail->setTextFormat(Qt::PlainText);
+                fail->setText("Zoeken op Flathub is mislukt. " + err.left(120));
+                fail->setWordWrap(true);
+                safeFhResults->addWidget(fail);
+                return;
+            }
+            safeFhBtn->setText("Flathub-resultaten (opnieuw zoeken)");
             const auto lines = out.split('\n', Qt::SkipEmptyParts);
             int shown = 0;
             for (const QString &ln : lines) {
@@ -995,6 +1040,9 @@ void StoreAppV2::showSearchPage(const QString &query)
     vl->addWidget(flathubBox);
     vl->addStretch();
     setContentWidget(page);
+    // Rebuilt after an install: show the Flathub results of this query again
+    if (m_liveSearchQuery == query)
+        QTimer::singleShot(0, fhBtn, &QPushButton::click);
 }
 
 // Store name plus the package source the installation really uses
@@ -1009,8 +1057,10 @@ static QString storeSourceLabel(const StoreEntry &entry)
 
 void StoreAppV2::showDetailPage(const StoreEntry &entry)
 {
-    refreshInstalledCache();
     const bool inst = isInstalled(entry);
+    m_detailId = entry.id;
+    m_detailInstalled = inst;
+    m_reshow = [this, entry] { showDetailPage(entry); };
 
     auto *page = new QWidget;
     auto *vl = new QVBoxLayout(page);
@@ -1138,39 +1188,117 @@ void StoreAppV2::showDetailPage(const StoreEntry &entry)
         pl->addWidget(new QLabel("<b style='font-size:15px;'>Permissies &amp; Privacy (Flatpak Sandbox)</b>", permCard));
         auto *pGrid = new QGridLayout();
         pGrid->setSpacing(8);
-        struct PermOpt { QString label; QString onFlag; QString offFlag; };
-        const QList<PermOpt> perms = {
-            {"Toegang tot Thuismap (bestanden)", "--filesystem=home", "--nofilesystem=home"},
-            {"Netwerk- en internettoegang",      "--share=network",   "--unshare=network"},
-            {"Audio & Microfoon (PulseAudio)",   "--socket=pulseaudio","--nosocket=pulseaudio"},
-            {"GPU-hardwareversnelling (DRI)",    "--device=dri",      "--nodevice=dri"},
-        };
-        const QString fid = entry.flatpakId;
-        for (int i = 0; i < perms.size(); ++i) {
-            auto *chk = new QCheckBox(perms[i].label, permCard);
-            chk->setChecked(true);
-            const QString onF = perms[i].onFlag;
-            const QString offF = perms[i].offFlag;
-            connect(chk, &QCheckBox::toggled, this, [this, fid, onF, offF](bool on) {
-                QProcess::startDetached("flatpak", {"override", "--user", on ? onF : offF, fid});
-                emit toastRequested("Permissies bijgewerkt", QString("%1: %2").arg(fid, on ? onF : offF));
-            });
+        // Disabled and unchecked until the real permissions are known
+        QList<QCheckBox *> boxes;
+        const QStringList labels = {"Toegang tot Thuismap (bestanden)", "Netwerk- en internettoegang",
+                                    "Audio & Microfoon (PulseAudio)", "GPU-hardwareversnelling (DRI)"};
+        for (int i = 0; i < labels.size(); ++i) {
+            auto *chk = new QCheckBox(labels[i], permCard);
+            chk->setEnabled(false);
+            chk->setToolTip("Beschikbaar zodra de app is geïnstalleerd en de rechten zijn gelezen");
+            boxes << chk;
             pGrid->addWidget(chk, i / 2, i % 2);
         }
         pl->addLayout(pGrid);
         vl->addWidget(permCard);
+        loadPermissionsAsync(entry.flatpakId, boxes);
 
         loadRemoteDetailsAsync(entry, metaLbl, relLbl, shotsRow);
     }
 
     vl->addStretch();
     setContentWidget(page);
+    refreshInstalledCache(); // redraws when the status turns out to be different
+}
+
+void StoreAppV2::loadPermissionsAsync(const QString &fid, const QList<QCheckBox *> &boxes)
+{
+    if (QStandardPaths::findExecutable("flatpak").isEmpty() || boxes.size() != 4)
+        return;
+    QList<QPointer<QCheckBox>> safe;
+    for (QCheckBox *b : boxes)
+        safe << b;
+
+    // `flatpak info --show-permissions` is the effective state (metadata + system and user overrides
+    // already merged); the original request of the app comes from `--show-metadata`
+    auto effective = std::make_shared<StorePro::FlatpakContext>();
+    auto original = std::make_shared<StorePro::FlatpakContext>();
+    auto apply = [this, fid, safe, effective, original] {
+        struct Perm { QString key; QStringList names; QString onFlag; QString offFlag; QString fallback; };
+        const QList<Perm> perms = {
+            {"filesystems", {"home", "host"}, "--filesystem=", "--nofilesystem=", "home"},
+            {"shared",      {"network"},      "--share=",      "--unshare=",      "network"},
+            {"sockets",     {"pulseaudio"},   "--socket=",     "--nosocket=",     "pulseaudio"},
+            {"devices",     {"dri", "all"},   "--device=",     "--nodevice=",     "dri"},
+        };
+        for (int i = 0; i < perms.size(); ++i) {
+            QCheckBox *chk = safe[i];
+            if (!chk) return;
+            const Perm p = perms[i];
+            const QStringList now = StorePro::flatpakGrants({*effective}, p.key, p.names);
+            // Switching back on restores what the app itself asks for ("home:ro" stays read-only)
+            QStringList own = StorePro::flatpakGrants({*original}, p.key, p.names);
+            if (own.isEmpty())
+                own = QStringList{p.fallback};
+            const QStringList restore = now.isEmpty() ? own : now;
+            chk->setChecked(!now.isEmpty());
+            chk->setEnabled(true);
+            chk->setToolTip(now.isEmpty() ? QString("Niet toegestaan") : "Toegestaan: " + now.join(", "));
+            // Last state that flatpak confirmed: a failed change goes back to it
+            auto confirmed = std::make_shared<bool>(!now.isEmpty());
+            connect(chk, &QCheckBox::toggled, this, [this, fid, p, restore, chk, confirmed](bool on) {
+                chk->setEnabled(false); // one change at a time per box
+                QStringList args = {"override", "--user"};
+                for (const QString &token : restore)
+                    args << (on ? p.onFlag + token : p.offFlag + token.section(':', 0, 0));
+                args << fid;
+                QPointer<QCheckBox> box(chk);
+                AsyncProc::run("flatpak", args, this, [this, fid, args, restore, box, on, confirmed](int code, const QString &, const QString &) {
+                    if (code == 0)
+                        *confirmed = on;
+                    if (box) {
+                        if (code != 0) {
+                            const QSignalBlocker block(box);
+                            box->setChecked(*confirmed);
+                        } else {
+                            box->setToolTip(on ? "Toegestaan: " + restore.join(", ") : QString("Niet toegestaan"));
+                        }
+                        box->setEnabled(true);
+                    }
+                    if (code == 0)
+                        emit toastRequested("Permissies bijgewerkt", QString("%1: %2").arg(fid, args.mid(2, args.size() - 3).join(' ')));
+                    else
+                        emit toastRequested("Arento Store", QString("Permissies van %1 konden niet worden gewijzigd.").arg(fid));
+                });
+            });
+        }
+    };
+
+    // The boxes are the context: leaving the page cancels the queries
+    QCheckBox *ctx = boxes.first();
+    AsyncProc::run("flatpak", {"info", "--show-permissions", fid}, ctx,
+                   [ctx, fid, effective, original, apply](int code, const QString &out, const QString &) {
+        if (code != 0) return; // not installed
+        *effective = StorePro::parseFlatpakContext(out);
+        AsyncProc::run("flatpak", {"info", "--show-metadata", fid}, ctx,
+                       [effective, original, apply](int metaCode, const QString &meta, const QString &) {
+            if (metaCode == 0)
+                *original = StorePro::parseFlatpakContext(meta);
+            apply(); // without the metadata the restore falls back to the plain permission
+        });
+    });
 }
 
 void StoreAppV2::enqueueInstall(const StoreEntry &e)
 {
+    // The Flatpak is the identity: a catalog entry and a live Flathub result can be the same app
+    const auto keyOf = [](const StoreEntry &s) { return s.flatpakId.isEmpty() ? s.id : s.flatpakId; };
+    if (m_queueRunning && m_runningId == keyOf(e)) {
+        emit toastRequested("Downloadwachtrij", QString("%1 wordt al geïnstalleerd.").arg(e.name));
+        return;
+    }
     for (const auto &q : m_queue) {
-        if (q.id == e.id) return;
+        if (keyOf(q) == keyOf(e)) return;
     }
     m_queue.append(e);
     emit toastRequested("Downloadwachtrij", QString("%1 toegevoegd aan de wachtrij (%2 in totaal).").arg(e.name).arg(m_queue.size()));
@@ -1184,12 +1312,14 @@ void StoreAppV2::processQueueNext()
 {
     if (m_queue.isEmpty()) {
         m_queueRunning = false;
+        m_runningId.clear();
         if (m_queueBanner) m_queueBanner->hide();
         refreshInstalledCache();
         return;
     }
     m_queueRunning = true;
     const StoreEntry cur = m_queue.takeFirst();
+    m_runningId = cur.flatpakId.isEmpty() ? cur.id : cur.flatpakId;
     if (m_queueBanner && m_queueLbl) {
         m_queueLbl->setText(QString("Installeren: %1  (nog %2 in wachtrij)").arg(cur.name).arg(m_queue.size()));
         m_queueBanner->show();
@@ -1202,11 +1332,15 @@ void StoreAppV2::processQueueNext()
         processQueueNext();
     });
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, proc, cur](int code, QProcess::ExitStatus) {
+            [this, proc, cur](int code, QProcess::ExitStatus st) {
         proc->deleteLater();
         refreshInstalledCache();
-        if (code == 0)
+        if (st == QProcess::NormalExit && code == 0) {
             emit toastRequested("Arento Store", QString("%1 is geïnstalleerd!").arg(cur.name));
+        } else {
+            const QString why = QString::fromUtf8(proc->readAllStandardError()).trimmed().section('\n', -1);
+            emit toastRequested("Arento Store", QString("Installatie van %1 is mislukt. %2").arg(cur.name, why).trimmed());
+        }
         processQueueNext();
     });
     if (!StorePro::isValidFlatpakId(cur.flatpakId)) {
@@ -1214,7 +1348,11 @@ void StoreAppV2::processQueueNext()
         processQueueNext();
         return;
     }
-    proc->start("flatpak", {"install", "-y", "--user", "--noninteractive", "--", "flathub", cur.flatpakId});
+    // The Flathub remote may not exist yet (fresh installation); the ID is passed as $1, never spliced
+    proc->start("sh", {"-c",
+                       "flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
+                       " && flatpak install -y --user --noninteractive -- flathub \"$1\"",
+                       "sh", cur.flatpakId});
 }
 
 void StoreAppV2::installLocalPackage()
