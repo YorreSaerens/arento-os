@@ -959,9 +959,29 @@ void StoreAppV2::showSearchPage(const QString &query)
         safeFhBtn->setEnabled(false);
         m_liveSearchQuery = query; // a page rebuild (cache refresh) repeats this search
         AsyncProc::run("flatpak", {"search", "--columns=name,description,application", "--", query}, safeFlathubBox,
-                       [this, safeFhBtn, safeFhResults, safeFlathubBox](int, const QString &out, const QString &) {
+                       [this, query, safeFhBtn, safeFhResults, safeFlathubBox](int code, const QString &out, const QString &err) {
             if (!safeFhBtn || !safeFhResults || !safeFlathubBox) return;
-            safeFhBtn->setText("Flathub-resultaten:");
+            // A new search replaces the rows of the previous one
+            while (QLayoutItem *item = safeFhResults->takeAt(0)) {
+                while (QLayout *row = item->layout()) {
+                    while (QLayoutItem *cell = row->takeAt(0)) {
+                        if (cell->widget()) cell->widget()->deleteLater();
+                        delete cell;
+                    }
+                    break;
+                }
+                if (item->widget()) item->widget()->deleteLater();
+                delete item;
+            }
+            safeFhBtn->setEnabled(true); // search again, also after a failure
+            if (code != 0) {
+                safeFhBtn->setText(QString("Opnieuw zoeken op Flathub naar \"%1\"...").arg(query));
+                auto *fail = new QLabel("Zoeken op Flathub is mislukt. " + err.left(120).toHtmlEscaped(), safeFlathubBox);
+                fail->setWordWrap(true);
+                safeFhResults->addWidget(fail);
+                return;
+            }
+            safeFhBtn->setText("Flathub-resultaten (opnieuw zoeken)");
             const auto lines = out.split('\n', Qt::SkipEmptyParts);
             int shown = 0;
             for (const QString &ln : lines) {
