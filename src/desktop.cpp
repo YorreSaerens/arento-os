@@ -214,6 +214,7 @@ Desktop::Desktop(QWidget *parent)
     m_iconArea->setAttribute(Qt::WA_TranslucentBackground);
     rebuildDesktopIcons();
     createTrayPopups();
+    SysBackends::restoreNightLight();
 
     // Floating Windows 11 Toast notification widget
     m_toast = new QWidget(this);

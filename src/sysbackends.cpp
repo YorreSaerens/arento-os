@@ -506,6 +506,95 @@ bool shareFolderSamba(const QString &folderPath, const QString &shareName, QStri
 }
 
 // ============================================================================
+// Night light (all outputs) and keyboard layout
+// ============================================================================
+QString nightLightGamma(int strengthPct)
+{
+    const double t = qBound(0.1, strengthPct / 100.0, 0.95);
+    return QString("1.0:%1:%2").arg(1.0 - 0.25 * t, 0, 'f', 2).arg(1.0 - 0.55 * t, 0, 'f', 2);
+}
+
+bool nightLightEnabled()
+{
+    return QSettings("Arento", "ArentoOS").value("display/nightlight", false).toBool();
+}
+
+int nightLightStrength()
+{
+    return qBound(10, QSettings("Arento", "ArentoOS").value("display/nightlightStrength", 50).toInt(), 95);
+}
+
+void setNightLight(bool on, int strengthPct)
+{
+    ++AsyncProc::screenGammaRequest(); // a colour filter query still under way is outdated now
+    QSettings cfg("Arento", "ArentoOS");
+    cfg.setValue("display/nightlight", on);
+    if (strengthPct >= 0)
+        cfg.setValue("display/nightlightStrength", strengthPct);
+    const QString gamma = on ? nightLightGamma(nightLightStrength()) : QStringLiteral("1.0:1.0:1.0");
+    // Gamma is per output: walk through every connected one
+    QProcess::startDetached("/bin/sh", {"-c",
+        "xrandr --query | awk '/ connected/{print $1}' | while read -r o; do xrandr --output \"$o\" --gamma " + gamma + "; done"});
+}
+
+void restoreNightLight()
+{
+    if (nightLightEnabled())
+        setNightLight(true);
+}
+
+bool isValidKeyboardLayout(const QString &xkb)
+{
+    static const QRegularExpression re(QStringLiteral("^[a-z]{2,3}$"));
+    return re.match(xkb).hasMatch();
+}
+
+QString savedKeyboardLayout()
+{
+    return QSettings("Arento", "ArentoOS").value("input/keyboard").toString();
+}
+
+bool applyKeyboardLayout(const QString &xkb)
+{
+    if (!isValidKeyboardLayout(xkb))
+        return false;
+    auto remember = [&xkb] { QSettings("Arento", "ArentoOS").setValue("input/keyboard", xkb); };
+    if (!qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")) {
+        // labwc reads XKB_* from its environment file; setxkbmap would only change XWayland
+        // The Arento session starts labwc with -C ~/.config/arento/labwc (see arento-wayland-session)
+        QString dir = QDir::homePath() + "/.config/arento/labwc";
+        if (!QDir(dir).exists())
+            dir = QDir::homePath() + "/.config/labwc";
+        QDir().mkpath(dir);
+        const QString path = dir + "/environment";
+        QStringList lines;
+        QFile in(path);
+        if (in.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            for (const QString &ln : QString::fromUtf8(in.readAll()).split('\n', Qt::SkipEmptyParts))
+                if (!ln.startsWith(QLatin1String("XKB_DEFAULT_LAYOUT=")))
+                    lines << ln;
+            in.close();
+        } else if (in.exists()) {
+            return false; // unreadable: overwriting it would drop the other settings
+        }
+        lines << QStringLiteral("XKB_DEFAULT_LAYOUT=") + xkb;
+        QSaveFile out(path);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Text))
+            return false;
+        out.write(lines.join('\n').toUtf8() + "\n");
+        if (!out.commit())
+            return false;
+        remember();
+        QProcess::startDetached("labwc", {"--reconfigure"});
+        return true;
+    }
+    if (!QProcess::startDetached("setxkbmap", {xkb}))
+        return false;
+    remember();
+    return true;
+}
+
+// ============================================================================
 // 5. Laptop Backlight via systemd-logind D-Bus (with xrandr fallback)
 // ============================================================================
 bool setBacklightBrightness(int percent)
@@ -856,6 +945,34 @@ QString proxyEnvFile(const QString &host, int port)
     return out;
 }
 
+// Without blocking, one command at a time: host and port first, the mode last. A newer call
+// replaces what is still queued and runs after the command already under way, so it always wins.
+static QList<QStringList> s_gsettingsQueue;
+static bool s_gsettingsRunning = false;
+
+static void runNextGsettings()
+{
+    s_gsettingsRunning = !s_gsettingsQueue.isEmpty();
+    if (!s_gsettingsRunning)
+        return;
+    AsyncProc::run("gsettings", s_gsettingsQueue.takeFirst(), nullptr,
+                   [](int, const QString &, const QString &) { runNextGsettings(); }, 5000);
+}
+
+static void applyGsettingsProxy(const QString &host, int port)
+{
+    s_gsettingsQueue.clear();
+    if (!host.isEmpty()) {
+        for (const char *scheme : {"org.gnome.system.proxy.http", "org.gnome.system.proxy.https"}) {
+            s_gsettingsQueue << QStringList{"set", scheme, "host", host};
+            s_gsettingsQueue << QStringList{"set", scheme, "port", QString::number(port)};
+        }
+    }
+    s_gsettingsQueue << QStringList{"set", "org.gnome.system.proxy", "mode", host.isEmpty() ? "none" : "manual"};
+    if (!s_gsettingsRunning)
+        runNextGsettings();
+}
+
 bool applySystemProxy(const QString &text)
 {
     const QString trimmed = text.trimmed();
@@ -885,16 +1002,8 @@ bool applySystemProxy(const QString &text)
     }
     QSettings("Arento", "ArentoOS").setValue("network/proxy", trimmed);
     // Apps that read the desktop proxy settings (GTK, Chromium, Flatpak portal)
-    if (!QStandardPaths::findExecutable("gsettings").isEmpty()) {
-        if (!host.isEmpty()) {
-            for (const char *scheme : {"org.gnome.system.proxy.http", "org.gnome.system.proxy.https"}) {
-                QProcess::execute("gsettings", {"set", scheme, "host", host});
-                QProcess::execute("gsettings", {"set", scheme, "port", QString::number(port)});
-            }
-        }
-        QProcess::startDetached("gsettings", {"set", "org.gnome.system.proxy", "mode",
-                                              host.isEmpty() ? "none" : "manual"});
-    }
+    if (!QStandardPaths::findExecutable("gsettings").isEmpty())
+        applyGsettingsProxy(host, port);
     return true;
 }
 

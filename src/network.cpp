@@ -2,6 +2,8 @@
 #include "asyncproc.h"
 #include "terminalview.h"
 #include "sysbackends.h"
+#include "asyncproc.h"
+#include <functional>
 #include <QRandomGenerator>
 #include <QTemporaryDir>
 #include "security.h"
@@ -9,6 +11,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QPointer>
 #include <QLineEdit>
 #include <QComboBox>
 #include <QCheckBox>
@@ -26,6 +29,7 @@
 #include <QFileInfo>
 #include <QTemporaryFile>
 #include <QApplication>
+#include <QSignalBlocker>
 #include <QPointer>
 #include <QTimer>
 #include <memory>
@@ -100,6 +104,22 @@ static QString secondaryBtnStyle(bool dark)
           "QPushButton:hover { background:#e4e4e7; }";
 }
 
+QString wifiQrEscape(const QString &text)
+{
+    QString out;
+    for (const QChar c : text) {
+        if (c == '\\' || c == ';' || c == ',' || c == ':' || c == '"')
+            out += '\\';
+        out += c;
+    }
+    return out;
+}
+
+QString wifiQrPayload(const QString &ssid, const QString &password)
+{
+    return QStringLiteral("WIFI:T:WPA;S:%1;P:%2;;").arg(wifiQrEscape(ssid), wifiQrEscape(password));
+}
+
 // First non-loopback connection in `nmcli -t -f NAME,DEVICE con show --active`
 static QString parseActiveConnection(const QString &out)
 {
@@ -110,6 +130,47 @@ static QString parseActiveConnection(const QString &out)
             return parts[0];
     }
     return {};
+}
+
+static void withActiveConnection(QObject *ctx, std::function<void(const QString &)> onDone)
+{
+    AsyncProc::run("nmcli", {"-t", "-f", "NAME,DEVICE", "con", "show", "--active"}, ctx,
+                   [onDone](int code, const QString &out, const QString &) {
+        onDone(code == 0 ? parseActiveConnection(out) : QString());
+    }, 3000);
+}
+
+// Data limit changes run one at a time, so the last click wins. They outlive the page (qApp as
+// context) and the choice is only saved once NetworkManager has accepted it.
+static bool s_meteredRunning = false;
+static int s_meteredWanted = -1; // newest click that still has to be applied
+
+static void applyNextMetered(const QPointer<QCheckBox> &box)
+{
+    if (s_meteredRunning || s_meteredWanted < 0)
+        return;
+    const bool on = s_meteredWanted == 1;
+    s_meteredWanted = -1;
+    s_meteredRunning = true;
+    auto done = [box, on](bool ok) {
+        s_meteredRunning = false;
+        if (ok) {
+            QSettings("Arento", "ArentoOS").setValue("network/metered", on);
+        } else if (s_meteredWanted < 0 && box) {
+            const QSignalBlocker blocker(box.data());
+            box->setChecked(QSettings("Arento", "ArentoOS").value("network/metered", false).toBool());
+        }
+        applyNextMetered(box);
+    };
+    // The connection may have changed since the page was opened
+    withActiveConnection(qApp, [on, done](const QString &con) {
+        if (con.isEmpty()) {
+            done(false);
+            return;
+        }
+        AsyncProc::run("nmcli", {"con", "modify", con, "connection.metered", on ? "yes" : "no"}, qApp,
+                       [done](int code, const QString &, const QString &) { done(code == 0); }, 10000);
+    });
 }
 
 QString localIpAddress()
@@ -267,10 +328,11 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
     auto *meteredCb = new QCheckBox("Verbinding met datalimiet (beperkt achtergrond-updates & downloads)", dnsCard);
     meteredCb->setStyleSheet(QString("color:%1; font-size:13px;").arg(fg));
     meteredCb->setChecked(QSettings("Arento", "ArentoOS").value("network/metered", false).toBool());
-    QObject::connect(meteredCb, &QCheckBox::toggled, dnsCard, [activeCon](bool on) {
-        QSettings("Arento", "ArentoOS").setValue("network/metered", on);
-        if (!activeCon->isEmpty())
-            QProcess::startDetached("nmcli", {"con", "modify", *activeCon, "connection.metered", on ? "yes" : "no"});
+    if (s_meteredWanted >= 0) // a change from an earlier visit is still waiting
+        meteredCb->setChecked(s_meteredWanted == 1);
+    QObject::connect(meteredCb, &QCheckBox::toggled, dnsCard, [meteredCb](bool on) {
+        s_meteredWanted = on ? 1 : 0;
+        applyNextMetered(meteredCb);
     });
     meteredCb->setEnabled(false); // until the connection to apply it to is known
     dl->addWidget(meteredCb);
@@ -301,45 +363,55 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
 
     // One DNS change at a time, also across a reopened page: the last one applied must win
     static bool dnsChangeRunning = false;
-    QObject::connect(applyDnsBtn, &QPushButton::clicked, dnsCard, [dnsCombo, dotCb, dnsMsg, activeCon]() {
+    QObject::connect(applyDnsBtn, &QPushButton::clicked, dnsCard, [dnsCombo, dotCb, dnsMsg]() {
         if (dnsChangeRunning) {
             dnsMsg->setText("Er wordt nog een DNS-wijziging toegepast. Probeer het zo meteen opnieuw.");
             return;
         }
         const int idx = dnsCombo->currentIndex();
-        QSettings st("Arento", "ArentoOS");
-        st.setValue("network/dnsPreset", idx);
-        st.setValue("network/dot", dotCb->isChecked());
-        if (activeCon->isEmpty()) {
-            dnsMsg->setText("Geen actieve NetworkManager-verbinding gevonden.");
-            return;
-        }
+        const bool dot = dotCb->isChecked(); // as chosen at click time
+        // Strict DNS-over-TLS needs the server name for certificate checks: "ip#name"
+        auto withSni = [dot](const QString &ips, const QString &sni) {
+            if (!dot) return ips;
+            QStringList out;
+            for (const QString &ip : ips.split(' ', Qt::SkipEmptyParts))
+                out << ip + "#" + sni;
+            return out.join(' ');
+        };
         QString dns;
-        if (idx == 1) dns = "1.1.1.1 1.0.0.1";
-        else if (idx == 2) dns = "9.9.9.9 149.112.112.112";
-        else if (idx == 3) dns = "94.140.14.14 94.140.15.15";
-
-        const QString con = *activeCon;
-        QStringList args{"con", "modify", con, "ipv4.dns", dns};
-        QString done;
-        if (dns.isEmpty()) {
-            args << "ipv4.ignore-auto-dns" << "no" << "connection.dns-over-tls" << "0";
-            done = "✓ DNS teruggezet op Automatisch (DHCP) en toegepast.";
-        } else {
-            args << "ipv4.ignore-auto-dns" << "yes" << "connection.dns-over-tls" << (dotCb->isChecked() ? "2" : "0");
-            done = QString("✓ DNS ingesteld op %1 %2 en toegepast.").arg(dns, dotCb->isChecked() ? "(DNS-over-TLS)" : "");
-        }
+        if (idx == 1) dns = withSni("1.1.1.1 1.0.0.1", "cloudflare-dns.com");
+        else if (idx == 2) dns = withSni("9.9.9.9 149.112.112.112", "dns.quad9.net");
+        else if (idx == 3) dns = withSni("94.140.14.14 94.140.15.15", "dns.adguard.com");
+        const QString done = dns.isEmpty()
+            ? QStringLiteral("✓ DNS teruggezet op Automatisch (DHCP) en toegepast.")
+            : QString("✓ DNS ingesteld op %1 %2 en toegepast.").arg(dns, dot ? "(DNS-over-TLS)" : "");
         dnsMsg->setText("DNS toepassen…");
-        // qApp as context: closing the page must not kill the change half-way
-        QPointer<QLabel> msg(dnsMsg);
         dnsChangeRunning = true;
-        AsyncProc::run("nmcli", args, qApp, [msg, con, done](int code, const QString &, const QString &) {
-            dnsChangeRunning = false;
-            if (code == 0)
-                QProcess::startDetached("nmcli", {"con", "up", con});
-            if (msg)
-                msg->setText(code == 0 ? done : QStringLiteral("DNS instellen is mislukt."));
-        }, 10000);
+        // qApp as context: closing the page must not kill the change half-way. The connection is
+        // looked up now, because it may have changed since the page was opened.
+        const QPointer<QLabel> msg(dnsMsg);
+        withActiveConnection(qApp, [msg, idx, dot, dns, done](const QString &con) {
+            if (con.isEmpty()) {
+                dnsChangeRunning = false;
+                if (msg)
+                    msg->setText("Geen actieve NetworkManager-verbinding gevonden.");
+                return;
+            }
+            const QStringList args = {"con", "modify", con, "ipv4.dns", dns,
+                                      "ipv4.ignore-auto-dns", dns.isEmpty() ? "no" : "yes",
+                                      "connection.dns-over-tls", !dns.isEmpty() && dot ? "2" : "0"};
+            AsyncProc::run("nmcli", args, qApp, [msg, con, idx, dot, done](int code, const QString &, const QString &) {
+                dnsChangeRunning = false;
+                if (code == 0) {
+                    QSettings st("Arento", "ArentoOS");
+                    st.setValue("network/dnsPreset", idx);
+                    st.setValue("network/dot", dot);
+                    QProcess::startDetached("nmcli", {"con", "up", con});
+                }
+                if (msg)
+                    msg->setText(code == 0 ? done : QStringLiteral("DNS instellen is mislukt."));
+            }, 10000);
+        });
     });
 
     vl->addWidget(dnsCard);
@@ -430,7 +502,7 @@ QWidget *createHotspotSubpage(bool dark, QWidget *parent)
     auto qrDir = std::make_shared<QTemporaryDir>();
     auto qrGeneration = std::make_shared<int>(0);
     auto refreshQr = [ssidEdit, passEdit, qrLbl, qrCap, qrDir, qrGeneration]() {
-        const QString payload = QString("WIFI:T:WPA;S:%1;P:%2;;").arg(ssidEdit->text(), passEdit->text());
+        const QString payload = wifiQrPayload(ssidEdit->text(), passEdit->text());
         const int generation = ++*qrGeneration;
         const QString path = qrDir->filePath(QString("qr%1.png").arg(generation));
         // Pass Wi-Fi payload via stdin instead of argv so hotspot secrets never appear in /proc/<pid>/cmdline
@@ -479,9 +551,21 @@ QWidget *createHotspotSubpage(bool dark, QWidget *parent)
         QProcess::startDetached("nmcli", {"dev", "wifi", "hotspot", "ssid", s, "password", p});
         statusLbl->setText(QString("<span style='color:#16a34a;'>✓ Hotspot '%1' gestart — scan de QR-code om te verbinden.</span>").arg(s));
     });
-    QObject::connect(stopBtn, &QPushButton::clicked, card, [statusLbl]() {
-        QProcess::startDetached("nmcli", {"con", "down", "Hotspot"});
-        statusLbl->setText("Hotspot gestopt.");
+    QObject::connect(stopBtn, &QPushButton::clicked, card, [card, statusLbl]() {
+        // The profile name is NetworkManager's choice: look for the active hotspot profile (AP or shared ad-hoc)
+        SysBackends::queryHotspot(card, [card, statusLbl](bool ok, const QString &uuid) {
+            if (!ok) {
+                statusLbl->setText("De hotspotstatus kon niet worden opgevraagd.");
+                return;
+            }
+            if (uuid.isEmpty()) {
+                statusLbl->setText("Er is geen actieve hotspot.");
+                return;
+            }
+            AsyncProc::run("nmcli", {"con", "down", "uuid", uuid}, card, [statusLbl](int code, const QString &, const QString &) {
+                statusLbl->setText(code == 0 ? "Hotspot gestopt." : "De hotspot kon niet worden gestopt.");
+            }, 30000);
+        });
     });
 
     hl->addLayout(left, 1);
@@ -610,19 +694,22 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
         auto *it = vpnList->currentItem();
         if (!it || it->data(Qt::UserRole).toString().isEmpty()) return;
         const QString name = it->data(Qt::UserRole).toString();
-        QProcess::startDetached("nmcli", {"con", "up", name});
         statusLbl->setText("Verbinden met VPN " + name + "...");
-        refreshVpns();
-        QTimer::singleShot(3000, vpnList, refreshVpns); // once NetworkManager is done
+        AsyncProc::run("nmcli", {"con", "up", name}, vpnList, [statusLbl, name, refreshVpns](int code, const QString &, const QString &err) {
+            if (statusLbl)
+                statusLbl->setText(code == 0 ? "Verbonden met VPN " + name : "Verbinden met " + name + " mislukt: " + err.left(80));
+            refreshVpns();
+        }, 60000);
     });
     QObject::connect(downBtn, &QPushButton::clicked, card, [vpnList, statusLbl, refreshVpns]() {
         auto *it = vpnList->currentItem();
         if (!it || it->data(Qt::UserRole).toString().isEmpty()) return;
         const QString name = it->data(Qt::UserRole).toString();
-        QProcess::startDetached("nmcli", {"con", "down", name});
-        statusLbl->setText("VPN " + name + " verbroken.");
-        refreshVpns();
-        QTimer::singleShot(3000, vpnList, refreshVpns); // once NetworkManager is done
+        AsyncProc::run("nmcli", {"con", "down", name}, vpnList, [statusLbl, name, refreshVpns](int code, const QString &, const QString &) {
+            if (statusLbl)
+                statusLbl->setText(code == 0 ? "VPN " + name + " verbroken." : "Verbreken van " + name + " mislukt.");
+            refreshVpns();
+        }, 30000);
     });
     QObject::connect(delBtn, &QPushButton::clicked, card, [card, vpnList, statusLbl, refreshOpenPages]() {
         auto *it = vpnList->currentItem();

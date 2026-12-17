@@ -15,6 +15,8 @@
 #include "uxoobe.h"
 #include "qualityguard.h"
 #include "sysbackends.h"
+#include "popups.h"
+#include "appindex.h"
 #include "taskbar.h"
 #include "displaybackend.h"
 #include "soundeffects.h"
@@ -76,6 +78,7 @@
 #include "appprocess.h"
 #include "shellipc.h"
 #include <memory>
+#include <functional>
 
 #ifndef ARENTO_VERSION
 #define ARENTO_VERSION "0.0.0-dev"
@@ -258,24 +261,7 @@ void runBackground(QObject *context, std::function<T()> work, std::function<void
 
 void applyNightLightGamma(bool on, int strengthPct)
 {
-    // qApp as context: the setting must still be applied when the page is closed meanwhile
-    const int request = ++AsyncProc::screenGammaRequest();
-    runQuickCmdAsync("xrandr", {"--listmonitors"}, qApp, [on, strengthPct, request](const QString &out) {
-        if (request != AsyncProc::screenGammaRequest())
-            return;
-        const auto lines = out.split('\n', Qt::SkipEmptyParts);
-        if (lines.size() < 2) return;
-        const QString mon = lines[1].simplified().split(' ').last();
-        if (!on) {
-            QProcess::startDetached("xrandr", {"--output", mon, "--gamma", "1.0:1.0:1.0"});
-            return;
-        }
-        const double t = qBound(0.1, strengthPct / 100.0, 0.95);
-        const double g = 1.0 - 0.25 * t;
-        const double b = 1.0 - 0.55 * t;
-        QProcess::startDetached("xrandr", {"--output", mon, "--gamma",
-            QString("1.0:%1:%2").arg(g, 0, 'f', 2).arg(b, 0, 'f', 2)});
-    });
+    SysBackends::setNightLight(on, strengthPct);
 }
 
 QString readTotalRam()
@@ -394,7 +380,8 @@ QWidget *makeToggleRow(const QString &iconKey, const QString &title, const QStri
     auto *st = new QLabel(init ? "Aan" : "Uit", card);
     st->setObjectName("cardSub");
     auto *sw = new WinToggleSwitch(init, dark, card);
-    QObject::connect(sw, &QAbstractButton::toggled, card, [st, onChange](bool on) {
+    QObject::connect(sw, &QAbstractButton::toggled, card, [card, st, onChange](bool on) {
+        card->setProperty("userToggled", true); // a state still being read is outdated now
         st->setText(on ? "Aan" : "Uit");
         if (onChange) onChange(on);
     });
@@ -404,6 +391,20 @@ QWidget *makeToggleRow(const QString &iconKey, const QString &title, const QStri
     hl->addSpacing(6);
     hl->addWidget(sw);
     return card;
+}
+
+// Shows a state read from the system on a makeToggleRow() card without running its action
+void showToggleState(QWidget *row, bool on)
+{
+    if (row->property("userToggled").toBool())
+        return; // clicked while the state was being read
+    if (auto *sw = row->findChild<QAbstractButton *>()) {
+        const QSignalBlocker blocker(sw);
+        sw->setChecked(on);
+        sw->update();
+    }
+    if (auto *state = row->findChild<QLabel *>(QStringLiteral("cardSub")))
+        state->setText(on ? "Aan" : "Uit");
 }
 
 // Grey out a toggle that cannot work on this system and explain why (instead of a fake switch)
@@ -847,6 +848,11 @@ SettingsApp::SettingsApp(QWidget *parent)
     outer->addLayout(bodyRow, 1);
 
     connect(m_nav, &QListWidget::currentRowChanged, this, &SettingsApp::openSection);
+    // Clicking the section you are already in goes back to its start page (like Windows)
+    connect(m_nav, &QListWidget::itemClicked, this, [this](QListWidgetItem *) {
+        if (m_navStack.size() > 1 && m_nav->currentRow() >= 0)
+            openSection(m_nav->currentRow());
+    });
     connect(m_search, &QLineEdit::textChanged, this, [this](const QString &t) {
         const QString q = t.trimmed();
         if (q.isEmpty()) {
@@ -1296,7 +1302,15 @@ QWidget *SettingsApp::createHomePage()
     pcCol->addWidget(pcSubLbl);
     pcCol->addWidget(renameBtn);
 
-    auto *wifiInfo = new QLabel("<b>Netwerk</b><br><span style='color:#16a34a;'>Verbonden</span>", page);
+    auto *wifiInfo = new QLabel("<b>Netwerk</b><br><span style='color:#71717a;'>Controleren\u2026</span>", page);
+    runBackground<SysBackends::ConnectivityState>(wifiInfo, [] { return SysBackends::queryNmConnectivity(); },
+        [wifiInfo](const SysBackends::ConnectivityState &conn) {
+        const bool unknown = conn == SysBackends::ConnectivityState::Unknown;
+        const bool up = !unknown && conn != SysBackends::ConnectivityState::None;
+        wifiInfo->setText(QString("<b>Netwerk</b><br><span style='color:%1;'>%2</span>")
+            .arg(up ? "#16a34a" : (unknown ? "#71717a" : "#dc2626"),
+                 up ? "Verbonden" : (unknown ? "Onbekend" : "Niet verbonden")));
+    });
     auto *updInfo = new QLabel(page);
     startUpdateStatusCheck(updInfo);
     topRow->addWidget(thumb);
@@ -1364,9 +1378,15 @@ QWidget *SettingsApp::createHomePage()
         }));
     layout->addWidget(persCard);
 
-    layout->addWidget(makeToggleRow("bluetooth", "Bluetooth", "Apparaten detecteren en verbinden", true, m_dark, page, [](bool on) {
+    QWidget *homeBtRow = makeToggleRow("bluetooth", "Bluetooth", "Apparaten detecteren en verbinden",
+        false, m_dark, page, [](bool on) {
         QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"});
-    }));
+    });
+    layout->addWidget(homeBtRow);
+    runQuickCmdAsync("env", {"LC_ALL=C", "bluetoothctl", "show"}, page, [homeBtRow](const QString &out) {
+        if (!out.isEmpty())
+            showToggleState(homeBtRow, out.contains("Powered: yes"));
+    });
     layout->addStretch();
     return page;
 }
@@ -1874,10 +1894,29 @@ QWidget *SettingsApp::createNightLightSubpage()
     sl->addWidget(strLbl);
     sl->addWidget(slider);
 
-    vl->addWidget(makeToggleRow("night", "Nachtlamp nu inschakelen", "Warmere kleuren op uw beeldscherm gebruiken", initOn, m_dark, page, [slider](bool on) {
+    QWidget *nightRow = makeToggleRow("night", "Nachtlamp nu inschakelen", "Warmere kleuren op uw beeldscherm gebruiken", initOn, m_dark, page, [slider](bool on) {
         QSettings("Arento", "ArentoOS").setValue("display/nightlight", on);
         applyNightLightGamma(on, slider->value());
-    }));
+    });
+    vl->addWidget(nightRow);
+    // Quick Settings (or another process) can change the same setting: follow it while this page is open
+    auto *nightSync = new QTimer(page);
+    nightSync->setInterval(1500);
+    connect(nightSync, &QTimer::timeout, page, [nightRow, slider, strLbl] {
+        if (!nightRow->isVisible()) return;
+        QSettings s("Arento", "ArentoOS");
+        s.sync();
+        const bool on = s.value("display/nightlight", false).toBool();
+        const int str = qBound(10, s.value("display/nightlightStrength", 50).toInt(), 90);
+        if (slider->value() != str) {
+            QSignalBlocker b(slider);
+            slider->setValue(str);
+            strLbl->setText(QString("Sterkte: %1%").arg(str));
+        }
+        if (auto *sw = nightRow->findChild<QAbstractButton *>(); sw && sw->isChecked() != on)
+            sw->setChecked(on);
+    });
+    nightSync->start();
     connect(slider, &QSlider::valueChanged, this, [strLbl](int v) {
         strLbl->setText(QString("Sterkte: %1%").arg(v));
         QSettings cfg2("Arento", "ArentoOS");
@@ -1977,7 +2016,19 @@ QWidget *SettingsApp::createSoundSubpage()
     auto *vLbl = new QLabel("<b>Volume: 75%</b>", volCard);
     auto *vSl = new QSlider(Qt::Horizontal, volCard);
     vSl->setRange(0, 100);
-    vSl->setValue(75);
+    vSl->setEnabled(false); // until the real volume is known
+    vLbl->setText("<b>Volume</b>");
+    {
+        QPointer<QSlider> sg(vSl);
+        QPointer<QLabel> lg(vLbl);
+        SystemVolume::query(vSl, [sg, lg](int pct) {
+            if (!sg || pct < 0) return;
+            const QSignalBlocker block(sg);
+            sg->setValue(qMin(pct, 100));
+            sg->setEnabled(true);
+            if (lg) lg->setText(QString("<b>Volume: %1%</b>").arg(sg->value()));
+        });
+    }
     connect(vSl, &QSlider::valueChanged, this, [vLbl](int v) {
         vLbl->setText(QString("<b>Volume: %1%</b>").arg(v));
         QProcess::startDetached("pactl", {"set-sink-volume", "@DEFAULT_SINK@", QString("%1%").arg(v)});
@@ -2328,47 +2379,72 @@ QWidget *SettingsApp::createBluetoothPage()
     vl->addLayout(tileRow);
     vl->addSpacing(6);
 
-    vl->addWidget(makeToggleRow("bluetooth", "Bluetooth", "Detecteerbaar als " + QSysInfo::machineHostName(),
-        QSettings("Arento", "ArentoOS").value("bt/enabled", true).toBool(), m_dark, page, [](bool on) {
+    QWidget *btRow = makeToggleRow("bluetooth", "Bluetooth", "Detecteerbaar als " + QSysInfo::machineHostName(),
+        false, m_dark, page, [](bool on) {
             QSettings("Arento", "ArentoOS").setValue("bt/enabled", on);
             SysBackends::bluezSetPowered(on);
-        }));
-
-    // Live BlueZ D-Bus device list with Battery1 % & PIN Pairing
-    // BlueZ is asked on a worker thread: the list appears when it has answered
-    auto *btBox = new QWidget(page);
-    auto *btLay = new QVBoxLayout(btBox);
-    btLay->setContentsMargins(0, 0, 0, 0);
-    btLay->setSpacing(8);
-    vl->addWidget(btBox);
-    runBackground<QList<SysBackends::BluetoothDevice>>(btBox, [] { return SysBackends::listBluezDevices(); },
-        [this, btBox, btLay](const QList<SysBackends::BluetoothDevice> &btDevs) {
-        if (!btDevs.isEmpty()) {
-            btLay->addWidget(makeSectionLabel("Gekoppelde en gevonden apparaten", btBox));
-            for (const auto &d : btDevs) {
-                auto *card = new QWidget(btBox);
-                card->setObjectName("card");
-                auto *cl = new QHBoxLayout(card);
-                cl->setContentsMargins(14, 10, 14, 10);
-                const QString batTxt = d.batteryPct >= 0 ? QString("  •  Batterij: %1%").arg(d.batteryPct) : QString();
-                const QString stTxt = d.connected ? "Verbonden" : (d.paired ? "Gekoppeld" : "Niet gekoppeld");
-                cl->addWidget(new QLabel(QString("<b>%1</b><br><span style='color:#71717a;font-size:11px;'>%2  •  %3%4</span>")
-                    .arg(d.name.toHtmlEscaped(), d.address, stTxt, batTxt), card), 1);
-                if (!d.paired) {
-                    auto *pairBtn = new QPushButton("Koppelen (PIN)", card);
-                    pairBtn->setObjectName("actionBtn");
-                    connect(pairBtn, &QPushButton::clicked, this, [this, d] { SysBackends::bluezPairWithPinConfirm(d, this); });
-                    cl->addWidget(pairBtn);
-                } else {
-                    auto *connBtn = new QPushButton(d.connected ? "Verbreken" : "Verbinden", card);
-                    connBtn->setObjectName(d.connected ? "secondaryBtn" : "actionBtn");
-                    connect(connBtn, &QPushButton::clicked, this, [d] { SysBackends::bluezConnect(d.objectPath, !d.connected); });
-                    cl->addWidget(connBtn);
-                }
-                btLay->addWidget(card);
-            }
-        }
+        });
+    vl->addWidget(btRow);
+    runQuickCmdAsync("env", {"LC_ALL=C", "bluetoothctl", "show"}, page, [btRow](const QString &out) {
+        if (!out.isEmpty())
+            showToggleState(btRow, out.contains("Powered: yes"));
     });
+
+    // Live BlueZ D-Bus device list with Battery1 % & PIN Pairing; follows scans, pairing and connecting
+    auto *btHost = new QWidget(page);
+    auto *btLayout = new QVBoxLayout(btHost);
+    btLayout->setContentsMargins(0, 0, 0, 0);
+    btLayout->setSpacing(6);
+    vl->addWidget(btHost);
+    auto fillBt = [this, btHost, btLayout](const QList<SysBackends::BluetoothDevice> &devs) {
+        QStringList sig;
+        for (const auto &d : devs)
+            sig << QStringLiteral("%1|%2|%3|%4|%5").arg(d.address, d.name).arg(d.paired).arg(d.connected).arg(d.batteryPct);
+        btHost->setProperty("deviceSignature", sig.join('\n'));
+        while (QLayoutItem *it = btLayout->takeAt(0)) {
+            if (it->widget()) it->widget()->deleteLater();
+            delete it;
+        }
+        if (devs.isEmpty())
+            return;
+        btLayout->addWidget(makeSectionLabel("Gekoppelde en gevonden apparaten", btHost));
+        for (const auto &d : devs) {
+            auto *card = new QWidget(btHost);
+            card->setObjectName("card");
+            auto *cl = new QHBoxLayout(card);
+            cl->setContentsMargins(14, 10, 14, 10);
+            const QString batTxt = d.batteryPct >= 0 ? QString("  •  Batterij: %1%").arg(d.batteryPct) : QString();
+            const QString stTxt = d.connected ? "Verbonden" : (d.paired ? "Gekoppeld" : "Niet gekoppeld");
+            cl->addWidget(new QLabel(QString("<b>%1</b><br><span style='color:#71717a;font-size:11px;'>%2  •  %3%4</span>")
+                .arg(d.name.toHtmlEscaped(), d.address, stTxt, batTxt), card), 1);
+            if (!d.paired) {
+                auto *pairBtn = new QPushButton("Koppelen (PIN)", card);
+                pairBtn->setObjectName("actionBtn");
+                connect(pairBtn, &QPushButton::clicked, this, [this, d] { SysBackends::bluezPairWithPinConfirm(d, this); });
+                cl->addWidget(pairBtn);
+            } else {
+                auto *connBtn = new QPushButton(d.connected ? "Verbreken" : "Verbinden", card);
+                connBtn->setObjectName(d.connected ? "secondaryBtn" : "actionBtn");
+                connect(connBtn, &QPushButton::clicked, this, [d] { SysBackends::bluezConnect(d.objectPath, !d.connected); });
+                cl->addWidget(connBtn);
+            }
+            btLayout->addWidget(card);
+        }
+    };
+    SysBackends::listBluezDevicesAsync(btHost, fillBt);
+    auto *btPoll = new QTimer(btHost);
+    btPoll->setInterval(3000);
+    connect(btPoll, &QTimer::timeout, btHost, [btHost, fillBt] {
+        if (!btHost->isVisible()) return;
+        SysBackends::listBluezDevicesAsync(btHost, [btHost, fillBt](const QList<SysBackends::BluetoothDevice> &devs) {
+            QStringList sig;
+            for (const auto &d : devs)
+                sig << QStringLiteral("%1|%2|%3|%4|%5").arg(d.address, d.name).arg(d.paired).arg(d.connected).arg(d.batteryPct);
+            if (sig.join('\n') != btHost->property("deviceSignature").toString())
+                fillBt(devs);
+        });
+    });
+    btPoll->start();
 
     // Bluetooth Audio Codecs, LE Audio / Hearing Aid (24H2) & Swift Pair
     vl->addWidget(makeSectionLabel("Bluetooth-audio", page));
@@ -2459,13 +2535,9 @@ QWidget *SettingsApp::createNetworkPage()
     nhl->setSpacing(16);
     auto *netIc = new QLabel(netHdr);
     netIc->setPixmap(WinIcons::network(36, QColor("#0067c0")).pixmap(36, 36));
-    auto *netTxt = new QLabel("<b style='font-size:15px;'>Ethernet / Wi-Fi</b><br><span style='color:#16a34a;font-size:12px;'>\u25CF Verbonden met internet</span>", netHdr);
-    auto *netProps = new QLabel("<b>Eigenschappen</b><br><span style='color:#71717a;font-size:11px;'>Particulier netwerk</span>", netHdr);
-    auto *netUsage = new QLabel("<b>Gegevensgebruik</b><br><span style='color:#71717a;font-size:11px;'>Netwerkverbinding actief</span>", netHdr);
+    auto *netTxt = new QLabel("<b style='font-size:15px;'>Ethernet / Wi-Fi</b><br><span style='color:#71717a;font-size:12px;'>\u25CF Controleren\u2026</span>", netHdr);
     nhl->addWidget(netIc);
-    nhl->addWidget(netTxt, 2);
-    nhl->addWidget(netProps, 1);
-    nhl->addWidget(netUsage, 1);
+    nhl->addWidget(netTxt, 1);
     vl->addWidget(netHdr);
     vl->addSpacing(6);
 
@@ -2476,14 +2548,24 @@ QWidget *SettingsApp::createNetworkPage()
     connBox->setSpacing(8);
     vl->addWidget(connHost);
     runBackground<SysBackends::ConnectivityState>(connHost, [] { return SysBackends::queryNmConnectivity(); },
-        [this, connHost, connBox](const SysBackends::ConnectivityState &nmConn) {
+        [this, connHost, connBox, netTxt](const SysBackends::ConnectivityState &nmConn) {
         QString connStr = "Verbonden met internet";
-        if (nmConn == SysBackends::ConnectivityState::Portal)
+        QString connColor = "#16a34a";
+        if (nmConn == SysBackends::ConnectivityState::Portal) {
             connStr = "Captive Portal gedetecteerd — aanmelden vereist";
-        else if (nmConn == SysBackends::ConnectivityState::Limited)
+            connColor = "#d97706";
+        } else if (nmConn == SysBackends::ConnectivityState::Limited) {
             connStr = "Beperkte verbinding (geen internettoegang)";
-        else if (nmConn == SysBackends::ConnectivityState::None)
+            connColor = "#d97706";
+        } else if (nmConn == SysBackends::ConnectivityState::None) {
             connStr = "Niet verbonden";
+            connColor = "#dc2626";
+        } else if (nmConn == SysBackends::ConnectivityState::Unknown) {
+            connStr = "Verbindingsstatus onbekend";
+            connColor = "#71717a";
+        }
+        netTxt->setText(QString("<b style='font-size:15px;'>Ethernet / Wi-Fi</b><br><span style='color:%1;font-size:12px;'>\u25CF %2</span>")
+                            .arg(connColor, connStr));
         connBox->addWidget(makeInfoCard("Verbindingsstatus", connStr, connHost));
         if (nmConn == SysBackends::ConnectivityState::Portal) {
             auto *portalBtn = new QPushButton("Captive Portal openen in browser", connHost);
@@ -2494,14 +2576,32 @@ QWidget *SettingsApp::createNetworkPage()
             connBox->addWidget(portalBtn);
         }
     });
-    vl->addWidget(makeToggleRow("bluetooth", "Wi-Fi", "Verbinding maken met draadloze netwerken", true, m_dark, page, [](bool on) {
+    QWidget *wifiRow = makeToggleRow("bluetooth", "Wi-Fi", "Verbinding maken met draadloze netwerken", true, m_dark, page, [](bool on) {
         QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"});
-    }));
+    });
+    vl->addWidget(wifiRow);
     vl->addWidget(makeNavRow("wifi", "Wi-Fi, Datalimiet & Privé-DNS", "Netwerken scannen, verborgen netwerken, Cloudflare/Quad9 DNS-over-TLS", page,
         [this] { pushSubpage("Wi-Fi & DNS", Network::createWifiAdvancedSubpage(m_dark)); }));
-    vl->addWidget(makeToggleRow("airplane", "Vliegtuigstand", "Alle draadloze communicatie stoppen", false, m_dark, page, [](bool on) {
+    QWidget *airplaneRow = makeToggleRow("airplane", "Vliegtuigstand", "Alle draadloze communicatie stoppen", false, m_dark, page, [](bool on) {
         QProcess::startDetached("nmcli", {"radio", "all", on ? "off" : "on"});
-    }));
+    });
+    vl->addWidget(airplaneRow);
+    // Wi-Fi and airplane mode change each other: a click on one outdates the reading of both
+    for (QWidget *row : {wifiRow, airplaneRow}) {
+        if (auto *sw = row->findChild<QAbstractButton *>()) {
+            connect(sw, &QAbstractButton::toggled, page, [wifiRow, airplaneRow] {
+                wifiRow->setProperty("userToggled", true);
+                airplaneRow->setProperty("userToggled", true);
+            });
+        }
+    }
+    runQuickCmdAsync("env", {"LC_ALL=C", "nmcli", "-t", "-f", "WIFI,WWAN", "radio"}, page,
+                     [wifiRow, airplaneRow](const QString &radios) {
+        if (radios.isEmpty())
+            return;
+        showToggleState(wifiRow, radios.startsWith("enabled"));
+        showToggleState(airplaneRow, radios.startsWith("disabled:disabled"));
+    });
     vl->addWidget(makeNavRow("globe", "Ethernet", "IP-adres, interface en verbindingsdetails", page,
         [this] { pushSubpage("Ethernet", createEthernetSubpage()); }));
     vl->addWidget(makeNavRow("lock", "VPN (WireGuard & OpenVPN)", "Importeer .conf / .ovpn profielen met 1 klik", page,
@@ -2992,38 +3092,97 @@ QWidget *SettingsApp::createInstalledAppsSubpage()
     listLayout->setSpacing(6);
     vl->addWidget(listHost);
 
-    auto rebuild = [this, search, sortBox, listHost, listLayout]() {
+    // Shared so that a finished uninstall can rebuild the list
+    auto rebuildSlot = std::make_shared<std::function<void()>>();
+    std::weak_ptr<std::function<void()>> weakRebuild = rebuildSlot;
+    *rebuildSlot = [this, search, sortBox, listHost, listLayout, weakRebuild]() {
+        const std::function<void()> refresh = [weakRebuild, guard = QPointer<QWidget>(listHost)] {
+            AppIndex::allApps(true); // drop the removed app from the cache
+            if (auto fn = weakRebuild.lock(); fn && guard)
+                (*fn)();
+        };
         while (QLayoutItem *it = listLayout->takeAt(0)) {
             if (it->widget()) it->widget()->deleteLater();
             delete it;
         }
-        QDir appDir("/usr/share/applications");
-        QStringList files = appDir.entryList({"*.desktop"}, QDir::Files, QDir::Name);
+        // Every installed app (system, Flatpak and user entries), not just the first few
+        QList<DesktopAppEntry> apps = AppIndex::allApps();
+        std::sort(apps.begin(), apps.end(), [](const DesktopAppEntry &x, const DesktopAppEntry &y) {
+            return x.name.localeAwareCompare(y.name) < 0;
+        });
         if (sortBox->currentIndex() == 1)
-            std::reverse(files.begin(), files.end());
+            std::reverse(apps.begin(), apps.end());
         const QString q = search->text().trimmed().toLower();
+        constexpr int kMaxRows = 300; // widgets are heavy: refine with the search box beyond this
         int shown = 0;
-        for (const QString &fn : files) {
-            QString name = fn;
-            name.chop(8);
-            if (!q.isEmpty() && !name.toLower().contains(q)) continue;
-            if (shown >= 25) break;
+        int matching = 0;
+        for (const DesktopAppEntry &app : apps) {
+            if (!q.isEmpty() && !app.name.toLower().contains(q)) continue;
+            ++matching;
+            if (shown >= kMaxRows) continue;
             auto *card = new QWidget(listHost);
             card->setObjectName("card");
             auto *hl = new QHBoxLayout(card);
             hl->setContentsMargins(16, 10, 16, 10);
-            hl->addWidget(new QLabel(QString("<b>%1</b>").arg(name), card), 1);
+            QString id = QFileInfo(app.desktopFile).completeBaseName();
+            const bool isFlatpak = app.desktopFile.contains("/flatpak/exports/");
+            hl->addWidget(new QLabel(QString("<b>%1</b>%2").arg(app.name.toHtmlEscaped(),
+                isFlatpak ? "  <span style='color:#71717a;font-size:11px;'>Flatpak</span>" : QString()), card), 1);
             auto *btn = new QPushButton("Openen", card);
             btn->setObjectName("secondaryBtn");
-            connect(btn, &QPushButton::clicked, this, [name] { QProcess::startDetached("gtk-launch", {name}); });
+            connect(btn, &QPushButton::clicked, this, [id] { QProcess::startDetached("gtk-launch", {id}); });
             hl->addWidget(btn);
+            auto *rm = new QPushButton("Verwijderen", card);
+            rm->setObjectName("secondaryBtn");
+            const QString desktopFile = app.desktopFile;
+            const QString appName = app.name;
+            connect(rm, &QPushButton::clicked, this, [this, id, desktopFile, appName, isFlatpak, refresh] {
+                if (QMessageBox::question(this, "App verwijderen",
+                        QString("Wilt u %1 verwijderen?").arg(appName)) != QMessageBox::Yes)
+                    return;
+                if (isFlatpak) {
+                    // One Flatpak can export several desktop files: uninstall needs the application id
+                    QString appId = id;
+                    QFile df(desktopFile);
+                    if (df.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                        for (const QString &ln : QString::fromUtf8(df.readAll()).split('\n'))
+                            if (ln.startsWith(QLatin1String("X-Flatpak=")))
+                                appId = ln.mid(10).trimmed();
+                    }
+                    // Name the installation: the same app may be installed per user and system-wide
+                    const QString scope = desktopFile.startsWith(QDir::homePath() + "/") ? "--user" : "--system";
+                    AsyncProc::run("flatpak", {"uninstall", "-y", scope, appId}, this, [this, appName, refresh](int code, const QString &, const QString &err) {
+                        if (code == 0) refresh();
+                        QMessageBox::information(this, "App verwijderen", code == 0
+                            ? appName + " is verwijderd." : "Verwijderen mislukt: " + err.left(200));
+                    }, 300000);
+                    return;
+                }
+                // Distribution packages: find the owning package, then remove it with administrator rights
+                AsyncProc::run("dpkg", {"-S", desktopFile}, this, [this, appName, refresh](int code, const QString &out, const QString &) {
+                    const QString pkg = out.section(':', 0, 0).trimmed();
+                    if (code != 0 || pkg.isEmpty() || pkg.contains(' ') || pkg.contains(',')) {
+                        QMessageBox::warning(this, "App verwijderen",
+                            appName + " is niet via een pakket geïnstalleerd en kan hier niet worden verwijderd.");
+                        return;
+                    }
+                    AsyncProc::run("pkexec", {"apt-get", "remove", "-y", pkg}, this, [this, appName, refresh](int c, const QString &, const QString &err) {
+                        if (c == 0) refresh();
+                        QMessageBox::information(this, "App verwijderen", c == 0
+                            ? appName + " is verwijderd." : "Verwijderen mislukt: " + err.left(200));
+                    }, 600000);
+                }, 10000);
+            });
+            hl->addWidget(rm);
             listLayout->addWidget(card);
             ++shown;
         }
+        if (matching > shown)
+            listLayout->addWidget(new QLabel(QString("%1 van %2 apps getoond. Gebruik het zoekveld om verder te zoeken.").arg(shown).arg(matching), listHost));
     };
-    connect(search, &QLineEdit::textChanged, this, rebuild);
-    connect(sortBox, &QComboBox::currentIndexChanged, this, rebuild);
-    rebuild();
+    connect(search, &QLineEdit::textChanged, page, [rebuildSlot] { (*rebuildSlot)(); });
+    connect(sortBox, &QComboBox::currentIndexChanged, page, [rebuildSlot] { (*rebuildSlot)(); });
+    (*rebuildSlot)();
     vl->addStretch();
     return page;
 }
@@ -3304,8 +3463,7 @@ QWidget *SettingsApp::createTypingSubpage()
         b->setObjectName("secondaryBtn");
         const QString code = p.second;
         connect(b, &QPushButton::clicked, this, [code] {
-            QSettings("Arento", "ArentoOS").setValue("input/keyboard", code);
-            QProcess::startDetached("setxkbmap", {code});
+            SysBackends::applyKeyboardLayout(code);
         });
         kbRow->addWidget(b);
     }
@@ -3413,12 +3571,13 @@ QWidget *SettingsApp::createAccessibilityPage()
         else if (!on && s_mag->isVisible()) s_mag->toggleOpen();
     }));
     vl->addWidget(makeComboRow("palette", "Kleurfilters (Kleurenblindheid)", "Pas de schermkleuren aan",
-        {"Uit", "Deuteranopie", "Protanopie", "Tritanopie", "Grijswaarden"}, 0, m_dark, page, [](const QString &mode) {
+        {"Uit", "Deuteranopie", "Protanopie", "Tritanopie", "Grijswaarden"},
+        qMax(0, QStringList({"Uit", "Deuteranopie", "Protanopie", "Tritanopie", "Grijswaarden"}).indexOf(Accessibility::currentColorFilter())), m_dark, page, [](const QString &mode) {
             Accessibility::applyColorFilter(mode);
         }));
     vl->addWidget(makeNavRow("contrast", "Contrastthema's", "Kleurthema's voor slechtzienden, lichtgevoeligheid", page,
         [this] { pushSubpage("Contrastthema's", createContrastThemesSubpage()); }));
-    QWidget *narratorRow = makeToggleRow("mic", "Verteller (Orca / AT-SPI2)", "Schermlezer voor gesproken feedback", false, m_dark, page, [](bool on) {
+    QWidget *narratorRow = makeToggleRow("mic", "Verteller (Orca / AT-SPI2)", "Schermlezer voor gesproken feedback", Accessibility::screenReaderEnabled(), m_dark, page, [](bool on) {
         Accessibility::setScreenReader(on);
     });
     if (!Accessibility::screenReaderAvailable())
@@ -3657,34 +3816,34 @@ void SettingsApp::showSearchResults(const QString &query)
         std::function<void()> open;
     };
     const QList<SearchTarget> index = {
-        {"Beeldscherm & resolutie", "beeldscherm resolutie scherm display monitor xrandr hdr schaal scaling", "display", [this] { m_nav->setCurrentRow(1); pushSubpage("Beeldscherm", createDisplaySubpage()); }},
-        {"Nachtlamp", "nachtlamp nacht licht night light blauw gamma", "night", [this] { m_nav->setCurrentRow(1); pushSubpage("Beeldscherm", createDisplaySubpage()); pushSubpage("Nachtlamp", createNightLightSubpage()); }},
-        {"Geluid & volume", "geluid audio sound volume speaker microfoon mic uitvoer pactl pipewire", "sound", [this] { m_nav->setCurrentRow(1); pushSubpage("Geluid", createSoundSubpage()); }},
-        {"Energie & batterij", "energie batterij battery power slaapstand sleep profiel besparing", "power", [this] { m_nav->setCurrentRow(1); }},
-        {"Opslag & schijven", "opslag storage schijf ruimte gb disk", "storage", [this] { m_nav->setCurrentRow(1); pushSubpage("Opslag", createStorageSubpage()); }},
-        {"Info & specificaties", "info about over cpu ram kernel naam versie", "info", [this] { m_nav->setCurrentRow(1); pushSubpage("Info", createAboutSubpage()); }},
-        {"Bluetooth", "bluetooth draadloos wireless oordopjes scannen", "bluetooth", [this] { m_nav->setCurrentRow(2); }},
-        {"Muis & touchpad", "muis mouse touchpad trackpad snelheid linkshandig aanwijzer", "mouse", [this] { m_nav->setCurrentRow(2); pushSubpage("Muis", createMouseSubpage()); }},
-        {"Printers en scanners", "printer scanner cups afdrukken print", "printer", [this] { m_nav->setCurrentRow(2); pushSubpage("Printers en scanners", createPrintersSubpage()); }},
-        {"USB-apparaten", "usb apparaat device lsusb", "usb", [this] { m_nav->setCurrentRow(2); pushSubpage("USB", createUsbSubpage()); }},
-        {"Camera's", "camera webcam video", "camera", [this] { m_nav->setCurrentRow(2); pushSubpage("Camera's", createCamerasSubpage()); }},
-        {"Ethernet, Wi-Fi & IP-adres", "ethernet ip netwerk network wifi vpn internet", "globe", [this] { m_nav->setCurrentRow(3); pushSubpage("Ethernet", createEthernetSubpage()); }},
-        {"Proxy", "proxy http server", "proxy", [this] { m_nav->setCurrentRow(3); pushSubpage("Proxy", createProxySubpage()); }},
-        {"Achtergrond & wallpaper", "achtergrond wallpaper background kleur bloom", "image", [this] { m_nav->setCurrentRow(4); pushSubpage("Achtergrond", createBackgroundSubpage()); }},
-        {"Kleuren (Licht / Donker)", "kleur color licht light donker dark mode thema theme transparantie", "palette", [this] { m_nav->setCurrentRow(4); pushSubpage("Kleuren", createColorsSubpage()); }},
-        {"Taakbalk", "taakbalk taskbar centreren links zoeken widgets taakweergave", "taskbar", [this] { m_nav->setCurrentRow(4); pushSubpage("Taakbalk", createTaskbarSubpage()); }},
-        {"Vergrendelingsscherm", "vergrendelen lock screen win+l scherm", "lock", [this] { m_nav->setCurrentRow(4); pushSubpage("Vergrendelingsscherm", createLockScreenSubpage()); }},
-        {"Lettertypen", "lettertype font tekst typography", "font", [this] { m_nav->setCurrentRow(4); pushSubpage("Lettertypen", createFontsSubpage()); }},
-        {"Geïnstalleerde apps", "apps programma installed verwijderen openen", "apps", [this] { m_nav->setCurrentRow(5); pushSubpage("Geïnstalleerde apps", createInstalledAppsSubpage()); }},
-        {"Standaard-apps", "standaard default browser fotos wine mailto", "check", [this] { m_nav->setCurrentRow(5); pushSubpage("Standaard-apps", createDefaultAppsSubpage()); }},
-        {"Opstart-apps", "opstarten startup autostart boot", "power", [this] { m_nav->setCurrentRow(5); pushSubpage("Opstarten", createStartupAppsSubpage()); }},
-        {"Pincode & Aanmeldingsopties", "pincode pin wachtwoord password aanmelden login win+l account", "key", [this] { m_nav->setCurrentRow(6); pushSubpage("Aanmeldingsopties", createSignInOptionsSubpage()); }},
-        {"Datum en tijd", "datum date tijd time klok clock tijdzone timezone ntp", "clock", [this] { m_nav->setCurrentRow(7); pushSubpage("Datum en tijd", createDateTimeSubpage()); }},
-        {"Toetsenbordindeling (Typen)", "toetsenbord keyboard azerty qwerty belgie nederland typen taal language", "keyboard", [this] { m_nav->setCurrentRow(7); pushSubpage("Typen", createTypingSubpage()); }},
-        {"Tekstgrootte", "tekstgrootte text size schaal lettergrootte toegankelijkheid accessibility", "font", [this] { m_nav->setCurrentRow(9); pushSubpage("Tekstgrootte", createTextSizeSubpage()); }},
-        {"Contrastthema's", "contrast thema water woestijn nachthemel kleurenblind", "contrast", [this] { m_nav->setCurrentRow(9); pushSubpage("Contrastthema's", createContrastThemesSubpage()); }},
-        {"Firewall & Privacy", "firewall ufw privacy microfoon camera machtigingen permissions beveiliging security", "lock", [this] { m_nav->setCurrentRow(10); }},
-        {"Arento Update", "update bijwerken apt firmware flatpak versie", "gear", [this] { m_nav->setCurrentRow(11); }},
+        {"Beeldscherm & resolutie", "beeldscherm resolutie scherm display monitor xrandr hdr schaal scaling", "display", [this] { showSection(1); pushSubpage("Beeldscherm", createDisplaySubpage()); }},
+        {"Nachtlamp", "nachtlamp nacht licht night light blauw gamma", "night", [this] { showSection(1); pushSubpage("Beeldscherm", createDisplaySubpage()); pushSubpage("Nachtlamp", createNightLightSubpage()); }},
+        {"Geluid & volume", "geluid audio sound volume speaker microfoon mic uitvoer pactl pipewire", "sound", [this] { showSection(1); pushSubpage("Geluid", createSoundSubpage()); }},
+        {"Energie & batterij", "energie batterij battery power slaapstand sleep profiel besparing", "power", [this] { showSection(1); }},
+        {"Opslag & schijven", "opslag storage schijf ruimte gb disk", "storage", [this] { showSection(1); pushSubpage("Opslag", createStorageSubpage()); }},
+        {"Info & specificaties", "info about over cpu ram kernel naam versie", "info", [this] { showSection(1); pushSubpage("Info", createAboutSubpage()); }},
+        {"Bluetooth", "bluetooth draadloos wireless oordopjes scannen", "bluetooth", [this] { showSection(2); }},
+        {"Muis & touchpad", "muis mouse touchpad trackpad snelheid linkshandig aanwijzer", "mouse", [this] { showSection(2); pushSubpage("Muis", createMouseSubpage()); }},
+        {"Printers en scanners", "printer scanner cups afdrukken print", "printer", [this] { showSection(2); pushSubpage("Printers en scanners", createPrintersSubpage()); }},
+        {"USB-apparaten", "usb apparaat device lsusb", "usb", [this] { showSection(2); pushSubpage("USB", createUsbSubpage()); }},
+        {"Camera's", "camera webcam video", "camera", [this] { showSection(2); pushSubpage("Camera's", createCamerasSubpage()); }},
+        {"Ethernet, Wi-Fi & IP-adres", "ethernet ip netwerk network wifi vpn internet", "globe", [this] { showSection(3); pushSubpage("Ethernet", createEthernetSubpage()); }},
+        {"Proxy", "proxy http server", "proxy", [this] { showSection(3); pushSubpage("Proxy", createProxySubpage()); }},
+        {"Achtergrond & wallpaper", "achtergrond wallpaper background kleur bloom", "image", [this] { showSection(4); pushSubpage("Achtergrond", createBackgroundSubpage()); }},
+        {"Kleuren (Licht / Donker)", "kleur color licht light donker dark mode thema theme transparantie", "palette", [this] { showSection(4); pushSubpage("Kleuren", createColorsSubpage()); }},
+        {"Taakbalk", "taakbalk taskbar centreren links zoeken widgets taakweergave", "taskbar", [this] { showSection(4); pushSubpage("Taakbalk", createTaskbarSubpage()); }},
+        {"Vergrendelingsscherm", "vergrendelen lock screen win+l scherm", "lock", [this] { showSection(4); pushSubpage("Vergrendelingsscherm", createLockScreenSubpage()); }},
+        {"Lettertypen", "lettertype font tekst typography", "font", [this] { showSection(4); pushSubpage("Lettertypen", createFontsSubpage()); }},
+        {"Geïnstalleerde apps", "apps programma installed verwijderen openen", "apps", [this] { showSection(5); pushSubpage("Geïnstalleerde apps", createInstalledAppsSubpage()); }},
+        {"Standaard-apps", "standaard default browser fotos wine mailto", "check", [this] { showSection(5); pushSubpage("Standaard-apps", createDefaultAppsSubpage()); }},
+        {"Opstart-apps", "opstarten startup autostart boot", "power", [this] { showSection(5); pushSubpage("Opstarten", createStartupAppsSubpage()); }},
+        {"Pincode & Aanmeldingsopties", "pincode pin wachtwoord password aanmelden login win+l account", "key", [this] { showSection(6); pushSubpage("Aanmeldingsopties", createSignInOptionsSubpage()); }},
+        {"Datum en tijd", "datum date tijd time klok clock tijdzone timezone ntp", "clock", [this] { showSection(7); pushSubpage("Datum en tijd", createDateTimeSubpage()); }},
+        {"Toetsenbordindeling (Typen)", "toetsenbord keyboard azerty qwerty belgie nederland typen taal language", "keyboard", [this] { showSection(7); pushSubpage("Typen", createTypingSubpage()); }},
+        {"Tekstgrootte", "tekstgrootte text size schaal lettergrootte toegankelijkheid accessibility", "font", [this] { showSection(9); pushSubpage("Tekstgrootte", createTextSizeSubpage()); }},
+        {"Contrastthema's", "contrast thema water woestijn nachthemel kleurenblind", "contrast", [this] { showSection(9); pushSubpage("Contrastthema's", createContrastThemesSubpage()); }},
+        {"Firewall & Privacy", "firewall ufw privacy microfoon camera machtigingen permissions beveiliging security", "lock", [this] { showSection(10); }},
+        {"Arento Update", "update bijwerken apt firmware flatpak versie", "gear", [this] { showSection(11); }},
     };
 
     int found = 0;
@@ -4212,11 +4371,12 @@ void SettingsApp::changeEvent(QEvent *event)
             m_titleLabel->setText(windowTitle());
         if (m_search)
             m_search->setPlaceholderText(lm.translate("settings.search"));
-        if (m_nav && m_nav->count() >= 11) {
-            m_nav->item(0)->setText(lm.translate("nav.home"));
-            m_nav->item(1)->setText(lm.translate("nav.system"));
-            m_nav->item(2)->setText(lm.translate("nav.bluetooth"));
-            m_nav->item(10)->setText(lm.translate("nav.privacy"));
+        if (m_nav && m_nav->count() >= 12) {
+            static const char *const keys[] = {"nav.home", "nav.system", "nav.bluetooth", "nav.network",
+                                               "nav.personalization", "nav.apps", "nav.accounts", "nav.time",
+                                               "nav.gaming", "nav.accessibility", "nav.privacy", "nav.update"};
+            for (int i = 0; i < 12; ++i)
+                m_nav->item(i)->setText(lm.translate(QString::fromLatin1(keys[i])));
         }
     }
     QWidget::changeEvent(event);

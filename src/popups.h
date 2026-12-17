@@ -145,6 +145,8 @@ private:
     QLabel *m_mediaSub = nullptr;
     QString m_activeMediaService;
     int m_vpnGeneration = 0;
+    QHash<QString, int> m_actionGen; // per tile, bumped by a click: older state queries are dropped
+    int m_projectGen = 0; // only the latest screen query fills the projection list
     int m_mediaGeneration = 0; // drops D-Bus replies of a superseded refresh
     bool m_dark = false;
     // True while the tile pages are rebuilt: focus events from dying tiles are ignored
@@ -252,6 +254,9 @@ public:
 signals:
     void layoutSelected(const QString &shortLabel, const QString &xkbCode);
     void openSettingsRequested();
+
+protected:
+    void showEvent(QShowEvent *event) override;
 
 private:
     void setActiveIndex(int idx);

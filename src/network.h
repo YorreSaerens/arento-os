@@ -22,6 +22,10 @@ QDialog *startRdpTerminal(const QStringList &command, const QString &host);
 // Returns the primary local IPv4 address
 QString localIpAddress();
 
+// Wi-Fi QR payload ("WIFI:T:WPA;S:..;P:..;;") with \ ; , : " escaped
+QString wifiQrEscape(const QString &text);
+QString wifiQrPayload(const QString &ssid, const QString &password);
+
 // Toggles the first configured WireGuard/OpenVPN connection on or off
 // asynchronous (nmcli); onDone tells whether a VPN profile exists
 void togglePrimaryVpn(bool enable, QObject *context, std::function<void(bool found)> onDone = {});

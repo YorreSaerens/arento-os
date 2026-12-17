@@ -87,6 +87,20 @@ void setWifiScanResultForTests(const QList<WifiEntry> *nets);
 bool shareFolderSamba(const QString &folderPath, const QString &shareName, QString *errOut = nullptr);
 
 // ============================================================================
+// Night light (all outputs) and keyboard layout, shared by Settings and Quick Settings
+// ============================================================================
+QString nightLightGamma(int strengthPct); // xrandr --gamma value for a strength of 10..95
+bool nightLightEnabled();
+int nightLightStrength();
+// Applies to every connected output and persists display/nightlight (+Strength when >= 0)
+void setNightLight(bool on, int strengthPct = -1);
+void restoreNightLight(); // at shell start
+// xkb layout code such as "be" or "us": setxkbmap on X11, labwc environment on Wayland
+bool isValidKeyboardLayout(const QString &xkb);
+bool applyKeyboardLayout(const QString &xkb);
+QString savedKeyboardLayout();
+
+// ============================================================================
 // 5. Laptop Backlight via systemd-logind D-Bus (with xrandr fallback)
 // ============================================================================
 bool setBacklightBrightness(int percent); // 10..100
