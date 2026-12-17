@@ -28,13 +28,19 @@ QStringList buildAudioExportCommand(const QString &inputWav, const QString &outp
     if (fmt == "mp3") args << "-c:a" << "libmp3lame" << "-b:a" << "192k";
     else if (fmt == "flac") args << "-c:a" << "flac";
     else if (fmt == "ogg") args << "-c:a" << "libvorbis" << "-q:a" << "5";
-    args << outputPath;
+    const QString safeOut = outputPath.startsWith('-') ? (QStringLiteral("./") + outputPath) : outputPath;
+    args << safeOut;
     return args;
 }
 
 QStringList buildWhisperTranscribeCommand(const QString &audioPath, const QString &modelName)
 {
-    return {"whisper-cli", "-m", QString("/usr/share/whisper/ggml-%1.bin").arg(modelName), "-f", audioPath, "-otxt"};
+    static const QRegularExpression validModelRe(QStringLiteral("^[a-z0-9._-]+$"));
+    const QString safeModel = (!modelName.isEmpty() && !modelName.contains(QStringLiteral(".."))
+                               && validModelRe.match(modelName).hasMatch())
+                                  ? modelName
+                                  : QStringLiteral("base");
+    return {"whisper-cli", "-m", QString("/usr/share/whisper/ggml-%1.bin").arg(safeModel), "-f", audioPath, "-otxt"};
 }
 
 // 2. Camera Pro
@@ -43,7 +49,8 @@ QStringList buildCameraRecordCommand(const QString &videoDev, const QString &out
     QStringList args = {"ffmpeg", "-y", "-f", "v4l2", "-video_size", "1920x1080",
                         "-framerate", QString::number(qBound(15, fps, 60)), "-i", videoDev};
     if (withAudio) args << "-f" << "pulse" << "-i" << "default";
-    args << "-c:v" << "libx264" << "-preset" << "veryfast" << outputMp4;
+    const QString safeOut = outputMp4.startsWith('-') ? (QStringLiteral("./") + outputMp4) : outputMp4;
+    args << "-c:v" << "libx264" << "-preset" << "veryfast" << safeOut;
     return args;
 }
 
@@ -63,7 +70,7 @@ QList<QLine> computeRuleOfThirdsGrid(const QRect &frameRect)
 
 QStringList buildQrScanCommand(const QString &imagePath)
 {
-    return {"zbarimg", "--quiet", "--raw", imagePath};
+    return {"zbarimg", "--quiet", "--raw", "--", imagePath};
 }
 
 QImage applyStudioBackgroundBlur(const QImage &frame, const QRect &foregroundSubject)

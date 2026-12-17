@@ -149,7 +149,15 @@ bool isVisualSoundFlashEnabled()
 QString generatePipeWireMonoAudioConfig(bool enabled)
 {
     if (!enabled) return "# Mono audio disabled\n";
-    return "context.modules = [{ name = libpipewire-module-loopback args = { audio.position = [ MONO ] } }]\n";
+    return "context.modules = [\n"
+           "  { name = libpipewire-module-loopback\n"
+           "    args = {\n"
+           "      node.description = \"Arento Mono Audio\"\n"
+           "      capture.props = { media.class = Audio/Sink audio.position = [ MONO ] }\n"
+           "      playback.props = { audio.position = [ MONO ] }\n"
+           "    }\n"
+           "  }\n"
+           "]\n";
 }
 
 // ============================================================================

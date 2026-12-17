@@ -2,6 +2,7 @@
 #include <QDialog>
 #include <QWidget>
 #include <QList>
+#include <QMargins>
 #include <QPixmap>
 #include <QRect>
 #include <QString>
@@ -66,6 +67,8 @@ private:
 
 namespace ScreenCastPortal {
 // Generates and writes ~/.config/xdg-desktop-portal-wlr/config pointing to Arento's visual picker
+// Top/left layer-shell margins that put a top-left anchored surface at a global rectangle
+QMargins layerMarginsFor(const QRect &global, const QRect &screenGeom);
 QString generatePortalWlrConfig();
 bool ensurePortalWlrConfigured();
 } // namespace ScreenCastPortal

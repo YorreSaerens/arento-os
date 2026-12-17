@@ -12,6 +12,8 @@ struct DesktopAppEntry {
     QString iconName;
     QString categories;
     QString desktopFile;
+    QString workingDir;    // Path=
+    bool terminal = false; // Terminal=true
 };
 
 struct SystemActionEntry {
@@ -50,9 +52,14 @@ namespace AppIndex {
 
 // Scans all system, user & Flatpak .desktop files (cached, sorted A-Z)
 QList<DesktopAppEntry> allApps(bool forceRefresh = false);
+// Scans the given applications directories, highest priority first: the first file with a
+// given name wins, so a user override (also Hidden=true) shadows the system entry
+QList<DesktopAppEntry> scanApplicationDirs(const QStringList &dirs);
 QList<DesktopAppEntry> searchApps(const QString &query, int maxResults = 8);
 QIcon iconForApp(const DesktopAppEntry &app, int size = 24);
 void launchApp(const DesktopAppEntry &app);
+// Program + arguments that launchApp() starts (Terminal=true entries run inside a terminal)
+QStringList launchCommand(const DesktopAppEntry &app);
 
 // Parses [Desktop Action ...] Jump List entries from a .desktop file
 QList<DesktopActionEntry> parseDesktopActions(const QString &desktopContent);
@@ -63,6 +70,8 @@ QStringList recentFiles(int maxResults = 8);
 
 // Fast in-memory file index across user folders (Documents, Downloads, Desktop, Pictures, Music, Videos)
 void refreshFileIndex();
+// Files and folders (one level deep) below the roots; every root has its own cap
+QStringList collectIndexFiles(const QStringList &roots, int perRootCap);
 QStringList searchFiles(const QString &query, int maxResults = 6);
 
 // Full-text background file indexer (.pdf, .docx, .odt, .md, .txt, source code) with battery pause

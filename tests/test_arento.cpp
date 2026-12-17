@@ -44,6 +44,8 @@
 #include "screencast.h"
 #include "terminalview.h"
 #include <QDeadlineTimer>
+#include <QDialog>
+#include <QPointer>
 #include <csignal>
 #include "popups.h"
 #include "startmenu.h"
@@ -73,10 +75,12 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include "idlelock.h"
+#include "waylandidle.h"
 #include <QKeyEvent>
 #include <QShortcut>
 #include <QEventLoop>
 #include <QElapsedTimer>
+#include <QProcess>
 #include <QTimer>
 #include <QStackedWidget>
 #include <QPainter>
@@ -147,11 +151,20 @@ int main(int argc, char *argv[])
     // 2. Network helpers
     const QString ip = Network::localIpAddress();
     ARENTO_ASSERT(!ip.isEmpty(), "Network::localIpAddress returns non-empty IP");
+    ARENTO_ASSERT(Network::pickRdpClient([](const QString &n) { return n != "xfreerdp"; }) == "remmina" &&
+                  Network::pickRdpClient([](const QString &n) { return n == "xfreerdp3"; }) == "xfreerdp3" &&
+                  Network::pickRdpClient([](const QString &) { return false; }).isEmpty(),
+                  "Network::pickRdpClient prefers Remmina over xfreerdp3 and finds the Trixie binary");
 
     // 3. Accessibility & i18n
     Accessibility::setSystemLanguage("Nederlands (België)");
     ARENTO_ASSERT(Accessibility::currentSystemLanguage() == "Nederlands (België)",
                   "Accessibility::setSystemLanguage persists locale");
+    const QStringList trDirs = Accessibility::translationSearchDirs("/usr/local/bin");
+    ARENTO_ASSERT(trDirs.value(0) == "/usr/local/bin/translations" &&
+                  trDirs.value(1) == "/usr/local/share/arento/translations" &&
+                  trDirs.indexOf("/usr/share/arento/translations") > 1,
+                  "Accessibility::translationSearchDirs prefers the binary's prefix over /usr/share");
 
     // 4. Headless UI instantiation smoke tests (verifies zero crashes / null derefs)
     {
@@ -272,6 +285,22 @@ int main(int argc, char *argv[])
         const QColor micaDark  = Acrylic::micaTint(true);
         ARENTO_ASSERT(micaLight.isValid() && micaDark.isValid() && micaLight.lightness() > micaDark.lightness(),
                       "Acrylic::micaTint computes valid light & dark tints");
+
+        {
+            QWidget owner;
+            auto *passive = new QWidget;
+            PopupHost::makeFloating(passive, &owner, PopupHost::Options{false, true, false});
+            auto *interactive = new QWidget;
+            PopupHost::makeFloating(interactive, &owner, PopupHost::Options{false, false});
+            ARENTO_ASSERT(passive->windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus) &&
+                          passive->testAttribute(Qt::WA_ShowWithoutActivating),
+                          "Passive overlay never takes keyboard focus");
+            ARENTO_ASSERT(!interactive->windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus),
+                          "Popup without auto-hide still accepts keyboard focus");
+            QWidget child(&owner);
+            ARENTO_ASSERT(PopupHost::desktopOrigin(&child) == QPoint(),
+                          "Child overlays keep desktop-local coordinates");
+        }
 
         SnapBarOverlay sb;
         sb.showInteractive(1280);
@@ -401,6 +430,81 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(jumpActs.size() == 1 && jumpActs[0].id == "new-private-window" &&
                       jumpActs[0].execCmd == "firefox --private-window",
                       "AppIndex::parseDesktopActions extracts external app Jump Lists");
+        const auto codeActs = AppIndex::parseDesktopActions(
+            "[Desktop Action open]\nName=Open\nExec=viewer %u --format=%%F %F\n");
+        ARENTO_ASSERT(codeActs.size() == 1 && codeActs[0].execCmd == "viewer  --format=%F",
+                      "AppIndex Jump List actions drop field codes and keep an escaped percent sign");
+
+        {
+            QTemporaryDir apps;
+            QDir(apps.path()).mkpath("user");
+            QDir(apps.path()).mkpath("system");
+            const auto writeFile = [&apps](const QString &rel, const QByteArray &data) {
+                QFile out(apps.path() + "/" + rel);
+                if (out.open(QIODevice::WriteOnly)) out.write(data);
+            };
+            writeFile("system/editor.desktop", "[Desktop Entry]\nName=Editor\nExec=editor %F\n");
+            writeFile("user/editor.desktop",
+                      "[Desktop Entry]\nName=Mijn editor\nExec=myeditor\nTerminal=true\nPath=/tmp\n");
+            writeFile("system/gone.desktop", "[Desktop Entry]\nName=Weg\nExec=weg\n");
+            writeFile("user/gone.desktop", "[Desktop Entry]\nName=Weg\nExec=weg\nHidden=true\n");
+            const auto found = AppIndex::scanApplicationDirs({apps.path() + "/user", apps.path() + "/system"});
+            ARENTO_ASSERT(found.size() == 1 && found[0].name == "Mijn editor" && found[0].workingDir == "/tmp",
+                          "AppIndex::scanApplicationDirs lets user overrides and Hidden=true win");
+            ARENTO_ASSERT(AppIndex::launchCommand(found[0]) ==
+                              (QStringList{"x-terminal-emulator", "-e", "myeditor"}),
+                          "AppIndex::launchCommand runs Terminal=true entries in a terminal");
+
+            // Same Name but another file: stays; Path= escapes are decoded
+            writeFile("system/other.desktop", "[Desktop Entry]\nName=Mijn editor\nExec=other\nPath=/tmp/My\\sProject\n");
+            const auto found2 = AppIndex::scanApplicationDirs({apps.path() + "/user", apps.path() + "/system"});
+            bool sawEscaped = false;
+            for (const auto &fe : found2)
+                sawEscaped = sawEscaped || fe.workingDir == "/tmp/My Project";
+            ARENTO_ASSERT(found2.size() == 2 && sawEscaped,
+                          "AppIndex keeps entries that only share a Name and decodes Path= escapes");
+            QFile::remove(apps.path() + "/system/other.desktop");
+
+            QDir(apps.path()).mkpath("docs/sub");
+            QDir(apps.path()).mkpath("downloads");
+            writeFile("docs/sub/a.txt", "a");
+            writeFile("docs/sub/b.txt", "b");
+            writeFile("downloads/c.txt", "c");
+            const auto indexed = AppIndex::collectIndexFiles({apps.path() + "/docs", apps.path() + "/downloads"}, 2);
+            ARENTO_ASSERT(indexed.size() == 3 && indexed.last().endsWith("/c.txt"),
+                          "AppIndex::collectIndexFiles caps every root on its own");
+
+            // The entry used last comes first, wherever it stands in recently-used.xbel
+            QDir().mkpath(QDir::homePath() + "/.local/share");
+            const QString xbelPath = QDir::homePath() + "/.local/share/recently-used.xbel";
+            QByteArray previous;
+            const bool hadXbel = QFile::exists(xbelPath);
+            { QFile in(xbelPath); if (in.open(QIODevice::ReadOnly)) previous = in.readAll(); }
+            {
+                QFile out(xbelPath);
+                if (out.open(QIODevice::WriteOnly))
+                    out.write(QString("<?xml version=\"1.0\"?><xbel>"
+                                      "<bookmark href=\"file://%1/docs/sub/a.txt\" visited=\"2026-05-02T10:00:00Z\"/>"
+                                      "<bookmark href=\"file://%1/docs/sub/b.txt\" visited=\"2026-05-01T10:00:00Z\"/>"
+                                      "</xbel>").arg(apps.path()).toUtf8());
+            }
+            const auto recent = AppIndex::recentFiles(5);
+            ARENTO_ASSERT(recent.size() == 2 && recent[0].endsWith("/a.txt"),
+                          "AppIndex::recentFiles sorts on the last use");
+            if (hadXbel) {
+                QFile out(xbelPath);
+                if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) out.write(previous);
+            } else {
+                QFile::remove(xbelPath);
+            }
+
+            const QImage folderImg = WinIcons::forAppId("unknown-app-id", 32).pixmap(32, 32).toImage();
+            for (const auto &b : AppIndex::builtinApps()) {
+                if (b.id == "explorer") continue;
+                if (WinIcons::forAppId(b.id, 32).pixmap(32, 32).toImage() == folderImg)
+                    ARENTO_ASSERT(false, qPrintable("WinIcons::forAppId has no own icon for " + b.id));
+            }
+        }
 
         Security::setPin("123456");
         ARENTO_ASSERT(Security::hasPinConfigured() && Security::verifyPin("123456") && !Security::verifyPin("000000"),
@@ -747,6 +851,18 @@ int main(int argc, char *argv[])
         divider.attachToSplit(QRect(0, 0, 1280, 720), 0.60);
         ARENTO_ASSERT(divider.isVisible() && qAbs(divider.splitRatio() - 0.60) < 0.001,
                       "SnapDividerHandle attaches to shared vertical edge of Snap Group");
+        {
+            const SnapStackWindow left{QRect(0, 0, 600, 700), -1}, right{QRect(600, 0, 400, 700), 1};
+            const SnapStackWindow other{QRect(300, 100, 500, 400), 0}, moved{QRect(100, 0, 300, 700), -1};
+            ARENTO_ASSERT(SnapDividerHandle::pairIsFrontmost({right, left, other}, 600)
+                              && !SnapDividerHandle::pairIsFrontmost({other, left, right}, 600)
+                              && !SnapDividerHandle::pairIsFrontmost({left, other, right}, 600)
+                              && !SnapDividerHandle::pairIsFrontmost({moved, right}, 600)
+                              && !SnapDividerHandle::pairIsFrontmost({left}, 600)
+                              && !SnapDividerHandle::pairIsFrontmost({SnapStackWindow{QRect(600, 400, 400, 300), 1},
+                                                                      SnapStackWindow{QRect(0, 0, 600, 300), -1}}, 600),
+                          "Floating snap divider only shows when the snapped pair is front-most");
+        }
         divider.detach();
 
         const auto scalePlan = DisplayBackend::computeFractionalScalePlan(1.5);
@@ -843,7 +959,7 @@ int main(int argc, char *argv[])
                           "Share source takes the window's current geometry");
         }
 
-        // Share sources are global; the overlay is a child of a Desktop that need not be at (0,0)
+        // Share sources are global and the overlay is a top-level window, wherever its parent is
         {
             QWidget host;
             host.setGeometry(200, 100, 800, 600);
@@ -851,8 +967,8 @@ int main(int argc, char *argv[])
             ScreenCastSource src;
             src.geometry = QRect(host.mapToGlobal(QPoint(50, 60)), QSize(300, 200));
             border.startSharing(src);
-            ARENTO_ASSERT(border.geometry() == QRect(50, 60, 300, 200),
-                          "Share border is placed in the parent's coordinates");
+            ARENTO_ASSERT(border.isWindow() && border.geometry() == src.geometry,
+                          "Share border is placed in global coordinates");
         }
 
         // Terminal: VT parser (colours, cursor, wrapping, alternate screen, reports)
@@ -923,6 +1039,25 @@ int main(int argc, char *argv[])
             ARENTO_ASSERT(exitCode != -2, "TerminalView: Ctrl+C interrupts the running program");
         }
 
+        {
+            // RDP clients ask for the password on their terminal: it must be answerable in the window
+            QPointer<QDialog> ok = Network::startRdpTerminal(
+                {"/bin/sh", "-c", "test -t 0 && read pw && test \"$pw\" = geheim"}, "pc");
+            QPointer<QDialog> failed = Network::startRdpTerminal({"/bin/sh", "-c", "exit 3"}, "pc");
+            ARENTO_ASSERT(ok && failed, "startRdpTerminal starts the client on a PTY");
+            auto *okView = ok->findChild<TerminalView *>();
+            auto *failedView = failed->findChild<TerminalView *>();
+            okView->send("geheim\r");
+            QDeadlineTimer deadline(10000);
+            while (((ok && ok->isVisible()) || failedView->isRunning()) && !deadline.hasExpired())
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+            ARENTO_ASSERT(!ok || (!ok->isVisible() && !okView->isRunning()),
+                          "RDP window closes after a clean exit");
+            ARENTO_ASSERT(failed && failed->isVisible(), "RDP window stays open when the client fails");
+            delete ok.data();
+            delete failed.data();
+        }
+
         // Compositor screencast portal (xdg-desktop-portal-wlr) & red-border overlay
         ARENTO_ASSERT(ScreenCastPortal::ensurePortalWlrConfigured() &&
                       QFile::exists(QDir::homePath() + "/.config/xdg-desktop-portal-wlr/config"),
@@ -939,6 +1074,9 @@ int main(int argc, char *argv[])
                       "ScreenShareBorderOverlay draws crimson-red border tracking shared window geometry");
         shareOv.stopSharing();
         ARENTO_ASSERT(!shareOv.isSharing(), "ScreenShareBorderOverlay stops cleanly");
+        ARENTO_ASSERT(ScreenCastPortal::layerMarginsFor(QRect(2020, 50, 800, 600), QRect(1920, 0, 1920, 1080))
+                          == QMargins(100, 50, 0, 0),
+                      "Share overlay layer margins are relative to the target's output");
 
         // 24. Taskbar & Systray Micro-Interactions, Expanded Calendar/CalDAV & 24H2 Scrollable Quick Settings tests
         Taskbar microTb;
@@ -1186,6 +1324,39 @@ int main(int argc, char *argv[])
                           FileOps::trashInfoOriginalPath("[Trash Info]\nPath=foto%201.jpg\n", "/media/usb/.Trash-1000") == "/media/usb/foto 1.jpg" &&
                           FileOps::trashInfoOriginalPath("[Other]\nPath=/x\n", "/t").isEmpty(),
                           "FileOps::trashInfoOriginalPath follows the freedesktop Trash spec (Path=, percent-encoding, relative)");
+            bool rejected = false;
+            ARENTO_ASSERT(FileOps::trashInfoOriginalPath("[Trash Info]\nPath=../../x\n", "/media/usb/.Trash-1000", &rejected).isEmpty() &&
+                          rejected &&
+                          FileOps::trashInfoOriginalPath("[Other]\nPath=/x\n", "/t", &rejected).isEmpty() && !rejected,
+                          "FileOps::trashInfoOriginalPath reports a traversal path apart from missing metadata");
+            {
+                // Explorer Undo/Redo move primitive + permanent-delete scope
+                QTemporaryDir mv;
+                auto put = [](const QString &path, const QByteArray &data) {
+                    QFile f(path);
+                    if (f.open(QIODevice::WriteOnly)) f.write(data);
+                };
+                put(mv.filePath("A.txt"), "nieuw");
+                put(mv.filePath("bezet.txt"), "bewaar");
+                ARENTO_ASSERT(!FileOps::movePathNoClobber(mv.filePath("A.txt"), mv.filePath("bezet.txt")) &&
+                              QFileInfo(mv.filePath("A.txt")).size() == 5 && QFileInfo(mv.filePath("bezet.txt")).size() == 6,
+                              "FileOps::movePathNoClobber never overwrites an existing destination");
+                ARENTO_ASSERT(FileOps::movePathNoClobber(mv.filePath("A.txt"), mv.filePath("a.txt")) &&
+                              QFileInfo::exists(mv.filePath("a.txt")),
+                              "FileOps::movePathNoClobber performs a case-only rename");
+                // Two files that differ only in case exist on case-sensitive volumes alone
+                if (!QFileInfo::exists(mv.filePath("A.txt"))) {
+                    put(mv.filePath("A.txt"), "ander");
+                    ARENTO_ASSERT(!FileOps::movePathNoClobber(mv.filePath("a.txt"), mv.filePath("A.txt")) &&
+                                  QFileInfo::exists(mv.filePath("a.txt")),
+                                  "FileOps::movePathNoClobber keeps two files that differ only in case");
+                }
+                QDir().mkpath(mv.filePath("prullenbak/map"));
+                ARENTO_ASSERT(FileOps::isInsideDir(mv.filePath("prullenbak/x"), mv.filePath("prullenbak")) &&
+                              FileOps::isInsideDir(mv.filePath("prullenbak/map/x"), mv.filePath("prullenbak")) &&
+                              !FileOps::isInsideDir(mv.filePath("bezet.txt"), mv.filePath("prullenbak")),
+                              "FileOps::isInsideDir limits permanent delete to items inside the Trash");
+            }
             ARENTO_ASSERT(FileOps::formatRemainingTime(65).contains("1 minuut") && FileOps::formatRemainingTime(-1) == "Berekenen...",
                           "FileOps::formatRemainingTime renders Dutch remaining-time labels");
 
@@ -1593,7 +1764,7 @@ int main(int argc, char *argv[])
                           "Rekenmachine: Windows 11-indeling met display, decimale komma, geheugenrij en accent-=-toets");
 
             // Rekenmachine arithmetic: percent per operator, exact-zero 1/x, division by
-            // zero as an error (not in the history), error text never used as a number, xʸ in Standaard
+            // zero as an error (not in the history), error text never used as a number
             CalculatorAppV2 calcArith;
             QLabel *caDisp = calcArith.findChild<QLabel *>("calcDisp");
             QListWidget *caHist = calcArith.findChild<QListWidget *>("calcHistoryList");
@@ -1614,7 +1785,7 @@ int main(int argc, char *argv[])
                 }
                 return caDisp->text();
             };
-            QString caMul, caAdd, caInv, caInvEq, caAfterErr, caDiv0, caDiv, caTiny, caPow, caHuge;
+            QString caMul, caAdd, caInv, caInvEq, caAfterErr, caDiv0, caDiv, caTiny, caHuge;
             int caHistAfterInvEq = -1, caHistAfterDiv0 = -1, caHistAfterDiv = -1;
             if (caKeysFound) {
                 caMul = caPress("2 0 0 × 1 0 % =");
@@ -1629,7 +1800,6 @@ int main(int argc, char *argv[])
                 caDiv = caPress("C 7 ÷ 2 =");
                 caHistAfterDiv = caHist->count() - before;
                 caTiny = caPress("C 0 , 0 0 0 0 0 0 0 0 0 0 0 0 1 1/x");
-                caPow = caPress("C 2 xʸ 3 =");
                 caPress("C 2");
                 for (int z = 0; z < 308; ++z)
                     caPress("0");
@@ -1643,10 +1813,24 @@ int main(int argc, char *argv[])
                           "Rekenmachine: fouttekst na 1/x van 0 telt niet als 0 en een nieuw cijfer herstart de invoer");
             ARENTO_ASSERT(caDiv0 == caDivZeroMsg && caHistAfterDiv0 == 0 && caDiv == QLatin1String("3,5") && caHistAfterDiv == 1,
                           "Rekenmachine: delen door nul is een fout zonder geschiedenisregel; 7 ÷ 2 wel");
-            ARENTO_ASSERT(caTiny == QLatin1String("1e+13") && caPow == QLatin1String("8"),
-                          "Rekenmachine: 1/x van een kleine waarde werkt en xʸ staat in Standaard");
+            ARENTO_ASSERT(caTiny == QLatin1String("1e+13"),
+                          "Rekenmachine: 1/x van een kleine waarde werkt");
             ARENTO_ASSERT(caHuge == QLatin1String("2") + QString(307, QLatin1Char('0')),
                           "Rekenmachine: Backspace corrigeert ook een invoer die te groot is voor een getal");
+
+            // The number on screen goes along from Standaard to Wetenschappelijk
+            CalculatorAppV2 caModes;
+            // By page index: a stacked widget reorders its children, so findChildren is not in page order
+            QStackedWidget *caPages = caModes.findChild<QStackedWidget *>();
+            QLabel *caStdDisp = caPages->widget(0)->findChild<QLabel *>("calcDisp");
+            QLabel *caSciDisp = caPages->widget(1)->findChild<QLabel *>("calcDisp");
+            for (QPushButton *b : caPages->widget(0)->findChildren<QPushButton *>()) {
+                if (b->text() == QLatin1String("7"))
+                    b->click();
+            }
+            caModes.setMode(1, QStringLiteral("Wetenschappelijk"));
+            ARENTO_ASSERT(caStdDisp->text() == QLatin1String("7") && caSciDisp->text() == QLatin1String("7"),
+                          "Rekenmachine: de waarde gaat mee naar Wetenschappelijk");
 
             SnippingToolApp w11Snip;
             const QList<QPushButton *> w11SnipButtons = w11Snip.findChildren<QPushButton *>();
@@ -1865,6 +2049,23 @@ int main(int argc, char *argv[])
                       StorePro::buildArentoFlatpakRemoteAddCommand().contains("arento-os"),
                       "ODRS reviews, APT status-fd, OARS parental control, PWA installer & Arento Flatpak remote work");
 
+        // Input validation keeps legitimate values (#148)
+        ARENTO_ASSERT(SysBackends::isValidHostName("workstation") &&
+                      SysBackends::isValidHostName("workstation.example.com") &&
+                      !SysBackends::isValidHostName("-workstation") &&
+                      !SysBackends::isValidHostName("workstation..example") &&
+                      !SysBackends::isValidHostName("workstation.") &&
+                      !SysBackends::isValidHostName(QString(64, 'a')) &&
+                      SysBackends::isValidUserName("jan_smet") && !SysBackends::isValidUserName("jan.smet"),
+                      "Host names accept FQDNs and user names are validated");
+        const QString longFlatpakId = "org.example." + QString(243, 'A');
+        ARENTO_ASSERT(StorePro::isValidFlatpakId(longFlatpakId) &&
+                      !StorePro::isValidFlatpakId(longFlatpakId + "A") &&
+                      !StorePro::isValidFlatpakId("--from=evil") &&
+                      StorePro::buildDebInstallCommand("/tmp/pakket.deb ").last() == "/tmp/pakket.deb " &&
+                      StorePro::buildDebInstallCommand("-pakket.deb").last() == "./-pakket.deb",
+                      "Flatpak IDs up to 255 characters and exact .deb paths are preserved");
+
         // 33. Pillar C: Gaming Pro (Gamescope, GE-Proton, Launch Profiles, 1% Lows, Controller Hub, 8 Launchers, Prefixes, Anti-Cheat, .exe Icons)
         const auto geRels = GamingPro::parseGeProtonReleasesJson(
             "[{\"tag_name\":\"GE-Proton9-20\",\"assets\":[{\"browser_download_url\":\"https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton9-20/GE-Proton9-20.tar.gz\",\"size\":400000000}]}]");
@@ -1885,6 +2086,26 @@ int main(int argc, char *argv[])
                       !GamingPro::scanWinePrefixes(diskTmp.path()).isEmpty(),
                       "AreWeAntiCheatYet API parser, Wine prefix disk manager & wrestool .exe icon extraction work");
 
+        // Issue #232: no lspci or recorder wait on the GUI thread
+        ARENTO_ASSERT(Gaming::gpuNameFromLspci("00:00.0 Host bridge: Intel\n00:02.0 VGA compatible controller: Intel UHD 620\n")
+                              == "Intel UHD 620"
+                          && Gaming::gpuNameFromLspci("00:00.0 Host bridge: Intel\n").isEmpty(),
+                      "Gaming: GPU-naam uit lspci");
+        {
+            QProcess recorder;
+            recorder.start("sh", {"-c", "read line"}); // quits when it is told "q"
+            recorder.waitForStarted(2000);
+            bool recDone = false;
+            Gaming::stopRecorderAsync(&recorder, 2000, [&] { recDone = true; });
+            const bool returnedFirst = !recDone;
+            QElapsedTimer recClock;
+            recClock.start();
+            while (!recDone && recClock.elapsed() < 3000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            ARENTO_ASSERT(returnedFirst && recDone && recorder.exitCode() == 0,
+                          "Gaming: opname stoppen wacht niet op de GUI-thread");
+        }
+
         // 34. Pillar D: Hardware Pro (NVIDIA MOK, Hybrid GPU, Touchpad, Fn OSD, Lid/Power, Kbd Backlight, fwupd, Stylus, Tablet Mode, Thunderbolt, eGPU, SANE/CUPS, colord)
         const auto mok = HardwarePro::buildNvidiaMokInstallPlan();
         ARENTO_ASSERT(mok.mokutilImportCmd.contains("--import") && mok.uefiMokSteps.size() == 3 &&
@@ -1899,6 +2120,7 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(HardwarePro::loadTouchpadConfig().disableWhenMouseConnected &&
                       HardwarePro::mapFnKeyToOsd("mic_mute", true).label.contains("gedempt") &&
                       HardwarePro::generateLogindPowerConfig(pwrCfg).contains("HandleLidSwitch=hibernate") &&
+                      !HardwarePro::generateLogindPowerConfig(pwrCfg).contains("HandlePowerKeyLongPress") &&
                       HardwarePro::keyboardBacklightPercent() == 75,
                       "Touchpad libinput, Fn-key OSD, AC/Battery lid/power logind config & keyboard backlight work");
         const auto fwList = HardwarePro::parseFwupdUpdatesJson("{\"Devices\":[{\"DeviceId\":\"nvme0\",\"Name\":\"Samsung 990\",\"Version\":\"1.0\",\"Releases\":[{\"Version\":\"2.0\",\"Description\":\"Stability fix\"}]}]}");
@@ -1911,7 +2133,9 @@ int main(int argc, char *argv[])
                       HardwarePro::buildEgpuSafeEjectCommand("0000:08:00.0; touch /tmp/pwn").isEmpty() &&
                       HardwarePro::buildEgpuSafeEjectCommand("../../etc/passwd").isEmpty() &&
                       jobs.size() == 1 && HardwarePro::buildSaneScanCommand("pdf", 300, "/tmp/s.pdf").contains("scanimage") &&
-                      HardwarePro::buildColordAssignIccCommand("disp0", "/tmp/srgb.icc").contains("colormgr"),
+                      HardwarePro::buildColordAssignIccCommand("disp0", "/tmp/srgb.icc").join(' ').contains("colormgr") &&
+                      HardwarePro::buildColordAssignIccCommand("disp0", "/tmp/srgb.icc").join(' ').contains("--filter=profile-id --value-only") &&
+                      HardwarePro::buildColordAssignIccCommand("disp0", "/tmp/srgb.icc").join(' ').contains("find-profile-by-filename"),
                       "fwupd JSON UI, Stylus pressure curve, Tablet Mode rotation, Thunderbolt/eGPU, CUPS/SANE & colord ICC work");
 
         // 35. Sections 10 & 11: Power & Thermals + Security, Privacy & Identity
@@ -2730,6 +2954,23 @@ int main(int argc, char *argv[])
                       !never.screenOff && !never.lock && lockedBlank.screenOff && !lockedBlank.lock &&
                       !noSource.screenOff && !noSource.lock,
                       "IdleWatcher blanks after 10 min, locks after 15 min and respects inhibitors");
+        ARENTO_ASSERT(IdleWatcher::wlrRandrPowerArgs({"eDP-1", "", "HDMI-A-1"}, true)
+                          == QStringList({"--output", "eDP-1", "--off", "--output", "HDMI-A-1", "--off"}) &&
+                      IdleWatcher::wlrRandrPowerArgs({"eDP-1"}, false)
+                          == QStringList({"--output", "eDP-1", "--on"}) &&
+                      IdleWatcher::wlrRandrPowerArgs({}, false).isEmpty(),
+                      "IdleWatcher passes explicit output names to wlr-randr");
+        ARENTO_ASSERT(IdleWatcher::wlrRandrPowerArgs({"HDMI-A-1"}, false, {{"HDMI-A-1", QPoint(1920, 0)}})
+                      == QStringList({"--output", "HDMI-A-1", "--on", "--pos", "1920,0"}),
+                      "restoring an output puts it back at its old position");
+        IdleNotifyState notify;
+        const bool active = notify.idleMs(5000) == 0;
+        notify.idled(10000);
+        const bool idled = notify.idleMs(10000) == IdleNotifyState::kTimeoutMs && notify.idleMs(70000) == 61000;
+        notify.resumed();
+        ARENTO_ASSERT(active && idled && notify.idleMs(80000) == 0 && !WaylandIdleNotifier().isAvailable()
+                          && WaylandIdleNotifier().idleMs() == -1,
+                      "ext-idle-notify events give the session-wide idle time");
     }
 
     {
@@ -3468,6 +3709,19 @@ int main(int argc, char *argv[])
             ARENTO_ASSERT(tmNoInitialSel && tmGroupUnselectable,
                           "Taakbeheer: geen rij geselecteerd bij start en groepskoppen krijgen geen selectiemarkering");
         }
+        {
+            // Typing only filters the last sample: no new /proc scan per keystroke
+            auto *tmBox = tmWin.findChild<QLineEdit *>("tmSearch");
+            const int tmScans = tmWin.sampleCount();
+            if (tmBox)
+                tmBox->setText("geen-proces-heet-zo");
+            const QStringList tmFiltered = tmWin.processGroupLabels();
+            ARENTO_ASSERT(tmBox && tmScans > 0 && tmWin.sampleCount() == tmScans
+                              && !tmFiltered.isEmpty() && tmFiltered.at(0) == "Apps (0)",
+                          "Taakbeheer: zoeken filtert zonder de processen opnieuw te lezen");
+            if (tmBox)
+                tmBox->clear();
+        }
         const QColor tmHeatLow = TaskManager::heatColor(5.0, false);
         const QColor tmHeatHigh = TaskManager::heatColor(90.0, false);
         ARENTO_ASSERT(tmHeatHigh.lightness() < tmHeatLow.lightness(), "Taakbeheer: hoger gebruik krijgt een donkerdere heatmap-kleur");
@@ -3569,7 +3823,7 @@ int main(int argc, char *argv[])
         delete tmOld; // like Desktop::mergeWindowAsTab: the old window and its title bar go away
         auto *tmSearchBack = tmMerge->findChild<QLineEdit *>("tmSearch");
         if (tmSearchBack)
-            tmSearchBack->setText("arento"); // runs refresh(), which reads the search box
+            tmSearchBack->setText("arento"); // filters the list, which reads the search box
         ARENTO_ASSERT(tmEmbedded && tmSearchBack, "Taakbeheer: zoekvak blijft werken na samenvoegen als tabblad");
         delete tmHost;
     }

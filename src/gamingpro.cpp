@@ -1,5 +1,6 @@
 #include "gamingpro.h"
 #include <QUrl>
+#include <QRegularExpression>
 #include <QDir>
 #include <QDirIterator>
 #include <QJsonArray>
@@ -7,6 +8,7 @@
 #include <QJsonObject>
 #include <QSettings>
 #include <QUrl>
+#include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
 
@@ -140,6 +142,9 @@ double applyStickDeadzone(double rawAxis, double deadzone)
 
 QString buildDualSenseLedPath(const QString &deviceId)
 {
+    static const QRegularExpression validIdRe(QStringLiteral("^[A-Za-z0-9:_.-]+$"));
+    if (deviceId.isEmpty() || deviceId.contains(QStringLiteral("..")) || !validIdRe.match(deviceId).hasMatch())
+        return QString();
     return QString("/sys/class/leds/%1:rgb:indicator/multi_intensity").arg(deviceId);
 }
 
@@ -205,12 +210,12 @@ AntiCheatStatus parseAreWeAntiCheatYetJson(const QByteArray &json, const QString
 // 10. Real .exe Icon Extraction
 QStringList buildExeIconExtractCommand(const QString &exePath, const QString &outIcoPath)
 {
-    return {"wrestool", "-x", "--type=14", "-o", outIcoPath, exePath};
+    return {"wrestool", "-x", "--type=14", "-o", outIcoPath, "--", exePath};
 }
 
 QStringList buildIcoToPngCommand(const QString &icoPath, const QString &outDir)
 {
-    return {"icotool", "-x", "-o", outDir, icoPath};
+    return {"icotool", "-x", "-o", outDir, "--", icoPath};
 }
 
 } // namespace GamingPro
