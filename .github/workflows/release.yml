@@ -26,7 +26,7 @@ jobs:
             libqt6svg6 libx11-dev libwayland-dev dpkg-dev ca-certificates git
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
