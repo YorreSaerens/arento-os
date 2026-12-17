@@ -600,13 +600,28 @@ void WinWindow::addTabbedContent(const QString &tabTitle, QWidget *otherContent)
             m_tabContainer->addTab(m_content, m_titleLabel->text());
             vl->addWidget(m_tabContainer, 1);
         }
+        connect(m_tabContainer, &QTabWidget::currentChanged, this, [this](int idx) {
+            if (!m_tabContainer || idx < 0)
+                return;
+            QWidget *cur = m_tabContainer->widget(idx);
+            if (!cur || cur == m_content)
+                return;
+            if (m_content)
+                disconnect(m_content, &QWidget::windowTitleChanged, this, &WinWindow::setTitle);
+            m_content = cur;
+            const QString t = m_content->windowTitle();
+            setTitle(t.isEmpty() ? m_tabContainer->tabText(idx) : t);
+            connect(m_content, &QWidget::windowTitleChanged, this, &WinWindow::setTitle);
+        });
         connect(m_tabContainer, &QTabWidget::tabCloseRequested, this, [this](int idx) {
             if (!m_tabContainer || m_tabContainer->count() <= 1)
                 return;
             QWidget *w = m_tabContainer->widget(idx);
-            m_tabContainer->removeTab(idx);
             if (!w)
                 return;
+            if (!w->close())
+                return;
+            m_tabContainer->removeTab(idx);
             if (w == m_content) {
                 // The window's original content closed: a remaining tab takes its place, so
                 // contentWidget() (used by "Samenvoegen als tabblad") never returns a closed widget
@@ -1080,9 +1095,17 @@ void WinWindow::mouseMoveEvent(QMouseEvent *e)
     }
     if (m_dragging) {
         if (m_maximized) {
+            // Restore synchronously without animation so drag-unmaximize does not
+            // fight a 150ms geometry animation and computes drag offset on the restored width.
             const double ratio = width() > 0 ? double(m_dragOffset.x()) / width() : 0.5;
-            toggleMaximize();
-            m_dragOffset.setX(int(width() * ratio));
+            m_maximized = false;
+            m_snapZone = SnapNone;
+            m_maxBtn->setToolTip("Maximaliseren");
+            const QSize restoredSize = m_normalGeometry.isValid() ? m_normalGeometry.size() : size();
+            resize(restoredSize);
+            applyStyle();
+            m_dragOffset.setX(qBound(0, int(restoredSize.width() * ratio),
+                                     qMax(0, restoredSize.width() - 1)));
         }
         if (m_snapZone != SnapNone) {
             m_snapZone = SnapNone;
@@ -1092,7 +1115,8 @@ void WinWindow::mouseMoveEvent(QMouseEvent *e)
         const QPoint parentPos = mapToParent(e->pos());
         QPoint next = parentPos - m_dragOffset;
         if (m_workArea.isValid()) {
-            next.setY(qBound(0, next.y(), m_workArea.height() - m_titleBar->height()));
+            const int maxY = qMax(m_workArea.top(), m_workArea.bottom() - m_titleBar->height() + 1);
+            next.setY(qBound(m_workArea.top(), next.y(), maxY));
         }
         move(next);
 
@@ -1132,11 +1156,11 @@ void WinWindow::mouseReleaseEvent(QMouseEvent *e)
         bool handled = false;
         emit dragFinished(m_id, parentPos, &handled);
         if (!handled) {
-            if (parentPos.x() <= 10)
+            if (parentPos.x() <= m_workArea.left() + 10)
                 snapTo(SnapLeft);
-            else if (parentPos.x() >= m_workArea.width() - 10)
+            else if (parentPos.x() >= m_workArea.right() - 10)
                 snapTo(SnapRight);
-            else if (parentPos.y() <= 4 && !m_maximized)
+            else if (parentPos.y() <= m_workArea.top() + 4 && !m_maximized)
                 toggleMaximize();
         }
     }
@@ -1172,10 +1196,27 @@ void WinWindow::changeEvent(QEvent *e)
     }
 }
 
+bool WinWindow::canCloseAllContent()
+{
+    if (m_tabContainer) {
+        for (int i = m_tabContainer->count() - 1; i >= 0; --i) {
+            QWidget *tab = m_tabContainer->widget(i);
+            if (tab && !tab->close()) {
+                m_tabContainer->setCurrentIndex(i);
+                return false;
+            }
+        }
+        return true;
+    }
+    if (m_content && !m_content->close())
+        return false;
+    return true;
+}
+
 void WinWindow::closeEvent(QCloseEvent *e)
 {
-    // Give the app a chance to refuse (e.g. unsaved changes) before the process window closes
-    if (m_standalone && m_content && !m_content->close()) {
+    // Give every app tab (or single content widget) a chance to refuse (e.g. unsaved changes)
+    if (!canCloseAllContent()) {
         e->ignore();
         return;
     }

@@ -84,7 +84,8 @@ private:
     QList<SwitchItem> buildSwitchItems(const QStringList &keys, const QSize &thumbMax) const;
     QPixmap switchThumb(const QString &key, const QSize &thumbMax) const;
     void activateSwitchKey(const QString &key);
-    void closeSwitchKey(const QString &key);
+    // false: the built-in app refused to close (e.g. unsaved changes, Annuleren)
+    bool closeSwitchKey(const QString &key);
     void buildAltTabOverlay();
     void switchVirtualDesktop(int desktopIndex);
     void rebuildVirtualDesktopBar();
@@ -190,7 +191,8 @@ private:
     void activateWindow(int id);
     QRect taskbarIconRect(const QString &appId) const;
     void minimizeWindow(int id);
-    void closeWindow(int id);
+    // false: the app refused to close and the window stays
+    bool closeWindow(int id);
     void onTaskbarWindowClicked(int id);
     void raiseOverlays();
     void applyGlobalTheme(bool dark);

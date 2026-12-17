@@ -2687,8 +2687,13 @@ void Desktop::minimizeWindow(int id)
     }
 }
 
-void Desktop::closeWindow(int id)
+bool Desktop::closeWindow(int id)
 {
+    WinWindow *candidate = m_windows.value(id, nullptr);
+    if (!candidate)
+        return true;
+    if (!candidate->canCloseAllContent())
+        return false;
     if (auto *win = m_windows.take(id)) {
         m_windowAppIds.remove(id);
         m_windowDesktop.remove(id);
@@ -2722,6 +2727,7 @@ void Desktop::closeWindow(int id)
             }
         }
     }
+    return true;
 }
 
 void Desktop::onTaskbarWindowClicked(int id)
@@ -2971,17 +2977,20 @@ void Desktop::activateSwitchKey(const QString &key)
     }
 }
 
-void Desktop::closeSwitchKey(const QString &key)
+bool Desktop::closeSwitchKey(const QString &key)
 {
     if (key.startsWith(QLatin1String("i:"))) {
         // No automatic focus hand-over: activating a window would close the switcher
         m_closingFromSwitcher = true;
-        closeWindow(key.mid(2).toInt());
+        const bool closed = closeWindow(key.mid(2).toInt());
         m_closingFromSwitcher = false;
+        if (!closed)
+            return false;
     } else if (key.startsWith(QLatin1String("x:")) && m_x11) {
         m_x11->closeWindow(key.mid(2).toULong());
     }
     m_focusHistory.removeAll(key);
+    return true;
 }
 
 void Desktop::setWallpaperForDesktop(int desktopIndex, const QString &imagePath)
@@ -3527,7 +3536,8 @@ void Desktop::buildAltTabOverlay()
         });
         connect(card, &WindowThumbCard::closeRequested, this, [this](const QString &key) {
             const int idx = m_altTabKeys.indexOf(key);
-            closeSwitchKey(key);
+            if (!closeSwitchKey(key))
+                return; // refused: the window is still open, keep its card
             m_altTabKeys.removeAll(key);
             if (m_altTabKeys.isEmpty()) {
                 cancelAltTab();
