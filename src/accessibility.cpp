@@ -675,7 +675,9 @@ static void applyAudioRouting(bool mono, const QString &sink)
             f.commit();
         }
     };
-    put("mono", mono ? QStringLiteral("1") : QStringLiteral("0"));
+    // An output choice leaves the wanted mono state alone (it may be newer than what the caller read)
+    if (sink.isEmpty() || !QFile::exists(dir + "/mono"))
+        put("mono", mono ? QStringLiteral("1") : QStringLiteral("0"));
     if (!sink.isEmpty())
         put("sink", sink);
     static const char *script =

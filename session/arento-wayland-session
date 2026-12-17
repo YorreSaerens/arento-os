@@ -35,6 +35,21 @@ fi
 
 # Use -S (--session) so labwc exits cleanly when the Arento shell exits (logout).
 LABWC_CFG="/etc/xdg/arento/labwc"
+# labwc -C replaces the whole config directory, including "environment" (the keyboard layout chosen
+# in Arento). Use a per-user directory that links the system files and holds the user's environment.
+USER_LABWC="$HOME/.config/arento/labwc"
+if [ -d "$LABWC_CFG" ] && mkdir -p "$USER_LABWC"; then
+    for f in "$LABWC_CFG"/*; do
+        [ -e "$f" ] || continue
+        name="${f##*/}"
+        if [ "$name" = "environment" ]; then
+            [ -e "$USER_LABWC/$name" ] || cp "$f" "$USER_LABWC/$name"
+        elif [ -L "$USER_LABWC/$name" ] || [ ! -e "$USER_LABWC/$name" ]; then
+            ln -sfn "$f" "$USER_LABWC/$name"
+        fi
+    done
+    LABWC_CFG="$USER_LABWC"
+fi
 if [ -d "$LABWC_CFG" ]; then
     exec labwc -C "$LABWC_CFG" -S /usr/local/bin/arento
 else

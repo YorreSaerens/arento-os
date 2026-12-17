@@ -560,7 +560,10 @@ bool applyKeyboardLayout(const QString &xkb)
     auto remember = [&xkb] { QSettings("Arento", "ArentoOS").setValue("input/keyboard", xkb); };
     if (!qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")) {
         // labwc reads XKB_* from its environment file; setxkbmap would only change XWayland
-        const QString dir = QDir::homePath() + "/.config/labwc";
+        // The Arento session starts labwc with -C ~/.config/arento/labwc (see arento-wayland-session)
+        QString dir = QDir::homePath() + "/.config/arento/labwc";
+        if (!QDir(dir).exists())
+            dir = QDir::homePath() + "/.config/labwc";
         QDir().mkpath(dir);
         const QString path = dir + "/environment";
         QStringList lines;
@@ -939,6 +942,33 @@ QString proxyEnvFile(const QString &host, int port)
     return out;
 }
 
+// Without blocking: host and port first, the mode once those are done; a later call wins
+static void applyGsettingsProxy(const QString &host, int port)
+{
+    static int latest = 0;
+    const int request = ++latest;
+    QList<QStringList> commands;
+    if (!host.isEmpty()) {
+        for (const char *scheme : {"org.gnome.system.proxy.http", "org.gnome.system.proxy.https"}) {
+            commands << QStringList{"set", scheme, "host", host};
+            commands << QStringList{"set", scheme, "port", QString::number(port)};
+        }
+    }
+    commands << QStringList{"set", "org.gnome.system.proxy", "mode", host.isEmpty() ? "none" : "manual"};
+    auto next = std::make_shared<std::function<void(int)>>();
+    std::weak_ptr<std::function<void(int)>> weak = next;
+    *next = [commands, request, weak](int index) {
+        if (request != latest || index >= commands.size())
+            return;
+        auto self = weak.lock(); // keeps the step alive until the command returns
+        AsyncProc::run("gsettings", commands.at(index), nullptr, [self, index](int, const QString &, const QString &) {
+            if (self)
+                (*self)(index + 1);
+        }, 5000);
+    };
+    (*next)(0);
+}
+
 bool applySystemProxy(const QString &text)
 {
     const QString trimmed = text.trimmed();
@@ -968,16 +998,8 @@ bool applySystemProxy(const QString &text)
     }
     QSettings("Arento", "ArentoOS").setValue("network/proxy", trimmed);
     // Apps that read the desktop proxy settings (GTK, Chromium, Flatpak portal)
-    if (!QStandardPaths::findExecutable("gsettings").isEmpty()) {
-        if (!host.isEmpty()) {
-            for (const char *scheme : {"org.gnome.system.proxy.http", "org.gnome.system.proxy.https"}) {
-                QProcess::execute("gsettings", {"set", scheme, "host", host});
-                QProcess::execute("gsettings", {"set", scheme, "port", QString::number(port)});
-            }
-        }
-        QProcess::startDetached("gsettings", {"set", "org.gnome.system.proxy", "mode",
-                                              host.isEmpty() ? "none" : "manual"});
-    }
+    if (!QStandardPaths::findExecutable("gsettings").isEmpty())
+        applyGsettingsProxy(host, port);
     return true;
 }
 

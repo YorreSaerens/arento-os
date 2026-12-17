@@ -1225,21 +1225,22 @@ void QuickSettingsPopup::syncSystemState()
 {
     setTileState("power", SysBackends::powerSaverEnabled());
     syncSubpageSwitches();
+    const int gen = m_actionGen;
     AsyncProc::run("env", {"LC_ALL=C", "nmcli", "-t", "-f", "WIFI,WWAN", "radio"}, this,
-                   [this](int code, const QString &out, const QString &) {
+                   [this, gen](int code, const QString &out, const QString &) {
         bool wifi = false, wwan = false;
-        if (code != 0 || !SysBackends::parseNmcliRadio(out, &wifi, &wwan))
+        if (gen != m_actionGen || code != 0 || !SysBackends::parseNmcliRadio(out, &wifi, &wwan))
             return;
         setTileState("wifi", wifi);
         setTileState("airplane", !wifi && !wwan);
     }, 3000);
     AsyncProc::run("env", {"LC_ALL=C", "bluetoothctl", "show"}, this,
-                   [this](int code, const QString &out, const QString &) {
-        if (code == 0)
+                   [this, gen](int code, const QString &out, const QString &) {
+        if (gen == m_actionGen && code == 0)
             setTileState("bluetooth", out.contains(QLatin1String("Powered: yes")));
     }, 3000);
-    SysBackends::queryHotspot(this, [this](bool ok, const QString &uuid) {
-        if (ok)
+    SysBackends::queryHotspot(this, [this, gen](bool ok, const QString &uuid) {
+        if (ok && gen == m_actionGen)
             setTileState("hotspot", !uuid.isEmpty());
     });
 }
@@ -1281,8 +1282,11 @@ void QuickSettingsPopup::refreshProjectList()
         if (it->widget()) it->widget()->deleteLater();
         delete it;
     }
+    const int generation = ++m_projectGen;
     AsyncProc::run("xrandr", {"--query"}, m_projectListBox,
-                   [this, vl](int code, const QString &out, const QString &) {
+                   [this, vl, generation](int code, const QString &out, const QString &) {
+        if (generation != m_projectGen)
+            return;
         const QStringList outputs = code == 0 ? SysBackends::parseConnectedOutputs(out) : QStringList();
         if (outputs.size() < 2) {
             auto *lbl = new QLabel("Geen tweede beeldscherm gevonden. Sluit een scherm aan om te projecteren.",
@@ -1860,6 +1864,7 @@ void QuickSettingsPopup::rebuildScrollableTiles()
         const bool momentary = id == QLatin1String("share") || id == QLatin1String("project")
                                || id == QLatin1String("accessibility");
         connect(btn, &QPushButton::clicked, wrap, [this, id, btn, arr, applyState, onToggle, momentary] {
+            ++m_actionGen;
             if (momentary) {
                 if (arr)
                     arr->click();

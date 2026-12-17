@@ -118,7 +118,7 @@ QString wifiQrPayload(const QString &ssid, const QString &password)
 static QString connectionNameFrom(const QString &out)
 {
     for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
-        const QStringList parts = ln.split(':');
+        const QStringList parts = SysBackends::splitNmcliTerse(ln);
         if (parts.size() >= 2 && parts[1] != "lo" && !parts[0].isEmpty())
             return parts[0];
     }
