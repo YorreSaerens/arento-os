@@ -1828,11 +1828,46 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(lsPeer.alias == "Arento-Laptop" && lsPeer.port == 53317 && lsPeer.ip == "192.168.1.42",
                       "Nearby Share LocalSend multicast announcement serializes & parses cleanly");
 
-        SettingsPro::setMiracastReceiverEnabled(true);
-        const auto castTargets = SettingsPro::discoverCastTargets();
-        ARENTO_ASSERT(SettingsPro::isMiracastReceiverEnabled() && castTargets.size() >= 3 &&
-                      SettingsPro::buildCastCommand(castTargets.first(), "/tmp/v.mp4").contains("catt"),
-                      "Miracast Receiver & Wireless Cast (Chromecast/DLNA/Miracast) work");
+        // Quick Settings / Settings backends: radios, projection, proxy, touchpad
+        {
+            bool nmWifi = false, nmWwan = true;
+            ARENTO_ASSERT(SysBackends::parseNmcliRadio("enabled:disabled\n", &nmWifi, &nmWwan) && nmWifi && !nmWwan
+                              && !SysBackends::parseNmcliRadio("garbage", nullptr, nullptr),
+                          "nmcli radio output is parsed (and garbage is refused)");
+            const QStringList outs = SysBackends::parseConnectedOutputs(
+                "Screen 0: minimum 8 x 8\nHDMI-1 connected 1920x1080+0+0\neDP-1 connected primary 1366x768+0+0\nDP-1 disconnected\n");
+            ARENTO_ASSERT(outs == QStringList({"eDP-1", "HDMI-1"}), "xrandr outputs: built-in panel first, disconnected skipped");
+            ARENTO_ASSERT(SysBackends::parseConnectedOutputs("HDMI-1 connected primary 1920x1080+0+0\neDP-1 connected 1366x768+0+0\n")
+                              == QStringList({"eDP-1", "HDMI-1"}),
+                          "xrandr outputs: roles do not follow the primary mark");
+            ARENTO_ASSERT(SysBackends::projectionArgs(SysBackends::Projection::Duplicate, {"eDP-1"}).isEmpty(),
+                          "projection needs a second screen");
+            const QStringList dupArgs = SysBackends::projectionArgs(SysBackends::Projection::Duplicate, outs);
+            const QStringList extArgs = SysBackends::projectionArgs(SysBackends::Projection::Extend, outs);
+            const QStringList secArgs = SysBackends::projectionArgs(SysBackends::Projection::SecondOnly, outs);
+            ARENTO_ASSERT(dupArgs.contains("--same-as") && extArgs.contains("--right-of") && !extArgs.contains("--same-as")
+                              && secArgs.mid(0, 2) == QStringList({"--output", "HDMI-1"}) && secArgs.contains("--off"),
+                          "projection modes build the matching xrandr arguments");
+            QString pxHost;
+            int pxPort = 0;
+            ARENTO_ASSERT(SysBackends::parseProxyUrl("http://proxy.example.be:8080/", &pxHost, &pxPort)
+                              && pxHost == "proxy.example.be" && pxPort == 8080
+                              && !SysBackends::parseProxyUrl("proxy;rm -rf:80", nullptr, nullptr)
+                              && !SysBackends::parseProxyUrl("proxy:99999", nullptr, nullptr),
+                          "proxy addresses are validated (host:port only)");
+            ARENTO_ASSERT(SysBackends::proxyEnvFile("proxy.example.be", 8080).contains("export https_proxy='http://proxy.example.be:8080'")
+                              && SysBackends::proxyEnvFile("", 0).isEmpty(),
+                          "proxy.env exports the proxy variables");
+            HardwarePro::TouchpadConfig tpCfg;
+            tpCfg.tapToClick = true;
+            tpCfg.twoFingerRightClick = true;
+            tpCfg.naturalScroll = false;
+            const auto tpArgs = HardwarePro::touchpadXinputArgs("Test Touchpad", tpCfg);
+            ARENTO_ASSERT(tpArgs.size() == 5 && tpArgs.first().mid(0, 3)
+                              == QStringList({"set-prop", "Test Touchpad", "libinput Tapping Enabled"})
+                              && tpArgs.first().last() == "1",
+                          "touchpad settings become libinput xinput properties");
+        }
 
         SettingsPro::DndAutoRules dndRules{true, true, false, true};
         SettingsPro::saveDndAutoRules(dndRules);
@@ -5028,10 +5063,10 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(baInactive && baNeutral(baInactiveFill) && baInactiveFill.red() >= 240,
                       "Snelle instellingen: inactieve tegel is een gevulde lichte rechthoek (#fbfbfb)");
 
-        // "Mobiele hotspot" has no system side effect: toggle it and check the state survives a theme rebuild
+        // "Nachtlamp" is harmless to toggle here: check the state survives a theme rebuild
         QPushButton *baHotspot = nullptr;
         for (QPushButton *t : baAllTiles) {
-            if (t->property("tileId").toString() == QLatin1String("hotspot")) { baHotspot = t; break; }
+            if (t->property("tileId").toString() == QLatin1String("nightlight")) { baHotspot = t; break; }
         }
         const bool baHotspotBefore = baHotspot && baHotspot->property("active").toBool();
         if (baHotspot)
@@ -5041,7 +5076,7 @@ int main(int argc, char *argv[])
         bool baHotspotAfter = baHotspotBefore;
         const auto baDarkTiles = baQs.findChildren<QPushButton *>("qsTile");
         for (QPushButton *t : baDarkTiles) {
-            if (t->property("tileId").toString() == QLatin1String("hotspot"))
+            if (t->property("tileId").toString() == QLatin1String("nightlight"))
                 baHotspotAfter = t->property("active").toBool();
         }
         ARENTO_ASSERT(baHotspot && baHotspotAfter != baHotspotBefore,
@@ -5057,7 +5092,7 @@ int main(int argc, char *argv[])
                       "Snelle instellingen: actieve tegel in donker thema is #60cdff");
         if (baHotspot) {
             for (QPushButton *t : baQs.findChildren<QPushButton *>("qsTile")) {
-                if (t->property("tileId").toString() == QLatin1String("hotspot") && t->property("active").toBool() != baHotspotBefore)
+                if (t->property("tileId").toString() == QLatin1String("nightlight") && t->property("active").toBool() != baHotspotBefore)
                     t->click(); // restore
             }
         }

@@ -25,7 +25,6 @@
 #include <QPixmap>
 #include <QFileInfo>
 #include <QTemporaryFile>
-#include <QCryptographicHash>
 #include <QApplication>
 #include <QPointer>
 #include <QTimer>
@@ -120,13 +119,13 @@ QString localIpAddress()
     return ips.isEmpty() ? QString("127.0.0.1") : ips.first();
 }
 
-void togglePrimaryVpn(bool enable, QObject *context)
+void togglePrimaryVpn(bool enable, QObject *context, std::function<void(bool found)> onDone)
 {
     // Only the latest request may act: a slower, older lookup must not undo a newer choice
     static int latest = 0;
     const int request = ++latest;
     AsyncProc::run("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"}, context,
-                   [enable, request](int, const QString &out, const QString &) {
+                   [enable, request, onDone](int, const QString &out, const QString &) {
         if (request != latest)
             return;
         const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
@@ -134,52 +133,16 @@ void togglePrimaryVpn(bool enable, QObject *context)
             const QStringList parts = SysBackends::splitNmcliTerse(ln);
             if (parts.size() >= 2 && (parts[1] == "vpn" || parts[1] == "wireguard")) {
                 QProcess::startDetached("nmcli", {"con", enable ? "up" : "down", "id", parts[0]});
+                if (onDone)
+                    onDone(true);
                 return;
             }
         }
+        if (onDone)
+            onDone(false);
     }, 5000);
 }
 
-// Stand-in when qrencode is missing or fails: a deterministic 21x21 QR-style matrix with
-// standard finder squares, so the preview is always crisp.
-static QPixmap fallbackQrPixmap(const QString &payload, int sizePx)
-{
-    const int n = 21;
-    const int quiet = 2;
-    const int total = n + 2 * quiet;
-    QPixmap pm(sizePx, sizePx);
-    pm.fill(Qt::white);
-    QPainter pt(&pm);
-    const qreal cell = qreal(sizePx) / total;
-    pt.setPen(Qt::NoPen);
-    pt.setBrush(QColor("#111827"));
-
-    auto drawFinder = [&](int ox, int oy) {
-        for (int y = 0; y < 7; ++y) {
-            for (int x = 0; x < 7; ++x) {
-                bool border = (x == 0 || x == 6 || y == 0 || y == 6);
-                bool center = (x >= 2 && x <= 4 && y >= 2 && y <= 4);
-                if (border || center)
-                    pt.drawRect(QRectF((ox + quiet + x) * cell, (oy + quiet + y) * cell, cell + 0.4, cell + 0.4));
-            }
-        }
-    };
-    drawFinder(0, 0);
-    drawFinder(n - 7, 0);
-    drawFinder(0, n - 7);
-
-    const QByteArray hash = QCryptographicHash::hash(payload.toUtf8(), QCryptographicHash::Sha256);
-    for (int y = 0; y < n; ++y) {
-        for (int x = 0; x < n; ++x) {
-            bool inFinder = (x < 8 && y < 8) || (x >= n - 8 && y < 8) || (x < 8 && y >= n - 8);
-            if (inFinder) continue;
-            int idx = (y * n + x) % (hash.size() * 8);
-            bool bit = (static_cast<unsigned char>(hash[idx / 8]) >> (idx % 8)) & 1;
-            if (bit)
-                pt.drawRect(QRectF((quiet + x) * cell, (quiet + y) * cell, cell + 0.4, cell + 0.4));
-        }
-    }
-    return pm;
 }
 
 // ============================================================================
@@ -459,7 +422,7 @@ QWidget *createHotspotSubpage(bool dark, QWidget *parent)
     auto *qrLbl = new QLabel(card);
     qrLbl->setFixedSize(164, 164);
     qrLbl->setAlignment(Qt::AlignCenter);
-    qrLbl->setStyleSheet("background:white; border:1px solid #d4d4d8; border-radius:10px; padding:6px;");
+    qrLbl->setStyleSheet("background:white; color:#1a1a1a; border:1px solid #d4d4d8; border-radius:10px; padding:6px;");
     auto *qrCap = new QLabel(QString("<span style='color:%1;font-size:11px;'>Scan met telefooncamera</span>").arg(muted), card);
     qrCap->setAlignment(Qt::AlignCenter);
     right->addWidget(qrLbl);
@@ -467,19 +430,25 @@ QWidget *createHotspotSubpage(bool dark, QWidget *parent)
 
     auto qrDir = std::make_shared<QTemporaryDir>();
     auto qrGeneration = std::make_shared<int>(0);
-    auto refreshQr = [ssidEdit, passEdit, qrLbl, qrDir, qrGeneration]() {
+    auto refreshQr = [ssidEdit, passEdit, qrLbl, qrCap, qrDir, qrGeneration]() {
         const QString payload = QString("WIFI:T:WPA;S:%1;P:%2;;").arg(ssidEdit->text(), passEdit->text());
         const int generation = ++*qrGeneration;
         const QString path = qrDir->filePath(QString("qr%1.png").arg(generation));
         // Pass Wi-Fi payload via stdin instead of argv so hotspot secrets never appear in /proc/<pid>/cmdline
         AsyncProc::run("qrencode", {"-o", path, "-s", "6", "-m", "2"}, qrLbl,
-                       [qrLbl, qrGeneration, generation, path, payload](int code, const QString &, const QString &) {
+                       [qrLbl, qrCap, qrGeneration, generation, path](int code, const QString &, const QString &) {
             const QPixmap px = code == 0 ? QPixmap(path) : QPixmap();
             QFile::remove(path);
             if (generation != *qrGeneration)
                 return; // the text changed in the meantime
-            qrLbl->setPixmap(px.isNull() ? fallbackQrPixmap(payload, 150)
-                                         : px.scaled(150, 150, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            qrCap->setVisible(!px.isNull());
+            if (px.isNull()) {
+                qrLbl->setWordWrap(true);
+                qrLbl->setAlignment(Qt::AlignCenter);
+                qrLbl->setText("Geen QR-code: installeer het pakket 'qrencode'.");
+            } else {
+                qrLbl->setPixmap(px.scaled(150, 150, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            }
         }, 2000, payload.toUtf8());
     };
     // One qrencode run after typing pauses, not one per keystroke
@@ -598,7 +567,18 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
         }, 5000);
     };
 
-    QObject::connect(importBtn, &QPushButton::clicked, card, [card, statusLbl, refreshVpns]() {
+    // Import and delete may finish after this page was left: every open VPN page refreshes then
+    static QList<std::pair<QPointer<QWidget>, std::function<void()>>> openVpnPages;
+    openVpnPages.removeIf([](const auto &p) { return p.first.isNull(); });
+    openVpnPages.append({QPointer<QWidget>(card), refreshVpns});
+    auto refreshOpenPages = [] {
+        for (const auto &p : std::as_const(openVpnPages)) {
+            if (p.first)
+                p.second();
+        }
+    };
+
+    QObject::connect(importBtn, &QPushButton::clicked, card, [card, statusLbl, refreshOpenPages]() {
         const QString path = QFileDialog::getOpenFileName(card, "VPN-profiel importeren",
             QDir::homePath(), "VPN Configuratie (*.conf *.ovpn);;Alle bestanden (*)");
         if (path.isEmpty()) return;
@@ -607,13 +587,14 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
         statusLbl->setText("VPN-profiel importeren…");
         QPointer<QWidget> alive(card);
         AsyncProc::run("nmcli", {"connection", "import", "type", type, "file", path}, qApp,
-                       [alive, statusLbl, refreshVpns, type, path](int code, const QString &, const QString &err) {
+                       [alive, statusLbl, refreshOpenPages, type, path](int code, const QString &, const QString &err) {
+            if (code == 0)
+                refreshOpenPages();
             if (!alive)
                 return;
             if (code == 0) {
                 statusLbl->setText(QString("<span style='color:#16a34a;'>✓ %1-profiel '%2' geïmporteerd!</span>")
                     .arg(type.toUpper(), QFileInfo(path).fileName()));
-                refreshVpns();
             } else {
                 statusLbl->setText(QString("<span style='color:#dc2626;'>Import mislukt: %1</span>").arg(err.isEmpty() ? "controleer wireguard-tools / network-manager-openvpn" : err.left(90)));
             }
@@ -637,18 +618,18 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
         refreshVpns();
         QTimer::singleShot(3000, vpnList, refreshVpns); // once NetworkManager is done
     });
-    QObject::connect(delBtn, &QPushButton::clicked, card, [card, vpnList, statusLbl, refreshVpns]() {
+    QObject::connect(delBtn, &QPushButton::clicked, card, [card, vpnList, statusLbl, refreshOpenPages]() {
         auto *it = vpnList->currentItem();
         if (!it || it->data(Qt::UserRole).toString().isEmpty()) return;
         const QString name = it->data(Qt::UserRole).toString();
         statusLbl->setText("VPN " + name + " verwijderen…");
         QPointer<QWidget> alive(card);
         AsyncProc::run("nmcli", {"con", "delete", name}, qApp,
-                       [alive, statusLbl, refreshVpns, name](int code, const QString &, const QString &) {
+                       [alive, statusLbl, refreshOpenPages, name](int code, const QString &, const QString &) {
+            refreshOpenPages();
             if (!alive)
                 return;
             statusLbl->setText(code == 0 ? "VPN " + name + " verwijderd." : "Verwijderen van VPN " + name + " is mislukt.");
-            refreshVpns();
         }, 10000);
     });
 

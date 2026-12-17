@@ -27,6 +27,7 @@
 #include <QSettings>
 #include <QFile>
 #include <QDir>
+#include <QSaveFile>
 
 // ============================================================================
 // 1. MagnifierOverlay (Windows 11 Vergrootglas — Win + '+' / '-')
@@ -615,7 +616,10 @@ static QString primaryOutputName(const QString &xrandrOutput)
 
 void applyColorFilter(const QString &mode)
 {
-    QSettings("Arento", "ArentoOS").setValue("accessibility/colorFilter", mode);
+    QSettings cfg("Arento", "ArentoOS");
+    cfg.setValue("accessibility/colorFilter", mode);
+    if (mode != QLatin1String("Uit"))
+        cfg.setValue("accessibility/lastColorFilter", mode);
     // Color-blindness / visual comfort gamma profiles via xrandr
     QString gamma = "1.0:1.0:1.0";
     if (mode == "Deuteranopie")     gamma = "1.05:0.82:1.0";
@@ -634,8 +638,90 @@ void applyColorFilter(const QString &mode)
     }, 3000);
 }
 
+QString currentColorFilter()
+{
+    const QString mode = QSettings("Arento", "ArentoOS").value("accessibility/colorFilter").toString();
+    return mode.isEmpty() ? QStringLiteral("Uit") : mode;
+}
+
+bool colorFilterEnabled()
+{
+    return currentColorFilter() != QLatin1String("Uit");
+}
+
+void setColorFilterEnabled(bool on)
+{
+    applyColorFilter(on ? QSettings("Arento", "ArentoOS")
+                              .value("accessibility/lastColorFilter", "Grijswaarden").toString()
+                        : QStringLiteral("Uit"));
+}
+
+bool screenReaderEnabled()
+{
+    // Only "on" when a screen reader can really run
+    return QSettings("Arento", "ArentoOS").value("accessibility/screenReader", false).toBool()
+           && !QStandardPaths::findExecutable("orca").isEmpty();
+}
+
+// Mono audio and output choice share one routing step. It runs under a lock (also across the shell
+// and a separate Settings process) and reads the wanted state when it runs, so an older request
+// can never undo a newer one.
+static void applyAudioRouting(bool mono, const QString &sink)
+{
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + "/arento-audio";
+    QDir().mkpath(dir);
+    auto put = [&dir](const char *name, const QString &value) {
+        // Atomic replace: a running worker never sees a half-written choice
+        QSaveFile f(dir + '/' + name);
+        if (f.open(QIODevice::WriteOnly)) {
+            f.write(value.toUtf8() + '\n');
+            f.commit();
+        }
+    };
+    put("mono", mono ? QStringLiteral("1") : QStringLiteral("0"));
+    if (!sink.isEmpty())
+        put("sink", sink);
+    static const char *script =
+        "d=$1; for i in $(seq 1 30); do pactl get-default-sink >/dev/null 2>&1 && break; sleep 1; done; "
+        // Renaming takes the choice over atomically: one written afterwards stays for its own worker
+        "mono=$(cat \"$d/mono\"); s=; mv -f \"$d/sink\" \"$d/sink.use\" 2>/dev/null && s=$(cat \"$d/sink.use\"); rm -f \"$d/sink.use\"; "
+        "old=$(pactl list short modules | sed -n '/sink_name=arento_mono/ s/.*master=\\([^ \\t]*\\).*/\\1/p' | head -n 1); "
+        "[ -n \"$s\" ] || s=$(pactl get-default-sink); [ \"$s\" = arento_mono ] && s=$old; "
+        "for id in $(pactl list short modules | awk '/sink_name=arento_mono/ {print $1}'); do pactl unload-module \"$id\"; done; "
+        "[ -n \"$s\" ] || exit 0; "
+        "[ \"$mono\" = 1 ] && pactl load-module module-remap-sink sink_name=arento_mono master=\"$s\" channels=1 channel_map=mono "
+        "sink_properties=device.description=Arento-Mono-audio && exec pactl set-default-sink arento_mono; "
+        "pactl set-default-sink \"$s\"";
+    QProcess::startDetached("flock", {dir + "/lock", "/bin/sh", "-c", QString::fromLatin1(script), "sh", dir});
+}
+
+void setMonoAudio(bool on)
+{
+    QSettings("Arento", "ArentoOS").setValue("accessibility/monoAudio", on);
+    applyAudioRouting(on, QString());
+}
+
+void selectOutputSink(const QString &sink)
+{
+    // Choosing the remap sink itself keeps the current physical output underneath
+    applyAudioRouting(monoAudioEnabled(), sink);
+}
+
+bool monoAudioEnabled()
+{
+    return QSettings("Arento", "ArentoOS").value("accessibility/monoAudio", false).toBool();
+}
+
+bool screenReaderAvailable()
+{
+    return !QStandardPaths::findExecutable("orca").isEmpty();
+}
+
 void setScreenReader(bool enabled)
 {
+    // Without Orca "on" cannot succeed: change nothing (toolkit-accessibility also serves other AT tools)
+    if (enabled && !screenReaderAvailable())
+        return;
     QSettings("Arento", "ArentoOS").setValue("accessibility/screenReader", enabled);
     QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "toolkit-accessibility", enabled ? "true" : "false"});
     if (enabled)
@@ -705,6 +791,43 @@ QStringList translationSearchDirs(const QString &appDir)
     dirs << "/usr/local/share/arento/translations" << "/usr/share/arento/translations";
     dirs.removeDuplicates();
     return dirs;
+}
+
+} // namespace Accessibility
+
+// ============================================================================
+// Sticky keys (Plaktoetsen) via the XKB extension. Kept at the very end of the
+// file so the X11 macros (None, Bool, Status, Success...) cannot clash with Qt.
+// ============================================================================
+#include <X11/XKBlib.h>
+
+namespace Accessibility {
+
+bool stickyKeysEnabled()
+{
+    Display *dpy = XOpenDisplay(nullptr);
+    if (!dpy)
+        return QSettings("Arento", "ArentoOS").value("accessibility/stickyKeys", false).toBool();
+    bool on = false;
+    XkbDescPtr desc = XkbGetMap(dpy, 0, XkbUseCoreKbd);
+    if (desc) {
+        if (XkbGetControls(dpy, XkbAllControlsMask, desc) == Success && desc->ctrls)
+            on = (desc->ctrls->enabled_ctrls & XkbStickyKeysMask) != 0;
+        XkbFreeKeyboard(desc, 0, True);
+    }
+    XCloseDisplay(dpy);
+    return on;
+}
+
+void setStickyKeys(bool on)
+{
+    QSettings("Arento", "ArentoOS").setValue("accessibility/stickyKeys", on);
+    Display *dpy = XOpenDisplay(nullptr);
+    if (!dpy)
+        return;
+    XkbChangeEnabledControls(dpy, XkbUseCoreKbd, XkbStickyKeysMask, on ? XkbStickyKeysMask : 0);
+    XFlush(dpy);
+    XCloseDisplay(dpy);
 }
 
 } // namespace Accessibility

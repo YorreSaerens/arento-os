@@ -3245,7 +3245,9 @@ void SoundRecorderApp::toggleRecording()
             return;
         }
         stopRecorderDetached(old, StopSignal::Terminate, 1500);
-        refreshRecordings(); // lists the file once the recorder has closed it
+        // Also for a recorder that has not created its file yet, which the refresh below cannot see
+        connect(old, &QProcess::finished, this, &SoundRecorderApp::refreshRecordings, Qt::UniqueConnection);
+        refreshRecordings();
         return;
     }
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/Opnames";
@@ -3443,9 +3445,14 @@ void DiskManagerApp::refreshDisks()
     setProperty("disksGen", generation);
     m_status->setText("Schijven laden...");
     AsyncProc::run("lsblk", {"-J", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL,TYPE,RM,HOTPLUG"}, this,
-                   [this, generation, vl = QPointer<QVBoxLayout>(vl)](int, const QString &lsblkOut, const QString &) {
+                   [this, generation, vl = QPointer<QVBoxLayout>(vl)](int code, const QString &lsblkOut, const QString &) {
         if (!vl || property("disksGen").toInt() != generation)
             return;
+        const auto doc = QJsonDocument::fromJson(lsblkOut.toUtf8());
+        if (code != 0 || !doc.object().value("blockdevices").isArray()) {
+            m_status->setText("Schijven laden is mislukt (lsblk). Probeer het opnieuw.");
+            return;
+        }
         {
             auto jsonBool = [](const QJsonValue &v) {
                 if (v.isBool()) return v.toBool();
@@ -3453,7 +3460,6 @@ void DiskManagerApp::refreshDisks()
                 const QString s = v.toString().trimmed().toLower();
                 return s == "1" || s == "true";
             };
-            const auto doc = QJsonDocument::fromJson(lsblkOut.toUtf8());
             const auto devs = doc.object().value("blockdevices").toArray();
             for (const auto &dv : devs) {
                 const auto d = dv.toObject();

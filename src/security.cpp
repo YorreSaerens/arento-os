@@ -393,8 +393,19 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
             // The volumes come from the last status refresh: no waiting on lsblk here, and no
             // callback that could open a dialog after the window has been closed
             if (m_luksDevs.isEmpty()) {
-                QMessageBox::information(this, "LUKS2 / TPM2",
-                    "Geen LUKS2-versleutelde partitie gedetecteerd op dit systeem.\nKies bij installatie in Calamares voor 'Schijf versleutelen' om LUKS2 + TPM2 te activeren.");
+                // A volume may have been plugged in since: look again. The answer only goes to the
+                // status line, so nothing pops up after the window has been left.
+                m_scanLog->setText("Versleutelde volumes zoeken...");
+                AsyncProc::run("lsblk", {"-rn", "-o", "PATH,FSTYPE"}, this, [this](int code, const QString &out, const QString &) {
+                    if (code != 0) {
+                        m_scanLog->setText("Schijven controleren is mislukt. Probeer het opnieuw.");
+                        return;
+                    }
+                    m_luksDevs = Security::parseLuksDevices(out);
+                    m_scanLog->setText(m_luksDevs.isEmpty()
+                        ? QStringLiteral("Geen LUKS2-versleutelde partitie gedetecteerd. Kies bij installatie in Calamares voor 'Schijf versleutelen'.")
+                        : "Versleuteld volume gevonden: " + m_luksDevs.first() + ". Klik nogmaals om het te beheren.");
+                }, 5000);
                 return;
             }
             const QString dev = m_luksDevs.first();
