@@ -624,10 +624,9 @@ void applyColorFilter(const QString &mode)
     else if (mode == "Grijswaarden") gamma = "0.92:0.92:0.92";
 
     // Asynchronous: the output name comes from xrandr, the filter follows when it has answered
-    static int latest = 0; // an older query must not undo a newer choice
-    const int request = ++latest;
+    const int request = ++AsyncProc::screenGammaRequest();
     AsyncProc::run("xrandr", {"--query"}, qApp, [gamma, request](int, const QString &xrandrOut, const QString &) {
-        if (request != latest)
+        if (request != AsyncProc::screenGammaRequest())
             return;
         const QString out = primaryOutputName(xrandrOut);
         if (!out.isEmpty())

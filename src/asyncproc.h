@@ -69,4 +69,12 @@ inline void run(const QString &program,
     }
 }
 
+// Night light and colour filters both set the screen gamma after an async xrandr query: they share
+// this counter, so only the latest choice is applied
+inline int &screenGammaRequest()
+{
+    static int request = 0;
+    return request;
+}
+
 } // namespace AsyncProc

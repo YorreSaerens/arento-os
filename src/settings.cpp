@@ -257,10 +257,9 @@ void runBackground(QObject *context, std::function<T()> work, std::function<void
 void applyNightLightGamma(bool on, int strengthPct)
 {
     // qApp as context: the setting must still be applied when the page is closed meanwhile
-    static int latest = 0; // an older request must not undo a newer switch or slider position
-    const int request = ++latest;
+    const int request = ++AsyncProc::screenGammaRequest();
     runQuickCmdAsync("xrandr", {"--listmonitors"}, qApp, [on, strengthPct, request](const QString &out) {
-        if (request != latest)
+        if (request != AsyncProc::screenGammaRequest())
             return;
         const auto lines = out.split('\n', Qt::SkipEmptyParts);
         if (lines.size() < 2) return;

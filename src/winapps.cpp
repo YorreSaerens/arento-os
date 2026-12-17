@@ -89,6 +89,16 @@ QList<QPointer<QProcess>> &stoppingRecorders()
     return list;
 }
 
+// A recording that a stopped (but still running) recorder is writing
+bool isStillBeingWritten(const QString &path)
+{
+    for (const QPointer<QProcess> &p : std::as_const(stoppingRecorders())) {
+        if (p && p->state() != QProcess::NotRunning && p->arguments().contains(path))
+            return true;
+    }
+    return false;
+}
+
 // Runs when the application object goes away: without an event loop no timer would fire and the
 // recorder's pipes would close under it, so wait here (no window is left) until the file is done
 void finishStoppingRecorders()
@@ -920,10 +930,11 @@ void SnippingToolApp::toggleScreenRecording()
             if (err == QProcess::FailedToStart)
                 report(false);
         });
+        updateNewButton();
+        // Set first: a recorder that failed to start can report that while it is being stopped
+        m_status->setText("Schermopname wordt afgerond: " + recPath);
         // No waiting here: the recorder gets 5 s to finish the file
         stopRecorderDetached(proc, stopSignalFor(proc), 5000);
-        updateNewButton();
-        m_status->setText("Schermopname wordt afgerond: " + recPath);
         return;
     }
     // A photo snip already handed to the shell must not be grabbed while the video runs
@@ -3309,6 +3320,9 @@ void SoundRecorderApp::refreshRecordings()
     m_list->clear();
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/Opnames";
     for (const QFileInfo &fi : QDir(dir).entryInfoList({"*.wav", "*.mp3", "*.flac"}, QDir::Files, QDir::Time)) {
+        const QString path = fi.absoluteFilePath();
+        if ((m_proc && path == m_currentFile) || isStillBeingWritten(path))
+            continue; // not finished: cannot be played yet
         auto *it = new QListWidgetItem(QString("%1\n%2  •  %3 kB")
                                            .arg(fi.completeBaseName(),
                                                 fi.lastModified().toString("d-M-yyyy HH:mm"))

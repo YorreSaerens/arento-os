@@ -5,6 +5,7 @@
 #include <QGridLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QLineEdit>
 #include <QProgressBar>
 #include <QMessageBox>
@@ -390,8 +391,12 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
     // Card 4: Disk Encryption (LUKS2 / TPM 2.0 + Recovery Key via systemd-cryptenroll)
     grid->addWidget(makeSecCard("\U0001F512", "Apparaatversleuteling (LUKS2 / TPM2)", m_encStatus,
         "TPM2 & Herstelsleutel beheren...", [this] {
-            // lsblk may need a moment (sleeping disks): ask it without blocking the window
-            AsyncProc::run("lsblk", {"-rn", "-o", "PATH,FSTYPE"}, this, [this](int, const QString &lsblkOut, const QString &) {
+            // lsblk may need a moment (sleeping disks): ask it without blocking the window.
+            // The button stays off until the action is over, so it cannot be started twice.
+            auto *button = m_encStatus->parentWidget()->findChild<QPushButton *>();
+            button->setEnabled(false);
+            AsyncProc::run("lsblk", {"-rn", "-o", "PATH,FSTYPE"}, this, [this, button](int, const QString &lsblkOut, const QString &) {
+            const auto reenable = qScopeGuard([button] { button->setEnabled(true); });
             const QStringList devs = Security::parseLuksDevices(lsblkOut);
                 if (devs.isEmpty()) {
                     QMessageBox::information(this, "LUKS2 / TPM2",
