@@ -26,7 +26,8 @@ QString activeConnectionName();
 QString localIpAddress();
 
 // Toggles the first configured WireGuard/OpenVPN connection on or off
-void togglePrimaryVpn(bool enable, QObject *context); // asynchronous (nmcli)
+// asynchronous (nmcli); onDone tells whether a VPN profile exists
+void togglePrimaryVpn(bool enable, QObject *context, std::function<void(bool found)> onDone = {});
 
 // Subpages for Settings -> Netwerk en internet
 QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent = nullptr);

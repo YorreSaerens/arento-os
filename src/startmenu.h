@@ -67,6 +67,8 @@ public:
 
     // Optional Phone Link side panel (setting startmenu/showPhoneLink, default off)
     bool isPhoneLinkPanelEnabled() const;
+    // Re-reads startmenu/showPhoneLink and startmenu/showRecent (Settings may run in another process)
+    void applySettings();
 
     // "Aanbevolen" subtitle: "Zojuist", "5 min. geleden", "2 uur geleden", "Gisteren om 14:05", "3 okt."
     static QString relativeTimeText(const QDateTime &then, const QDateTime &now);

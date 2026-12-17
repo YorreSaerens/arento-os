@@ -25,7 +25,6 @@
 #include <QPixmap>
 #include <QFileInfo>
 #include <QTemporaryFile>
-#include <QCryptographicHash>
 
 namespace Network {
 
@@ -116,13 +115,13 @@ QString localIpAddress()
     return ips.isEmpty() ? QString("127.0.0.1") : ips.first();
 }
 
-void togglePrimaryVpn(bool enable, QObject *context)
+void togglePrimaryVpn(bool enable, QObject *context, std::function<void(bool found)> onDone)
 {
     // Only the latest request may act: a slower, older lookup must not undo a newer choice
     static int latest = 0;
     const int request = ++latest;
     AsyncProc::run("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"}, context,
-                   [enable, request](int, const QString &out, const QString &) {
+                   [enable, request, onDone](int, const QString &out, const QString &) {
         if (request != latest)
             return;
         const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
@@ -130,14 +129,17 @@ void togglePrimaryVpn(bool enable, QObject *context)
             const QStringList parts = SysBackends::splitNmcliTerse(ln);
             if (parts.size() >= 2 && (parts[1] == "vpn" || parts[1] == "wireguard")) {
                 QProcess::startDetached("nmcli", {"con", enable ? "up" : "down", "id", parts[0]});
+                if (onDone)
+                    onDone(true);
                 return;
             }
         }
+        if (onDone)
+            onDone(false);
     }, 5000);
 }
 
-// Generates a QR code pixmap: uses qrencode if installed, otherwise draws a clean
-// deterministic matrix with genuine QR finder patterns so the preview is always crisp.
+// QR code made by qrencode; a null pixmap when it is not installed or fails.
 static QPixmap renderQrPixmap(const QString &payload, int sizePx = 152)
 {
     QTemporaryDir tmpDir;
@@ -157,43 +159,7 @@ static QPixmap renderQrPixmap(const QString &payload, int sizePx = 152)
         }
     }
 
-    // Fallback deterministic 21x21 QR-style visual matrix with standard finder squares
-    const int n = 21;
-    const int quiet = 2;
-    const int total = n + 2 * quiet;
-    QPixmap pm(sizePx, sizePx);
-    pm.fill(Qt::white);
-    QPainter pt(&pm);
-    const qreal cell = qreal(sizePx) / total;
-    pt.setPen(Qt::NoPen);
-    pt.setBrush(QColor("#111827"));
-
-    auto drawFinder = [&](int ox, int oy) {
-        for (int y = 0; y < 7; ++y) {
-            for (int x = 0; x < 7; ++x) {
-                bool border = (x == 0 || x == 6 || y == 0 || y == 6);
-                bool center = (x >= 2 && x <= 4 && y >= 2 && y <= 4);
-                if (border || center)
-                    pt.drawRect(QRectF((ox + quiet + x) * cell, (oy + quiet + y) * cell, cell + 0.4, cell + 0.4));
-            }
-        }
-    };
-    drawFinder(0, 0);
-    drawFinder(n - 7, 0);
-    drawFinder(0, n - 7);
-
-    const QByteArray hash = QCryptographicHash::hash(payload.toUtf8(), QCryptographicHash::Sha256);
-    for (int y = 0; y < n; ++y) {
-        for (int x = 0; x < n; ++x) {
-            bool inFinder = (x < 8 && y < 8) || (x >= n - 8 && y < 8) || (x < 8 && y >= n - 8);
-            if (inFinder) continue;
-            int idx = (y * n + x) % (hash.size() * 8);
-            bool bit = (static_cast<unsigned char>(hash[idx / 8]) >> (idx % 8)) & 1;
-            if (bit)
-                pt.drawRect(QRectF((quiet + x) * cell, (quiet + y) * cell, cell + 0.4, cell + 0.4));
-        }
-    }
-    return pm;
+    return QPixmap();
 }
 
 // ============================================================================
@@ -431,15 +397,23 @@ QWidget *createHotspotSubpage(bool dark, QWidget *parent)
     auto *qrLbl = new QLabel(card);
     qrLbl->setFixedSize(164, 164);
     qrLbl->setAlignment(Qt::AlignCenter);
-    qrLbl->setStyleSheet("background:white; border:1px solid #d4d4d8; border-radius:10px; padding:6px;");
+    qrLbl->setStyleSheet("background:white; color:#1a1a1a; border:1px solid #d4d4d8; border-radius:10px; padding:6px;");
     auto *qrCap = new QLabel(QString("<span style='color:%1;font-size:11px;'>Scan met telefooncamera</span>").arg(muted), card);
     qrCap->setAlignment(Qt::AlignCenter);
     right->addWidget(qrLbl);
     right->addWidget(qrCap);
 
-    auto refreshQr = [ssidEdit, passEdit, qrLbl]() {
+    auto refreshQr = [ssidEdit, passEdit, qrLbl, qrCap]() {
         const QString payload = QString("WIFI:T:WPA;S:%1;P:%2;;").arg(ssidEdit->text(), passEdit->text());
-        qrLbl->setPixmap(renderQrPixmap(payload, 150));
+        const QPixmap qr = renderQrPixmap(payload, 150);
+        qrCap->setVisible(!qr.isNull());
+        if (qr.isNull()) {
+            qrLbl->setWordWrap(true);
+            qrLbl->setAlignment(Qt::AlignCenter);
+            qrLbl->setText("Geen QR-code: installeer het pakket 'qrencode'.");
+        } else {
+            qrLbl->setPixmap(qr);
+        }
     };
     QObject::connect(ssidEdit, &QLineEdit::textChanged, card, refreshQr);
     QObject::connect(passEdit, &QLineEdit::textChanged, card, refreshQr);

@@ -1,5 +1,4 @@
 #pragma once
-#include <QDialog>
 #include <QImage>
 #include <QList>
 #include <QMap>
@@ -67,25 +66,6 @@ struct NearbyPeer {
 
 QByteArray buildLocalSendMulticastAnnouncement(const QString &alias, int port = 53317);
 NearbyPeer parseLocalSendAnnouncement(const QByteArray &jsonPayload, const QString &senderIp);
-
-class NearbyShareDialog : public QDialog
-{
-    Q_OBJECT
-public:
-    explicit NearbyShareDialog(const QStringList &filePaths, bool dark, QWidget *parent = nullptr);
-};
-
-// 5. Project to this PC (Miracast Receiver) & Wireless Cast to TV (Chromecast / DLNA / Miracast)
-struct CastTarget {
-    QString name;
-    QString protocol; // "Chromecast", "DLNA", "Miracast"
-    QString address;
-};
-
-void setMiracastReceiverEnabled(bool enabled);
-bool isMiracastReceiverEnabled();
-QList<CastTarget> discoverCastTargets();
-QStringList buildCastCommand(const CastTarget &target, const QString &mediaPath);
 
 // 6. Do Not Disturb Automatic Rules
 struct DndAutoRules {

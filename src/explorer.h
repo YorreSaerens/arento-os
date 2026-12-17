@@ -167,6 +167,8 @@ private:
     void newTextFileIn(const QString &dir);
     void copySelected(bool cut);
     void shareSelected();
+    // "Delen": e-mail the file or hand over to LocalSend when installed
+    void showShareMenu(const QString &path);
     void pasteClipboard();
     void pasteClipboardInto(const QString &dir);
     QStringList clipboardFilePaths(bool *cut = nullptr) const;

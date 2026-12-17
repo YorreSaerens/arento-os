@@ -15,6 +15,10 @@
 #include <QDBusObjectPath>
 #include <QDBusVariant>
 #include <QProcess>
+#include <QPointer>
+#include <QProcessEnvironment>
+#include <QSaveFile>
+#include <QSettings>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -546,6 +550,352 @@ bool setBacklightBrightness(int percent)
     // Clean fallback for desktop monitors & VMs via xrandr
     const QString gamma = QString::number(pct / 100.0, 'f', 2);
     return QProcess::startDetached("sh", {"-c", QString("xrandr --output $(xrandr | awk '/ connected/{print $1; exit}') --brightness %1").arg(gamma)});
+}
+
+// ============================================================================
+// 6. Radios, energy saver and mobile hotspot
+// ============================================================================
+static QString runCLocale(const QString &program, const QStringList &args, bool *ok = nullptr)
+{
+    QProcess p;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+    p.setProcessEnvironment(env);
+    p.start(program, args);
+    const bool done = p.waitForFinished(1200);
+    if (ok)
+        *ok = done && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+    if (!done) {
+        p.kill();
+        p.waitForFinished(200);
+        return QString();
+    }
+    return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+}
+
+bool parseNmcliRadio(const QString &output, bool *wifi, bool *wwan)
+{
+    const QStringList parts = output.trimmed().split(':');
+    if (parts.size() < 2)
+        return false;
+    auto isState = [](const QString &v) { return v == QLatin1String("enabled") || v == QLatin1String("disabled"); };
+    if (!isState(parts[0]) || !isState(parts[1]))
+        return false;
+    if (wifi) *wifi = parts[0] == QLatin1String("enabled");
+    if (wwan) *wwan = parts[1] == QLatin1String("enabled");
+    return true;
+}
+
+bool wifiRadioEnabled()
+{
+    bool wifi = false;
+    parseNmcliRadio(runCLocale("nmcli", {"-t", "-f", "WIFI,WWAN", "radio"}), &wifi, nullptr);
+    return wifi;
+}
+
+bool airplaneModeEnabled()
+{
+    bool wifi = true, wwan = true;
+    if (!parseNmcliRadio(runCLocale("nmcli", {"-t", "-f", "WIFI,WWAN", "radio"}), &wifi, &wwan))
+        return false;
+    return !wifi && !wwan;
+}
+
+bool bluetoothPowered()
+{
+    return runCLocale("bluetoothctl", {"show"}).contains(QLatin1String("Powered: yes"));
+}
+
+void setAirplaneMode(bool on)
+{
+    QProcess::startDetached("nmcli", {"radio", "all", on ? "off" : "on"});
+    QProcess::startDetached("bluetoothctl", {"power", on ? "off" : "on"});
+}
+
+bool powerSaverEnabled()
+{
+    return QSettings("Arento", "ArentoOS").value("power/saverMode", false).toBool();
+}
+
+void setPowerSaver(bool on)
+{
+    QSettings c("Arento", "ArentoOS");
+    c.setValue("power/saverMode", on);
+    c.setValue("ui/animations", !on);
+    QProcess::startDetached("powerprofilesctl", {"set", on ? "power-saver" : "balanced"});
+}
+
+// Looks up the Wi-Fi hotspot profile (access point, or shared ad-hoc on adapters without AP support)
+// without blocking. Matching on mode keeps an ordinary connection called "Hotspot" safe.
+// ok == false means nmcli could not be asked; an empty uuid with ok == true means there is none.
+static void findHotspotProfile(bool activeOnly, QObject *ctx, std::function<void(bool ok, const QString &uuid)> onDone)
+{
+    QStringList args = {"LC_ALL=C", "nmcli", "-t", "-f", "UUID,TYPE", "con", "show"};
+    if (activeOnly)
+        args << "--active";
+    QPointer<QObject> guard(ctx);
+    const bool hasCtx = ctx != nullptr;
+    AsyncProc::run("env", args, ctx, [guard, hasCtx, onDone](int code, const QString &out, const QString &) {
+        if (code != 0) {
+            onDone(false, QString());
+            return;
+        }
+        auto uuids = std::make_shared<QStringList>();
+        for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
+            const QStringList parts = ln.split(':');
+            if (parts.size() >= 2 && parts.at(1) == QLatin1String("802-11-wireless"))
+                uuids->append(parts.at(0));
+        }
+        auto next = std::make_shared<std::function<void()>>();
+        std::weak_ptr<std::function<void()>> weak = next;
+        *next = [guard, hasCtx, onDone, uuids, weak]() {
+            if (uuids->isEmpty()) {
+                onDone(true, QString());
+                return;
+            }
+            const QString uuid = uuids->takeFirst();
+            auto self = weak.lock(); // keeps the step alive until the query returns
+            AsyncProc::run("env", {"LC_ALL=C", "nmcli", "-g", "802-11-wireless.mode,ipv4.method", "con", "show", "uuid", uuid},
+                           hasCtx ? guard.data() : nullptr,
+                           [onDone, uuid, self](int c, const QString &o, const QString &) {
+                if (c != 0) {
+                    onDone(false, QString());
+                    return;
+                }
+                const QStringList v = o.split('\n');
+                const QString mode = v.value(0).trimmed();
+                if (mode == "ap" || (mode == "adhoc" && v.value(1).trimmed() == "shared"))
+                    onDone(true, uuid);
+                else if (self)
+                    (*self)();
+            }, 5000);
+        };
+        (*next)();
+    }, 5000);
+}
+
+void queryHotspot(QObject *ctx, std::function<void(bool ok, const QString &uuid)> onDone)
+{
+    findHotspotProfile(true, ctx, std::move(onDone));
+}
+
+// Last requested state wins: a slow "up" must not leave a hotspot running after the user chose "off"
+static int s_hotspotGeneration = 0;
+static bool s_hotspotWanted = false;
+
+// "down" commands still running, and what has to wait for them (GUI thread only)
+static int s_hotspotDowns = 0;
+static QList<std::function<void()>> s_afterHotspotDown;
+
+static void hotspotDown(const QString &uuid, std::function<void(int code)> onDone)
+{
+    ++s_hotspotDowns;
+    // No context object: the bookkeeping has to run even when the caller is gone
+    AsyncProc::run("nmcli", {"con", "down", "uuid", uuid}, nullptr,
+                   [onDone](int code, const QString &, const QString &) {
+        onDone(code);
+        if (--s_hotspotDowns > 0)
+            return;
+        const auto waiting = s_afterHotspotDown;
+        s_afterHotspotDown.clear();
+        for (const auto &fn : waiting)
+            fn();
+    }, 30000);
+}
+
+void setHotspot(bool on, QObject *ctx, std::function<void(bool ok)> onDone)
+{
+    auto report = [onDone](bool ok) {
+        if (onDone)
+            onDone(ok);
+    };
+    const int generation = ++s_hotspotGeneration;
+    s_hotspotWanted = on;
+    QPointer<QObject> guard(ctx);
+    if (!on) {
+        findHotspotProfile(true, ctx, [guard, report, generation](bool ok, const QString &uuid) {
+            if (generation != s_hotspotGeneration)
+                return;
+            if (!ok || uuid.isEmpty()) {
+                report(ok); // failed detection is not the same as "already off"
+                return;
+            }
+            hotspotDown(uuid, [guard, report](int code) {
+                if (guard)
+                    report(code == 0);
+            });
+        });
+        return;
+    }
+    // Runs when a start command finishes: if "off" was chosen meanwhile, take the hotspot down again
+    auto finish = [guard, report, generation](int code) {
+        if (generation == s_hotspotGeneration) {
+            report(code == 0);
+            return;
+        }
+        if (s_hotspotWanted || code != 0)
+            return;
+        findHotspotProfile(true, guard.data(), [guard](bool ok, const QString &uuid) {
+            if (ok && !uuid.isEmpty() && !s_hotspotWanted)
+                hotspotDown(uuid, [](int) {});
+        });
+    };
+    auto create = [guard, finish]() {
+        // No saved profile yet: NetworkManager creates one with a random password
+        QString ssid = QSettings("Arento", "ArentoOS").value("hotspot/ssid", "Arento-Hotspot").toString().trimmed();
+        if (ssid.isEmpty())
+            ssid = QStringLiteral("Arento-Hotspot");
+        AsyncProc::run("nmcli", {"dev", "wifi", "hotspot", "ssid", ssid}, guard.data(),
+                       [finish](int c, const QString &, const QString &) { finish(c); }, 30000);
+    };
+    auto start = [guard, report, finish, create, generation]() {
+        if (generation != s_hotspotGeneration || !guard)
+            return;
+        findHotspotProfile(false, guard.data(), [guard, report, finish, create, generation](bool ok, const QString &uuid) {
+            if (generation != s_hotspotGeneration)
+                return;
+            if (!ok) {
+                report(false);
+                return;
+            }
+            if (uuid.isEmpty()) {
+                create();
+                return;
+            }
+            AsyncProc::run("nmcli", {"con", "up", "uuid", uuid}, guard.data(),
+                           [finish, create, generation](int code, const QString &, const QString &) {
+                if (code != 0 && generation == s_hotspotGeneration)
+                    create();
+                else
+                    finish(code);
+            }, 30000);
+        });
+    };
+    if (s_hotspotDowns > 0)
+        s_afterHotspotDown.append(start);
+    else
+        start();
+}
+
+// ============================================================================
+// 7. Projection (Win + P)
+// ============================================================================
+QStringList parseConnectedOutputs(const QString &xrandrQuery)
+{
+    // The first entry is the "pc screen": the built-in panel when there is one, otherwise the first
+    // output. The xrandr "primary" mark is ignored: "second screen only" moves it to the external output.
+    QStringList out;
+    static const QRegularExpression re(QStringLiteral("^(\\S+) connected"), QRegularExpression::MultilineOption);
+    auto it = re.globalMatch(xrandrQuery);
+    while (it.hasNext()) {
+        const QString name = it.next().captured(1);
+        const bool internal = name.startsWith("eDP", Qt::CaseInsensitive) || name.startsWith("LVDS", Qt::CaseInsensitive)
+                              || name.startsWith("DSI", Qt::CaseInsensitive);
+        if (internal)
+            out.prepend(name);
+        else
+            out.append(name);
+    }
+    return out;
+}
+
+QStringList projectionArgs(Projection mode, const QStringList &outputs)
+{
+    if (outputs.size() < 2)
+        return {};
+    const QString &pc = outputs.at(0);
+    QStringList args;
+    if (mode == Projection::SecondOnly) {
+        args << "--output" << outputs.at(1) << "--auto" << "--primary" << "--output" << pc << "--off";
+        for (int i = 2; i < outputs.size(); ++i)
+            args << "--output" << outputs.at(i) << "--off";
+        return args;
+    }
+    args << "--output" << pc << "--auto" << "--primary";
+    QString previous = pc;
+    for (int i = 1; i < outputs.size(); ++i) {
+        args << "--output" << outputs.at(i);
+        if (mode == Projection::PcOnly) {
+            args << "--off";
+            continue;
+        }
+        args << "--auto" << (mode == Projection::Duplicate ? "--same-as" : "--right-of")
+             << (mode == Projection::Duplicate ? pc : previous);
+        previous = outputs.at(i);
+    }
+    return args;
+}
+
+// ============================================================================
+// 8. System proxy
+// ============================================================================
+bool parseProxyUrl(const QString &text, QString *host, int *port)
+{
+    static const QRegularExpression re(QStringLiteral(
+        "^(?:http://)?([A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?):([0-9]{1,5})/?$"));
+    const auto m = re.match(text.trimmed());
+    if (!m.hasMatch())
+        return false;
+    const int p = m.captured(2).toInt();
+    if (p < 1 || p > 65535)
+        return false;
+    if (host) *host = m.captured(1);
+    if (port) *port = p;
+    return true;
+}
+
+QString proxyEnvFile(const QString &host, int port)
+{
+    if (host.isEmpty())
+        return QString();
+    const QString url = QStringLiteral("http://%1:%2").arg(host).arg(port);
+    QString out;
+    for (const char *name : {"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"})
+        out += QStringLiteral("export %1='%2'\n").arg(QLatin1String(name), url);
+    out += QStringLiteral("export no_proxy='localhost,127.0.0.1,::1'\n");
+    return out;
+}
+
+bool applySystemProxy(const QString &text)
+{
+    const QString trimmed = text.trimmed();
+    QString host;
+    int port = 0;
+    if (!trimmed.isEmpty() && !parseProxyUrl(trimmed, &host, &port))
+        return false;
+    const QString dir = QDir::homePath() + "/.config/arento";
+    QDir().mkpath(dir);
+    const QString envPath = dir + "/proxy.env";
+    if (host.isEmpty()) {
+        if (QFile::exists(envPath) && !QFile::remove(envPath))
+            return false; // the next session would load the old proxy again
+        for (const char *name : {"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "no_proxy"})
+            qunsetenv(name);
+    } else {
+        QSaveFile f(envPath);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Text))
+            return false;
+        f.write(proxyEnvFile(host, port).toUtf8());
+        if (!f.commit())
+            return false;
+        const QByteArray url = QStringLiteral("http://%1:%2").arg(host).arg(port).toUtf8();
+        for (const char *name : {"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"})
+            qputenv(name, url);
+        qputenv("no_proxy", "localhost,127.0.0.1,::1");
+    }
+    QSettings("Arento", "ArentoOS").setValue("network/proxy", trimmed);
+    // Apps that read the desktop proxy settings (GTK, Chromium, Flatpak portal)
+    if (!QStandardPaths::findExecutable("gsettings").isEmpty()) {
+        if (!host.isEmpty()) {
+            for (const char *scheme : {"org.gnome.system.proxy.http", "org.gnome.system.proxy.https"}) {
+                QProcess::execute("gsettings", {"set", scheme, "host", host});
+                QProcess::execute("gsettings", {"set", scheme, "port", QString::number(port)});
+            }
+        }
+        QProcess::startDetached("gsettings", {"set", "org.gnome.system.proxy", "mode",
+                                              host.isEmpty() ? "none" : "manual"});
+    }
+    return true;
 }
 
 } // namespace SysBackends

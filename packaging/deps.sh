@@ -68,6 +68,8 @@ ARENTO_RECOMMENDS=(
     "upower"
     "power-profiles-daemon"
     "brightnessctl"
+    # xinput (touchpad settings)
+    "xinput"
     "playerctl"
     "mesa-utils"
     "libnotify-bin"

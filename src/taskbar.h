@@ -61,6 +61,10 @@ public:
     void setExternalTrayItems(const QList<SniTrayItem> &items);
     void setTrayItemOverflow(const QString &service, bool inOverflow);
     bool isTrayItemOverflow(const QString &service) const;
+    // Tray items hidden behind the ^ chevron
+    QList<SniTrayItem> overflowTrayItems() const;
+    // Re-reads taskbar/showBadges and taskbar/showDesktopCorner
+    void applyBehaviourSettings();
     void setMicCallActive(bool active, const QString &appName = QString());
     bool isMicMuted() const { return m_micMuted; }
     void toggleMicMute();
