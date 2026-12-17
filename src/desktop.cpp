@@ -1932,10 +1932,6 @@ void Desktop::connectSecondaryTaskbarSignals(Taskbar *tb)
     connect(tb, &Taskbar::showDesktopClicked, this, &Desktop::toggleShowDesktop);
     connect(tb, &Taskbar::windowClicked, this, &Desktop::onTaskbarWindowClicked);
     connect(tb, &Taskbar::closeWindowRequested, this, &Desktop::closeWindow);
-    connect(tb, &Taskbar::appHovered, this, &Desktop::showAppPreview); // global coordinates: right screen
-    connect(tb, &Taskbar::appHoverLeft, this, [this] {
-        if (m_previewHideTimer) m_previewHideTimer->start();
-    });
     connect(tb, &Taskbar::taskManagerRequested, this, &Desktop::openTaskManager);
     connect(tb, &Taskbar::taskbarSettingsRequested, this, &Desktop::openSettings);
     connect(tb, &Taskbar::externalWindowClicked, this, [this](unsigned long xid) {

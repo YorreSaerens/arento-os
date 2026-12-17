@@ -1990,29 +1990,35 @@ void NotificationCalendarPopup::addCalendarEvent(const QString &timeStr, const Q
 
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir().mkpath(dir);
-    QFile ics(dir + "/calendar.ics");
-    if (ics.open(QIODevice::Append | QIODevice::Text)) {
+    const QString icsPath = dir + "/calendar.ics";
+    QString body;
+    QFile old(icsPath);
+    bool readable = true;
+    if (old.exists()) {
+        readable = old.open(QIODevice::ReadOnly);
+        if (readable) {
+            body = QString::fromUtf8(old.readAll());
+            readable = old.error() == QFileDevice::NoError;
+        }
+    }
+    // An existing file that cannot be read is left untouched instead of being overwritten
+    if (readable) {
         // RFC 5545: wrapper, UID/DTSTAMP, CRLF line ends, escaped text, no newline injection
         QString summary = QString("%1 (%2)").arg(title.simplified(), timeStr.simplified());
         summary.replace(QLatin1Char('\\'), QLatin1String("\\\\")).replace(QLatin1Char(';'), QLatin1String("\\;")).replace(QLatin1Char(','), QLatin1String("\\,"));
-        ics.close();
-        // Rewrite the whole file so END:VCALENDAR always stays last
-        QString body;
-        {
-            QFile old(dir + "/calendar.ics");
-            if (old.open(QIODevice::ReadOnly))
-                body = QString::fromUtf8(old.readAll());
-        }
         const int endAt = body.lastIndexOf("END:VCALENDAR");
         if (endAt >= 0) body.truncate(endAt);
-        QString out;
+        body.replace("\r\n", "\n").replace("\n", "\r\n");
+        if (!body.isEmpty() && !body.endsWith("\r\n")) body += "\r\n";
+        // Older versions wrote bare VEVENT blocks: keep them inside the new wrapper
         if (!body.contains("BEGIN:VCALENDAR"))
-            body = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Arento OS//NL\r\n";
+            body.prepend("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Arento OS//NL\r\n");
+        QString out;
         out += QString("BEGIN:VEVENT\r\nUID:%1@arento.os\r\nDTSTAMP:%2\r\nDTSTART:%3T090000Z\r\nSUMMARY:%4\r\nEND:VEVENT\r\n")
                    .arg(QUuid::createUuid().toString(QUuid::WithoutBraces),
                         QDateTime::currentDateTimeUtc().toString("yyyyMMdd'T'HHmmss'Z'"), todayKey, summary);
         out = body + out + "END:VCALENDAR\r\n";
-        QSaveFile sf(dir + "/calendar.ics");
+        QSaveFile sf(icsPath);
         if (sf.open(QIODevice::WriteOnly)) {
             sf.write(out.toUtf8());
             sf.commit();

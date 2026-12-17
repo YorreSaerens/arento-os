@@ -105,6 +105,9 @@ QString ArentoAiApp::matchLocalAction(const QString &prompt)
         "^(open|start|toon|zet|schakel|activeer|maak|ga|vergrendel|launch|show|turn|switch|enable|disable|lock)\\b");
     const bool command = p.split(' ', Qt::SkipEmptyParts).size() <= 4 || verbRe.match(p).hasMatch();
     if (!command) return QString();
+    // "Is het thema licht?" is a question for the model, not a command
+    static const QRegularExpression questionRe("^(is|staat|wat|waarom|hoe|welke|wanneer|heb|zijn|what|why|how|does|are)\\b");
+    if (questionRe.match(p).hasMatch()) return QString();
 
     static const QRegularExpression offRe("\\b(uit|uitzetten|uitschakelen|off|disable)\\b");
     const bool off = offRe.match(p).hasMatch();

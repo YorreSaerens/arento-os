@@ -395,7 +395,8 @@ int main(int argc, char *argv[])
                       "ArentoAiApp::matchLocalAction resolves offline system commands");
         ARENTO_ASSERT(ArentoAiApp::matchLocalAction("zet donkere modus uit") == "dark_off" &&
                       ArentoAiApp::matchLocalAction("wat is het licht in een kamer").isEmpty() &&
-                      ArentoAiApp::matchLocalAction("wat doet een firewall precies").isEmpty(),
+                      ArentoAiApp::matchLocalAction("wat doet een firewall precies").isEmpty() &&
+                      ArentoAiApp::matchLocalAction("is het thema licht?").isEmpty(),
                       "matchLocalAction: negation and ordinary questions are not system commands");
         ARENTO_ASSERT(AiEnterprise::renderAiMarkdownToHtml("```\na **b** c\n```").contains("**b**"),
                       "Markdown inside a code block stays literal");
