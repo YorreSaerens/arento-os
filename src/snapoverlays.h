@@ -188,6 +188,12 @@ private:
     qreal m_reveal = 1.0;
 };
 
+// A visible window as the floating snap divider sees it
+struct SnapStackWindow {
+    QRect geometry; // same coordinates as the split line
+    int side = 0;   // -1 left member of the pair, +1 right member, 0 unrelated
+};
+
 // Draggable shared vertical edge handle between 2 side-by-side snapped windows (e.g. 60/40 -> 70/30)
 class SnapDividerHandle : public QWidget
 {
@@ -199,6 +205,10 @@ public:
     void detach();
     double splitRatio() const { return m_ratio; }
     static QPair<QRect, QRect> computeSplitRects(const QRect &workArea, double ratio);
+    bool isDragging() const { return m_dragging; }
+    // Whether a handle floating above app windows may show: both members of the pair are the
+    // two front-most windows and still meet at splitX. topToBottom lists the visible windows.
+    static bool pairIsFrontmost(const QList<SnapStackWindow> &topToBottom, int splitX);
 
 signals:
     void splitRatioChanged(double ratio);

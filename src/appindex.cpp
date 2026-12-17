@@ -4,6 +4,7 @@
 #include "pluginapi.h"
 #include "startmenu.h"
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
@@ -34,10 +35,21 @@ static QStringList &fileCache()
     return files;
 }
 
-static QString cleanExec(QString exec)
+// Removes the Exec field codes; "%%" is a literal percent sign and not the start of one
+static QString cleanExec(const QString &exec)
 {
-    exec.remove(QRegularExpression("%[fFuUdDnNickvm]"));
-    return exec.trimmed();
+    static const QString kFieldCodes = QStringLiteral("fFuUdDnNickvm");
+    QString out;
+    out.reserve(exec.size());
+    for (int i = 0; i < exec.size(); ++i) {
+        if (exec[i] == '%' && i + 1 < exec.size()) {
+            const QChar next = exec[i + 1];
+            if (next == '%') { out += '%'; ++i; continue; }
+            if (kFieldCodes.contains(next)) { ++i; continue; }
+        }
+        out += exec[i];
+    }
+    return out.trimmed();
 }
 
 QList<DesktopAppEntry> allApps(bool forceRefresh)
@@ -46,21 +58,47 @@ QList<DesktopAppEntry> allApps(bool forceRefresh)
     if (!cache.isEmpty() && !forceRefresh)
         return cache;
 
-    cache.clear();
-    QSet<QString> seenNames;
-    const QStringList dirs = {
-        "/usr/share/applications",
+    // XDG order: the user's own directories override the system ones
+    cache = scanApplicationDirs({
         QDir::homePath() + "/.local/share/applications",
+        QDir::homePath() + "/.local/share/flatpak/exports/share/applications",
         "/var/lib/flatpak/exports/share/applications",
-        QDir::homePath() + "/.local/share/flatpak/exports/share/applications"
-    };
+        "/usr/share/applications"
+    });
+    return cache;
+}
 
+// Desktop entry string escapes: \s space, \n newline, \t tab, \r return, \\ backslash
+static QString decodeDesktopString(const QString &in)
+{
+    QString out;
+    for (int i = 0; i < in.size(); ++i) {
+        if (in[i] == QLatin1Char('\\') && i + 1 < in.size()) {
+            const QChar c = in[i + 1];
+            if (c == 's') { out += QLatin1Char(' '); ++i; continue; }
+            if (c == 'n') { out += QLatin1Char('\n'); ++i; continue; }
+            if (c == 't') { out += QLatin1Char('\t'); ++i; continue; }
+            if (c == 'r') { out += QLatin1Char('\r'); ++i; continue; }
+            if (c == QLatin1Char('\\')) { out += QLatin1Char('\\'); ++i; continue; }
+        }
+        out += in[i];
+    }
+    return out;
+}
+
+QList<DesktopAppEntry> scanApplicationDirs(const QStringList &dirs)
+{
+    QList<DesktopAppEntry> apps;
+    QSet<QString> seenFiles;
+    QSet<QString> seenNames;
     for (const QString &dirPath : dirs) {
         QDir d(dirPath);
         if (!d.exists()) continue;
         for (const QFileInfo &fi : d.entryInfoList({"*.desktop"}, QDir::Files)) {
+            if (seenFiles.contains(fi.fileName())) continue;
             QFile f(fi.absoluteFilePath());
             if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
+            seenFiles.insert(fi.fileName());
             bool inEntry = false;
             bool hidden = false;
             DesktopAppEntry e;
@@ -82,18 +120,22 @@ QList<DesktopAppEntry> allApps(bool forceRefresh)
                 else if (ln.startsWith("Exec=") && e.execCmd.isEmpty()) e.execCmd = cleanExec(ln.mid(5));
                 else if (ln.startsWith("Icon=") && e.iconName.isEmpty()) e.iconName = ln.mid(5).trimmed();
                 else if (ln.startsWith("Categories=")) e.categories = ln.mid(11).trimmed();
+                else if (ln.startsWith("Path=") && e.workingDir.isEmpty()) e.workingDir = decodeDesktopString(ln.mid(5).trimmed());
+                else if (ln == "Terminal=true") e.terminal = true;
             }
-            if (!hidden && !e.name.isEmpty() && !e.execCmd.isEmpty() && !seenNames.contains(e.name.toLower())) {
-                seenNames.insert(e.name.toLower());
-                cache.append(e);
+            if (!hidden && !e.name.isEmpty() && !e.execCmd.isEmpty() && !seenNames.contains(e.name.toLower() + '\n' + e.execCmd)) {
+                // Only an identical name and command counts as the same app: a different app
+                // that merely shares a Name stays visible
+                seenNames.insert(e.name.toLower() + '\n' + e.execCmd);
+                apps.append(e);
             }
         }
     }
 
-    std::sort(cache.begin(), cache.end(), [](const DesktopAppEntry &a, const DesktopAppEntry &b) {
+    std::sort(apps.begin(), apps.end(), [](const DesktopAppEntry &a, const DesktopAppEntry &b) {
         return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
     });
-    return cache;
+    return apps;
 }
 
 QList<DesktopAppEntry> searchApps(const QString &query, int maxResults)
@@ -113,7 +155,8 @@ QList<DesktopAppEntry> searchApps(const QString &query, int maxResults)
 QIcon iconForApp(const DesktopAppEntry &app, int size)
 {
     if (!app.iconName.isEmpty()) {
-        if (QFile::exists(app.iconName))
+        // Only an absolute path is a file; a bare name must not match a file in the working directory
+        if (QDir::isAbsolutePath(app.iconName) && QFile::exists(app.iconName))
             return QIcon(app.iconName);
         QIcon ic = QIcon::fromTheme(app.iconName);
         if (!ic.isNull()) return ic;
@@ -121,13 +164,21 @@ QIcon iconForApp(const DesktopAppEntry &app, int size)
     return WinIcons::fluentGlyph("app", size);
 }
 
+QStringList launchCommand(const DesktopAppEntry &app)
+{
+    QStringList parts = QProcess::splitCommand(app.execCmd);
+    if (app.terminal && !parts.isEmpty())
+        parts = QStringList{"x-terminal-emulator", "-e"} + parts;
+    return parts;
+}
+
 void launchApp(const DesktopAppEntry &app)
 {
-    if (app.execCmd.isEmpty()) return;
-    QStringList parts = QProcess::splitCommand(app.execCmd);
+    QStringList parts = launchCommand(app);
     if (parts.isEmpty()) return;
     const QString prog = parts.takeFirst();
-    QProcess::startDetached(prog, parts);
+    const QString dir = !app.workingDir.isEmpty() && QDir(app.workingDir).exists() ? app.workingDir : QString();
+    QProcess::startDetached(prog, parts, dir);
 }
 
 QStringList recentFiles(int maxResults)
@@ -137,65 +188,95 @@ QStringList recentFiles(int maxResults)
     QFile f(xbel);
     if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
         QXmlStreamReader xml(&f);
-        QStringList allPaths;
+        QList<QPair<qint64, QString>> found; // last use, path
         while (!xml.atEnd()) {
             xml.readNext();
             if (xml.isStartElement() && xml.name() == QStringLiteral("bookmark")) {
                 const QString href = xml.attributes().value("href").toString();
                 if (href.startsWith("file://")) {
                     const QString local = QUrl(href).toLocalFile();
-                    if (!local.isEmpty() && QFileInfo::exists(local))
-                        allPaths.append(local);
+                    if (local.isEmpty() || !QFileInfo::exists(local))
+                        continue;
+                    qint64 used = 0;
+                    for (const char *attr : {"visited", "modified", "added"}) {
+                        const QDateTime t = QDateTime::fromString(
+                            xml.attributes().value(QLatin1String(attr)).toString(), Qt::ISODate);
+                        if (t.isValid())
+                            used = qMax(used, t.toMSecsSinceEpoch());
+                    }
+                    found.append({used, local});
                 }
             }
         }
-        // Most recently appended entries are at the bottom of recently-used.xbel
-        for (int i = allPaths.size() - 1; i >= 0 && out.size() < maxResults; --i) {
-            if (!out.contains(allPaths[i]))
-                out.append(allPaths[i]);
+        // Newest first; without timestamps the entry appended last wins
+        std::reverse(found.begin(), found.end());
+        std::stable_sort(found.begin(), found.end(), [](const auto &a, const auto &b) {
+            return a.first > b.first;
+        });
+        for (int i = 0; i < found.size() && out.size() < maxResults; ++i) {
+            if (!out.contains(found[i].second))
+                out.append(found[i].second);
         }
     }
     return out;
 }
 
-void refreshFileIndex()
+// Age of the file name index; searchFiles() rebuilds it when it gets older than this
+static constexpr qint64 kFileIndexMaxAgeMs = 30000;
+
+static QElapsedTimer &fileCacheAge()
 {
-    auto &files = fileCache();
-    files.clear();
-    const QList<QStandardPaths::StandardLocation> locs = {
-        QStandardPaths::DocumentsLocation,
-        QStandardPaths::DownloadLocation,
-        QStandardPaths::DesktopLocation,
-        QStandardPaths::PicturesLocation,
-        QStandardPaths::MusicLocation,
-        QStandardPaths::MoviesLocation
-    };
-    for (auto loc : locs) {
-        const QString d = QStandardPaths::writableLocation(loc);
-        if (d.isEmpty() || !QDir(d).exists()) continue;
-        for (const QFileInfo &fi : QDir(d).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot)) {
+    static QElapsedTimer age;
+    return age;
+}
+
+QStringList collectIndexFiles(const QStringList &roots, int perRootCap)
+{
+    QStringList files;
+    for (const QString &root : roots) {
+        if (root.isEmpty() || !QDir(root).exists()) continue;
+        const int limit = files.size() + perRootCap;
+        const QFileInfoList top = QDir(root).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QFileInfo &fi : top) {
+            if (files.size() >= limit) break;
             files.append(fi.absoluteFilePath());
-            if (fi.isDir() && !fi.isSymLink()) {
-                for (const QFileInfo &sub : QDir(fi.absoluteFilePath()).entryInfoList(QDir::Files | QDir::NoDotAndDotDot)) {
-                    files.append(sub.absoluteFilePath());
-                    if (files.size() >= 2500) return;
-                }
+        }
+        for (const QFileInfo &fi : top) {
+            if (files.size() >= limit) break;
+            if (!fi.isDir() || fi.isSymLink()) continue;
+            for (const QFileInfo &sub : QDir(fi.absoluteFilePath()).entryInfoList(QDir::Files | QDir::NoDotAndDotDot)) {
+                if (files.size() >= limit) break;
+                files.append(sub.absoluteFilePath());
             }
-            if (files.size() >= 2500) return;
         }
     }
+    return files;
+}
+
+void refreshFileIndex()
+{
+    QStringList roots;
+    for (auto loc : {QStandardPaths::DocumentsLocation, QStandardPaths::DownloadLocation,
+                     QStandardPaths::DesktopLocation, QStandardPaths::PicturesLocation,
+                     QStandardPaths::MusicLocation, QStandardPaths::MoviesLocation}) {
+        const QString d = QStandardPaths::writableLocation(loc);
+        if (!roots.contains(d))
+            roots.append(d);
+    }
+    fileCache() = collectIndexFiles(roots, 1500);
+    fileCacheAge().start();
 }
 
 QStringList searchFiles(const QString &query, int maxResults)
 {
     const QString q = query.trimmed().toLower();
     if (q.size() < 2) return {};
-    if (fileCache().isEmpty())
+    if (!fileCacheAge().isValid() || fileCacheAge().hasExpired(kFileIndexMaxAgeMs))
         refreshFileIndex();
 
     QStringList out;
     for (const QString &p : fileCache()) {
-        if (QFileInfo(p).fileName().toLower().contains(q)) {
+        if (QFileInfo(p).fileName().toLower().contains(q) && QFileInfo::exists(p)) {
             out.append(p);
             if (out.size() >= maxResults) break;
         }
@@ -273,7 +354,7 @@ QList<DesktopActionEntry> parseDesktopActions(const QString &desktopContent)
         if (ln.startsWith("Name=") && cur.name.isEmpty())
             cur.name = ln.mid(5).trimmed();
         else if (ln.startsWith("Exec="))
-            cur.execCmd = ln.mid(5).trimmed();
+            cur.execCmd = cleanExec(ln.mid(5));
     }
     flush();
     return actions;
