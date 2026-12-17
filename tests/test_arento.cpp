@@ -284,6 +284,38 @@ int main(int argc, char *argv[])
             loop.exec();
         ARENTO_ASSERT(asyncCode == 0 && asyncOut == "arento-async-ok", "AsyncProc runs subprocess asynchronously");
 
+        // The optional stdin input reaches the program (qrencode gets the Wi-Fi payload this way)
+        {
+            QEventLoop inLoop;
+            QString inOut;
+            bool inDone = false;
+            QTimer::singleShot(5000, &inLoop, &QEventLoop::quit);
+            AsyncProc::run("cat", {}, &app, [&](int code, const QString &out, const QString &) {
+                inOut = code == 0 ? out : QString();
+                inDone = true;
+                inLoop.quit();
+            }, 4000, QByteArray("WIFI:T:WPA;S:arento;P:geheim123;;"));
+            if (!inDone)
+                inLoop.exec();
+            ARENTO_ASSERT(inOut == "WIFI:T:WPA;S:arento;P:geheim123;;", "AsyncProc geeft de invoer door aan stdin van het programma");
+        }
+
+        // lspci output is parsed without starting a process (the driver manager scans asynchronously)
+        {
+            const auto pci = Hardware::parsePciDevices(
+                "00:02.0 VGA compatible controller [0300]: Intel Corporation UHD Graphics [8086:9a49]\n"
+                "\tKernel driver in use: i915\n"
+                "00:14.3 Network controller [0280]: Intel Corporation Wi-Fi 6 AX201 [8086:a0f0]\n"
+                "\tKernel driver in use: iwlwifi\n"
+                "00:1f.3 ISA bridge [0601]: Intel Corporation Device [8086:a082]\n"
+                "\tKernel driver in use: lpc_ich\n");
+            ARENTO_ASSERT(pci.size() == 2 && pci[0].category.contains("GPU") && pci[0].driverInUse == "i915"
+                              && pci[0].recommendedPkg.contains("mesa") && pci[1].driverInUse == "iwlwifi"
+                              && pci[1].recommendedPkg == "firmware-iwlwifi"
+                              && Hardware::parsePciDevices(QString()).isEmpty(),
+                          "Hardware::parsePciDevices herkent GPU en Wi-Fi uit lspci-uitvoer en slaat de rest over");
+        }
+
         // 6. Phase 2 Window Manager & Compositor unit tests
         const QColor micaLight = Acrylic::micaTint(false);
         const QColor micaDark  = Acrylic::micaTint(true);
@@ -2682,6 +2714,22 @@ int main(int argc, char *argv[])
         QObject::disconnect(refuseConn);
         ARENTO_ASSERT(snipRefused && nextAccepted,
                       "ShellIpc::ApplySetting meldt een geweigerde aanvraag aan de aanvrager");
+        // A nested request must not wipe the verdict of the outer one
+        const auto nestConn = QObject::connect(&ipc, &ShellIpc::settingRequested, [&ipc](const QString &k, const QStringList &) {
+            if (k == QLatin1String("theme")) {
+                ipc.refuseSetting();
+                ipc.ApplySetting("lock", {});
+            }
+        });
+        const bool outerRefused = !ipc.ApplySetting("theme", {"1"});
+        QObject::disconnect(nestConn);
+        ARENTO_ASSERT(outerRefused, "ShellIpc::ApplySetting: een geneste aanvraag wist de weigering van de buitenste niet");
+        // sendSetting never blocks: an unknown key is answered at once, without a bus
+        bool unknownAnswered = false;
+        bool unknownAccepted = true;
+        QObject ipcCtx;
+        ShellIpc::sendSetting("rm -rf", {}, &ipcCtx, [&](bool accepted) { unknownAnswered = true; unknownAccepted = accepted; });
+        ARENTO_ASSERT(unknownAnswered && !unknownAccepted, "ShellIpc::sendSetting meldt een onbekende instelling direct als geweigerd");
 
         QTemporaryDir printDir;
         const QString txtPath = printDir.path() + "/notitie.txt";

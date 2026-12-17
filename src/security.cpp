@@ -244,26 +244,6 @@ bool verifyPin(const QString &pin)
     return ok;
 }
 
-bool isMicrophoneInUse()
-{
-    QProcess p;
-    p.start("pactl", {"list", "short", "source-outputs"});
-    if (p.waitForFinished(400))
-        return !QString::fromUtf8(p.readAllStandardOutput()).trimmed().isEmpty();
-    return false;
-}
-
-bool isCameraInUse()
-{
-    const auto devs = QDir("/dev").entryList({"video*"}, QDir::System);
-    if (devs.isEmpty()) return false;
-    QStringList args;
-    for (const QString &d : devs) args << ("/dev/" + d);
-    QProcess p;
-    p.start("fuser", args);
-    return p.waitForFinished(400) && p.exitCode() == 0;
-}
-
 QStringList parseLuksDevices(const QString &lsblkOut)
 {
     QStringList devs;
@@ -273,15 +253,6 @@ QStringList parseLuksDevices(const QString &lsblkOut)
             devs << p[0];
     }
     return devs;
-}
-
-QStringList detectLuksDevices()
-{
-    QProcess p;
-    p.start("lsblk", {"-rn", "-o", "PATH,FSTYPE"});
-    if (p.waitForFinished(1000))
-        return parseLuksDevices(QString::fromUtf8(p.readAllStandardOutput()));
-    return {};
 }
 
 bool enrollTpm2ForLuks(const QString &luksDev, QWidget *parent)
@@ -419,13 +390,31 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
     // Card 4: Disk Encryption (LUKS2 / TPM 2.0 + Recovery Key via systemd-cryptenroll)
     grid->addWidget(makeSecCard("\U0001F512", "Apparaatversleuteling (LUKS2 / TPM2)", m_encStatus,
         "TPM2 & Herstelsleutel beheren...", [this] {
-            const QStringList devs = Security::detectLuksDevices();
-            if (devs.isEmpty()) {
-                QMessageBox::information(this, "LUKS2 / TPM2",
-                    "Geen LUKS2-versleutelde partitie gedetecteerd op dit systeem.\nKies bij installatie in Calamares voor 'Schijf versleutelen' om LUKS2 + TPM2 te activeren.");
+            // The volumes come from the last status refresh: no waiting on lsblk here, and no
+            // callback that could open a dialog after the window has been closed
+            if (!m_luksDevs.isEmpty() && !QFileInfo::exists(m_luksDevs.first()))
+                m_luksDevs.clear(); // unplugged since the last scan
+            if (m_luksDevs.isEmpty()) {
+                // A volume may have been plugged in since: look again. The answer only goes to the
+                // status line, so nothing pops up after the window has been left.
+                m_scanLog->setText("Versleutelde volumes zoeken...");
+                const int scan = property("luksGen").toInt() + 1; // shared with refreshStatus
+                setProperty("luksGen", scan);
+                AsyncProc::run("lsblk", {"-rn", "-o", "PATH,FSTYPE"}, this, [this, scan](int code, const QString &out, const QString &) {
+                    if (property("luksGen").toInt() != scan)
+                        return;
+                    if (code != 0) {
+                        m_scanLog->setText("Schijven controleren is mislukt. Probeer het opnieuw.");
+                        return;
+                    }
+                    m_luksDevs = Security::parseLuksDevices(out);
+                    m_scanLog->setText(m_luksDevs.isEmpty()
+                        ? QStringLiteral("Geen LUKS2-versleutelde partitie gedetecteerd. Kies bij installatie in Calamares voor 'Schijf versleutelen'.")
+                        : "Versleuteld volume gevonden: " + m_luksDevs.first() + ". Klik nogmaals om het te beheren.");
+                }, 5000);
                 return;
             }
-            const QString dev = devs.first();
+            const QString dev = m_luksDevs.first();
             QMessageBox dlg(this);
             dlg.setWindowTitle("LUKS2 + TPM2 Beheer (" + dev + ")");
             dlg.setText("Kies een actie voor versleuteld volume <b>" + dev + "</b>:");
@@ -450,6 +439,8 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
     vl->addWidget(m_scanBar);
     vl->addWidget(m_scanLog);
 
+    // Off until lsblk has told which volumes are encrypted
+    m_encStatus->parentWidget()->findChild<QPushButton *>()->setEnabled(false);
     refreshStatus();
     setDarkTheme(false);
 }
@@ -493,15 +484,25 @@ void SecurityCenterApp::refreshStatus()
         .arg(aa ? "\u2705" : "\u2139"));
 
     // 4. LUKS2 & TPM 2.0
-    QProcess lsblk;
-    lsblk.start("lsblk", {"-o", "TYPE"});
-    bool hasLuks = false;
-    if (lsblk.waitForFinished(1000))
-        hasLuks = QString::fromUtf8(lsblk.readAllStandardOutput()).contains("crypt");
+    // lsblk is asked without blocking; the TPM check is only a file test
     const bool hasTpm = QFile::exists("/dev/tpmrm0") || QFile::exists("/dev/tpm0");
-    m_encStatus->setText(QString("LUKS2-schijfversleuteling: %1\nTPM 2.0-chip: %2")
-        .arg(hasLuks ? "\u2705 Actief" : "Niet versleuteld (beschikbaar bij installatie via Calamares)",
-             hasTpm ? "\u2705 Gedetecteerd" : "Niet gedetecteerd (virtuele machine)"));
+    const int generation = property("statusGen").toInt() + 1; // a newer refresh wins
+    setProperty("statusGen", generation);
+    const int scan = property("luksGen").toInt() + 1;
+    setProperty("luksGen", scan);
+    AsyncProc::run("lsblk", {"-rn", "-o", "PATH,FSTYPE,TYPE"}, this, [this, hasTpm, generation, scan](int, const QString &out, const QString &) {
+        if (property("statusGen").toInt() != generation)
+            return;
+        if (property("luksGen").toInt() == scan)
+            m_luksDevs = Security::parseLuksDevices(out);
+        m_encStatus->parentWidget()->findChild<QPushButton *>()->setEnabled(true);
+        bool hasLuks = false; // an opened volume: TYPE (last column) is "crypt"
+        for (const QString &ln : out.split('\n', Qt::SkipEmptyParts))
+            hasLuks = hasLuks || ln.simplified().section(' ', -1) == QLatin1String("crypt");
+        m_encStatus->setText(QString("LUKS2-schijfversleuteling: %1\nTPM 2.0-chip: %2")
+            .arg(hasLuks ? "\u2705 Actief" : "Niet versleuteld (beschikbaar bij installatie via Calamares)",
+                 hasTpm ? "\u2705 Gedetecteerd" : "Niet gedetecteerd (virtuele machine)"));
+    }, 3000);
 }
 
 void SecurityCenterApp::setDarkTheme(bool dark)

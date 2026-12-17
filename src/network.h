@@ -19,9 +19,6 @@ QString pickRdpClient(const std::function<bool(const QString &)> &isInstalled);
 // stays open with the client's messages otherwise. Returns nullptr when it cannot be started.
 QDialog *startRdpTerminal(const QStringList &command, const QString &host);
 
-// Returns the active NetworkManager connection name (e.g. "Wired connection 1")
-QString activeConnectionName();
-
 // Returns the primary local IPv4 address
 QString localIpAddress();
 
