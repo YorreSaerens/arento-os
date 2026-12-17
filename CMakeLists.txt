@@ -141,6 +141,8 @@ add_library(arento_core STATIC
     src/soundeffects.h
     src/idlelock.cpp
     src/idlelock.h
+    src/waylandidle.cpp
+    src/waylandidle.h
     src/proapps.cpp
     src/proapps.h
     src/theme.h
@@ -166,13 +168,17 @@ qt_add_resources(arento_core "arento_fonts"
         assets/fonts/FluentSystemIcons-Regular.ttf
 )
 target_link_libraries(arento_core PUBLIC Qt6::Widgets Qt6::DBus Qt6::OpenGL Qt6::PrintSupport X11::X11 util)
+if(WAYLAND_CLIENT_FOUND AND TARGET Qt6::GuiPrivate)
+    # ext-idle-notify-v1 (idle lock), and layer shell when LayerShellQt is absent
+    target_include_directories(arento_core PUBLIC ${WAYLAND_CLIENT_INCLUDE_DIRS})
+    target_link_libraries(arento_core PUBLIC ${WAYLAND_CLIENT_LIBRARIES} Qt6::GuiPrivate)
+    target_compile_definitions(arento_core PUBLIC ARENTO_HAS_WAYLAND_CLIENT=1)
+endif()
 if(LayerShellQt_FOUND)
     target_link_libraries(arento_core PUBLIC LayerShellQt::Interface)
     target_compile_definitions(arento_core PUBLIC ARENTO_HAS_LAYERSHELLQT=1)
     message(STATUS "Arento OS: Wayland LayerShellQt6 enabled")
 elseif(WAYLAND_CLIENT_FOUND AND TARGET Qt6::GuiPrivate)
-    target_include_directories(arento_core PUBLIC ${WAYLAND_CLIENT_INCLUDE_DIRS})
-    target_link_libraries(arento_core PUBLIC ${WAYLAND_CLIENT_LIBRARIES} Qt6::GuiPrivate)
     target_compile_definitions(arento_core PUBLIC ARENTO_HAS_WLR_LAYER_SHELL=1)
     message(STATUS "Arento OS: Native zwlr_layer_shell_v1 (wayland-client) enabled")
 else()

@@ -1,4 +1,5 @@
 #include "apps.h"
+#include "displaybackend.h"
 #include "hardware.h"
 #include "icons.h"
 #include "accessibility.h"
@@ -33,7 +34,9 @@
 #include <QColorDialog>
 #include <QInputDialog>
 #include <QPainter>
+#include <QCloseEvent>
 #include <QMouseEvent>
+#include <QScreen>
 #include <QDir>
 #include <QFileInfo>
 #include <QStandardPaths>
@@ -3446,7 +3449,41 @@ void LockScreen::engage(const QRect &geometry)
     }
 
     m_engaged = true;
-    setGeometry(geometry);
+    if (DisplayBackend::isWayland()) {
+        QScreen *primary = QGuiApplication::screenAt(geometry.center());
+        if (!primary)
+            primary = QGuiApplication::primaryScreen();
+        setGeometry(primary ? primary->geometry() : geometry);
+
+        DisplayBackend::LayerSurfaceConfig cfg;
+        cfg.role = DisplayBackend::LayerRole::Overlay;
+        cfg.anchors = DisplayBackend::AnchorTop | DisplayBackend::AnchorBottom
+                    | DisplayBackend::AnchorLeft | DisplayBackend::AnchorRight;
+        cfg.exclusiveZone = -1;
+        cfg.keyboard = DisplayBackend::KeyboardInteractivity::Exclusive;
+        cfg.scope = QStringLiteral("arento-lockscreen");
+        cfg.screen = primary;
+        DisplayBackend::configureLayerSurface(this, cfg);
+
+        clearWaylandShields();
+        for (QScreen *scr : QGuiApplication::screens()) {
+            if (!scr || scr == primary)
+                continue;
+            auto *shield = new QWidget(nullptr, Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+            shield->setAttribute(Qt::WA_ShowWithoutActivating);
+            shield->setStyleSheet(QStringLiteral("background-color: #000000;"));
+            shield->setGeometry(scr->geometry());
+            DisplayBackend::LayerSurfaceConfig scfg = cfg;
+            scfg.keyboard = DisplayBackend::KeyboardInteractivity::None;
+            scfg.scope = QStringLiteral("arento-lockscreen-shield");
+            scfg.screen = scr;
+            DisplayBackend::configureLayerSurface(shield, scfg);
+            shield->show();
+            m_waylandShields.append(shield);
+        }
+    } else {
+        setGeometry(geometry);
+    }
     resetToClock();
     show();
     keepOnTop();
@@ -3457,6 +3494,31 @@ void LockScreen::engage(const QRect &geometry)
         connect(m_guardTimer, &QTimer::timeout, this, &LockScreen::keepOnTop);
     }
     m_guardTimer->start();
+}
+
+LockScreen::~LockScreen()
+{
+    clearWaylandShields();
+}
+
+void LockScreen::clearWaylandShields()
+{
+    for (QWidget *shield : m_waylandShields) {
+        if (shield) {
+            shield->hide();
+            shield->deleteLater();
+        }
+    }
+    m_waylandShields.clear();
+}
+
+void LockScreen::closeEvent(QCloseEvent *e)
+{
+    if (m_engaged) {
+        e->ignore();
+        return;
+    }
+    QWidget::closeEvent(e);
 }
 
 bool LockScreen::accessibilityToolOpen() const
@@ -3880,6 +3942,7 @@ void LockScreen::finishUnlock()
         m_magnifier->toggleOpen();
     if (m_osk && m_osk->isVisible())
         m_osk->hide();
+    clearWaylandShields();
     hide();
     emit unlocked();
 }

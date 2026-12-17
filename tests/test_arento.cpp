@@ -75,6 +75,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include "idlelock.h"
+#include "waylandidle.h"
 #include <QKeyEvent>
 #include <QShortcut>
 #include <QEventLoop>
@@ -2819,6 +2820,23 @@ int main(int argc, char *argv[])
                       !never.screenOff && !never.lock && lockedBlank.screenOff && !lockedBlank.lock &&
                       !noSource.screenOff && !noSource.lock,
                       "IdleWatcher blanks after 10 min, locks after 15 min and respects inhibitors");
+        ARENTO_ASSERT(IdleWatcher::wlrRandrPowerArgs({"eDP-1", "", "HDMI-A-1"}, true)
+                          == QStringList({"--output", "eDP-1", "--off", "--output", "HDMI-A-1", "--off"}) &&
+                      IdleWatcher::wlrRandrPowerArgs({"eDP-1"}, false)
+                          == QStringList({"--output", "eDP-1", "--on"}) &&
+                      IdleWatcher::wlrRandrPowerArgs({}, false).isEmpty(),
+                      "IdleWatcher passes explicit output names to wlr-randr");
+        ARENTO_ASSERT(IdleWatcher::wlrRandrPowerArgs({"HDMI-A-1"}, false, {{"HDMI-A-1", QPoint(1920, 0)}})
+                      == QStringList({"--output", "HDMI-A-1", "--on", "--pos", "1920,0"}),
+                      "restoring an output puts it back at its old position");
+        IdleNotifyState notify;
+        const bool active = notify.idleMs(5000) == 0;
+        notify.idled(10000);
+        const bool idled = notify.idleMs(10000) == IdleNotifyState::kTimeoutMs && notify.idleMs(70000) == 61000;
+        notify.resumed();
+        ARENTO_ASSERT(active && idled && notify.idleMs(80000) == 0 && !WaylandIdleNotifier().isAvailable()
+                          && WaylandIdleNotifier().idleMs() == -1,
+                      "ext-idle-notify events give the session-wide idle time");
     }
 
     {
