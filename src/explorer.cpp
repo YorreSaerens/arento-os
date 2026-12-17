@@ -2329,7 +2329,22 @@ void Explorer::showSearchResults(const QStringList &paths)
     hdr->setFont(0, bf);
     hdr->setFirstColumnSpanned(true);
     const QDir base(m_currentPath);
-    for (const QString &p : paths)
+    // Honour the chosen sort column and direction (0 name, 1 size, 2 type, 3 modified)
+    QStringList sorted = paths;
+    std::stable_sort(sorted.begin(), sorted.end(), [this](const QString &a, const QString &b) {
+        const QFileInfo fa(a), fb(b);
+        int cmp = 0;
+        if (m_sortColumn == 1 && fa.size() != fb.size())
+            cmp = fa.size() < fb.size() ? -1 : 1;
+        else if (m_sortColumn == 2)
+            cmp = fa.suffix().compare(fb.suffix(), Qt::CaseInsensitive);
+        else if (m_sortColumn == 3 && fa.lastModified() != fb.lastModified())
+            cmp = fa.lastModified() < fb.lastModified() ? -1 : 1;
+        if (cmp == 0)
+            cmp = fa.fileName().compare(fb.fileName(), Qt::CaseInsensitive);
+        return m_sortOrder == Qt::AscendingOrder ? cmp < 0 : cmp > 0;
+    });
+    for (const QString &p : sorted)
         addGroupedItem(hdr, p, base.relativeFilePath(p));
     hdr->setExpanded(true);
     m_showingResults = true;
@@ -4687,6 +4702,10 @@ void Explorer::runContentSearch()
     options.subfolders = m_searchSubfolders;
     options.hidden = m_model->filter().testFlag(QDir::Hidden);
     options.maxScanned = 2000;
+    // The size and date filters stay in force, also when the search is repeated
+    options.minBytes = static_cast<qint64>(m_searchMinMb) * 1024LL * 1024LL;
+    if (m_searchMaxDays > 0)
+        options.modifiedSince = QDateTime::currentDateTime().addDays(-m_searchMaxDays);
     const QStringList found = ExplorerExtras::findFiles(m_currentPath, options);
     QStringList names;
     bool below = false;
