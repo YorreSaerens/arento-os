@@ -55,6 +55,7 @@ private:
     QLabel *m_avStatus = nullptr;
     QLabel *m_sbStatus = nullptr;
     QLabel *m_encStatus = nullptr;
+    QStringList m_luksDevs; // from the last status refresh
     QProgressBar *m_scanBar = nullptr;
     QLabel *m_scanLog = nullptr;
     bool m_ufwActive = false;

@@ -1,4 +1,5 @@
 #include "apps.h"
+#include "displaybackend.h"
 #include "hardware.h"
 #include "icons.h"
 #include "accessibility.h"
@@ -33,7 +34,9 @@
 #include <QColorDialog>
 #include <QInputDialog>
 #include <QPainter>
+#include <QCloseEvent>
 #include <QMouseEvent>
+#include <QScreen>
 #include <QDir>
 #include <QFileInfo>
 #include <QStandardPaths>
@@ -2184,6 +2187,10 @@ ClockApp::ClockApp(QWidget *parent)
 
     connect(m_nav, &QListWidget::currentRowChanged, pages, &QStackedWidget::setCurrentIndex);
     m_nav->setCurrentRow(0);
+    // Start with the focus on the app itself, so no focus ring shows before Tab is used
+    setFocusPolicy(Qt::ClickFocus);
+    setProperty("arentoFocusSelf", true); // WinWindow would otherwise focus the navigation
+    setFocus();
 
     hl->addWidget(m_nav);
     hl->addWidget(pages, 1);
@@ -2857,159 +2864,6 @@ void ClockApp::addWorldClockCard(const QString &city, const QByteArray &tz)
 }
 
 // ============================================================================
-// 4. StoreApp (Arento Store met zoekbalk, categorieën, APT + Flatpak)
-// ============================================================================
-StoreApp::StoreApp(QWidget *parent)
-    : QWidget(parent)
-{
-    setWindowTitle("Arento Store");
-    resize(860, 580);
-
-    auto *vl = new QVBoxLayout(this);
-    vl->setContentsMargins(22, 18, 22, 18);
-    vl->setSpacing(12);
-
-    auto *hdrRow = new QHBoxLayout();
-    hdrRow->addWidget(new QLabel("<b style='font-size:20px;'>Arento Store</b>", this));
-    hdrRow->addStretch();
-    m_search = new QLineEdit(this);
-    m_search->setPlaceholderText("Zoek apps (VLC, Discord, Steam, GIMP...)");
-    m_search->setFixedWidth(280);
-    connect(m_search, &QLineEdit::textChanged, this, &StoreApp::rebuildCards);
-    hdrRow->addWidget(m_search);
-    vl->addLayout(hdrRow);
-
-    auto *catRow = new QHBoxLayout();
-    for (const char *cat : {"Alles", "Internet", "Hulpmiddelen", "Media", "Creatief", "Kantoor", "Ontwikkeling", "Gaming"}) {
-        auto *b = new QPushButton(cat, this);
-        b->setObjectName("catBtn");
-        b->setFocusPolicy(Qt::NoFocus);
-        const QString c = cat;
-        connect(b, &QPushButton::clicked, this, [this, c] { m_category = c; rebuildCards(); });
-        catRow->addWidget(b);
-    }
-    catRow->addStretch();
-    vl->addLayout(catRow);
-
-    auto *sc = new QScrollArea(this);
-    sc->setWidgetResizable(true);
-    sc->setFrameShape(QFrame::NoFrame);
-    m_cardsHost = new QWidget(sc);
-    sc->setWidget(m_cardsHost);
-    vl->addWidget(sc, 1);
-
-    setDarkTheme(false);
-    rebuildCards();
-}
-
-void StoreApp::setDarkTheme(bool dark)
-{
-    m_dark = dark;
-    if (dark) {
-        setStyleSheet(
-            "StoreApp, QScrollArea { background: #191919; color: #f3f3f3; }"
-            "QLineEdit { background: #26262b; color: #ffffff; border: 1px solid #3f3f46; border-radius: 14px; padding: 6px 12px; font-size: 12px; }"
-            "QPushButton#catBtn { background: #28282e; color: #f3f3f3; border: 1px solid #3c3c44; border-radius: 14px; padding: 5px 12px; font-size: 12px; }"
-            "QPushButton#catBtn:hover { background: #383842; }"
-            "QWidget#storeCard { background: #252529; border: 1px solid #35353c; border-radius: 10px; }"
-            "QPushButton#instBtn { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: bold; }");
-    } else {
-        setStyleSheet(
-            "StoreApp, QScrollArea { background: #f3f3f6; color: #1a1a1a; }"
-            "QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 14px; padding: 6px 12px; font-size: 12px; }"
-            "QPushButton#catBtn { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 14px; padding: 5px 12px; font-size: 12px; }"
-            "QPushButton#catBtn:hover { background: #e5f1fb; border-color: #0067c0; }"
-            "QWidget#storeCard { background: #ffffff; border: 1px solid #e2e2e8; border-radius: 10px; }"
-            "QPushButton#instBtn { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: bold; }");
-    }
-}
-
-void StoreApp::rebuildCards()
-{
-    if (m_cardsHost->layout()) {
-        while (QLayoutItem *it = m_cardsHost->layout()->takeAt(0)) {
-            if (it->widget()) it->widget()->deleteLater();
-            delete it;
-        }
-        delete m_cardsHost->layout();
-    }
-
-    auto *grid = new QGridLayout(m_cardsHost);
-    grid->setContentsMargins(0, 4, 4, 8);
-    grid->setSpacing(12);
-
-    struct Entry { const char *name; const char *cat; const char *desc; const char *cmd; const char *bin; const char *flatpakId; };
-    const Entry catalog[] = {
-        {"Zen Browser",     "Internet",     "Moderne, snelle open-source browser op Firefox-basis (MPL 2.0)", "flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo && flatpak install -y --user flathub app.zen_browser.zen", "zen-browser", "app.zen_browser.zen"},
-        {"LocalSend",       "Hulpmiddelen", "Open-source AirDrop: deel bestanden via Wi-Fi met pc/Android/iPhone (Apache 2.0)", "flatpak install -y --user flathub org.localsend.localsend_app", "localsend_app", "org.localsend.localsend_app"},
-        {"KDE Connect",     "Hulpmiddelen", "Koppel je telefoon aan je pc: meldingen, klembord & bestanden (GPLv2+)", "sudo apt update && sudo apt install -y kdeconnect", "kdeconnect-app", ""},
-        {"qBittorrent",     "Internet",     "Snelle, reclamevrije open-source torrent-client (GPLv2+)", "sudo apt update && sudo apt install -y qbittorrent", "qbittorrent", ""},
-        {"FileZilla",       "Internet",     "Betrouwbare FTP / SFTP-client voor servers en websites (GPLv2+)", "sudo apt update && sudo apt install -y filezilla", "filezilla", ""},
-        {"ONLYOFFICE",      "Kantoor",      "Modern Microsoft Office-alternatief voor .docx, .xlsx, .pptx (AGPLv3)", "flatpak install -y --user flathub org.onlyoffice.desktopeditors", "onlyoffice-desktopeditors", "org.onlyoffice.desktopeditors"},
-        {"LibreOffice",     "Kantoor",      "Tekstverwerker, spreadsheets en presentaties (MPL 2.0)", "sudo apt update && sudo apt install -y libreoffice", "libreoffice", ""},
-        {"Krita",           "Creatief",     "Professioneel digitaal tekenen en schilderen (GPLv3)", "sudo apt update && sudo apt install -y krita", "krita", ""},
-        {"Inkscape",        "Creatief",     "Vectorillustraties, SVG en logo-ontwerp (GPLv2+)", "sudo apt update && sudo apt install -y inkscape", "inkscape", ""},
-        {"Kdenlive",        "Creatief",     "Krachtige open-source video-editor met meerdere sporen (GPLv3)", "sudo apt update && sudo apt install -y kdenlive", "kdenlive", ""},
-        {"Blender",         "Creatief",     "Professioneel 3D-modelleren, animatie en rendering (GPLv2+)", "sudo apt update && sudo apt install -y blender", "blender", ""},
-        {"GIMP",            "Creatief",     "Krachtige fotobewerker (GPLv3)", "sudo apt update && sudo apt install -y gimp", "gimp", ""},
-        {"OBS Studio",      "Media",        "Scherm opnemen en livestreamen — wereldstandaard (GPLv2+)", "sudo apt update && sudo apt install -y obs-studio", "obs", ""},
-        {"VLC Mediaspeler", "Media",        "Video's en muziek afspelen in elk formaat (GPLv2+)", "sudo apt update && sudo apt install -y vlc", "vlc", ""},
-        {"VSCodium",        "Ontwikkeling", "100% open-source VS Code zonder telemetrie (MIT)", "flatpak install -y --user flathub com.vscodium.codium", "codium", "com.vscodium.codium"},
-        {"Zed",             "Ontwikkeling", "Razendsnelle moderne code-editor geschreven in Rust (GPLv3)", "flatpak install -y --user flathub dev.zed.Zed", "zed", "dev.zed.Zed"},
-        {"DBeaver",         "Ontwikkeling", "Universele database-tool voor SQL, PostgreSQL, MySQL & SQLite (Apache 2.0)", "flatpak install -y --user flathub io.dbeaver.DBeaverCommunity", "dbeaver", "io.dbeaver.DBeaverCommunity"},
-        {"Discord",         "Gaming",       "Spraak-, video- en tekstchat (via Flathub)", "flatpak install -y --user flathub com.discordapp.Discord", "discord", "com.discordapp.Discord"},
-        {"Steam",           "Gaming",       "PC-games en Proton voor Windows-games (via Flathub)", "flatpak install -y --user flathub com.valvesoftware.Steam", "steam", "com.valvesoftware.Steam"},
-    };
-
-    const QString q = m_search->text().trimmed().toLower();
-    int idx = 0;
-    for (const auto &e : catalog) {
-        if (m_category != "Alles" && m_category != e.cat) continue;
-        if (!q.isEmpty() && !QString(e.name).toLower().contains(q) && !QString(e.desc).toLower().contains(q)) continue;
-
-        auto *card = new QWidget(m_cardsHost);
-        card->setObjectName("storeCard");
-        auto *cl = new QVBoxLayout(card);
-        cl->setContentsMargins(14, 12, 14, 12);
-        cl->setSpacing(6);
-        cl->addWidget(new QLabel(QString("<b>%1</b>  <span style='color:#71717a;font-size:11px;'>• %2</span>").arg(e.name, e.cat), card));
-        auto *d = new QLabel(e.desc, card);
-        d->setWordWrap(true);
-        d->setStyleSheet("color: #71717a; font-size: 11px;");
-        cl->addWidget(d, 1);
-
-        const bool hasBin = !QStandardPaths::findExecutable(e.bin).isEmpty();
-        bool hasFlatpak = false;
-        if (!hasBin && e.flatpakId[0] != '\0') {
-            QProcess fpCheck;
-            fpCheck.start("flatpak", {"info", e.flatpakId});
-            if (fpCheck.waitForFinished(800) && fpCheck.exitCode() == 0)
-                hasFlatpak = true;
-        }
-        const bool installed = hasBin || hasFlatpak;
-        auto *btn = new QPushButton(installed ? "Openen \u2713" : "Installeren", card);
-        btn->setObjectName("instBtn");
-        const QString cmd = e.cmd;
-        const QString name = e.name;
-        const QString binName = e.bin;
-        const QString fpId = e.flatpakId;
-        connect(btn, &QPushButton::clicked, this, [this, installed, hasFlatpak, cmd, name, binName, fpId] {
-            if (installed) {
-                if (hasFlatpak) QProcess::startDetached("flatpak", {"run", fpId});
-                else QProcess::startDetached(binName, {});
-            } else {
-                emit installStarted(name);
-                QProcess::startDetached("x-terminal-emulator", {"-e", cmd + "; read -p 'Klaar. Druk op Enter...'"});
-            }
-        });
-        cl->addWidget(btn, 0, Qt::AlignRight);
-        grid->addWidget(card, idx / 2, idx % 2);
-        ++idx;
-    }
-    grid->setRowStretch((idx + 1) / 2, 1);
-}
-
-// ============================================================================
 // 5. LockScreen (Windows 11 Vergrendel- & Aanmeldscherm, Win+L)
 // ============================================================================
 namespace {
@@ -3186,7 +3040,7 @@ LockScreen::LockScreen(QWidget *parent)
     m_errLbl->setObjectName("lockErrorText");
     m_errLbl->setAlignment(Qt::AlignCenter);
     m_errLbl->setWordWrap(true);
-    m_errLbl->setFixedWidth(320);
+    m_errLbl->setFixedWidth(440); // the standard message fits on one line, as in Windows
     m_errLbl->setStyleSheet(lockTextStyle(15, 400));
     m_errOk = new QPushButton("OK", m_errorPanel);
     m_errOk->setObjectName("lockErrorOk");
@@ -3446,7 +3300,41 @@ void LockScreen::engage(const QRect &geometry)
     }
 
     m_engaged = true;
-    setGeometry(geometry);
+    if (DisplayBackend::isWayland()) {
+        QScreen *primary = QGuiApplication::screenAt(geometry.center());
+        if (!primary)
+            primary = QGuiApplication::primaryScreen();
+        setGeometry(primary ? primary->geometry() : geometry);
+
+        DisplayBackend::LayerSurfaceConfig cfg;
+        cfg.role = DisplayBackend::LayerRole::Overlay;
+        cfg.anchors = DisplayBackend::AnchorTop | DisplayBackend::AnchorBottom
+                    | DisplayBackend::AnchorLeft | DisplayBackend::AnchorRight;
+        cfg.exclusiveZone = -1;
+        cfg.keyboard = DisplayBackend::KeyboardInteractivity::Exclusive;
+        cfg.scope = QStringLiteral("arento-lockscreen");
+        cfg.screen = primary;
+        DisplayBackend::configureLayerSurface(this, cfg);
+
+        clearWaylandShields();
+        for (QScreen *scr : QGuiApplication::screens()) {
+            if (!scr || scr == primary)
+                continue;
+            auto *shield = new QWidget(nullptr, Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+            shield->setAttribute(Qt::WA_ShowWithoutActivating);
+            shield->setStyleSheet(QStringLiteral("background-color: #000000;"));
+            shield->setGeometry(scr->geometry());
+            DisplayBackend::LayerSurfaceConfig scfg = cfg;
+            scfg.keyboard = DisplayBackend::KeyboardInteractivity::None;
+            scfg.scope = QStringLiteral("arento-lockscreen-shield");
+            scfg.screen = scr;
+            DisplayBackend::configureLayerSurface(shield, scfg);
+            shield->show();
+            m_waylandShields.append(shield);
+        }
+    } else {
+        setGeometry(geometry);
+    }
     resetToClock();
     show();
     keepOnTop();
@@ -3457,6 +3345,31 @@ void LockScreen::engage(const QRect &geometry)
         connect(m_guardTimer, &QTimer::timeout, this, &LockScreen::keepOnTop);
     }
     m_guardTimer->start();
+}
+
+LockScreen::~LockScreen()
+{
+    clearWaylandShields();
+}
+
+void LockScreen::clearWaylandShields()
+{
+    for (QWidget *shield : m_waylandShields) {
+        if (shield) {
+            shield->hide();
+            shield->deleteLater();
+        }
+    }
+    m_waylandShields.clear();
+}
+
+void LockScreen::closeEvent(QCloseEvent *e)
+{
+    if (m_engaged) {
+        e->ignore();
+        return;
+    }
+    QWidget::closeEvent(e);
 }
 
 bool LockScreen::accessibilityToolOpen() const
@@ -3835,14 +3748,19 @@ void LockScreen::rejectAttempt(const QString &message)
     m_passEdit->hide();
     m_optionsLink->hide();
     m_optionsRow->hide();
-    m_errLbl->setText(message);
+    // A wrapped label inside a centred layout only gets one line of height unless told otherwise
+    auto showError = [this](const QString &text) {
+        m_errLbl->setText(text);
+        m_errLbl->setMinimumHeight(m_errLbl->heightForWidth(m_errLbl->width()));
+    };
+    showError(message);
     m_errorPanel->show();
     // Slow down guessing: after 3 failures wait 2 s, 4 s, ... up to 30 s.
     if (m_failedAttempts >= 3) {
         const int waitMs = qMin(30000, 2000 * (m_failedAttempts - 2));
         m_passEdit->setEnabled(false);
         m_errOk->setEnabled(false);
-        m_errLbl->setText(message + QString(" Wacht %1 seconden.").arg(waitMs / 1000));
+        showError(message + QString(" Wacht %1 seconden.").arg(waitMs / 1000));
         QTimer::singleShot(waitMs, this, [this] {
             m_passEdit->setEnabled(true);
             m_errOk->setEnabled(true);
@@ -3880,6 +3798,7 @@ void LockScreen::finishUnlock()
         m_magnifier->toggleOpen();
     if (m_osk && m_osk->isVisible())
         m_osk->hide();
+    clearWaylandShields();
     hide();
     emit unlocked();
 }
@@ -4111,7 +4030,7 @@ OobeWizard::OobeWizard(QWidget *parent)
             QString activeName;
             const QStringList stLines = stOut.split('\n', Qt::SkipEmptyParts);
             for (const QString &ln : stLines) {
-                const QStringList parts = ln.split(':');
+                const QStringList parts = SysBackends::splitNmcliTerse(ln);
                 if (parts.size() >= 3 && parts[1] == "connected") {
                     wiredConnected = true;
                     activeName = parts[2] + " (" + parts[0] + ")";
@@ -4128,7 +4047,7 @@ OobeWizard::OobeWizard(QWidget *parent)
                 wifiList->clear();
                 const QStringList lines = wpOut.split('\n', Qt::SkipEmptyParts);
                 for (const QString &ln : lines) {
-                    const QStringList parts = ln.split(':');
+                    const QStringList parts = SysBackends::splitNmcliTerse(ln);
                     if (parts.size() >= 2 && !parts[0].trimmed().isEmpty()) {
                         const QString sec = parts.size() >= 3 && !parts[2].isEmpty() ? parts[2] : "Open";
                         auto *it = new QListWidgetItem(QString("📶  %1   (%2%  •  %3)").arg(parts[0], parts[1], sec));

@@ -72,6 +72,10 @@
 #include <QCheckBox>
 #include <QPushButton>
 #include "asyncproc.h"
+#include "asynctask.h"
+#include <QImageIOHandler>
+#include <QSet>
+#include <QEventLoopLocker>
 #include <QCache>
 #include <QMutex>
 #include <QMutexLocker>
@@ -96,6 +100,24 @@ bool isVirtualUri(const QString &p)
 {
     return p == kThisPcUri || p == kGalleryUri || p == kNetworkUri
         || p.startsWith(kTagUriPrefix) || p == kGvfsConnectUri;
+}
+
+// Archives being written right now (archiveTargetKey paths): two tools must never write the same file
+QSet<QString> &busyArchiveTargets()
+{
+    static QSet<QString> targets;
+    return targets;
+}
+
+// AsyncProc on the application: the follow-up still runs when the last window is closed
+// meanwhile (the locker keeps the event loop alive until the program has finished).
+void runKeepAlive(const QString &program, const QStringList &args,
+                  std::function<void(int, const QString &, const QString &)> onDone, int timeoutMs)
+{
+    auto lock = std::make_shared<QEventLoopLocker>();
+    AsyncProc::run(program, args, qApp, [lock, onDone](int code, const QString &out, const QString &err) {
+        if (onDone) onDone(code, out, err);
+    }, timeoutMs);
 }
 
 // Item views that start a real file drag (text/uri-list) instead of the model's default drag
@@ -240,14 +262,84 @@ QString formatSize(qint64 bytes)
     return QString("%1 GB").arg(bytes / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
 }
 
+// File views of both panes: each pane has its own QFileSystemModel
+QString filePathOf(const QModelIndex &index)
+{
+    const auto *model = qobject_cast<const QFileSystemModel *>(index.model());
+    return model ? model->filePath(index) : QString();
+}
+
+bool isDirAt(const QModelIndex &index)
+{
+    const auto *model = qobject_cast<const QFileSystemModel *>(index.model());
+    return model && model->isDir(index);
+}
+
 QString trashFilesDir()
 {
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash/files";
 }
 
-QString trashInfoDir()
+// The "files" directory of the trash that `dir` is: the home Prullenbak (also before Trash/files
+// exists on a fresh profile) or a per-volume trash ($topdir/.Trash-$uid, $topdir/.Trash/$uid).
+// Empty when `dir` is no trash folder.
+QString trashFilesDirFor(const QString &dir)
 {
-    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/Trash/info";
+    if (dir.isEmpty())
+        return {};
+    if (QDir::cleanPath(dir) == QDir::cleanPath(trashFilesDir()))
+        return trashFilesDir();
+    const QString canon = QFileInfo(trashFilesDir()).canonicalFilePath();
+    const QString dirCanon = QFileInfo(dir).canonicalFilePath();
+    if (!canon.isEmpty() && dirCanon == canon)
+        return trashFilesDir();
+    const unsigned uid = unsigned(::getuid());
+    if (!dirCanon.isEmpty() && FileOps::isVolumeTrashFilesDir(dirCanon, uid)
+        && FileOps::isOwnTrashFilesDir(dirCanon, uid)) {
+        // Only at the top of a volume: a backup copy of a .Trash-$uid folder is an ordinary folder
+        const QString topDir = QFileInfo(FileOps::trashRootForFiles(dirCanon)).path();
+        if (QStorageInfo(topDir).rootPath() == topDir)
+            return dirCanon;
+    }
+    return {};
+}
+
+bool isTrashFolder(const QString &dir)
+{
+    return !trashFilesDirFor(dir).isEmpty();
+}
+
+// The trash "files" directory that holds `path` (at any depth); empty when it is not trashed
+QString trashFilesDirContaining(const QString &path)
+{
+    QString dir = QFileInfo(path).absolutePath();
+    for (;;) {
+        const QString trash = trashFilesDirFor(dir);
+        if (!trash.isEmpty())
+            return FileOps::isInsideDir(path, trash) ? trash : QString();
+        const QString up = QFileInfo(dir).absolutePath();
+        if (up == dir)
+            return QString();
+        dir = up;
+    }
+}
+
+// Put files on the system clipboard so other apps / file managers / Explorer windows can paste
+void publishClipboard(const QStringList &paths, bool cut)
+{
+    QList<QUrl> urls;
+    QByteArray gnome = cut ? "cut" : "copy";
+    for (const QString &p : paths) {
+        const QUrl u = QUrl::fromLocalFile(p);
+        urls << u;
+        gnome += '\n' + u.toEncoded();
+    }
+    auto *mime = new QMimeData;
+    mime->setUrls(urls);
+    mime->setText(paths.join('\n'));
+    mime->setData("x-special/gnome-copied-files", gnome);
+    mime->setData("application/x-kde-cutselection", cut ? "1" : "0");
+    QApplication::clipboard()->setMimeData(mime);
 }
 } // namespace
 
@@ -282,7 +374,9 @@ public:
         }
         const int indent = index.data(kNavDepthRole).toInt() * kNavIndentPx + kNavChevronPx;
         QStyleOptionViewItem opt(option);
-        opt.rect.adjust(indent, 0, 0, 0);
+        // Long names are elided; the room of the pin stays free so it never leaves the pane
+        opt.rect.adjust(indent, 0, index.data(kNavPinnedRole).toBool() ? -26 : 0, 0);
+        opt.textElideMode = Qt::ElideRight;
         QStyledItemDelegate::paint(painter, opt, index);
 
         const QColor ink = dark ? QColor("#c8c8c8") : QColor("#5f5f5f");
@@ -305,7 +399,8 @@ public:
         if (index.data(kNavSeparatorRole).toBool())
             return QSize(10, 9);
         QSize s = QStyledItemDelegate::sizeHint(option, index);
-        s.rwidth() += index.data(kNavDepthRole).toInt() * kNavIndentPx + kNavChevronPx + 24;
+        // The row is as wide as the pane (the view stretches it), however long the name is
+        s.setWidth(1);
         return s;
     }
 
@@ -476,7 +571,8 @@ void setFluentButton(QAbstractButton *b, const QString &key, const QString &labe
 Explorer::Explorer(const QString &startPath, QWidget *parent)
     : QWidget(parent)
     , m_tabs(new QTabBar(this))
-    , m_model(new QFileSystemModel(this))
+    , m_model(new ExplorerFsModel(this))
+    , m_splitModel(new ExplorerFsModel(this))
     , m_view(new FileDragListView(this))
     , m_treeView(new FileDragTreeView(this))
     , m_thisPcPage(new QScrollArea(this))
@@ -574,6 +670,9 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         contentAct->setChecked(m_contentSearchMode);
         connect(contentAct, &QAction::triggered, this, [this](bool on) {
             m_contentSearchMode = on;
+            ++*m_searchGeneration; // a running content search no longer applies
+            m_contentSearch = false;
+            if (!on) applyNameFilters(); // drop a content result filter
             m_status->setText(on ? "Zoeken in bestandsinhoud: typ een term en druk op Enter"
                                  : "Zoeken op bestandsnaam");
         });
@@ -799,6 +898,9 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
             if (on) f |= QDir::Hidden;
             else f &= ~QDir::Hidden;
             m_model->setFilter(f);
+            m_splitModel->setFilter(f);
+            if (searchActive() || m_groupByMode != GroupByMode::None)
+                applyNameFilters();
         });
         m.addAction("Kolommen aanpassen...", this, [this, btnView] {
             showDetailsColumnMenu(m_treeView->header()->mapFromGlobal(btnView->mapToGlobal(QPoint(0, btnView->height()))));
@@ -808,11 +910,13 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     connect(btnDetails, &QPushButton::clicked, this, &Explorer::toggleDetailsPane);
 
     // 4. File model + Icon/List View + Details TreeView + Deze pc Drive View
-    m_model->setIconProvider(sharedIconProvider());
-    m_model->setFilter(QDir::AllDirs | QDir::Files | QDir::Drives | QDir::NoDotAndDotDot);
-    m_model->setRootPath(QDir::rootPath());
-    m_model->setReadOnly(false);
-    m_model->setNameFilterDisables(false);
+    for (ExplorerFsModel *model : {m_model, m_splitModel}) {
+        model->setIconProvider(sharedIconProvider());
+        model->setFilter(QDir::AllDirs | QDir::Files | QDir::Drives | QDir::NoDotAndDotDot);
+        model->setRootPath(QDir::rootPath());
+        model->setReadOnly(false);
+        model->setNameFilterDisables(false);
+    }
 
     // Icon / List view
     m_view->setModel(m_model);
@@ -862,6 +966,11 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_treeView->setColumnWidth(0, 320);
     m_treeView->setColumnWidth(1, 100);
     m_treeView->setColumnWidth(2, 130);
+    for (int i = 0; i < ExplorerFsModel::extraColumnKeys().size(); ++i) {
+        const int column = ExplorerFsModel::kFirstExtraColumn + i;
+        m_treeView->setColumnWidth(column, 110);
+        m_treeView->setColumnHidden(column, !isExtraColumnVisible(ExplorerFsModel::extraColumnKeys().at(i)));
+    }
 
     // Collapsible Group-By & Tag-Filter Tree Widget (page 5)
     m_groupedTree = new QTreeWidget(this);
@@ -879,18 +988,10 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     connect(m_groupedTree, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
         popupContextMenu(QPersistentModelIndex(), m_groupedTree->viewport()->mapToGlobal(pos));
     });
-    connect(m_groupedTree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item, int) {
-        if (!item) return;
-        const QString p = item->data(0, Qt::UserRole).toString();
-        if (p.isEmpty()) return;
-        const QFileInfo fi(p);
-        if (fi.isDir()) navigate(p);
-        else {
-            const QModelIndex idx = m_model->index(p);
-            if (idx.isValid()) openItem(idx);
-            else QDesktopServices::openUrl(QUrl::fromLocalFile(p));
-        }
-    });
+    connect(m_groupedTree, &QTreeWidget::itemDoubleClicked, this,
+            [this](QTreeWidgetItem *item, int) { openGroupedItem(item); });
+    m_groupedTree->installEventFilter(this);
+    connect(m_groupedTree, &QTreeWidget::itemSelectionChanged, this, [this] { updateDetailsPane(); });
 
     // Deze pc, Galerij & Netwerk pages
     for (auto *sa : {m_thisPcPage, m_galleryPage, m_networkPage}) {
@@ -919,6 +1020,8 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
 
     // 5. Left navigation pane (Windows 11 layout; right-click Unpin / Safe Eject / Netwerk)
     m_places->setObjectName("navPane");
+    // Like Windows 11 the navigation pane never scrolls sideways: long names are elided
+    m_places->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_places->setMinimumWidth(185);
     m_places->setMaximumWidth(260);
     m_places->setIconSize(QSize(16, 16));
@@ -1119,7 +1222,9 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     auto *splitDragView = new FileDragTreeView(m_paneSplitter);
     splitDragView->dragStarter = [this](QAbstractItemView *v) { startFileDrag(v); };
     m_splitView = splitDragView;
-    m_splitView->setModel(m_model);
+    m_splitView->setModel(m_splitModel);
+    for (int column = ExplorerFsModel::kFirstExtraColumn; column < m_splitModel->columnCount(); ++column)
+        m_splitView->setColumnHidden(column, true);
     m_splitView->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_splitView->setDragEnabled(true);
     m_splitView->setAcceptDrops(true);
@@ -1133,11 +1238,8 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_splitView->setIconSize(QSize(20, 20));
     m_splitView->header()->setSectionsMovable(true);
     m_splitView->header()->setStretchLastSection(true);
-    connect(m_splitView, &QTreeView::doubleClicked, this, [this](const QModelIndex &idx) {
-        const QString p = m_model->filePath(idx);
-        if (m_model->isDir(idx)) m_splitView->setRootIndex(m_model->index(p));
-        else openItem(idx);
-    });
+    connect(m_splitView, &QTreeView::doubleClicked, this,
+            [this](const QModelIndex &idx) { openInView(m_splitView, idx); });
     m_splitView->hide();
     m_paneSplitter->addWidget(m_splitView);
     // Remember which pane the user worked in last: Ctrl+C, Ctrl+Shift+C, Delete, F2 ... act there
@@ -1145,7 +1247,8 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         if (!now || !m_splitView) return;
         if (now == m_splitView || m_splitView->isAncestorOf(now))
             setSplitPaneActive(true);
-        else if (now == m_view || now == m_treeView || m_view->isAncestorOf(now) || m_treeView->isAncestorOf(now))
+        else if (now == m_view || now == m_treeView || m_view->isAncestorOf(now) || m_treeView->isAncestorOf(now)
+                 || (m_groupedTree && (now == m_groupedTree || m_groupedTree->isAncestorOf(now))))
             setSplitPaneActive(false);
     });
     connect(m_splitView->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
@@ -1238,6 +1341,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     });
     connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString &t) {
         m_searchQuery = t.trimmed();
+        m_contentSearch = false;
         applyNameFilters();
     });
     connect(m_places, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
@@ -1251,13 +1355,16 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
             QDir().mkpath(p);
         navigate(p);
     });
-    connect(m_model, &QFileSystemModel::fileRenamed, this, [this](const QString &dir, const QString &oldName, const QString &newName) {
-        UndoEntry u;
-        u.kind = UndoEntry::Rename;
-        u.pairs.append({QDir(dir).filePath(oldName), QDir(dir).filePath(newName)});
-        m_undoStack.append(u);
-        m_redoStack.clear();
-    });
+    for (ExplorerFsModel *model : {m_model, m_splitModel}) {
+        connect(model, &QFileSystemModel::fileRenamed, this, [this](const QString &dir, const QString &oldName, const QString &newName) {
+            UndoEntry u;
+            u.kind = UndoEntry::Rename;
+            u.pairs.append({QDir(dir).filePath(oldName), QDir(dir).filePath(newName)});
+            m_undoStack.append(u);
+            m_redoStack.clear();
+        });
+        connect(model, &QFileSystemModel::directoryLoaded, this, &Explorer::updateStatus);
+    }
     connect(m_view, &QListView::doubleClicked, this, &Explorer::openItem);
     connect(m_view, &QListView::customContextMenuRequested, this, &Explorer::showContextMenu);
     connect(m_treeView, &QTreeView::doubleClicked, this, &Explorer::openItem);
@@ -1270,7 +1377,6 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         updateStatus();
         updateDetailsPane();
     });
-    connect(m_model, &QFileSystemModel::directoryLoaded, this, &Explorer::updateStatus);
 
     setDarkTheme(false);
     addTab(startPath.isEmpty() ? QDir::homePath() : startPath);
@@ -1587,6 +1693,9 @@ void Explorer::populateMoreMenu(QMenu *m)
     contentAct->setChecked(m_contentSearchMode);
     connect(contentAct, &QAction::triggered, this, [this](bool on) {
         m_contentSearchMode = on;
+        ++*m_searchGeneration;
+        m_contentSearch = false;
+        if (!on) applyNameFilters();
         m_status->setText(on ? "Zoeken in bestandsinhoud: typ een term en druk op Enter"
                              : "Zoeken op bestandsnaam");
     });
@@ -1731,6 +1840,35 @@ bool Explorer::eventFilter(QObject *watched, QEvent *event)
             return true;
         }
     }
+    if (event->type() == QEvent::KeyPress
+        && (watched == m_view || watched == m_treeView || watched == m_groupedTree
+            || (m_splitView && watched == m_splitView))) {
+        auto *ke = static_cast<QKeyEvent *>(event);
+        if ((ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter)
+            && (ke->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier) {
+            if (watched == m_groupedTree) {
+                openGroupedItem(m_groupedTree->currentItem());
+                return true;
+            }
+            auto *view = static_cast<QAbstractItemView *>(watched);
+            QList<QPersistentModelIndex> selected;
+            for (const QModelIndex &i : view->selectionModel()->selectedIndexes()) {
+                if (i.column() == 0) selected << i;
+            }
+            if (selected.isEmpty() && view->currentIndex().isValid())
+                selected << view->currentIndex().siblingAtColumn(0);
+            // Several items: folders open in their own tabs, so none of them replaces the others
+            const bool several = selected.size() > 1;
+            QStringList folders;
+            for (const QPersistentModelIndex &i : selected) {
+                if (several && isDirAt(i)) folders << filePathOf(i);
+                else openInView(view, i);
+            }
+            for (const QString &folder : folders)
+                addTab(folder);
+            return true;
+        }
+    }
     if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove || event->type() == QEvent::Drop) {
         const bool fileViewport = watched == m_view->viewport() || watched == m_treeView->viewport()
             || (m_splitView && watched == m_splitView->viewport()) || watched == m_places->viewport();
@@ -1761,14 +1899,45 @@ bool Explorer::eventFilter(QObject *watched, QEvent *event)
             else if (watched == m_treeView->viewport()) view = m_treeView;
             if (view) {
                 const QModelIndex idx = view->indexAt(me->position().toPoint());
-                if (idx.isValid() && m_model->isDir(idx)) {
-                    addTab(m_model->filePath(idx));
+                if (idx.isValid() && isDirAt(idx)) {
+                    addTab(filePathOf(idx));
                     return true;
                 }
             }
         }
     }
     return QWidget::eventFilter(watched, event);
+}
+
+void Explorer::openInView(QAbstractItemView *view, const QModelIndex &index)
+{
+    if (!index.isValid()) return;
+    if (m_splitView && view == m_splitView && isDirAt(index)) {
+        const QString path = filePathOf(index);
+        // The opened folder must not stay selected out of sight: Delete would still act on it
+        m_splitView->clearSelection();
+        m_splitView->selectionModel()->clearCurrentIndex();
+        m_splitView->setRootIndex(m_splitModel->index(path));
+        // The selection change fired while the old folder was still the root
+        updateDetailsPane();
+        updateStatus();
+    } else {
+        openItem(index);
+    }
+}
+
+void Explorer::openGroupedItem(QTreeWidgetItem *item)
+{
+    if (!item) return;
+    const QString p = item->data(0, Qt::UserRole).toString();
+    if (p.isEmpty()) return;
+    if (QFileInfo(p).isDir()) {
+        navigate(p);
+        return;
+    }
+    const QModelIndex idx = m_model->index(p);
+    if (idx.isValid()) openItem(idx);
+    else QDesktopServices::openUrl(QUrl::fromLocalFile(p));
 }
 
 void Explorer::keyPressEvent(QKeyEvent *event)
@@ -1839,7 +2008,7 @@ void Explorer::setSplitPaneActive(bool split)
 QString Explorer::activePanePath() const
 {
     if (m_splitView && m_splitViewVisible && m_splitPaneFocused && m_splitView->rootIndex().isValid())
-        return m_model->filePath(m_splitView->rootIndex());
+        return filePathOf(m_splitView->rootIndex());
     return m_currentPath;
 }
 
@@ -1854,6 +2023,15 @@ QModelIndexList Explorer::selectedFileIndexes() const
 {
     QModelIndexList out;
     auto *v = focusedFileView();
+    if (!v && m_viewStack->currentIndex() == 5 && m_groupedTree) {
+        for (const QTreeWidgetItem *item : m_groupedTree->selectedItems()) {
+            const QString p = item->data(0, Qt::UserRole).toString();
+            const QModelIndex idx = p.isEmpty() ? QModelIndex() : m_model->index(p);
+            if (idx.isValid())
+                out << idx;
+        }
+        return out;
+    }
     if (!v || !v->selectionModel())
         return out;
     for (const QModelIndex &i : v->selectionModel()->selectedIndexes()) {
@@ -1944,6 +2122,13 @@ void Explorer::rebuildPlaces()
         addPlace("Tag: " + lbl, colorDotIcon(tagColorForName(lbl)), kTagUriPrefix + lbl, 0);
 
     addPlace("Prullenbak", WinIcons::trash(16), trashFilesDir(), 0);
+    // Trash folders of other volumes (freedesktop: $topdir/.Trash-$uid and $topdir/.Trash/$uid)
+    for (const DriveVolume &v : driveVolumes()) {
+        for (const QString &tdir : FileOps::volumeTrashFilesDirs(v.mountPoint, unsigned(::getuid()))) {
+            const QString vname = v.label.isEmpty() ? QFileInfo(v.mountPoint).fileName() : v.label;
+            addPlace("Prullenbak (" + (vname.isEmpty() ? v.mountPoint : vname) + ")", WinIcons::trash(16), tdir, 0);
+        }
+    }
 }
 
 void Explorer::rebuildBreadcrumbs(const QString &path)
@@ -2152,55 +2337,160 @@ void Explorer::rebuildThisPcPage()
     m_thisPcPage->setWidget(container);
 }
 
+bool Explorer::searchActive() const
+{
+    return !m_searchQuery.isEmpty() || !m_typeFilters.isEmpty() || m_searchMinMb > 0 || m_searchMaxDays > 0;
+}
+
+// Size, date, subfolder and name-plus-type searches cannot be expressed as name filters
+bool Explorer::searchNeedsScan() const
+{
+    const bool deep = m_searchSubfolders && (!m_searchQuery.isEmpty() || m_searchMinMb > 0 || m_searchMaxDays > 0);
+    return searchActive() && (deep || m_searchMinMb > 0 || m_searchMaxDays > 0
+                              || (!m_searchQuery.isEmpty() && !m_typeFilters.isEmpty()));
+}
+
 void Explorer::applyNameFilters()
 {
-    if (m_groupByMode != GroupByMode::None && !isVirtualUri(m_currentPath)) {
+    ++*m_searchGeneration; // a running content search must not overwrite the new filter
+    if (isVirtualUri(m_currentPath) || !QDir(m_currentPath).exists()) {
+        m_model->setNameFilters({});
+        return;
+    }
+    // A content search stays one: a name filter would drop its matches
+    if (m_contentSearch && !m_searchQuery.isEmpty()) {
+        runContentSearch();
+        return;
+    }
+    const bool deep = m_searchSubfolders && (!m_searchQuery.isEmpty() || m_searchMinMb > 0 || m_searchMaxDays > 0);
+    const bool needScan = searchNeedsScan();
+    if (m_groupByMode != GroupByMode::None && !needScan) {
+        m_model->setNameFilters({});
         rebuildGroupedView();
         return;
     }
-
-    if ((m_searchMinMb > 0 || m_searchMaxDays > 0) && !isVirtualUri(m_currentPath) && QDir(m_currentPath).exists()) {
-        const qint64 minBytes = static_cast<qint64>(m_searchMinMb) * 1024LL * 1024LL;
-        const QDateTime cutoff = (m_searchMaxDays > 0) ? QDateTime::currentDateTime().addDays(-m_searchMaxDays) : QDateTime();
-        QStringList matched;
-        const auto flags = m_searchSubfolders ? QDirIterator::Subdirectories : QDirIterator::NoIteratorFlags;
-        QDirIterator it(m_currentPath, QDir::Files | QDir::NoDotAndDotDot, flags);
-        int scanned = 0;
-        while (it.hasNext() && scanned < 600) {
-            it.next();
-            ++scanned;
-            const QFileInfo fi = it.fileInfo();
-            if (minBytes > 0 && fi.size() < minBytes) continue;
-            if (cutoff.isValid() && fi.lastModified() < cutoff) continue;
-            if (!m_searchQuery.isEmpty() && !fi.fileName().contains(m_searchQuery, Qt::CaseInsensitive)) continue;
-            if (!m_typeFilters.isEmpty()) {
-                bool typeOk = false;
-                for (const QString &pat : m_typeFilters) {
-                    const QString ext = pat.startsWith("*.") ? pat.mid(2) : pat;
-                    if (fi.suffix().compare(ext, Qt::CaseInsensitive) == 0) { typeOk = true; break; }
-                }
-                if (!typeOk) continue;
-            }
-            matched << fi.fileName();
-        }
-        m_model->setNameFilters(matched.isEmpty() ? QStringList{"__no_match__"} : matched);
-        m_status->setText(QString("Filter actief: %1 item(s) gevonden").arg(matched.size()));
+    if (m_showingResults && !needScan) {
+        m_showingResults = false;
+        m_viewStack->setCurrentIndex(m_viewMode == 3 ? 1 : 0);
+        updateStatus();
+    }
+    if (!searchActive()) {
+        m_model->setNameFilters({});
         return;
     }
 
+    if (needScan) {
+        ExplorerExtras::SearchOptions options;
+        options.text = m_searchQuery;
+        options.types = m_typeFilters;
+        options.minBytes = static_cast<qint64>(m_searchMinMb) * 1024LL * 1024LL;
+        if (m_searchMaxDays > 0)
+            options.modifiedSince = QDateTime::currentDateTime().addDays(-m_searchMaxDays);
+        options.subfolders = deep;
+        options.hidden = m_model->filter().testFlag(QDir::Hidden);
+        const QStringList found = ExplorerExtras::findFiles(m_currentPath, options);
+        QStringList names;
+        bool below = false;
+        for (const QString &p : found) {
+            const QFileInfo fi(p);
+            below = below || fi.absolutePath() != m_currentPath;
+            names << ExplorerExtras::escapeNameFilter(fi.fileName());
+        }
+        // Nothing found is shown as an empty result list: any placeholder name filter could match a file
+        if (below || found.isEmpty() || m_groupByMode != GroupByMode::None) {
+            showSearchResults(found);
+            return;
+        }
+        if (m_showingResults) {
+            m_showingResults = false;
+            m_viewStack->setCurrentIndex(m_viewMode == 3 ? 1 : 0);
+        }
+        m_model->setNameFilters(names);
+        m_status->setText(QString("Filter actief: %1 item(s) gevonden").arg(names.size()));
+        return;
+    }
+
+    const QString query = ExplorerExtras::escapeNameFilter(m_searchQuery);
     QStringList combined;
     if (m_typeFilters.isEmpty()) {
-        if (!m_searchQuery.isEmpty())
-            combined << QString("*%1*").arg(m_searchQuery);
+        combined << QString("*%1*").arg(query);
     } else if (m_searchQuery.isEmpty()) {
         combined = m_typeFilters;
     } else {
         for (const QString &extPat : m_typeFilters) {
             const QString suffix = extPat.startsWith('*') ? extPat.mid(1) : extPat;
-            combined << QString("*%1*%2").arg(m_searchQuery, suffix);
+            combined << QString("*%1*%2").arg(query, suffix);
         }
     }
     m_model->setNameFilters(combined);
+}
+
+void Explorer::showSearchResults(const QStringList &paths)
+{
+    // The folder views only show direct children: list deeper results on the grouped page
+    m_model->setNameFilters({});
+    m_groupedTree->clear();
+    // Same column visibility as the grouped folder view: hidden columns must not start media probes
+    static const QStringList extraKeys = {"rechten", "auteur", "afmetingen", "duur", "bitrate"};
+    for (int i = 0; i < extraKeys.size(); ++i)
+        m_groupedTree->setColumnHidden(4 + i, !isExtraColumnVisible(extraKeys[i]));
+    const QDir base(m_currentPath);
+    // Honour the chosen sort column and direction (0 name, 1 size, 2 type, 3 modified)
+    QStringList sorted = paths;
+    std::stable_sort(sorted.begin(), sorted.end(), [this](const QString &a, const QString &b) {
+        const QFileInfo fa(a), fb(b);
+        int cmp = 0;
+        if (m_sortColumn == 1 && fa.size() != fb.size())
+            cmp = fa.size() < fb.size() ? -1 : 1;
+        else if (m_sortColumn == 2)
+            cmp = fa.suffix().compare(fb.suffix(), Qt::CaseInsensitive);
+        else if (m_sortColumn == 3 && fa.lastModified() != fb.lastModified())
+            cmp = fa.lastModified() < fb.lastModified() ? -1 : 1;
+        if (cmp == 0)
+            cmp = fa.fileName().compare(fb.fileName(), Qt::CaseInsensitive);
+        return m_sortOrder == Qt::AscendingOrder ? cmp < 0 : cmp > 0;
+    });
+    if (m_groupByMode != GroupByMode::None && !sorted.isEmpty()) {
+        addGroups(sorted, &base);
+    } else {
+        auto *hdr = new QTreeWidgetItem(m_groupedTree);
+        hdr->setText(0, QString("Zoekresultaten (%1)").arg(paths.size()));
+        QFont bf = hdr->font(0);
+        bf.setBold(true);
+        hdr->setFont(0, bf);
+        hdr->setFirstColumnSpanned(true);
+        for (const QString &p : sorted)
+            addGroupedItem(hdr, p, base.relativeFilePath(p));
+        hdr->setExpanded(true);
+    }
+    m_showingResults = true;
+    m_viewStack->setCurrentIndex(5);
+    m_status->setText(QString("%1 item(s) gevonden").arg(paths.size()));
+}
+
+void Explorer::addGroupedItem(QTreeWidgetItem *parent, const QString &path, const QString &label)
+{
+    const QFileInfo fi(path);
+    auto *child = new QTreeWidgetItem(parent);
+    child->setIcon(0, fi.isDir() ? WinIcons::folder(16) : WinIcons::fileDoc(16));
+    child->setText(0, label);
+    child->setText(1, fi.isDir() ? "" : formatSize(fi.size()));
+    child->setText(2, fi.isDir() ? "Bestandsmap" : (fi.suffix().isEmpty() ? "Bestand" : fi.suffix().toUpper()));
+    child->setText(3, fi.lastModified().toString("dd-MM-yyyy HH:mm"));
+    child->setData(0, Qt::UserRole, fi.absoluteFilePath());
+    for (int i = 0; i < ExplorerFsModel::extraColumnKeys().size(); ++i) {
+        const int column = ExplorerFsModel::kFirstExtraColumn + i;
+        if (m_groupedTree->isColumnHidden(column))
+            continue;
+        // The index dies with the item when the view is rebuilt before ffprobe answers
+        const QPersistentModelIndex cell = m_groupedTree->model()->index(
+            parent->indexOfChild(child), column,
+            m_groupedTree->model()->index(m_groupedTree->indexOfTopLevelItem(parent), 0));
+        child->setText(column, m_model->extraText(fi, column, [this, cell, path, column] {
+            if (cell.isValid())
+                m_groupedTree->model()->setData(cell, m_model->extraText(QFileInfo(path), column));
+        }));
+    }
 }
 
 void Explorer::addTab(const QString &path)
@@ -2215,8 +2505,10 @@ void Explorer::addTab(const QString &path)
     closeBtn->setToolTip("Tabblad sluiten (Ctrl+W)");
     closeBtn->setAccessibleName("Tabblad sluiten");
     // Small Fluent "dismiss" glyph; the text glyph stays when the icon font is missing
-    if (FluentFont::tag(closeBtn, "close", 10))
+    if (FluentFont::tag(closeBtn, "close", 10)) {
         FluentFont::retint(closeBtn, m_dark);
+        closeBtn->setText(QString()); // otherwise the tab shows two crosses
+    }
     connect(closeBtn, &QPushButton::clicked, this, [this, closeBtn] {
         for (int i = 0; i < m_tabs->count(); ++i) {
             if (m_tabs->tabButton(i, QTabBar::RightSide) == closeBtn) {
@@ -2281,7 +2573,7 @@ void Explorer::toggleSplitView()
     if (m_splitView) {
         m_splitView->setVisible(m_splitViewVisible);
         if (m_splitViewVisible) {
-            m_splitView->setRootIndex(m_model->index(currentDirPath()));
+            m_splitView->setRootIndex(m_splitModel->index(currentDirPath()));
             if (m_paneSplitter)
                 m_paneSplitter->setSizes({440, 440});
         }
@@ -2293,9 +2585,14 @@ void Explorer::setGroupByMode(GroupByMode mode)
 {
     m_groupByMode = mode;
     if (mode == GroupByMode::None) {
-        if (!isVirtualUri(m_currentPath))
+        if (!isVirtualUri(m_currentPath)) {
+            m_showingResults = false;
             m_viewStack->setCurrentIndex(m_viewMode == 3 ? 1 : 0);
+        }
         m_status->setText("Groepering uitgeschakeld");
+        // Matches in subfolders stay listed
+        if (!isVirtualUri(m_currentPath) && searchActive())
+            applyNameFilters();
         return;
     }
     if (!isVirtualUri(m_currentPath)) {
@@ -2377,14 +2674,26 @@ void Explorer::setExtraColumnVisible(const QString &colKey, bool visible)
     cfg.setValue("explorer/extraCol/" + colKey, visible);
     static const QStringList extraKeys = {"rechten", "auteur", "afmetingen", "duur", "bitrate"};
     const int idx = extraKeys.indexOf(colKey);
-    if (idx >= 0 && m_groupedTree)
+    if (idx < 0) return;
+    if (m_treeView)
+        m_treeView->setColumnHidden(4 + idx, !visible);
+    if (m_groupedTree) {
         m_groupedTree->setColumnHidden(4 + idx, !visible);
+        // Hidden columns are not filled: rebuild to fill the one that appears
+        if (visible && m_viewStack->currentIndex() == 5) {
+            if (m_contentSearch && !m_searchQuery.isEmpty())
+                runContentSearch();
+            else
+                applyNameFilters();
+        }
+    }
 }
 
 bool Explorer::isExtraColumnVisible(const QString &colKey) const
 {
     QSettings cfg("Arento", "ArentoOS");
-    return cfg.value("explorer/extraCol/" + colKey, colKey == "rechten" || colKey == "auteur").toBool();
+    // Off by default, like Windows 11 Details (Naam, Grootte, Type, Gewijzigd)
+    return cfg.value("explorer/extraCol/" + colKey, false).toBool();
 }
 
 void Explorer::showDetailsColumnMenu(const QPoint &pos)
@@ -2438,6 +2747,8 @@ QDir::SortFlags Explorer::dirSortFlags(int column, Qt::SortOrder order)
 void Explorer::sortBy(int column, Qt::SortOrder order)
 {
     m_model->sort(column, order);
+    if (m_splitModel)
+        m_splitModel->sort(column, order); // the Sorteren command applies to both panes
     rememberSort(column, order);
 }
 
@@ -2466,21 +2777,57 @@ QStringList Explorer::groupedItemNames() const
 void Explorer::rebuildGroupedView()
 {
     if (!m_groupedTree) return;
+    // Sorting, regrouping and F5 must keep an active search instead of listing the folder again
+    if (!isVirtualUri(m_currentPath) && QDir(m_currentPath).exists()) {
+        if (m_contentSearch && !m_searchQuery.isEmpty()) {
+            m_groupedTree->clear(); // no stale items while the search runs in the background
+            runContentSearch();
+            return;
+        }
+        if (searchNeedsScan()) {
+            applyNameFilters();
+            return;
+        }
+    }
     m_groupedTree->clear();
     static const QStringList extraKeys = {"rechten", "auteur", "afmetingen", "duur", "bitrate"};
     for (int i = 0; i < extraKeys.size(); ++i)
         m_groupedTree->setColumnHidden(4 + i, !isExtraColumnVisible(extraKeys[i]));
 
     const QDir dir(currentDirPath());
-    const QFileInfoList entries = dir.entryInfoList(
-        QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot, dirSortFlags(m_sortColumn, m_sortOrder));
-    const QFileInfoList groupOrderEntries = dir.entryInfoList(
-        QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot, QDir::Name | QDir::DirsFirst);
+    QDir::Filters shown = QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot;
+    if (m_model->filter().testFlag(QDir::Hidden))
+        shown |= QDir::Hidden;
+    const QFileInfoList entries = dir.entryInfoList(shown, dirSortFlags(m_sortColumn, m_sortOrder));
+    m_showingResults = false;
 
     const qint64 minBytes = static_cast<qint64>(m_searchMinMb) * 1024LL * 1024LL;
     const QDateTime cutoff = (m_searchMaxDays > 0) ? QDateTime::currentDateTime().addDays(-m_searchMaxDays) : QDateTime();
-    const QDate today = QDate::currentDate();
 
+    auto passes = [&](const QFileInfo &fi) {
+        if (minBytes > 0 && !fi.isDir() && fi.size() < minBytes) return false;
+        if (cutoff.isValid() && fi.lastModified() < cutoff) return false;
+        if (!m_searchQuery.isEmpty() && !fi.fileName().contains(m_searchQuery, Qt::CaseInsensitive)) return false;
+        if (!m_typeFilters.isEmpty() && !fi.isDir()) {
+            bool typeOk = false;
+            for (const QString &pattern : m_typeFilters)
+                typeOk = typeOk || fi.fileName().endsWith(pattern.mid(1), Qt::CaseInsensitive);
+            if (!typeOk) return false;
+        }
+        return true;
+    };
+
+    QStringList shownPaths;
+    for (const QFileInfo &fi : entries) {
+        if (passes(fi))
+            shownPaths << fi.absoluteFilePath();
+    }
+    addGroups(shownPaths, nullptr);
+}
+
+void Explorer::addGroups(const QStringList &paths, const QDir *labelBase)
+{
+    const QDate today = QDate::currentDate();
     auto groupKeyOf = [&](const QFileInfo &fi) {
         QString groupKey;
         if (m_groupByMode == GroupByMode::Name) {
@@ -2491,7 +2838,8 @@ void Explorer::rebuildGroupedView()
             else groupKey = "0 \u2013 9 / Overig";
         } else if (m_groupByMode == GroupByMode::Date) {
             const QDate d = fi.lastModified().date();
-            if (d == today) groupKey = "Vandaag";
+            if (d > today) groupKey = "Later";
+            else if (d == today) groupKey = "Vandaag";
             else if (d.daysTo(today) <= 7) groupKey = "Deze week";
             else if (d.daysTo(today) <= 31) groupKey = "Deze maand";
             else groupKey = "Eerder";
@@ -2505,23 +2853,23 @@ void Explorer::rebuildGroupedView()
         }
         return groupKey;
     };
-    auto passes = [&](const QFileInfo &fi) {
-        if (minBytes > 0 && !fi.isDir() && fi.size() < minBytes) return false;
-        if (cutoff.isValid() && fi.lastModified() < cutoff) return false;
-        if (!m_searchQuery.isEmpty() && !fi.fileName().contains(m_searchQuery, Qt::CaseInsensitive)) return false;
-        return true;
-    };
-
     QMap<QString, QFileInfoList> buckets;
-    QStringList order;
-    for (const QFileInfo &fi : groupOrderEntries) {
-        if (!passes(fi)) continue;
-        const QString gk = groupKeyOf(fi);
-        if (!order.contains(gk)) order << gk;
+    for (const QString &p : paths) {
+        const QFileInfo fi(p);
+        buckets[groupKeyOf(fi)] << fi;
     }
-    for (const QFileInfo &fi : entries) {
-        if (passes(fi))
-            buckets[groupKeyOf(fi)] << fi;
+
+    // Fixed header order; the Type groups follow "Bestandsmappen" alphabetically (QMap order)
+    static const QStringList fixedOrder = {
+        QString::fromUtf8("A \u2013 G"), QString::fromUtf8("H \u2013 P"), QString::fromUtf8("Q \u2013 Z"),
+        "0 \u2013 9 / Overig", "Later", "Vandaag", "Deze week", "Deze maand", "Eerder",
+        "Bestandsmappen", "Mappen", "Klein (< 1 MB)", "Middel (1 \u2013 100 MB)", "Groot (> 100 MB)"};
+    QStringList order;
+    for (const QString &gk : fixedOrder) {
+        if (buckets.contains(gk)) order << gk;
+    }
+    for (auto it = buckets.cbegin(); it != buckets.cend(); ++it) {
+        if (!order.contains(it.key())) order << it.key();
     }
 
     for (const QString &gk : order) {
@@ -2532,17 +2880,9 @@ void Explorer::rebuildGroupedView()
         bf.setBold(true);
         hdr->setFont(0, bf);
         hdr->setFirstColumnSpanned(true);
-        for (const QFileInfo &fi : list) {
-            auto *child = new QTreeWidgetItem(hdr);
-            child->setIcon(0, fi.isDir() ? WinIcons::folder(16) : WinIcons::fileDoc(16));
-            child->setText(0, fi.fileName());
-            child->setText(1, fi.isDir() ? "" : formatSize(fi.size()));
-            child->setText(2, fi.isDir() ? "Bestandsmap" : (fi.suffix().isEmpty() ? "Bestand" : fi.suffix().toUpper()));
-            child->setText(3, fi.lastModified().toString("dd-MM-yyyy HH:mm"));
-            child->setText(4, QString("%1").arg(static_cast<int>(fi.permissions()), 0, 16));
-            child->setText(5, fi.owner());
-            child->setData(0, Qt::UserRole, fi.absoluteFilePath());
-        }
+        for (const QFileInfo &fi : list)
+            addGroupedItem(hdr, fi.absoluteFilePath(),
+                           labelBase ? labelBase->relativeFilePath(fi.absoluteFilePath()) : fi.fileName());
         hdr->setExpanded(true);
     }
 }
@@ -2590,7 +2930,7 @@ void Explorer::showGvfsConnectDialog()
     userEdit->setPlaceholderText("Optioneel (gebruikersnaam)");
     auto *passEdit = new QLineEdit(&dlg);
     passEdit->setEchoMode(QLineEdit::Password);
-    passEdit->setPlaceholderText("Wordt veilig opgeslagen in de sleutelhanger");
+    passEdit->setPlaceholderText("Optioneel (wordt niet opgeslagen)");
     form->addRow("Protocol:", schemeBox);
     form->addRow("Server / Pad:", hostEdit);
     form->addRow("Gebruikersnaam:", userEdit);
@@ -2606,9 +2946,15 @@ void Explorer::showGvfsConnectDialog()
     const QString host = hostEdit->text().trimmed();
     if (host.isEmpty()) return;
     const QString uri = host.contains("://") ? host : (schemeBox->currentText() + host);
-    const bool ok = ExplorerExtras::mountGvfsUri(uri, userEdit->text().trimmed(), passEdit->text());
-    m_status->setText(ok ? ("Verbinding maken met " + uri + "...") : ("Ongeldig netwerkadres: " + uri));
-    rebuildPlaces();
+    QPointer<Explorer> self(this);
+    const bool ok = ExplorerExtras::mountGvfsUri(uri, userEdit->text().trimmed(), passEdit->text(), [self, uri](bool mounted) {
+        if (!self) return;
+        self->m_status->setText(mounted ? ("Verbonden met " + uri) : ("Verbinding mislukt: " + uri));
+        self->rebuildPlaces();
+        if (mounted && self->m_currentPath == kNetworkUri)
+            self->rebuildNetworkPage();
+    });
+    m_status->setText(ok ? ("Verbinding maken met " + uri + "...") : ("Kan niet verbinden met " + uri));
 }
 
 void Explorer::showCustomizeContextMenuDialog()
@@ -2673,13 +3019,13 @@ void Explorer::navigate(const QString &path, bool addToHistory)
     }
 
     m_currentPath = p;
+    m_showingResults = false;
     m_pathEdit->setText(p);
     rebuildBreadcrumbs(p);
 
     const QString homeCanon = QFileInfo(QDir::homePath()).canonicalFilePath();
-    const QString trashCanon = QFileInfo(trashFilesDir()).canonicalFilePath();
     const bool isHome = (p == homeCanon);
-    const bool isTrash = (!trashCanon.isEmpty() && p == trashCanon);
+    const bool isTrash = !isVirtualUri(p) && isTrashFolder(p);
 
     if (m_homePills)
         m_homePills->setVisible(isHome);
@@ -2710,6 +3056,9 @@ void Explorer::navigate(const QString &path, bool addToHistory)
             m_viewStack->setCurrentIndex(m_viewMode == 3 ? 1 : 0);
         }
     }
+    const bool refilter = !isVirtualUri(p) && m_groupByMode == GroupByMode::None;
+    if (!refilter || !searchActive())
+        m_model->setNameFilters({});
 
     QString name;
     if (p == kThisPcUri) name = "Deze pc";
@@ -2735,6 +3084,9 @@ void Explorer::navigate(const QString &path, bool addToHistory)
     updateButtons();
     updateStatus();
     updateDetailsPane();
+    // Search and filter chips stay on: apply them to the folder now shown
+    if (refilter && searchActive())
+        applyNameFilters();
 }
 
 void Explorer::goBack()
@@ -2759,6 +3111,11 @@ void Explorer::goUp()
 {
     if (m_currentPath == kThisPcUri)
         return;
+    // Galerij, Netwerk and tag pages are not folders: "up" leads to Deze pc
+    if (isVirtualUri(m_currentPath)) {
+        navigate(kThisPcUri);
+        return;
+    }
     QDir d(m_currentPath);
     if (d.cdUp())
         navigate(d.absolutePath());
@@ -2783,11 +3140,16 @@ void Explorer::updateButtons()
 
 void Explorer::setViewMode(int mode)
 {
+    // The grouped tree has no view modes of its own: picking one ends the grouping
+    if (m_groupByMode != GroupByMode::None && !isVirtualUri(m_currentPath))
+        m_groupByMode = GroupByMode::None;
     m_viewMode = mode;
     syncViewToggles();
     if (mode == 3) {
         if (!isVirtualUri(m_currentPath))
             m_viewStack->setCurrentIndex(1);
+        if (searchActive())
+            applyNameFilters();
         return;
     }
     if (!isVirtualUri(m_currentPath))
@@ -2814,6 +3176,8 @@ void Explorer::setViewMode(int mode)
         m_view->setIconSize(QSize(20, 20));
         m_view->setSpacing(2);
     }
+    if (searchActive())
+        applyNameFilters();
 }
 
 void Explorer::toggleDetailsPane()
@@ -2822,10 +3186,63 @@ void Explorer::toggleDetailsPane()
     updateDetailsPane();
 }
 
+namespace {
+// Slow parts of the details pane, collected on a worker thread
+struct DetailsProbe {
+    QImage preview;
+    QString extraMeta;
+};
+
+DetailsProbe probeDetails(const QString &path)
+{
+    DetailsProbe out;
+    const QFileInfo fi(path);
+    const QString ext = fi.suffix().toLower();
+    static const QStringList imgExts = {"png", "jpg", "jpeg", "webp", "bmp", "gif"};
+
+    if (!fi.isDir() && imgExts.contains(ext)) {
+        QImageReader r(path);
+        r.setAutoTransform(true);
+        const QSize origSz = r.size();
+        if (origSz.isValid()) {
+            // Decode at preview size only; the scaled size applies before the EXIF rotation
+            QSize box(236, 176);
+            if (r.transformation() & QImageIOHandler::TransformationRotate90)
+                box.transpose();
+            if (origSz.width() > box.width() || origSz.height() > box.height())
+                r.setScaledSize(origSz.scaled(box, Qt::KeepAspectRatio).expandedTo(QSize(1, 1)));
+        }
+        out.preview = r.read();
+        if (!out.preview.isNull() && origSz.isValid())
+            out.extraMeta = QString("\nAfmetingen: %1 × %2 px").arg(origSz.width()).arg(origSz.height());
+    } else if (!fi.isDir() && ext == "pdf" && !QStandardPaths::findExecutable("pdftoppm").isEmpty()) {
+        QTemporaryDir tmpDir;
+        if (tmpDir.isValid()) {
+            const QString tmpBase = tmpDir.filePath("pdf_prev");
+            QProcess proc;
+            proc.start("pdftoppm", {"-png", "-f", "1", "-l", "1", "-singlefile", "-scale-to", "236", path, tmpBase});
+            if (proc.waitForFinished(2500))
+                out.preview.load(tmpBase + ".png");
+        }
+    } else if (fi.isDir()) {
+        const int cnt = QDir(path).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size();
+        out.extraMeta = QString("\nInhoud: %1 item(s)").arg(cnt);
+    }
+
+    const auto rich = ExplorerExtras::probeRichMetadata(path);
+    if (!rich.exifSummary.isEmpty()) out.extraMeta += "\nEXIF: " + rich.exifSummary;
+    if (!rich.audioSummary.isEmpty()) out.extraMeta += "\nAudio: " + rich.audioSummary;
+    if (!rich.videoSummary.isEmpty()) out.extraMeta += "\nVideo: " + rich.videoSummary;
+    if (!rich.shareStatus.isEmpty()) out.extraMeta += "\nDeelstatus: " + rich.shareStatus;
+    return out;
+}
+} // namespace
+
 void Explorer::updateDetailsPane()
 {
     if (!m_detailsPane->isVisible())
         return;
+    const int generation = ++*m_detailsGeneration;
     m_detTextPreview->hide();
     const auto sel = selectedFileIndexes();
     if (sel.isEmpty()) {
@@ -2840,27 +3257,22 @@ void Explorer::updateDetailsPane()
     }
 
     m_detOpenBtn->setEnabled(true);
-    const QFileInfo fi(m_model->filePath(sel.first()));
+    const QFileInfo fi(filePathOf(sel.first()));
     const QString ext = fi.suffix().toLower();
     m_detTitle->setText(fi.fileName());
 
     QString extraMeta;
-    static const QStringList imgExts = {"png", "jpg", "jpeg", "webp", "bmp", "gif"};
     static const QStringList txtExts = {"txt", "md", "json", "xml", "yml", "yaml", "ini", "conf", "sh", "py", "cpp", "h", "c", "js", "ts", "css", "html", "log", "csv"};
 
-    if (!fi.isDir() && imgExts.contains(ext)) {
-        QImageReader r(fi.absoluteFilePath());
-        r.setAutoTransform(true);
-        const QSize origSz = r.size();
-        const QImage img = r.read();
-        if (!img.isNull()) {
-            m_detIcon->setPixmap(QPixmap::fromImage(img).scaled(236, 176, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-            if (origSz.isValid())
-                extraMeta = QString("\nAfmetingen: %1 \u00D7 %2 px").arg(origSz.width()).arg(origSz.height());
-        } else {
-            m_detIcon->setPixmap(sharedIconProvider()->icon(fi).pixmap(64, 64));
-        }
-    } else if (!fi.isDir() && txtExts.contains(ext) && fi.size() < 2 * 1024 * 1024) {
+    // Generic icon first; images and PDFs get their preview when the worker is done. Not the
+    // icon provider for images: it would decode the whole file right here.
+    static const QStringList imgExts = {"png", "jpg", "jpeg", "webp", "bmp", "gif"};
+    if (!fi.isDir() && imgExts.contains(ext))
+        m_detIcon->setPixmap(WinIcons::fileDoc(64).pixmap(64, 64));
+    else
+        m_detIcon->setPixmap(sharedIconProvider()->icon(fi).pixmap(64, 64));
+
+    if (!fi.isDir() && txtExts.contains(ext) && fi.size() < 2 * 1024 * 1024) {
         m_detIcon->setPixmap(sharedIconProvider()->icon(fi).pixmap(48, 48));
         QFile f(fi.absoluteFilePath());
         if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -2869,37 +3281,36 @@ void Explorer::updateDetailsPane()
             m_detTextPreview->show();
             extraMeta = QString("\nRegels (voorbeeld): %1").arg(raw.count('\n') + 1);
         }
-    } else if (!fi.isDir() && ext == "pdf" && !QStandardPaths::findExecutable("pdftoppm").isEmpty()) {
-        QTemporaryDir tmpDir;
-        const QString tmpBase = tmpDir.isValid() ? tmpDir.filePath("pdf_prev") : QString();
-        QProcess proc;
-        if (!tmpBase.isEmpty())
-            proc.start("pdftoppm", {"-png", "-f", "1", "-l", "1", "-singlefile", "-scale-to", "236", fi.absoluteFilePath(), tmpBase});
-        if (!tmpBase.isEmpty() && proc.waitForFinished(2500) && QFile::exists(tmpBase + ".png")) {
-            QPixmap pm(tmpBase + ".png");
-            m_detIcon->setPixmap(pm.scaled(236, 176, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        } else {
-            m_detIcon->setPixmap(sharedIconProvider()->icon(fi).pixmap(64, 64));
-        }
-    } else {
-        m_detIcon->setPixmap(sharedIconProvider()->icon(fi).pixmap(64, 64));
-        if (fi.isDir()) {
-            const int cnt = QDir(fi.absoluteFilePath()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size();
-            extraMeta = QString("\nInhoud: %1 item(s)").arg(cnt);
-        }
     }
 
-    const auto rich = ExplorerExtras::probeRichMetadata(fi.absoluteFilePath());
-    if (!rich.exifSummary.isEmpty()) extraMeta += "\nEXIF: " + rich.exifSummary;
-    if (!rich.audioSummary.isEmpty()) extraMeta += "\nAudio: " + rich.audioSummary;
-    if (!rich.videoSummary.isEmpty()) extraMeta += "\nVideo: " + rich.videoSummary;
-    if (!rich.shareStatus.isEmpty()) extraMeta += "\nDeelstatus: " + rich.shareStatus;
-    const QStringList tags = ExplorerExtras::FileTagStore::tagsForFile(fi.absoluteFilePath());
-    if (!tags.isEmpty()) extraMeta += "\nTags: " + tags.join(", ");
+    const QString path = fi.absoluteFilePath();
+    setDetailsText(path, extraMeta);
+
+    // exiftool, ffprobe, pdftoppm, image decoding and directory listings run off the GUI thread
+    AsyncTask::run(this,
+        [path, generation, latest = m_detailsGeneration] {
+            return latest->load() == generation ? probeDetails(path) : DetailsProbe();
+        },
+        [this, path, extraMeta, generation](const DetailsProbe &probe) {
+            if (generation != m_detailsGeneration->load())
+                return; // another item was selected meanwhile
+            if (!probe.preview.isNull())
+                m_detIcon->setPixmap(QPixmap::fromImage(probe.preview)
+                                         .scaled(236, 176, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            setDetailsText(path, extraMeta + probe.extraMeta);
+        });
+}
+
+void Explorer::setDetailsText(const QString &path, const QString &extraMeta)
+{
+    const QFileInfo fi(path);
+    QString meta = extraMeta;
+    const QStringList tags = ExplorerExtras::FileTagStore::tagsForFile(path);
+    if (!tags.isEmpty()) meta += "\nTags: " + tags.join(", ");
 
     const QString sz = fi.isDir() ? "Bestandsmap" : formatSize(fi.size());
     m_detMeta->setText(QString("Type: %1%2\nGewijzigd: %3\nPad: %4")
-        .arg(sz, extraMeta, fi.lastModified().toString("dd-MM-yyyy HH:mm"), fi.absolutePath()));
+        .arg(sz, meta, fi.lastModified().toString("dd-MM-yyyy HH:mm"), fi.absolutePath()));
 }
 
 void Explorer::updateStatus()
@@ -2907,7 +3318,7 @@ void Explorer::updateStatus()
     const bool splitActive = m_splitView && m_splitViewVisible && m_splitPaneFocused;
     if (splitActive && m_splitView && m_splitView->rootIndex().isValid()) {
         // Split pane: always a real folder; count and selection both come from that pane
-        updateStatusFor(m_model->rowCount(m_splitView->rootIndex()));
+        updateStatusFor(m_splitModel->rowCount(m_splitView->rootIndex()));
         return;
     }
     if (m_currentPath == kThisPcUri) {
@@ -2928,6 +3339,13 @@ void Explorer::updateStatus()
             .arg(tag).arg(ExplorerExtras::FileTagStore::filesWithTag(tag).size()));
         return;
     }
+    if (m_viewStack->currentIndex() == 5 && m_groupedTree) {
+        int items = 0;
+        for (int g = 0; g < m_groupedTree->topLevelItemCount(); ++g)
+            items += m_groupedTree->topLevelItem(g)->childCount();
+        m_status->setText(QString("%1 items").arg(items));
+        return;
+    }
     updateStatusFor(m_model->rowCount(m_view->rootIndex()));
 }
 
@@ -2937,7 +3355,7 @@ void Explorer::updateStatusFor(int total)
     if (!sel.isEmpty()) {
         qint64 totalBytes = 0;
         for (const auto &idx : sel) {
-            const QFileInfo fi(m_model->filePath(idx));
+            const QFileInfo fi(filePathOf(idx));
             if (fi.isFile()) totalBytes += fi.size();
         }
         m_status->setText(QString("%1 items   |   %2 geselecteerd (%3)")
@@ -2949,8 +3367,8 @@ void Explorer::updateStatusFor(int total)
 
 void Explorer::openItem(const QModelIndex &index)
 {
-    const QString path = m_model->filePath(index);
-    if (m_model->isDir(index)) {
+    const QString path = filePathOf(index);
+    if (isDirAt(index)) {
         navigate(path);
         return;
     }
@@ -2962,12 +3380,14 @@ void Explorer::openItem(const QModelIndex &index)
     else if (imgExts.contains(ext) && QSettings("Arento", "ArentoOS").value("apps/photosOpensImages", true).toBool())
         emit openImageRequested(path);
     else if (docExts.contains(ext)) {
-        QProcess chk;
-        chk.start("flatpak", {"info", "org.onlyoffice.desktopeditors"});
-        if (chk.waitForFinished(800) && chk.exitCode() == 0)
-            QProcess::startDetached("flatpak", {"run", "org.onlyoffice.desktopeditors", path});
-        else
-            QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+        // Context qApp: the document still opens when this window is closed meanwhile
+        runKeepAlive("flatpak", {"info", "org.onlyoffice.desktopeditors"},
+                       [path](int code, const QString &, const QString &) {
+            if (code == 0)
+                QProcess::startDetached("flatpak", {"run", "org.onlyoffice.desktopeditors", path});
+            else
+                QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+        }, 3000);
     } else
         QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 }
@@ -3038,7 +3458,7 @@ QMenu *Explorer::openClassicContextMenuFromKeyboard(QAbstractItemView *view)
     // Folder actions (Plakken, Nieuwe map, ...) target the folder shown in the pane the
     // key was pressed in: the split pane can show another folder than the main pane
     const QString targetDir = (m_splitView && view == m_splitView && m_splitView->rootIndex().isValid())
-                                  ? m_model->filePath(m_splitView->rootIndex())
+                                  ? filePathOf(m_splitView->rootIndex())
                                   : QString();
     return ContextMenu::showClassic(this, view->viewport()->mapToGlobal(local),
                                     [this, pidx, targetDir](QMenu *m) { fillClassicContextMenu(m, pidx, targetDir); });
@@ -3046,11 +3466,10 @@ QMenu *Explorer::openClassicContextMenuFromKeyboard(QAbstractItemView *view)
 
 void Explorer::buildItemContextMenu(QMenu *menu, const QPersistentModelIndex &idx)
 {
-    const QString path = m_model->filePath(idx);
+    const QString path = filePathOf(idx);
     const QFileInfo fi(path);
     const QString lower = path.toLower();
-    const QString trashCanon = QFileInfo(trashFilesDir()).canonicalFilePath();
-    const bool inTrash = !trashCanon.isEmpty() && QFileInfo(m_currentPath).canonicalFilePath() == trashCanon;
+    const bool inTrash = !isVirtualUri(m_currentPath) && isTrashFolder(m_currentPath);
 
     if (inTrash) {
         ContextMenu::addItem(menu, "undo", "Terugzetten", [this] { restoreFromTrash(); });
@@ -3179,11 +3598,10 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
     QMenu &menu = *menuPtr;
     const QModelIndex idx = pidx;
     if (idx.isValid()) {
-        const QString path = m_model->filePath(idx);
+        const QString path = filePathOf(idx);
         const QFileInfo fi(path);
         const QString lower = path.toLower();
-        const QString trashCanonMenu = QFileInfo(trashFilesDir()).canonicalFilePath();
-        if (!trashCanonMenu.isEmpty() && QFileInfo(m_currentPath).canonicalFilePath() == trashCanonMenu) {
+        if (!isVirtualUri(m_currentPath) && isTrashFolder(m_currentPath)) {
             menu.addAction("Terugzetten", this, &Explorer::restoreFromTrash);
             menu.addSeparator();
         }
@@ -3242,14 +3660,16 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
                 vl->addLayout(row);
                 connect(clsBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
                 connect(extBtn, &QPushButton::clicked, &dlg, [this, path, &dlg] { dlg.accept(); extractArchive(path); });
-                const QString prog = lower.endsWith(".zip") ? "unzip" : "tar";
-                const QStringList args = lower.endsWith(".zip") ? QStringList{"-Z1", path} : QStringList{"-tf", path};
+                const auto listing = ExplorerExtras::archiveListCommand(
+                    path, !QStandardPaths::findExecutable("lsar").isEmpty(),
+                    !QStandardPaths::findExecutable("unrar").isEmpty());
+                const QString prog = listing.first;
                 QPointer<QListWidget> safeLst(lst);
-                AsyncProc::run(prog, args, &dlg, [safeLst](int code, const QString &out, const QString &) {
+                AsyncProc::run(prog, listing.second, &dlg, [safeLst, prog](int code, const QString &out, const QString &) {
                     if (!safeLst) return;
                     safeLst->clear();
                     if (code != 0 || out.isEmpty()) { safeLst->addItem("Kon archiefinhoud niet lezen."); return; }
-                    for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) safeLst->addItem(ln);
+                    safeLst->addItems(ExplorerExtras::parseArchiveListing(prog, out));
                 });
                 dlg.exec();
             });
@@ -3263,13 +3683,33 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
             const QFileInfo fi(path);
             ArchiveCompressDialog dlg({path}, fi.absolutePath(), m_dark, this);
             if (dlg.exec() != QDialog::Accepted) return;
-            const auto opts = dlg.options();
+            auto opts = dlg.options();
+            const QFileInfo wanted(opts.outputPath);
+            // The extension comes from the file name only: a folder like "werk.tar.v1" must not count
+            const QString wantedName = wanted.fileName();
+            const int tarAt = wantedName.lastIndexOf(".tar.");
+            const int dotAt = tarAt > 0 ? tarAt : wantedName.lastIndexOf('.');
+            const QString ext = dotAt > 0 ? wantedName.mid(dotAt) : QString();
+            opts.outputPath = ExplorerExtras::unusedPath(wanted.absolutePath(), wanted.fileName().chopped(ext.size()), ext);
             const auto cmd = FileOps::buildArchiveCommand(opts);
             const QString outName = QFileInfo(opts.outputPath).fileName();
+            const QString target = archiveTargetKey(opts.outputPath);
+            if (busyArchiveTargets().contains(target)) {
+                m_status->setText("Comprimeren naar " + outName + " is al bezig");
+                return;
+            }
+            busyArchiveTargets().insert(target);
             m_status->setText("Archief maken: " + outName + "...");
-            AsyncProc::run(cmd.first, cmd.second, this, [this, outName](int code, const QString &, const QString &) {
-                refreshView();
-                m_status->setText(code == 0 ? ("Gecomprimeerd naar " + outName) : "Comprimeren mislukt");
+            const QPointer<Explorer> self(this);
+            // Progress window with cancel; the target lock is released on every outcome
+            startArchiveJob(cmd.first, cmd.second, QString(), "Comprimeren naar " + outName,
+                            [self, outName, target](bool ok, bool cancelled) {
+                busyArchiveTargets().remove(target);
+                if (!self) return;
+                self->refreshView();
+                self->m_status->setText(ok ? ("Gecomprimeerd naar " + outName)
+                                           : cancelled ? "Comprimeren naar " + outName + " is geannuleerd"
+                                                       : "Comprimeren mislukt");
             });
         });
         if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
@@ -3323,8 +3763,9 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
         menu.addAction("Ongedaan maken (Ctrl+Z)", this, &Explorer::undoLastAction);
     if (!m_redoStack.isEmpty())
         menu.addAction("Opnieuw (Ctrl+Y)", this, &Explorer::redoLastAction);
-    menu.addAction("Nieuwe map", this, [this, targetDir] { newFolderIn(targetDir); });
-    menu.addAction("Nieuw tekstdocument", this, [this, targetDir] { newTextFileIn(targetDir); });
+    const QString newDir = realTarget ? folderTarget : targetDir;
+    menu.addAction("Nieuwe map", this, [this, newDir] { newFolderIn(newDir); });
+    menu.addAction("Nieuw tekstdocument", this, [this, newDir] { newTextFileIn(newDir); });
     menu.addSeparator();
     menu.addAction("Contextmenu aanpassen (24H2)...", this, &Explorer::showCustomizeContextMenuDialog);
 }
@@ -3361,11 +3802,13 @@ void Explorer::newFolder()
 void Explorer::newFolderIn(const QString &dir)
 {
     // Empty dir: the folder of the main pane
-    if (dir.isEmpty() && isVirtualUri(m_currentPath)) return;
+    // Empty dir: the folder of the pane the user works in
+    const QString target = dir.isEmpty() ? activePanePath() : dir;
+    if (isVirtualUri(target)) return;
     bool ok = false;
     const QString name = QInputDialog::getText(this, "Nieuwe map", "Naam:", QLineEdit::Normal, "Nieuwe map", &ok);
     if (ok && !name.isEmpty())
-        createFolderIn(dir.isEmpty() ? currentDirPath() : dir, name);
+        createFolderIn(target, name);
 }
 
 void Explorer::newTextFile()
@@ -3375,11 +3818,12 @@ void Explorer::newTextFile()
 
 void Explorer::newTextFileIn(const QString &dir)
 {
-    if (dir.isEmpty() && isVirtualUri(m_currentPath)) return;
+    const QString folder = dir.isEmpty() ? activePanePath() : dir;
+    if (isVirtualUri(folder)) return;
     bool ok = false;
     const QString name = QInputDialog::getText(this, "Nieuw tekstdocument", "Naam:", QLineEdit::Normal, "Nieuw document.txt", &ok);
     if (ok && !name.isEmpty()) {
-        const QString target = QDir(dir.isEmpty() ? currentDirPath() : dir).filePath(name);
+        const QString target = QDir(folder).filePath(name);
         QFile f(target);
         // Never silently truncate an existing file to 0 bytes.
         if (f.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
@@ -3395,30 +3839,18 @@ void Explorer::copySelected(bool cut)
     m_clipPaths.clear();
     m_clipCut = cut;
     for (const QModelIndex &i : selectedFileIndexes())
-        m_clipPaths << m_model->filePath(i);
+        m_clipPaths << filePathOf(i);
     if (m_clipPaths.isEmpty())
         return;
 
-    // Publish on the system clipboard so other apps / file managers / Explorer windows can paste
-    QList<QUrl> urls;
-    QByteArray gnome = cut ? "cut" : "copy";
-    for (const QString &p : m_clipPaths) {
-        const QUrl u = QUrl::fromLocalFile(p);
-        urls << u;
-        gnome += '\n' + u.toEncoded();
-    }
-    auto *mime = new QMimeData;
-    mime->setUrls(urls);
-    mime->setText(m_clipPaths.join('\n'));
-    mime->setData("x-special/gnome-copied-files", gnome);
-    mime->setData("application/x-kde-cutselection", cut ? "1" : "0");
-    QApplication::clipboard()->setMimeData(mime);
+    publishClipboard(m_clipPaths, cut);
     m_status->setText(QString("%1 item(s) %2").arg(m_clipPaths.size()).arg(cut ? "geknipt" : "gekopieerd"));
 }
 
 QStringList Explorer::clipboardFilePaths(bool *cut) const
 {
-    if (cut) *cut = m_clipCut;
+    // Only what the clipboard holds now: after copying text elsewhere an old cut must not move
+    if (cut) *cut = false;
     const QMimeData *md = QApplication::clipboard()->mimeData();
     if (md && md->hasUrls()) {
         QStringList paths;
@@ -3426,7 +3858,6 @@ QStringList Explorer::clipboardFilePaths(bool *cut) const
             if (u.isLocalFile()) paths << QDir::cleanPath(u.toLocalFile());
         if (!paths.isEmpty()) {
             if (cut) {
-                *cut = false;
                 if (md->hasFormat("x-special/gnome-copied-files"))
                     *cut = md->data("x-special/gnome-copied-files").startsWith("cut");
                 else if (md->hasFormat("application/x-kde-cutselection"))
@@ -3435,17 +3866,20 @@ QStringList Explorer::clipboardFilePaths(bool *cut) const
             return paths;
         }
     }
-    return m_clipPaths;
+    return {};
 }
 
 FileOpProgressDialog *Explorer::runFileOperation(const QStringList &sources, const QString &destDir, bool move)
 {
-    if (sources.isEmpty() || destDir.isEmpty() || isVirtualUri(destDir) || !QFileInfo(destDir).isDir())
+    if (sources.isEmpty() || destDir.isEmpty() || isVirtualUri(destDir))
         return nullptr;
 
-    // Dropping / pasting onto the Prullenbak = move to trash (with .trashinfo)
-    const QString trashCanon = QFileInfo(trashFilesDir()).canonicalFilePath();
-    if (!trashCanon.isEmpty() && QFileInfo(destDir).canonicalFilePath() == trashCanon) {
+    // Dropping / moving onto the Prullenbak = move to trash (with .trashinfo); a copy never does
+    if (isTrashFolder(destDir)) {
+        if (!move) {
+            m_status->setText("Kopiëren naar de Prullenbak kan niet; gebruik Verwijderen of Verplaatsen");
+            return nullptr;
+        }
         UndoEntry u;
         u.kind = UndoEntry::Trash;
         for (const QString &p : sources) {
@@ -3461,15 +3895,18 @@ FileOpProgressDialog *Explorer::runFileOperation(const QStringList &sources, con
         m_status->setText(QString("%1 item(s) naar de Prullenbak verplaatst").arg(u.pairs.size()));
         return nullptr;
     }
+    if (!QFileInfo(destDir).isDir())
+        return nullptr;
 
     auto *dlg = new FileOpProgressDialog(sources, destDir, move, m_dark, this);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     connect(dlg, &FileOpProgressDialog::operationFinished, this, [this, dlg, move] {
         const FileOpResult res = dlg->result();
-        if (move && !res.movedPairs.isEmpty()) {
+        if (move && (!res.movedPairs.isEmpty() || !res.removedDirs.isEmpty())) {
             UndoEntry u;
             u.kind = UndoEntry::Move;
             u.pairs = res.movedPairs;
+            u.removedDirs = res.removedDirs;
             m_undoStack.append(u);
             m_redoStack.clear();
         }
@@ -3494,7 +3931,7 @@ void Explorer::copyOrMoveSelectedTo(bool move)
 {
     QStringList paths;
     for (const QModelIndex &i : selectedFileIndexes())
-        paths << m_model->filePath(i);
+        paths << filePathOf(i);
     if (paths.isEmpty()) return;
     const QString dir = QFileDialog::getExistingDirectory(this, move ? "Verplaatsen naar map" : "Kopiëren naar map",
                                                           currentDirPath());
@@ -3504,13 +3941,13 @@ void Explorer::copyOrMoveSelectedTo(bool move)
 
 void Explorer::startFileDrag(QAbstractItemView *view)
 {
-    if (!view || !view->selectionModel() || view->model() != m_model) return;
+    if (!view || !view->selectionModel() || (view->model() != m_model && view->model() != m_splitModel)) return;
     QStringList paths;
     QModelIndex first;
     for (const QModelIndex &i : view->selectionModel()->selectedIndexes()) {
         if (i.column() != 0) continue;
         if (!first.isValid()) first = i;
-        paths << m_model->filePath(i);
+        paths << filePathOf(i);
     }
     if (paths.isEmpty()) return;
 
@@ -3520,7 +3957,7 @@ void Explorer::startFileDrag(QAbstractItemView *view)
     mime->setUrls(urls);                 // text/uri-list: Firefox, Thunderbird, desktop, other Explorers
     mime->setText(paths.join('\n'));
 
-    QPixmap pm = m_model->fileIcon(first).pixmap(48, 48);
+    QPixmap pm = static_cast<const QFileSystemModel *>(view->model())->fileIcon(first).pixmap(48, 48);
     if (pm.isNull()) { pm = QPixmap(48, 48); pm.fill(Qt::transparent); }
     if (paths.size() > 1) {
         QPainter p(&pm);
@@ -3547,7 +3984,10 @@ QString Explorer::dropTargetDir(QObject *viewport, const QPoint &pos) const
         auto *it = m_places->itemAt(pos);
         if (!it) return QString();
         const QString p = it->data(Qt::UserRole).toString();
-        return (!p.isEmpty() && !isVirtualUri(p) && QFileInfo(p).isDir()) ? p : QString();
+        if (p.isEmpty() || isVirtualUri(p))
+            return QString();
+        // The Prullenbak entry accepts its first drop before Trash/files exists
+        return (isTrashFolder(p) || QFileInfo(p).isDir()) ? p : QString();
     }
     QAbstractItemView *view = nullptr;
     if (viewport == m_view->viewport()) view = m_view;
@@ -3555,10 +3995,10 @@ QString Explorer::dropTargetDir(QObject *viewport, const QPoint &pos) const
     else if (m_splitView && viewport == m_splitView->viewport()) view = m_splitView;
     if (!view) return QString();
     const QModelIndex idx = view->indexAt(pos);
-    if (idx.isValid() && m_model->isDir(idx))
-        return m_model->filePath(idx);
+    if (idx.isValid() && isDirAt(idx))
+        return filePathOf(idx);
     if (view == m_splitView) {
-        const QString root = m_model->filePath(m_splitView->rootIndex());
+        const QString root = filePathOf(m_splitView->rootIndex());
         return root.isEmpty() ? QString() : root;
     }
     if (isVirtualUri(m_currentPath)) return QString();
@@ -3574,13 +4014,28 @@ bool Explorer::handleFileDropEvent(QObject *viewport, QEvent *event)
         for (const QUrl &u : md->urls())
             if (u.isLocalFile()) paths << QDir::cleanPath(u.toLocalFile());
     }
+    // Some sources only offer plain text: accept it when every line is an existing absolute path
+    if (paths.isEmpty() && md && md->hasText() && !md->hasUrls()) {
+        for (QString line : md->text().split('\n', Qt::SkipEmptyParts)) {
+            if (line.endsWith('\r'))
+                line.chop(1); // a line separator, not part of the name; other spaces are
+            if (line.isEmpty())
+                continue;
+            if (!QDir::isAbsolutePath(line) || !QFileInfo::exists(line)) {
+                paths.clear();
+                break;
+            }
+            paths << QDir::cleanPath(line);
+        }
+    }
     if (paths.isEmpty()) {
         de->ignore();
         return true;
     }
 
     const QString target = QDir::cleanPath(dropTargetDir(viewport, de->position().toPoint()));
-    bool allowed = !target.isEmpty() && target != "." && QFileInfo(target).isDir();
+    const bool toTrash = !target.isEmpty() && target != "." && isTrashFolder(target);
+    bool allowed = !target.isEmpty() && target != "." && (toTrash || QFileInfo(target).isDir());
     if (allowed) {
         bool allInTarget = true;
         for (const QString &p : paths) {
@@ -3594,6 +4049,8 @@ bool Explorer::handleFileDropEvent(QObject *viewport, QEvent *event)
     if (!(de->possibleActions() & act))
         act = (de->possibleActions() & Qt::CopyAction) ? Qt::CopyAction
             : (de->possibleActions() & Qt::MoveAction) ? Qt::MoveAction : Qt::IgnoreAction;
+    if (toTrash) // a drop on the Prullenbak deletes, whatever the modifiers say
+        act = (de->possibleActions() & Qt::MoveAction) ? Qt::MoveAction : Qt::IgnoreAction;
     if (act == Qt::IgnoreAction) allowed = false;
 
     if (event->type() == QEvent::DragEnter) {
@@ -3610,6 +4067,10 @@ bool Explorer::handleFileDropEvent(QObject *viewport, QEvent *event)
     de->accept();
     if (event->type() == QEvent::Drop) {
         const bool move = (act == Qt::MoveAction);
+        // An external source may delete its files as soon as it is told "moved", which is before
+        // the deferred transfer runs: report a copy and do the move here
+        if (move && !de->source())
+            de->setDropAction(Qt::CopyAction);
         // Defer: the drag source may still be inside QDrag::exec()
         QTimer::singleShot(0, this, [this, paths, target, move] { runFileOperation(paths, target, move); });
     }
@@ -3620,9 +4081,9 @@ void Explorer::shareSelected()
 {
     QStringList paths;
     for (const QModelIndex &i : selectedFileIndexes())
-        paths << m_model->filePath(i);
-    if (paths.isEmpty() && m_currentPath != kThisPcUri)
-        paths << m_currentPath;
+        paths << filePathOf(i);
+    if (paths.isEmpty() && !isVirtualUri(activePanePath()))
+        paths << activePanePath();
     if (!paths.isEmpty()) {
         QApplication::clipboard()->setText(paths.join('\n'));
         m_status->setText(QString("Gekopieerd naar klembord (%1 pad(en))").arg(paths.size()));
@@ -3631,8 +4092,9 @@ void Explorer::shareSelected()
 
 void Explorer::pasteClipboard()
 {
-    if (isVirtualUri(m_currentPath)) return;
-    pasteClipboardInto(currentDirPath());
+    const QString dir = activePanePath();
+    if (isVirtualUri(dir)) return;
+    pasteClipboardInto(dir);
 }
 
 void Explorer::pasteClipboardInto(const QString &dir)
@@ -3643,10 +4105,24 @@ void Explorer::pasteClipboardInto(const QString &dir)
     if (paths.isEmpty()) return;
     auto *dlg = runFileOperation(paths, dir, cut);
     if (dlg && cut) {
-        connect(dlg, &FileOpProgressDialog::operationFinished, this, [this] {
-            // A cut can only be pasted once (Windows behaviour)
-            m_clipPaths.clear();
-            QApplication::clipboard()->clear();
+        connect(dlg, &FileOpProgressDialog::operationFinished, this, [this, paths] {
+            // A cut can only be pasted once (Windows behaviour), but what was not moved
+            // (skipped, cancelled, failed) stays cut
+            QStringList left;
+            for (const QString &p : paths) {
+                if (QFileInfo::exists(p) || QFileInfo(p).isSymLink())
+                    left << p;
+            }
+            if (left.size() == paths.size())
+                return;
+            bool stillCut = false;
+            if (clipboardFilePaths(&stillCut) != paths || !stillCut)
+                return; // something newer was copied meanwhile
+            m_clipPaths = left;
+            if (left.isEmpty())
+                QApplication::clipboard()->clear();
+            else
+                publishClipboard(left, true);
         });
     }
 }
@@ -3662,13 +4138,52 @@ void Explorer::renameSelected()
 
 void Explorer::deleteSelected()
 {
+    // Decide by what is selected, not by the main pane's path: in split view (F3) the
+    // selection may live in the other pane.
+    const auto trashSel = selectedFileIndexes();
+    QStringList trashPaths;
+    for (const QModelIndex &i : trashSel) {
+        const QString p = filePathOf(i);
+        if (!p.isEmpty() && !trashFilesDirContaining(p).isEmpty()) trashPaths << p;
+    }
+    if (!trashSel.isEmpty() && trashPaths.size() == trashSel.size()) {
+        if (QMessageBox::warning(this, "Definitief verwijderen",
+                QString("Weet je zeker dat je %1 item(s) definitief uit de Prullenbak wilt verwijderen?").arg(trashPaths.size()),
+                QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
+            return;
+        int removedCount = 0;
+        int failedCount = 0;
+        for (const QString &p : trashPaths) {
+            const QFileInfo fi(p);
+            const QString filesDir = trashFilesDirContaining(p);
+            const bool removed = (fi.isDir() && !fi.isSymLink())
+                                     ? QDir(p).removeRecursively()
+                                     : QFile::remove(p);
+            if (removed) {
+                // Only top-level entries of Trash/files have metadata; a nested file must not
+                // take the .trashinfo of a same-named top-level item with it
+                if (QFileInfo(fi.absolutePath()).canonicalFilePath()
+                    == QFileInfo(filesDir).canonicalFilePath())
+                    QFile::remove(QDir(FileOps::trashInfoDirForFiles(filesDir))
+                                      .filePath(fi.fileName() + ".trashinfo"));
+                ++removedCount;
+            } else {
+                ++failedCount;
+            }
+        }
+        refreshView();
+        m_status->setText(failedCount > 0
+            ? QString("%1 item(s) verwijderd, %2 kon(den) niet worden verwijderd").arg(removedCount).arg(failedCount)
+            : QString("%1 item(s) definitief verwijderd uit de Prullenbak").arg(removedCount));
+        return;
+    }
     const auto sel = selectedFileIndexes();
     if (sel.isEmpty()) return;
     // Snapshot file paths before the modal dialog so background model updates cannot invalidate QModelIndex.
     QStringList paths;
     paths.reserve(sel.size());
     for (const QModelIndex &i : sel) {
-        const QString p = m_model->filePath(i);
+        const QString p = filePathOf(i);
         if (!p.isEmpty())
             paths << p;
     }
@@ -3711,7 +4226,7 @@ void Explorer::deleteSelected()
 void Explorer::showProperties()
 {
     const auto sel = selectedFileIndexes();
-    const QString path = sel.isEmpty() ? currentDirPath() : m_model->filePath(sel.first());
+    const QString path = sel.isEmpty() ? currentDirPath() : filePathOf(sel.first());
     const QFileInfo fi(path);
     if (!fi.exists()) return;
 
@@ -3803,13 +4318,19 @@ void Explorer::showProperties()
     hashLbl->setStyleSheet("font-family:monospace; font-size:11px; color:#52525b;");
     auto *hashBtn = new QPushButton("SHA-256 controlegetal berekenen", tDet);
     hashBtn->setEnabled(!fi.isDir());
-    connect(hashBtn, &QPushButton::clicked, &dlg, [path, hashLbl] {
-        QFile f(path);
-        if (f.open(QIODevice::ReadOnly)) {
-            QCryptographicHash h(QCryptographicHash::Sha256);
-            h.addData(&f);
-            hashLbl->setText("SHA-256: " + QString::fromLatin1(h.result().toHex()));
-        }
+    // Hashed on a worker thread; closing the dialog cancels it
+    auto cancelHash = std::make_shared<std::atomic_bool>(false);
+    connect(&dlg, &QDialog::finished, &dlg, [cancelHash] { cancelHash->store(true); });
+    connect(hashBtn, &QPushButton::clicked, &dlg, [path, hashLbl, hashBtn, cancelHash] {
+        hashBtn->setEnabled(false);
+        hashLbl->setText("SHA-256: bezig met berekenen...");
+        AsyncTask::run(hashLbl,
+            [path, cancelHash] { return ExplorerExtras::sha256OfFile(path, cancelHash.get()); },
+            [hashLbl, hashBtn](const QByteArray &hex) {
+                hashBtn->setEnabled(true);
+                hashLbl->setText(hex.isEmpty() ? QString("SHA-256: bestand kon niet worden gelezen")
+                                               : "SHA-256: " + QString::fromLatin1(hex));
+            });
     });
     dl->addWidget(hashBtn, 0, Qt::AlignLeft);
     dl->addWidget(hashLbl);
@@ -3843,33 +4364,107 @@ void Explorer::showProperties()
 void Explorer::extractArchive(const QString &path)
 {
     const QFileInfo fi(path);
-    QString outDir = QDir(fi.absolutePath()).filePath(fi.completeBaseName());
-    int suffix = 1;
-    while (QFileInfo::exists(outDir))
-        outDir = QDir(fi.absolutePath()).filePath(QString("%1_%2").arg(fi.completeBaseName()).arg(suffix++));
+    const QString outDir = ExplorerExtras::unusedPath(fi.absolutePath(), ExplorerExtras::archiveBaseName(path), QString());
     QDir().mkpath(outDir);
 
-    const QString lower = path.toLower();
-    QProcess proc;
-    if (lower.endsWith(".zip"))
-        proc.start("unzip", {"-n", path, "-d", outDir});
-    else if (lower.endsWith(".7z"))
-        proc.start("7z", {"x", "-y", "-o" + outDir, path});
-    else if (lower.endsWith(".rar")) {
-        if (!QStandardPaths::findExecutable("unrar").isEmpty())
-            proc.start("unrar", {"x", "-o-", path, outDir + "/"});
+    const auto plan = extractPlan(path, outDir);
+    m_status->setText("Uitpakken naar " + outDir + "...");
+    const QPointer<Explorer> self(this);
+    startArchiveJob(plan.first, plan.second, QString(), "Uitpakken: " + fi.fileName(),
+                    [self, outDir](bool ok, bool cancelled) {
+        // Only succeeds when nothing was extracted (e.g. a password-protected archive)
+        const bool removed = !ok && QDir().rmdir(outDir);
+        if (!self) return;
+        self->refreshView();
+        if (ok)
+            self->m_status->setText("Uitgepakt naar " + outDir);
+        else if (cancelled)
+            self->m_status->setText(removed ? QString("Uitpakken geannuleerd")
+                                            : "Uitpakken geannuleerd; deels uitgepakte bestanden staan in " + outDir);
         else
-            proc.start("7z", {"x", "-y", "-o" + outDir, path});
-    } else
-        proc.start("tar", {"-xf", path, "-C", outDir});
+            self->m_status->setText("Uitpakken mislukt (wachtwoord nodig, archief beschadigd of unzip/tar/7z ontbreekt)");
+    });
+}
 
-    const bool finished = proc.waitForFinished(30000);
-    const bool ok = finished && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
-    refreshView();
-    if (ok)
-        m_status->setText("Uitgepakt naar " + outDir);
-    else
-        m_status->setText("Uitpakken mislukt (controleer of unzip/tar/7z geïnstalleerd is)");
+QPair<QString, QStringList> Explorer::extractPlan(const QString &archive, const QString &outDir)
+{
+    // The password switches keep the tools from prompting: an encrypted archive fails at once
+    const QString lower = archive.toLower();
+    if (lower.endsWith(".zip"))
+        return {"unzip", {"-n", "-P", "", "--", archive, "-d", outDir}};
+    const QPair<QString, QStringList> sevenZip{"7z", {"x", "-y", "-p", "-o" + outDir, "--", archive}};
+    if (lower.endsWith(".7z"))
+        return sevenZip;
+    if (lower.endsWith(".rar")) {
+        if (!QStandardPaths::findExecutable("unrar").isEmpty())
+            return {"unrar", {"x", "-o-", "-p-", "--", archive, outDir + "/"}};
+        return sevenZip;
+    }
+    return {"tar", {"--force-local", "--no-same-owner", "--no-same-permissions", "-xf", archive, "-C", outDir}};
+}
+
+void Explorer::startArchiveJob(const QString &program, const QStringList &args, const QString &workDir,
+                               const QString &title, std::function<void(bool ok, bool cancelled)> onDone)
+{
+    // Parented to the application, not to an Explorer: closing the window does not abort the job
+    auto *proc = new QProcess(qApp);
+    // Keeps the program running when the last window closes; released with the process
+    auto lock = std::make_shared<QEventLoopLocker>();
+    if (!workDir.isEmpty())
+        proc->setWorkingDirectory(workDir);
+    proc->setStandardInputFile(QProcess::nullDevice()); // nobody can answer a prompt
+    proc->setStandardOutputFile(QProcess::nullDevice());
+    proc->setStandardErrorFile(QProcess::nullDevice());
+
+    auto *dlg = new QDialog;
+    dlg->setObjectName("archiveProgress");
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowTitle(title);
+    dlg->setMinimumWidth(360);
+    auto *vl = new QVBoxLayout(dlg);
+    auto *label = new QLabel(title, dlg);
+    label->setTextFormat(Qt::PlainText);
+    label->setWordWrap(true);
+    vl->addWidget(label);
+    auto *bar = new QProgressBar(dlg);
+    bar->setRange(0, 0); // the tools report no usable progress
+    bar->setTextVisible(false);
+    vl->addWidget(bar);
+    auto *cancelBtn = new QPushButton("Annuleren", dlg);
+    cancelBtn->setObjectName("archiveCancel");
+    vl->addWidget(cancelBtn, 0, Qt::AlignRight);
+    connect(cancelBtn, &QPushButton::clicked, dlg, &QDialog::reject);
+
+    auto cancelled = std::make_shared<bool>(false);
+    connect(dlg, &QDialog::rejected, proc, [proc, cancelled] {
+        *cancelled = true;
+        // SIGTERM first: zip then removes its temporary file
+        proc->terminate();
+        QTimer::singleShot(3000, proc, &QProcess::kill);
+    });
+
+    const QPointer<QDialog> guard(dlg);
+    auto done = std::make_shared<bool>(false);
+    auto finish = [proc, guard, cancelled, done, onDone, lock](bool ok) {
+        if (*done) return;
+        *done = true;
+        proc->deleteLater();
+        if (guard) {
+            guard->hide();
+            guard->deleteLater();
+        }
+        if (onDone) onDone(ok, !ok && *cancelled);
+    };
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), proc,
+            [finish](int code, QProcess::ExitStatus st) { finish(st == QProcess::NormalExit && code == 0); });
+    connect(proc, &QProcess::errorOccurred, proc, [proc, finish](QProcess::ProcessError) {
+        if (proc->state() == QProcess::NotRunning)
+            finish(false);
+    });
+
+    // Quick jobs finish without flashing a window
+    QTimer::singleShot(400, dlg, [dlg, done] { if (!*done) dlg->show(); });
+    proc->start(program, args);
 }
 
 void Explorer::compressSelected()
@@ -3878,16 +4473,56 @@ void Explorer::compressSelected()
     if (sel.isEmpty()) return;
     QStringList paths;
     for (const auto &i : sel)
-        paths << m_model->filePath(i);
+        paths << filePathOf(i);
     const auto plan = compressPlan(paths);
     if (plan.first.isEmpty()) return;
     const QString zipName = plan.second.at(1);
-    QProcess proc;
-    proc.setWorkingDirectory(plan.first);
-    proc.start("zip", plan.second);
-    const bool ok = proc.waitForFinished(10000) && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
-    refreshView();
-    m_status->setText(ok ? "Gecomprimeerd naar " + zipName : "Comprimeren naar " + zipName + " is mislukt");
+    // Two zip runs writing the same archive would overwrite each other
+    auto &busy = busyArchiveTargets();
+    const QString target = archiveTargetKey(QDir(plan.first).absoluteFilePath(zipName));
+    if (busy.contains(target)) {
+        m_status->setText("Comprimeren naar " + zipName + " is al bezig");
+        return;
+    }
+    busy.insert(target);
+    m_status->setText("Comprimeren naar " + zipName + "...");
+    const QPointer<Explorer> self(this);
+    startArchiveJob("zip", plan.second, plan.first, "Comprimeren naar " + zipName,
+                    [self, zipName, target](bool ok, bool cancelled) {
+        busyArchiveTargets().remove(target);
+        if (!self) return;
+        self->refreshView();
+        self->m_status->setText(ok ? "Gecomprimeerd naar " + zipName
+                                   : cancelled ? "Comprimeren naar " + zipName + " is geannuleerd"
+                                               : "Comprimeren naar " + zipName + " is mislukt");
+    });
+}
+
+QString Explorer::archiveTargetKey(const QString &path)
+{
+    // Walk the path as the kernel does: a symlinked folder is followed before a ".." after it is
+    // applied, so no lexical cleanPath() up front. Missing folders and the file name stay as is.
+    const QString full = QDir::isAbsolutePath(path) ? path : QDir::currentPath() + '/' + path;
+    QStringList parts = full.split('/', Qt::SkipEmptyParts);
+    if (parts.isEmpty())
+        return QDir::rootPath();
+    const QString name = parts.takeLast();
+    QString dir = QDir::rootPath();
+    for (const QString &part : std::as_const(parts)) {
+        if (part == ".") continue;
+        if (part == "..") {
+            dir = QFileInfo(dir).path(); // dir is already physical here
+            continue;
+        }
+        dir = QDir(dir).filePath(part);
+        const QString canonical = QFileInfo(dir).canonicalFilePath();
+        if (!canonical.isEmpty())
+            dir = canonical;
+    }
+    const QString target = QDir::cleanPath(QDir(dir).filePath(name));
+    // An existing file symlink is written through: reserve the file it points to
+    const QString canonical = QFileInfo(target).canonicalFilePath();
+    return canonical.isEmpty() ? target : canonical;
 }
 
 QPair<QString, QStringList> Explorer::compressPlan(const QStringList &paths)
@@ -3897,7 +4532,9 @@ QPair<QString, QStringList> Explorer::compressPlan(const QStringList &paths)
     // main view: work in the folder of the selected items, not in the current folder.
     const QString workDir = QFileInfo(paths.first()).absolutePath();
     const QDir base(workDir);
-    QString zipName = QFileInfo(paths.first()).completeBaseName() + ".zip";
+    // Never add to (and so overwrite) an archive that is already there
+    QString zipName = QFileInfo(ExplorerExtras::unusedPath(
+        workDir, ExplorerExtras::archiveBaseName(paths.first()), ".zip")).fileName();
     if (zipName.startsWith('-'))
         zipName.prepend("./");
     QStringList args = {"-r", zipName};
@@ -3917,14 +4554,19 @@ void Explorer::emptyTrash()
             QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
         return;
     int failed = 0;
-    for (const auto &e : QDir(trashFilesDir()).entryInfoList(
+    // Empty the trash that is on screen (home or a per-volume trash)
+    QString filesDir = isVirtualUri(m_currentPath) ? QString() : trashFilesDirFor(m_currentPath);
+    if (filesDir.isEmpty())
+        filesDir = trashFilesDir();
+    const QString infoDir = FileOps::trashInfoDirForFiles(filesDir);
+    for (const auto &e : QDir(filesDir).entryInfoList(
              QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) {
         // Never follow a directory symlink into its target when emptying the Trash
         const bool removed = (!e.isSymLink() && e.isDir())
             ? QDir(e.absoluteFilePath()).removeRecursively()
             : QFile::remove(e.absoluteFilePath());
         if (removed)
-            QFile::remove(QDir(trashInfoDir()).filePath(e.fileName() + ".trashinfo"));
+            QFile::remove(QDir(infoDir).filePath(e.fileName() + ".trashinfo"));
         else
             ++failed;
     }
@@ -3937,21 +4579,36 @@ void Explorer::restoreFromTrash()
 {
     const auto sel = selectedFileIndexes();
     if (sel.isEmpty()) return;
-    const QString filesDir = QDir::cleanPath(trashFilesDir());
+    QString filesDir;
+    for (const auto &i : sel) {
+        filesDir = trashFilesDirFor(QFileInfo(filePathOf(i)).absolutePath());
+        if (!filesDir.isEmpty())
+            break;
+    }
+    if (filesDir.isEmpty())
+        filesDir = trashFilesDir();
+    filesDir = QDir::cleanPath(filesDir);
     const QString filesCanon = QFileInfo(filesDir).canonicalFilePath();
-    const QString trashDir = QFileInfo(filesDir).path(); // .../Trash
+    const QString trashDir = FileOps::trashRootForFiles(filesDir); // .../Trash, or $topdir/.Trash-$uid
+    const QString infoDir = FileOps::trashInfoDirForFiles(filesDir);
     QList<QPair<QString, QString>> items;
     QHash<QString, QString> infoForSrc;
+    int rejectedCount = 0;
     for (const auto &i : sel) {
-        const QString src = QDir::cleanPath(m_model->filePath(i));
+        const QString src = QDir::cleanPath(filePathOf(i));
         const QFileInfo sfi(src);
         // Only top-level entries of Trash/files carry a .trashinfo
         if (QFileInfo(sfi.absolutePath()).canonicalFilePath() != filesCanon) continue;
-        const QString infoFile = QDir(trashInfoDir()).filePath(sfi.fileName() + ".trashinfo");
+        const QString infoFile = QDir(infoDir).filePath(sfi.fileName() + ".trashinfo");
         QString target;
+        bool rejected = false;
         QFile f(infoFile);
         if (f.open(QIODevice::ReadOnly))
-            target = FileOps::trashInfoOriginalPath(QString::fromUtf8(f.readAll()), trashDir);
+            target = FileOps::trashInfoOriginalPath(QString::fromUtf8(f.readAll()), trashDir, &rejected);
+        if (rejected) {
+            ++rejectedCount;
+            continue;
+        }
         if (target.isEmpty())
             target = QDir(QDir::homePath()).filePath(sfi.fileName());
         QDir().mkpath(QFileInfo(target).absolutePath());
@@ -3959,24 +4616,41 @@ void Explorer::restoreFromTrash()
         infoForSrc.insert(src, infoFile);
     }
     if (items.isEmpty()) {
-        m_status->setText("Selecteer items in de Prullenbak om terug te zetten");
+        m_status->setText(rejectedCount > 0
+            ? "Onveilig herstelpad geweigerd: item blijft in de Prullenbak"
+            : "Selecteer items in de Prullenbak om terug te zetten");
         return;
     }
     auto *dlg = new FileOpProgressDialog(items, true, m_dark, this);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     dlg->setOperationVerb("Terugzetten");
-    connect(dlg, &FileOpProgressDialog::operationFinished, this, [this, dlg, infoForSrc] {
+    connect(dlg, &FileOpProgressDialog::operationFinished, this, [this, dlg, infoForSrc, rejectedCount] {
         const FileOpResult res = dlg->result();
         for (const auto &pr : res.movedPairs)
             QFile::remove(infoForSrc.value(QDir::cleanPath(pr.first)));
         refreshView();
-        m_status->setText(QString("%1 item(s) teruggezet naar de oorspronkelijke locatie").arg(res.movedPairs.size()));
+        QString msg = QString("%1 item(s) teruggezet naar de oorspronkelijke locatie").arg(res.movedPairs.size());
+        if (rejectedCount > 0)
+            msg += QString(", %1 geweigerd wegens een onveilig herstelpad").arg(rejectedCount);
+        m_status->setText(msg);
+    });
+    // A folder merged into an existing one moves file by file, and failures must be visible
+    connect(dlg, &FileOpProgressDialog::operationFinished, this, [this, dlg, infoForSrc] {
+        for (auto it = infoForSrc.cbegin(); it != infoForSrc.cend(); ++it) {
+            const QFileInfo left(it.key());
+            if (!left.exists() && !left.isSymLink())
+                QFile::remove(it.value());
+        }
+        const QStringList errors = dlg->result().errors;
+        if (!errors.isEmpty())
+            QMessageBox::warning(this, "Terugzetten", errors.mid(0, 8).join('\n'));
     });
     dlg->start();
 }
 
 void Explorer::rebuildGalleryPage()
 {
+    const int generation = ++*m_galleryGeneration;
     auto *container = new QWidget(m_galleryPage);
     const QString bg = m_dark ? "#191919" : "#ffffff";
     const QString cardBg = m_dark ? "#252528" : "#f8f9fb";
@@ -4058,12 +4732,20 @@ void Explorer::rebuildGalleryPage()
                 auto *pic = new QLabel(btn);
                 pic->setAlignment(Qt::AlignCenter);
                 pic->setAttribute(Qt::WA_TransparentForMouseEvents);
-                QImageReader r(fi.absoluteFilePath());
-                r.setAutoTransform(true);
-                r.setScaledSize(QSize(148, 96));
-                const QImage img = r.read();
-                if (!img.isNull())
-                    pic->setPixmap(QPixmap::fromImage(img));
+                // Decoded in the background, below the priority of the details pane
+                AsyncTask::run(pic,
+                    [file = fi.absoluteFilePath(), generation, latest = m_galleryGeneration] {
+                        if (latest->load() != generation)
+                            return QImage();
+                        QImageReader r(file);
+                        r.setAutoTransform(true);
+                        r.setScaledSize(QSize(148, 96));
+                        return r.read();
+                    },
+                    [pic](const QImage &img) {
+                        if (!img.isNull())
+                            pic->setPixmap(QPixmap::fromImage(img));
+                    }, -1);
                 auto *nm = new QLabel(fi.fileName(), btn);
                 nm->setStyleSheet(QString("font-size: 10px; color: %1; background: transparent;").arg(muted));
                 nm->setAlignment(Qt::AlignCenter);
@@ -4116,8 +4798,17 @@ void Explorer::rebuildNetworkPage()
     connect(connBtn, &QPushButton::clicked, this, [this, uriEdit] {
         const QString uri = uriEdit->text().trimmed();
         if (uri.isEmpty()) return;
-        QProcess::startDetached("gio", {"mount", uri});
-        m_status->setText("Verbinding maken met " + uri + "...");
+        QPointer<Explorer> self(this);
+        const bool started = ExplorerExtras::mountGvfsUri(uri, QString(), QString(), [self, uri](bool mounted) {
+            if (!self) return;
+            self->m_status->setText(mounted
+                ? ("Verbonden met " + uri)
+                : ("Verbinding mislukt: " + uri + " (wachtwoord nodig? Gebruik Netwerkverbinding toevoegen)"));
+            // Only rebuild the page when it is still the one on screen
+            if (mounted && self->m_currentPath == kNetworkUri)
+                self->rebuildNetworkPage();
+        });
+        m_status->setText(started ? ("Verbinding maken met " + uri + "...") : ("Kan niet verbinden met " + uri));
     });
     row->addWidget(uriEdit, 1);
     row->addWidget(connBtn);
@@ -4177,32 +4868,44 @@ void Explorer::rebuildNetworkPage()
 
 void Explorer::mountIsoFile(const QString &path)
 {
-    QProcess p;
-    p.start("udisksctl", {"loop-setup", "-f", path});
-    if (!p.waitForFinished(8000) || p.exitCode() != 0) {
-        m_status->setText("ISO koppelen mislukt (controleer of udisks2 actief is)");
-        return;
-    }
-    const QString out = QString::fromUtf8(p.readAllStandardOutput());
-    const QRegularExpression re("(/dev/loop\\d+)");
-    const auto m = re.match(out);
-    if (m.hasMatch()) {
+    m_status->setText("ISO koppelen...");
+    // Generous deadlines: udisks may wait for a polkit password
+    AsyncProc::run("udisksctl", {"loop-setup", "-f", path}, this,
+                   [this](int code, const QString &out, const QString &) {
+        if (code != 0) {
+            m_status->setText("ISO koppelen mislukt (controleer of udisks2 actief is)");
+            return;
+        }
+        const QRegularExpression re("(/dev/loop\\d+)");
+        const auto m = re.match(out);
+        if (!m.hasMatch()) {
+            m_status->setText("ISO koppelen mislukt (geen loop-apparaat)");
+            return;
+        }
         const QString loopDev = m.captured(1);
-        QProcess mp;
-        mp.start("udisksctl", {"mount", "-b", loopDev});
-        if (mp.waitForFinished(8000) && mp.exitCode() == 0) {
-            const QString mout = QString::fromUtf8(mp.readAllStandardOutput());
-            const int atIdx = mout.indexOf(" at ");
-            if (atIdx != -1) {
-                const QString mnt = mout.mid(atIdx + 4).trimmed().remove(QRegularExpression("\\.$"));
+        AsyncProc::run("udisksctl", {"mount", "-b", loopDev}, this,
+                       [this, loopDev](int, const QString &, const QString &) {
+            // Ask for the mount point instead of reading udisksctl's translated message; this also
+            // finds a disc that the automounter mounted first
+            AsyncProc::run("findmnt", {"-n", "-f", "-o", "TARGET", "--source", loopDev}, this,
+                           [this, loopDev](int, const QString &mnt, const QString &) {
+                if (mnt.isEmpty()) {
+                    m_status->setText("ISO koppelen mislukt");
+                    // No leftover /dev/loopN; also finishes when the window is closed meanwhile
+                    const QPointer<Explorer> self(this);
+                    runKeepAlive("udisksctl", {"loop-delete", "-b", loopDev},
+                                 [self, loopDev](int code, const QString &, const QString &) {
+                        if (self && code != 0)
+                            self->m_status->setText("ISO koppelen mislukt; " + loopDev + " kon niet worden opgeruimd");
+                    }, 60000);
+                    return;
+                }
                 rebuildPlaces();
                 addTab(mnt);
                 m_status->setText("ISO gekoppeld op " + mnt);
-                return;
-            }
-        }
-    }
-    m_status->setText("ISO loop-apparaat aangemaakt");
+            }, 5000);
+        }, 60000);
+    }, 60000);
 }
 
 void Explorer::showOpenWithDialog(const QString &path)
@@ -4251,13 +4954,17 @@ void Explorer::showOpenWithDialog(const QString &path)
     const QString cmd = list->currentItem()->data(Qt::UserRole).toString();
     const QString deskId = list->currentItem()->data(Qt::UserRole + 1).toString();
     if (alwaysChk->isChecked() && !deskId.isEmpty()) {
-        QProcess mimeP;
-        mimeP.start("xdg-mime", {"query", "filetype", path});
-        if (mimeP.waitForFinished(1000)) {
-            const QString mime = QString::fromUtf8(mimeP.readAllStandardOutput()).trimmed();
-            if (!mime.isEmpty())
-                QProcess::startDetached("xdg-mime", {"default", deskId, mime});
-        }
+        // Per MIME type the choice of the latest request wins, whatever order the queries answer in
+        static int requestCounter = 0;
+        static QHash<QString, int> appliedRequest;
+        const int request = ++requestCounter;
+        runKeepAlive("xdg-mime", {"query", "filetype", path},
+                       [deskId, request](int code, const QString &mime, const QString &) {
+            if (code != 0 || mime.isEmpty() || appliedRequest.value(mime, 0) > request)
+                return;
+            appliedRequest.insert(mime, request);
+            QProcess::startDetached("xdg-mime", {"default", deskId, mime});
+        }, 5000);
     }
 
     if (cmd == "__photos__") {
@@ -4267,6 +4974,12 @@ void Explorer::showOpenWithDialog(const QString &path)
         args.removeFirst();
         args << path;
         QProcess::startDetached("flatpak", args);
+    } else if (cmd == "x-terminal-emulator") {
+        // A terminal runs a program; anything else opens in the terminal editor
+        QProcess::startDetached(cmd, QFileInfo(path).isExecutable()
+                                         ? QStringList{"-e", path}
+                                         : QStringList{"-e", "sensible-editor", path},
+                                QFileInfo(path).absolutePath());
     } else {
         QProcess::startDetached(cmd, {path});
     }
@@ -4289,27 +5002,45 @@ void Explorer::togglePinFolder(const QString &path)
 
 void Explorer::ejectExternalDrive(const QString &mountPoint)
 {
-    QProcess fp;
-    fp.start("findmnt", {"-n", "-o", "SOURCE", mountPoint});
-    QString dev;
-    if (fp.waitForFinished(1500))
-        dev = QString::fromUtf8(fp.readAllStandardOutput()).trimmed();
-    if (dev.isEmpty()) {
-        m_status->setText("Kon schijfapparaat niet bepalen voor " + mountPoint);
-        return;
-    }
-    if (m_currentPath.startsWith(mountPoint))
-        navigate(kThisPcUri);
+    m_status->setText("Apparaat uitwerpen: " + mountPoint + "...");
+    // Run on the application: closing the window must not abort the eject half way
+    const QPointer<Explorer> self(this);
+    runKeepAlive("findmnt", {"-n", "-o", "SOURCE", mountPoint},
+                   [self, mountPoint](int, const QString &dev, const QString &) {
+        if (dev.isEmpty()) {
+            if (self) self->m_status->setText("Kon schijfapparaat niet bepalen voor " + mountPoint);
+            return;
+        }
+        if (self) {
+            // "/media/usb" must not match "/media/usb2"
+            const auto onDrive = [&mountPoint](const QString &p) {
+                return p == mountPoint || p.startsWith(mountPoint + '/');
+            };
+            if (self->m_splitView && self->m_splitView->rootIndex().isValid()
+                && onDrive(filePathOf(self->m_splitView->rootIndex())))
+                self->m_splitView->setRootIndex(self->m_splitModel->index(QDir::homePath()));
+            if (onDrive(self->m_currentPath))
+                self->navigate(kThisPcUri);
+        }
 
-    QProcess um;
-    um.start("udisksctl", {"unmount", "-b", dev});
-    if (um.waitForFinished(5000) && um.exitCode() == 0) {
-        QProcess::startDetached("udisksctl", {"power-off", "-b", dev});
-        rebuildPlaces();
-        m_status->setText("Apparaat veilig verwijderd: " + mountPoint);
-    } else {
-        m_status->setText("Kon schijf niet uitwerpen (mogelijk nog in gebruik)");
-    }
+        // Long deadline: flushing a slow USB stick takes a while
+        runKeepAlive("udisksctl", {"unmount", "-b", dev},
+                       [self, dev, mountPoint](int code, const QString &, const QString &) {
+            if (code != 0) {
+                if (self) self->m_status->setText("Kon schijf niet uitwerpen (mogelijk nog in gebruik)");
+                return;
+            }
+            // A mounted ISO is a loop device: delete it, there is nothing to power off
+            runKeepAlive("udisksctl", {dev.startsWith("/dev/loop") ? "loop-delete" : "power-off", "-b", dev},
+                           [self, mountPoint](int offCode, const QString &, const QString &) {
+                if (!self) return;
+                self->rebuildPlaces();
+                self->m_status->setText(offCode == 0
+                    ? "Apparaat veilig verwijderd: " + mountPoint
+                    : "Ontkoppeld, maar het apparaat kon niet worden verwijderd: " + mountPoint);
+            }, 60000);
+        }, 300000);
+    }, 5000);
 }
 
 void Explorer::undoLastAction()
@@ -4320,31 +5051,80 @@ void Explorer::undoLastAction()
     }
     const UndoEntry u = m_undoStack.takeLast();
     int undone = 0;
+    // Folders that a merge-move emptied and removed come back first (empty, parents as needed)
+    // Only folders that are gone now get their old permissions back: decide that before mkpath,
+    // which also creates a removed parent while making its child
+    QList<QPair<QString, QFileDevice::Permissions>> recreated;
+    for (const auto &d : u.removedDirs) {
+        if (!QFileInfo::exists(d.first))
+            recreated.append(d);
+    }
+    // Owner-only until the files are back, so nothing is exposed and a read-only folder can be filled
+    QList<QPair<QString, QFileDevice::Permissions>> doneDirs, failedDirs;
+    for (const auto &d : u.removedDirs) {
+        if (!recreated.contains(d))
+            doneDirs.append(d);
+    }
+    for (const auto &d : std::as_const(recreated)) {
+        if (!QDir().mkpath(d.first)) {
+            failedDirs.append(d);
+            continue;
+        }
+        doneDirs.append(d);
+        QFile::setPermissions(d.first, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        ++undone;
+    }
+    QList<QPair<QString, QString>> undonePairs;
+    QList<QPair<QString, QString>> remainingPairs;
     for (const auto &pr : u.pairs) {
         const QString &origPath = pr.first;
         const QString &newPath = pr.second;
+        bool ok = false;
         if (u.kind == UndoEntry::NewFolder) {
             const QFileInfo nfi(newPath);
             // Only remove the folder if it is still an empty non-symlink directory:
             // never recursively destroy user files placed inside it.
             if (!newPath.isEmpty() && !nfi.isSymLink() && nfi.isDir()) {
                 if (QDir().rmdir(newPath)) {
-                    ++undone;
+                    ok = true;
                 } else {
                     m_status->setText("Map is niet leeg en werd niet verwijderd bij Ongedaan maken");
                 }
             }
-        } else if (!newPath.isEmpty() && QFileInfo::exists(newPath)) {
+        } else if (!newPath.isEmpty() && (QFileInfo::exists(newPath) || QFileInfo(newPath).isSymLink())) {
             QDir().mkpath(QFileInfo(origPath).absolutePath());
-            if (QFile::rename(newPath, origPath)) {
+            if (FileOps::movePathNoClobber(newPath, origPath)) {
                 if (u.kind == UndoEntry::Trash)
-                    QFile::remove(QDir(trashInfoDir()).filePath(QFileInfo(newPath).fileName() + ".trashinfo"));
-                ++undone;
+                    QFile::remove(QDir(FileOps::trashInfoDirForFiles(QFileInfo(newPath).absolutePath()))
+                                      .filePath(QFileInfo(newPath).fileName() + ".trashinfo"));
+                ok = true;
             }
         }
+        if (ok) {
+            undonePairs.append(pr);
+            ++undone;
+        } else {
+            remainingPairs.append(pr);
+        }
     }
-    if (undone > 0)
-        m_redoStack.append(u);
+    // Children first, so a restrictive parent is closed last
+    for (const auto &d : std::as_const(recreated))
+        QFile::setPermissions(d.first, d.second);
+    // An entry of removed folders only (no pairs) stays redoable too
+    if (!undonePairs.isEmpty() || (u.pairs.isEmpty() && undone > 0)) {
+        UndoEntry redoEntry = u;
+        redoEntry.pairs = undonePairs;
+        redoEntry.removedDirs = doneDirs;
+        m_redoStack.append(redoEntry);
+    }
+    // When not a single file came back, the whole entry is retried
+    const bool noneMoved = !u.pairs.isEmpty() && undonePairs.isEmpty();
+    if (!remainingPairs.isEmpty() || !failedDirs.isEmpty()) {
+        UndoEntry remEntry = u;
+        remEntry.pairs = remainingPairs;
+        remEntry.removedDirs = noneMoved ? u.removedDirs : failedDirs;
+        m_undoStack.append(remEntry);
+    }
     refreshView();
     m_status->setText(QString("Ongedaan gemaakt (%1 item(s))").arg(undone));
 }
@@ -4355,20 +5135,65 @@ void Explorer::redoLastAction()
         m_status->setText("Niets om opnieuw uit te voeren");
         return;
     }
-    const UndoEntry u = m_redoStack.takeLast();
+    UndoEntry u = m_redoStack.takeLast();
     int redone = 0;
+    QList<QPair<QString, QString>> updatedPairs;
+    QList<QPair<QString, QString>> remainingPairs;
     for (const auto &pr : u.pairs) {
         const QString &origPath = pr.first;
         const QString &newPath = pr.second;
+        bool ok = false;
         if (u.kind == UndoEntry::NewFolder) {
-            if (QDir().mkpath(newPath)) ++redone;
-        } else if (!origPath.isEmpty() && QFileInfo::exists(origPath)) {
+            if (QDir().mkpath(newPath)) {
+                updatedPairs.append(pr);
+                ok = true;
+            }
+        } else if (u.kind == UndoEntry::Trash) {
+            if (!origPath.isEmpty() && (QFileInfo::exists(origPath) || QFileInfo(origPath).isSymLink())) {
+                QString trashedPath;
+                if (QFile::moveToTrash(origPath, &trashedPath)) {
+                    updatedPairs.append({origPath, trashedPath});
+                    ok = true;
+                }
+            }
+        } else if (!origPath.isEmpty() && (QFileInfo::exists(origPath) || QFileInfo(origPath).isSymLink())) {
             QDir().mkpath(QFileInfo(newPath).absolutePath());
-            if (QFile::rename(origPath, newPath)) ++redone;
+            if (FileOps::movePathNoClobber(origPath, newPath)) {
+                updatedPairs.append(pr);
+                ok = true;
+            }
+        }
+        if (ok)
+            ++redone;
+        else
+            remainingPairs.append(pr);
+    }
+    // Remove the re-created folders again, only when empty (rmdir never touches content)
+    // (recorded children-first, so walking forward removes the deepest folder first)
+    QList<QPair<QString, QFileDevice::Permissions>> goneDirs, stillDirs;
+    for (const auto &d : u.removedDirs) {
+        if (QDir().rmdir(d.first)) {
+            ++redone;
+            goneDirs.append(d);
+        } else if (QFileInfo::exists(d.first)) {
+            stillDirs.append(d);
+        } else {
+            goneDirs.append(d);
         }
     }
-    if (redone > 0)
-        m_undoStack.append(u);
+    if (!updatedPairs.isEmpty() || (u.pairs.isEmpty() && redone > 0)) {
+        UndoEntry undoEntry = u;
+        undoEntry.pairs = updatedPairs;
+        undoEntry.removedDirs = goneDirs;
+        m_undoStack.append(undoEntry);
+    }
+    const bool noneMoved = !u.pairs.isEmpty() && updatedPairs.isEmpty();
+    if (!remainingPairs.isEmpty() || !stillDirs.isEmpty()) {
+        UndoEntry remEntry = u;
+        remEntry.pairs = remainingPairs;
+        remEntry.removedDirs = noneMoved ? u.removedDirs : stillDirs;
+        m_redoStack.append(remEntry);
+    }
     refreshView();
     m_status->setText(QString("Opnieuw uitgevoerd (%1 item(s))").arg(redone));
 }
@@ -4378,26 +5203,46 @@ void Explorer::runContentSearch()
     if (isVirtualUri(m_currentPath) || m_searchQuery.isEmpty())
         return;
     const QString needle = m_searchQuery;
-    QStringList matchedNames;
-    QDirIterator it(m_currentPath, QDir::Files);
-    int scanned = 0;
-    while (it.hasNext() && scanned < 250) {
-        it.next();
-        const QFileInfo fi = it.fileInfo();
-        if (fi.size() > 2 * 1024 * 1024) continue;
-        ++scanned;
-        QFile f(fi.absoluteFilePath());
-        if (f.open(QIODevice::ReadOnly)) {
-            const QByteArray data = f.read(128 * 1024);
-            if (QString::fromUtf8(data).contains(needle, Qt::CaseInsensitive))
-                matchedNames << fi.fileName();
-        }
-    }
-    if (matchedNames.isEmpty()) {
-        m_model->setNameFilters({"__no_match__"});
-        m_status->setText(QString("Geen bestandsinhoud gevonden voor '%1'").arg(needle));
-    } else {
-        m_model->setNameFilters(matchedNames);
-        m_status->setText(QString("Inhoudszoekopdracht: %1 bestand(en) bevatten '%2'").arg(matchedNames.size()).arg(needle));
-    }
+    m_contentSearch = true;
+    ExplorerExtras::SearchOptions options;
+    options.text = needle;
+    options.types = m_typeFilters;
+    options.content = true;
+    options.subfolders = m_searchSubfolders;
+    options.hidden = m_model->filter().testFlag(QDir::Hidden);
+    options.maxScanned = 2000;
+    // The size and date filters stay in force, also when the search is repeated
+    options.minBytes = static_cast<qint64>(m_searchMinMb) * 1024LL * 1024LL;
+    if (m_searchMaxDays > 0)
+        options.modifiedSince = QDateTime::currentDateTime().addDays(-m_searchMaxDays);
+    const QString dir = m_currentPath;
+    const int generation = ++*m_searchGeneration;
+    options.cancelled = [generation, latest = m_searchGeneration] { return latest->load() != generation; };
+    m_status->setText(QString("Zoeken in bestandsinhoud naar '%1'...").arg(needle));
+    AsyncTask::run(this,
+        [dir, options] { return ExplorerExtras::findFiles(dir, options); },
+        [this, needle, dir, generation](const QStringList &found) {
+            // Dropped when the folder, the search term or a filter changed meanwhile
+            if (generation != m_searchGeneration->load() || dir != m_currentPath || needle != m_searchQuery)
+                return;
+            QStringList names;
+            bool below = false;
+            for (const QString &p : found) {
+                const QFileInfo fi(p);
+                below = below || fi.absolutePath() != m_currentPath;
+                names << ExplorerExtras::escapeNameFilter(fi.fileName());
+            }
+            if (below || found.isEmpty() || m_groupByMode != GroupByMode::None) {
+                showSearchResults(found);
+            } else {
+                if (m_showingResults) {
+                    m_showingResults = false;
+                    m_viewStack->setCurrentIndex(m_viewMode == 3 ? 1 : 0);
+                }
+                m_model->setNameFilters(names);
+            }
+            m_status->setText(found.isEmpty()
+                ? QString("Geen bestandsinhoud gevonden voor '%1'").arg(needle)
+                : QString("Inhoudszoekopdracht: %1 bestand(en) bevatten '%2'").arg(found.size()).arg(needle));
+        });
 }

@@ -5,7 +5,6 @@
 #include <QGridLayout>
 #include <QLabel>
 #include <QPushButton>
-#include <QScopeGuard>
 #include <QLineEdit>
 #include <QProgressBar>
 #include <QMessageBox>
@@ -391,30 +390,24 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
     // Card 4: Disk Encryption (LUKS2 / TPM 2.0 + Recovery Key via systemd-cryptenroll)
     grid->addWidget(makeSecCard("\U0001F512", "Apparaatversleuteling (LUKS2 / TPM2)", m_encStatus,
         "TPM2 & Herstelsleutel beheren...", [this] {
-            // lsblk may need a moment (sleeping disks): ask it without blocking the window.
-            // The button stays off until the action is over, so it cannot be started twice.
-            auto *button = m_encStatus->parentWidget()->findChild<QPushButton *>();
-            button->setEnabled(false);
-            AsyncProc::run("lsblk", {"-rn", "-o", "PATH,FSTYPE"}, this, [this, button](int, const QString &lsblkOut, const QString &) {
-            const auto reenable = qScopeGuard([button] { button->setEnabled(true); });
-            const QStringList devs = Security::parseLuksDevices(lsblkOut);
-                if (devs.isEmpty()) {
-                    QMessageBox::information(this, "LUKS2 / TPM2",
-                        "Geen LUKS2-versleutelde partitie gedetecteerd op dit systeem.\nKies bij installatie in Calamares voor 'Schijf versleutelen' om LUKS2 + TPM2 te activeren.");
-                    return;
-                }
-                const QString dev = devs.first();
-                QMessageBox dlg(this);
-                dlg.setWindowTitle("LUKS2 + TPM2 Beheer (" + dev + ")");
-                dlg.setText("Kies een actie voor versleuteld volume <b>" + dev + "</b>:");
-                auto *tpmBtn = dlg.addButton("TPM2 auto-unlock registreren", QMessageBox::ActionRole);
-                auto *keyBtn = dlg.addButton("Herstelsleutel aanmaken...", QMessageBox::ActionRole);
-                dlg.addButton(QMessageBox::Cancel);
-                dlg.exec();
-                if (dlg.clickedButton() == tpmBtn) Security::enrollTpm2ForLuks(dev, this);
-                else if (dlg.clickedButton() == keyBtn) Security::generateLuksRecoveryKey(dev, this);
-                refreshStatus();
-            }, 5000);
+            // The volumes come from the last status refresh: no waiting on lsblk here, and no
+            // callback that could open a dialog after the window has been closed
+            if (m_luksDevs.isEmpty()) {
+                QMessageBox::information(this, "LUKS2 / TPM2",
+                    "Geen LUKS2-versleutelde partitie gedetecteerd op dit systeem.\nKies bij installatie in Calamares voor 'Schijf versleutelen' om LUKS2 + TPM2 te activeren.");
+                return;
+            }
+            const QString dev = m_luksDevs.first();
+            QMessageBox dlg(this);
+            dlg.setWindowTitle("LUKS2 + TPM2 Beheer (" + dev + ")");
+            dlg.setText("Kies een actie voor versleuteld volume <b>" + dev + "</b>:");
+            auto *tpmBtn = dlg.addButton("TPM2 auto-unlock registreren", QMessageBox::ActionRole);
+            auto *keyBtn = dlg.addButton("Herstelsleutel aanmaken...", QMessageBox::ActionRole);
+            dlg.addButton(QMessageBox::Cancel);
+            dlg.exec();
+            if (dlg.clickedButton() == tpmBtn) Security::enrollTpm2ForLuks(dev, this);
+            else if (dlg.clickedButton() == keyBtn) Security::generateLuksRecoveryKey(dev, this);
+            refreshStatus();
         }), 1, 1);
 
     vl->addLayout(grid, 1);
@@ -429,6 +422,8 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
     vl->addWidget(m_scanBar);
     vl->addWidget(m_scanLog);
 
+    // Off until lsblk has told which volumes are encrypted
+    m_encStatus->parentWidget()->findChild<QPushButton *>()->setEnabled(false);
     refreshStatus();
     setDarkTheme(false);
 }
@@ -476,10 +471,14 @@ void SecurityCenterApp::refreshStatus()
     const bool hasTpm = QFile::exists("/dev/tpmrm0") || QFile::exists("/dev/tpm0");
     const int generation = property("statusGen").toInt() + 1; // a newer refresh wins
     setProperty("statusGen", generation);
-    AsyncProc::run("lsblk", {"-o", "TYPE"}, this, [this, hasTpm, generation](int, const QString &out, const QString &) {
+    AsyncProc::run("lsblk", {"-rn", "-o", "PATH,FSTYPE,TYPE"}, this, [this, hasTpm, generation](int, const QString &out, const QString &) {
         if (property("statusGen").toInt() != generation)
             return;
-        const bool hasLuks = out.contains("crypt");
+        m_luksDevs = Security::parseLuksDevices(out);
+        m_encStatus->parentWidget()->findChild<QPushButton *>()->setEnabled(true);
+        bool hasLuks = false; // an opened volume: TYPE (last column) is "crypt"
+        for (const QString &ln : out.split('\n', Qt::SkipEmptyParts))
+            hasLuks = hasLuks || ln.simplified().section(' ', -1) == QLatin1String("crypt");
         m_encStatus->setText(QString("LUKS2-schijfversleuteling: %1\nTPM 2.0-chip: %2")
             .arg(hasLuks ? "\u2705 Actief" : "Niet versleuteld (beschikbaar bij installatie via Calamares)",
                  hasTpm ? "\u2705 Gedetecteerd" : "Niet gedetecteerd (virtuele machine)"));

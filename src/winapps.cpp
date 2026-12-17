@@ -89,14 +89,14 @@ QList<QPointer<QProcess>> &stoppingRecorders()
     return list;
 }
 
-// A recording that a stopped (but still running) recorder is writing
-bool isStillBeingWritten(const QString &path)
+// The stopped (but still running) recorder that is writing this file, if any
+QProcess *recorderStillWriting(const QString &path)
 {
     for (const QPointer<QProcess> &p : std::as_const(stoppingRecorders())) {
         if (p && p->state() != QProcess::NotRunning && p->arguments().contains(path))
-            return true;
+            return p;
     }
-    return false;
+    return nullptr;
 }
 
 // Runs when the application object goes away: without an event loop no timer would fire and the
@@ -1654,6 +1654,15 @@ void NotepadAppV2::syncPageOrder()
         focus->setFocus();
 }
 
+void NotepadAppV2::closeEvent(QCloseEvent *e)
+{
+    if (!closeTabs(true)) {
+        e->ignore();
+        return;
+    }
+    QWidget::closeEvent(e);
+}
+
 bool NotepadAppV2::closeTabs(bool onlyModified)
 {
     // Back to front so the indices still to visit stay valid (closing the last tab appends a new one)
@@ -2232,6 +2241,26 @@ void CalculatorAppV2::setMode(int page, const QString &title)
 {
     if (!m_stack || page < 0 || page >= m_stack->count())
         return;
+    // Standaard (0) and Wetenschappelijk (1) each keep their own state: like Windows, the
+    // number on screen goes along and a pending operation does not
+    const int from = m_stack->currentIndex();
+    if (from != page && from <= 1 && page <= 1) {
+        const QLabel *src = m_stack->widget(from)->findChild<QLabel *>("calcDisp");
+        QWidget *dst = m_stack->widget(page);
+        bool ok = false;
+        if (src)
+            calcParse(src->text(), &ok);
+        if (ok) {
+            for (QPushButton *b : dst->findChildren<QPushButton *>()) {
+                if (b->text() == QLatin1String("C")) {
+                    b->click();
+                    break;
+                }
+            }
+            if (QLabel *disp = dst->findChild<QLabel *>("calcDisp"))
+                disp->setText(src->text());
+        }
+    }
     m_stack->setCurrentIndex(page);
     m_modeTitle->setText(title);
 }
@@ -2511,12 +2540,7 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
         grid->addWidget(b, r, c, 1, colSpan);
     };
 
-    int rowOff = 0;
-    if (!scientific) {
-        // Standaard keeps a power key (xʸ) above the Windows 11 grid
-        addBtn(QStringLiteral("xʸ"), 0, 0, QStringLiteral("calcOp"), 4);
-        rowOff = 1;
-    }
+    int rowOff = 0; // Standaard is the plain Windows 11 grid; xʸ lives in Wetenschappelijk
     if (scientific) {
         const QStringList sci0 = {"sin", "cos", "tan", "π"};
         const QStringList sci1 = {"log", "ln", "xʸ", "10ˣ"};
@@ -3220,10 +3244,8 @@ void SoundRecorderApp::toggleRecording()
             refreshRecordings();
             return;
         }
-        // The list is refreshed once the recorder has closed the WAV file
-        connect(old, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                [this] { refreshRecordings(); });
         stopRecorderDetached(old, StopSignal::Terminate, 1500);
+        refreshRecordings(); // lists the file once the recorder has closed it
         return;
     }
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/Opnames";
@@ -3321,8 +3343,14 @@ void SoundRecorderApp::refreshRecordings()
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/Opnames";
     for (const QFileInfo &fi : QDir(dir).entryInfoList({"*.wav", "*.mp3", "*.flac"}, QDir::Files, QDir::Time)) {
         const QString path = fi.absoluteFilePath();
-        if ((m_proc && path == m_currentFile) || isStillBeingWritten(path))
-            continue; // not finished: cannot be played yet
+        if (m_proc && path == m_currentFile)
+            continue; // being recorded: cannot be played yet
+        if (QProcess *writing = recorderStillWriting(path)) {
+            // Every window that leaves the file out refreshes when it is finished
+            connect(writing, &QProcess::finished, this, &SoundRecorderApp::refreshRecordings,
+                    Qt::UniqueConnection);
+            continue;
+        }
         auto *it = new QListWidgetItem(QString("%1\n%2  •  %3 kB")
                                            .arg(fi.completeBaseName(),
                                                 fi.lastModified().toString("d-M-yyyy HH:mm"))

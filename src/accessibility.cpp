@@ -292,9 +292,9 @@ void OnScreenKeyboard::sendKey(const QString &text, bool isSpecial)
         return;
     }
     if (isSpecial)
-        QProcess::startDetached("xdotool", {"key", "--clearmodifiers", text});
+        QProcess::startDetached("xdotool", {"key", "--clearmodifiers", "--", text});
     else
-        QProcess::startDetached("xdotool", {"type", "--clearmodifiers", text});
+        QProcess::startDetached("xdotool", {"type", "--clearmodifiers", "--", text});
 }
 
 void OnScreenKeyboard::mousePressEvent(QMouseEvent *e)
@@ -691,6 +691,20 @@ void setSystemLanguage(const QString &langLabel)
 QString currentSystemLanguage()
 {
     return QSettings("Arento", "ArentoOS").value("locale/language", "Nederlands (België)").toString();
+}
+
+QStringList translationSearchDirs(const QString &appDir)
+{
+    // The build tree and the binary's own prefix come first, so a catalogue left behind in
+    // /usr/share by an older install cannot shadow the one installed with this binary.
+    QStringList dirs{appDir + "/translations",
+                     QDir::cleanPath(appDir + "/../share/arento/translations")};
+#ifdef ARENTO_INSTALL_PREFIX
+    dirs << QDir::cleanPath(QStringLiteral(ARENTO_INSTALL_PREFIX) + "/share/arento/translations");
+#endif
+    dirs << "/usr/local/share/arento/translations" << "/usr/share/arento/translations";
+    dirs.removeDuplicates();
+    return dirs;
 }
 
 } // namespace Accessibility

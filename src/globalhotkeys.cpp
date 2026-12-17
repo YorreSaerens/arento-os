@@ -35,6 +35,10 @@ GlobalHotkeyManager::GlobalHotkeyManager(QObject *parent)
             XkbSetDetectableAutoRepeat(dpy, True, &supported);
             m_notifier = new QSocketNotifier(ConnectionNumber(dpy), QSocketNotifier::Read, this);
             connect(m_notifier, &QSocketNotifier::activated, this, &GlobalHotkeyManager::processX11Events);
+            // A click in another window never reaches this connection (we only grab keys)
+            m_superPoll = new QTimer(this);
+            m_superPoll->setInterval(20);
+            connect(m_superPoll, &QTimer::timeout, this, &GlobalHotkeyManager::notePointerButtons);
         }
     }
 }
@@ -111,17 +115,73 @@ void GlobalHotkeyManager::registerWindowSwitchKeys()
 
 QString GlobalHotkeyManager::stripOpenboxKeybinds(const QString &rcXml, const QStringList &keys, bool *changed)
 {
+    // Openbox nests <keybind> elements for key chains, so match each opening tag with its own
+    // closing tag by counting the depth
+    static const QRegularExpression tag(QStringLiteral(R"(<keybind\b[^>]*?(/?)>|</keybind\s*>)"),
+                                        QRegularExpression::CaseInsensitiveOption);
     QString out = rcXml;
     bool any = false;
+    // Same text with XML comments and CDATA sections blanked out, so commented-out keybinds are not
+    // counted and a "<!--" that is plain CDATA text does not hide what follows. Whichever of the two
+    // opens first wins (each is plain text inside the other).
+    auto masked = [](const QString &s) {
+        QString m = s;
+        qsizetype i = 0;
+        for (;;) {
+            const qsizetype comment = s.indexOf(QLatin1String("<!--"), i);
+            const qsizetype cdata = s.indexOf(QLatin1String("<![CDATA["), i);
+            if (comment < 0 && cdata < 0)
+                break;
+            const bool isComment = cdata < 0 || (comment >= 0 && comment < cdata);
+            i = isComment ? comment : cdata;
+            qsizetype e = isComment ? s.indexOf(QLatin1String("-->"), i + 4)
+                                    : s.indexOf(QLatin1String("]]>"), i + 9);
+            e = e < 0 ? s.size() : e + 3;
+            for (qsizetype k = i; k < e; ++k)
+                if (m.at(k) != '\n') m[k] = ' ';
+            i = e;
+        }
+        return m;
+    };
     for (const QString &key : keys) {
-        const QString k = QRegularExpression::escape(key);
-        const QRegularExpression block(
-            QStringLiteral(R"([ \t]*<keybind\s+key="%1"\s*(?:/>|>.*?</keybind>)[ \t]*\n?)").arg(k),
-            QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
-        const QString before = out;
-        out.remove(block);
-        if (out != before)
+        const QRegularExpression open(
+            QStringLiteral(R"(<keybind\s+key="%1"[^>]*>)").arg(QRegularExpression::escape(key)),
+            QRegularExpression::CaseInsensitiveOption);
+        qsizetype from = 0;
+        for (;;) {
+            const QString scan = masked(out);
+            const auto start = open.match(scan, from);
+            if (!start.hasMatch())
+                break;
+            qsizetype begin = start.capturedStart();
+            qsizetype end = -1;
+            int depth = 0;
+            auto it = tag.globalMatch(scan, begin);
+            while (it.hasNext()) {
+                const auto m = it.next();
+                if (m.captured(0).startsWith(QLatin1String("</")))
+                    --depth;
+                else if (m.captured(1).isEmpty())
+                    ++depth;
+                if (depth <= 0) {
+                    end = m.capturedEnd();
+                    break;
+                }
+            }
+            if (end < 0) { // unbalanced: leave the file as it is
+                from = start.capturedEnd();
+                continue;
+            }
+            while (begin > 0 && (out.at(begin - 1) == ' ' || out.at(begin - 1) == '\t'))
+                --begin;
+            while (end < out.size() && (out.at(end) == ' ' || out.at(end) == '\t'))
+                ++end;
+            if (end < out.size() && out.at(end) == '\n')
+                ++end;
+            out.remove(begin, end - begin);
+            from = begin;
             any = true;
+        }
     }
     if (changed)
         *changed = any;
@@ -230,6 +290,36 @@ void GlobalHotkeyManager::registerDefaults()
     registerHotkey(ActBrightDown,   XF86XK_MonBrightnessDown, 0);
 }
 
+bool GlobalHotkeyManager::escapeIsDown()
+{
+    if (!m_display)
+        return false;
+    auto *dpy = static_cast<Display *>(m_display);
+    const KeyCode kc = XKeysymToKeycode(dpy, XK_Escape);
+    char keys[32] = {0};
+    XQueryKeymap(dpy, keys);
+    // Xlib may have buffered key events while waiting for the reply: the socket stays quiet then
+    if (XEventsQueued(dpy, QueuedAlready) > 0)
+        processX11Events();
+    return kc != 0 && (keys[kc / 8] & (1 << (kc % 8)));
+}
+
+void GlobalHotkeyManager::notePointerButtons()
+{
+    if (!m_display || !m_superDown)
+        return;
+    auto *dpy = static_cast<Display *>(m_display);
+    Window root = 0, child = 0;
+    int rootX = 0, rootY = 0, winX = 0, winY = 0;
+    unsigned int mask = 0;
+    XQueryPointer(dpy, DefaultRootWindow(dpy), &root, &child, &rootX, &rootY, &winX, &winY, &mask);
+    if (mask & (Button1Mask | Button2Mask | Button3Mask))
+        m_superUsed = true;
+    // XQueryPointer can queue events without waking the socket notifier
+    if (XEventsQueued(dpy, QueuedAlready) > 0)
+        processX11Events();
+}
+
 void GlobalHotkeyManager::unregisterAll()
 {
     if (!m_display)
@@ -249,6 +339,8 @@ void GlobalHotkeyManager::unregisterAll()
     XSync(dpy, False);
     m_grabs.clear();
     m_superKeycodes.clear();
+    if (m_superPoll)
+        m_superPoll->stop();
     m_superDown = false;
     m_superUsed = false;
 }
@@ -297,6 +389,8 @@ void GlobalHotkeyManager::processX11Events()
                 if (!m_superDown) {
                     m_superDown = true;
                     m_superUsed = false;
+                    if (m_superPoll)
+                        m_superPoll->start();
                 }
                 continue; // auto-repeat of a held Super key
             }
@@ -325,13 +419,13 @@ void GlobalHotkeyManager::processX11Events()
         } else if (ev.type == KeyRelease) {
             if (m_superKeycodes.contains(ev.xkey.keycode)) {
                 const bool toggle = superTapShouldToggle(m_superDown, m_superUsed, false);
+                if (m_superPoll)
+                    m_superPoll->stop();
                 m_superDown = false;
                 m_superUsed = false;
                 if (toggle)
                     emit hotkeyTriggered(ActStart);
             }
-        } else if (ev.type == ButtonPress && m_superDown) {
-            m_superUsed = true;
         }
     }
 }
