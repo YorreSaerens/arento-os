@@ -145,7 +145,7 @@ private:
     QLabel *m_mediaSub = nullptr;
     QString m_activeMediaService;
     int m_vpnGeneration = 0;
-    int m_actionGen = 0;  // bumped by every tile click: older state queries are then dropped
+    QHash<QString, int> m_actionGen; // per tile, bumped by a click: older state queries are dropped
     int m_projectGen = 0; // only the latest screen query fills the projection list
     int m_mediaGeneration = 0; // drops D-Bus replies of a superseded refresh
     bool m_dark = false;

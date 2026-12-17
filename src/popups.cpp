@@ -1225,22 +1225,26 @@ void QuickSettingsPopup::syncSystemState()
 {
     setTileState("power", SysBackends::powerSaverEnabled());
     syncSubpageSwitches();
-    const int gen = m_actionGen;
+    setTileState("nightlight", SysBackends::nightLightEnabled());
+    const QHash<QString, int> gen = m_actionGen;
     AsyncProc::run("env", {"LC_ALL=C", "nmcli", "-t", "-f", "WIFI,WWAN", "radio"}, this,
                    [this, gen](int code, const QString &out, const QString &) {
         bool wifi = false, wwan = false;
-        if (gen != m_actionGen || code != 0 || !SysBackends::parseNmcliRadio(out, &wifi, &wwan))
+        if (code != 0 || !SysBackends::parseNmcliRadio(out, &wifi, &wwan))
             return;
-        setTileState("wifi", wifi);
-        setTileState("airplane", !wifi && !wwan);
+        const bool wifiFresh = gen.value("wifi") == m_actionGen.value("wifi");
+        if (wifiFresh)
+            setTileState("wifi", wifi);
+        if (wifiFresh && gen.value("airplane") == m_actionGen.value("airplane"))
+            setTileState("airplane", !wifi && !wwan);
     }, 3000);
     AsyncProc::run("env", {"LC_ALL=C", "bluetoothctl", "show"}, this,
                    [this, gen](int code, const QString &out, const QString &) {
-        if (gen == m_actionGen && code == 0)
+        if (gen.value("bluetooth") == m_actionGen.value("bluetooth") && code == 0)
             setTileState("bluetooth", out.contains(QLatin1String("Powered: yes")));
     }, 3000);
     SysBackends::queryHotspot(this, [this, gen](bool ok, const QString &uuid) {
-        if (ok && gen == m_actionGen)
+        if (ok && gen.value("hotspot") == m_actionGen.value("hotspot"))
             setTileState("hotspot", !uuid.isEmpty());
     });
 }
@@ -1864,7 +1868,11 @@ void QuickSettingsPopup::rebuildScrollableTiles()
         const bool momentary = id == QLatin1String("share") || id == QLatin1String("project")
                                || id == QLatin1String("accessibility");
         connect(btn, &QPushButton::clicked, wrap, [this, id, btn, arr, applyState, onToggle, momentary] {
-            ++m_actionGen;
+            ++m_actionGen[id];
+            if (id == QLatin1String("airplane")) { // also switches both radios
+                ++m_actionGen["wifi"];
+                ++m_actionGen["bluetooth"];
+            }
             if (momentary) {
                 if (arr)
                     arr->click();

@@ -942,31 +942,32 @@ QString proxyEnvFile(const QString &host, int port)
     return out;
 }
 
-// Without blocking: host and port first, the mode once those are done; a later call wins
+// Without blocking, one command at a time: host and port first, the mode last. A newer call
+// replaces what is still queued and runs after the command already under way, so it always wins.
+static QList<QStringList> s_gsettingsQueue;
+static bool s_gsettingsRunning = false;
+
+static void runNextGsettings()
+{
+    s_gsettingsRunning = !s_gsettingsQueue.isEmpty();
+    if (!s_gsettingsRunning)
+        return;
+    AsyncProc::run("gsettings", s_gsettingsQueue.takeFirst(), nullptr,
+                   [](int, const QString &, const QString &) { runNextGsettings(); }, 5000);
+}
+
 static void applyGsettingsProxy(const QString &host, int port)
 {
-    static int latest = 0;
-    const int request = ++latest;
-    QList<QStringList> commands;
+    s_gsettingsQueue.clear();
     if (!host.isEmpty()) {
         for (const char *scheme : {"org.gnome.system.proxy.http", "org.gnome.system.proxy.https"}) {
-            commands << QStringList{"set", scheme, "host", host};
-            commands << QStringList{"set", scheme, "port", QString::number(port)};
+            s_gsettingsQueue << QStringList{"set", scheme, "host", host};
+            s_gsettingsQueue << QStringList{"set", scheme, "port", QString::number(port)};
         }
     }
-    commands << QStringList{"set", "org.gnome.system.proxy", "mode", host.isEmpty() ? "none" : "manual"};
-    auto next = std::make_shared<std::function<void(int)>>();
-    std::weak_ptr<std::function<void(int)>> weak = next;
-    *next = [commands, request, weak](int index) {
-        if (request != latest || index >= commands.size())
-            return;
-        auto self = weak.lock(); // keeps the step alive until the command returns
-        AsyncProc::run("gsettings", commands.at(index), nullptr, [self, index](int, const QString &, const QString &) {
-            if (self)
-                (*self)(index + 1);
-        }, 5000);
-    };
-    (*next)(0);
+    s_gsettingsQueue << QStringList{"set", "org.gnome.system.proxy", "mode", host.isEmpty() ? "none" : "manual"};
+    if (!s_gsettingsRunning)
+        runNextGsettings();
 }
 
 bool applySystemProxy(const QString &text)

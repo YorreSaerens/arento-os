@@ -11,6 +11,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QPointer>
 #include <QLineEdit>
 #include <QComboBox>
 #include <QCheckBox>
@@ -344,17 +345,16 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         .arg(muted, activeCon.isEmpty() ? "actieve verbinding" : activeCon), dnsCard);
     dl->addWidget(dnsMsg);
 
-    QObject::connect(applyDnsBtn, &QPushButton::clicked, dnsCard, [dnsCombo, dotCb, dnsMsg, dnsCard, applyDnsBtn]() {
+    QObject::connect(applyDnsBtn, &QPushButton::clicked, dnsCard, [dnsCombo, dotCb, dnsMsg, applyDnsBtn]() {
         const int idx = dnsCombo->currentIndex();
         const bool dot = dotCb->isChecked(); // as chosen at click time
         applyDnsBtn->setEnabled(false); // requests are handled one after the other
-        withActiveConnection(dnsCard, [idx, dot, dnsMsg, applyDnsBtn](const QString &activeCon) {
-        QSettings st("Arento", "ArentoOS");
-        st.setValue("network/dnsPreset", idx);
-        st.setValue("network/dot", dot);
+        withActiveConnection(nullptr, [idx, dot, dnsMsg = QPointer<QLabel>(dnsMsg), applyDnsBtn = QPointer<QPushButton>(applyDnsBtn)](const QString &activeCon) {
         if (activeCon.isEmpty()) {
-            dnsMsg->setText("Geen actieve NetworkManager-verbinding gevonden.");
-            applyDnsBtn->setEnabled(true);
+            if (dnsMsg)
+                dnsMsg->setText("Geen actieve NetworkManager-verbinding gevonden.");
+            if (applyDnsBtn)
+                applyDnsBtn->setEnabled(true);
             return;
         }
         // Strict DNS-over-TLS needs the server name for certificate checks: "ip#name"
@@ -376,14 +376,23 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         const QStringList modify = {"con", "modify", activeCon, "ipv4.dns", dns,
                                     "ipv4.ignore-auto-dns", dns.isEmpty() ? "no" : "yes",
                                     "connection.dns-over-tls", !dns.isEmpty() && dot ? "2" : "0"};
-        AsyncProc::run("nmcli", modify, dnsMsg, [dnsMsg, activeCon, done, applyDnsBtn](int code, const QString &, const QString &err) {
-            applyDnsBtn->setEnabled(true);
+        // Not bound to the page: "modify" and "up" must both run even when the user navigates away
+        const QPointer<QLabel> msg = dnsMsg;
+        const QPointer<QPushButton> button = applyDnsBtn;
+        AsyncProc::run("nmcli", modify, nullptr, [msg, button, idx, dot, activeCon, done](int code, const QString &, const QString &err) {
+            if (button)
+                button->setEnabled(true);
             if (code != 0) {
-                dnsMsg->setText("DNS instellen mislukt: " + err.left(120));
+                if (msg)
+                    msg->setText("DNS instellen mislukt: " + err.left(120));
                 return;
             }
+            QSettings st("Arento", "ArentoOS");
+            st.setValue("network/dnsPreset", idx);
+            st.setValue("network/dot", dot);
             QProcess::startDetached("nmcli", {"con", "up", activeCon});
-            dnsMsg->setText(done);
+            if (msg)
+                msg->setText(done);
         }, 15000);
         });
     });
