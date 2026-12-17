@@ -9,7 +9,9 @@
 #include <QPair>
 #include <QString>
 #include <QStringList>
+#include <atomic>
 #include <functional>
+#include <memory>
 
 namespace ExplorerExtras {
 
@@ -59,6 +61,7 @@ struct SearchOptions {
     bool content = false;    // search inside files instead of in their names
     int maxScanned = 5000;
     int maxResults = 500;
+    std::function<bool()> cancelled; // polled between files; may be empty
 };
 QStringList findFiles(const QString &root, const SearchOptions &options);
 
@@ -92,7 +95,11 @@ struct FolderUsage {
     QString name;
     qint64 bytes = 0;
 };
-QList<FolderUsage> scanLargestFolders(const QString &rootDir, int maxFolders = 12);
+// Blocks while walking the tree: run it on a worker thread. Stops early once *cancel is set.
+QList<FolderUsage> scanLargestFolders(const QString &rootDir, int maxFolders = 12,
+                                      const std::atomic_bool *cancel = nullptr);
+// SHA-256 as hex; empty when the file cannot be read or *cancel is set. Blocks: use a worker thread.
+QByteArray sha256OfFile(const QString &path, const std::atomic_bool *cancel = nullptr);
 
 // 5. 24H2 Customizable Context Menu Extensions
 bool isContextExtensionEnabled(const QString &extId);
@@ -141,8 +148,13 @@ class DiskTreemapDialog : public QDialog
     Q_OBJECT
 public:
     explicit DiskTreemapDialog(const QString &rootDir, bool dark, QWidget *parent = nullptr);
+    ~DiskTreemapDialog() override;
+    // Empty until the background scan has finished
     QList<ExplorerExtras::FolderUsage> usages() const { return m_usages; }
+    bool isScanning() const { return m_scanning; }
 
 private:
     QList<ExplorerExtras::FolderUsage> m_usages;
+    std::shared_ptr<std::atomic_bool> m_cancel;
+    bool m_scanning = true;
 };

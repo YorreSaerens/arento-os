@@ -1,6 +1,7 @@
 #include "hardware.h"
 #include "fluentfont.h"
 #include "acrylic.h"
+#include "popups.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QScrollArea>
@@ -82,8 +83,20 @@ QStringList scanBluetoothBattery()
     p.start("upower", {"-d"});
     if (!p.waitForFinished(1200))
         return out;
+    bool isExternalDevice = false;
     QString model;
     for (const QString &ln : QString::fromUtf8(p.readAllStandardOutput()).split('\n')) {
+        if (ln.startsWith("Device:")) {
+            const QString devPath = ln.mid(7).trimmed();
+            // Skip internal laptop batteries, AC line power, and synthetic DisplayDevice
+            isExternalDevice = !devPath.contains("battery_BAT", Qt::CaseInsensitive)
+                               && !devPath.contains("line_power_", Qt::CaseInsensitive)
+                               && !devPath.endsWith("DisplayDevice");
+            model.clear();
+            continue;
+        }
+        if (!isExternalDevice)
+            continue;
         const QString t = ln.trimmed();
         if (t.startsWith("model:")) model = t.mid(6).trimmed();
         else if (t.startsWith("percentage:") && !model.isEmpty()) {
@@ -105,12 +118,20 @@ bool hasBatteryChargeLimit()
 
 void setBatteryChargeLimit(int percent)
 {
+    const int clamped = qBound(20, percent, 100);
+    QStringList targets;
     for (const QString &bat : QDir("/sys/class/power_supply").entryList({"BAT*"}, QDir::Dirs)) {
         const QString p = "/sys/class/power_supply/" + bat + "/charge_control_end_threshold";
-        if (QFile::exists(p)) {
-            QProcess::startDetached("pkexec", {"sh", "-c", QString("echo %1 > %2").arg(percent).arg(p)});
-        }
+        if (QFile::exists(p))
+            targets << p;
     }
+    if (targets.isEmpty())
+        return;
+    // Apply all battery thresholds in a single pkexec elevation prompt
+    QStringList args = {"sh", "-c", "val=\"$1\"; shift; for f in \"$@\"; do printf '%s\\n' \"$val\" > \"$f\"; done",
+                        "--", QString::number(clamped)};
+    args << targets;
+    QProcess::startDetached("pkexec", args);
 }
 
 } // namespace Hardware
@@ -199,7 +220,8 @@ void OsdPopup::showLevel(const QString &iconText, const QString &label, int perc
     m_bar->show();
     m_val->setText(QString::number(qBound(0, percent, 100)));
     m_val->show();
-    move((desktopSize.width() - width()) / 2, desktopSize.height() - 122);
+    move(PopupHost::desktopOrigin(this) + QPoint((desktopSize.width() - width()) / 2, desktopSize.height() - 122));
+    PopupHost::syncPlacement(this);
     show();
     raise();
     m_hideTimer->start();
@@ -212,7 +234,8 @@ void OsdPopup::showState(const QString &iconText, const QString &label, const QS
     m_label->show();
     m_bar->hide();
     m_val->hide();
-    move((desktopSize.width() - width()) / 2, desktopSize.height() - 122);
+    move(PopupHost::desktopOrigin(this) + QPoint((desktopSize.width() - width()) / 2, desktopSize.height() - 122));
+    PopupHost::syncPlacement(this);
     show();
     raise();
     m_hideTimer->start();
@@ -341,10 +364,14 @@ void DriverManagerApp::refreshDevices()
                     QString("sudo apt-get update && sudo apt-get install -y %1; read -p 'Klaar. Druk op Enter...'").arg(pkg)});
             });
             hl->addWidget(ib);
-        } else {
+        } else if (!d.driverInUse.isEmpty()) {
             auto *ok = new QLabel("Geïnstalleerd", card);
             ok->setStyleSheet("background: #dcfce7; color: #15803d; border-radius: 5px; padding: 4px 10px; font-size: 11px; font-weight: bold;");
             hl->addWidget(ok);
+        } else {
+            auto *warn = new QLabel("Geen driver geladen", card);
+            warn->setStyleSheet("background: #fef3c7; color: #b45309; border-radius: 5px; padding: 4px 10px; font-size: 11px; font-weight: bold;");
+            hl->addWidget(warn);
         }
         vl->addWidget(card);
     }

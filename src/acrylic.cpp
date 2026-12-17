@@ -7,6 +7,7 @@
 #include <QWidget>
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QScreen>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
@@ -456,14 +457,18 @@ bool enableCompositorBlur(QWidget *w, int radius)
     XChangeProperty(dpy, xwin, arentoBlurAtom, XA_CARDINAL, 32, PropModeReplace,
                     reinterpret_cast<const unsigned char *>(&one), 1);
 
-    // 2. Also publish standard _KDE_NET_WM_BLUR_BEHIND_REGION (x, y, w, h) for KWin / picom compatibility
+    // 2. Also publish standard _KDE_NET_WM_BLUR_BEHIND_REGION (x, y, w, h) in native pixels
+    //    for KWin / picom compatibility on HiDPI displays.
     Atom kdeBlurAtom = XInternAtom(dpy, "_KDE_NET_WM_BLUR_BEHIND_REGION", False);
-    const int inset = qMax(0, radius / 4);
+    const qreal dpr = qMax<qreal>(1.0, w->devicePixelRatioF());
+    const int inset = qMax(0, qRound((radius / 4.0) * dpr));
+    const int physW = qMax(1, qRound(w->width() * dpr) - inset * 2);
+    const int physH = qMax(1, qRound(w->height() * dpr) - inset * 2);
     unsigned long regionRect[4] = {
         static_cast<unsigned long>(inset),
         static_cast<unsigned long>(inset),
-        static_cast<unsigned long>(qMax(1, w->width() - inset * 2)),
-        static_cast<unsigned long>(qMax(1, w->height() - inset * 2))
+        static_cast<unsigned long>(physW),
+        static_cast<unsigned long>(physH)
     };
     XChangeProperty(dpy, xwin, kdeBlurAtom, XA_CARDINAL, 32, PropModeReplace,
                     reinterpret_cast<const unsigned char *>(regionRect), 4);
@@ -525,18 +530,37 @@ void paintMaterial(QPainter &p, const QWidget *widget, const QRect &rect, const 
     } else {
         auto &c = cache();
         QPoint origin(0, 0);
+        QPoint backdropOrigin(0, 0);
+        QSize screenSize;
         if (widget) {
             origin = widget->isWindow()
                          ? widget->mapToGlobal(rect.topLeft())
                          : widget->mapTo(widget->window(), rect.topLeft());
+            backdropOrigin = origin;
+            if (widget->isWindow()) {
+                QScreen *scr = widget->screen() ? widget->screen() : QGuiApplication::screenAt(origin);
+                if (scr) {
+                    backdropOrigin = origin - scr->geometry().topLeft();
+                    screenSize = scr->geometry().size();
+                }
+            }
         }
+        auto mapBackdropRect = [&](const QPixmap &pm) -> QRectF {
+            if (!screenSize.isEmpty() && !pm.isNull() && pm.size() != screenSize) {
+                const qreal sx = qreal(pm.width()) / qreal(screenSize.width());
+                const qreal sy = qreal(pm.height()) / qreal(screenSize.height());
+                return QRectF(backdropOrigin.x() * sx, backdropOrigin.y() * sy,
+                              rect.width() * sx, rect.height() * sy);
+            }
+            return QRectF(backdropOrigin, rect.size());
+        };
 
         if (opts.material == Material::Mica || opts.material == Material::MicaAlt) {
             const QPixmap &src = (opts.material == Material::MicaAlt)
                                      ? (opts.dark ? c.micaAltDark : c.micaAltLight)
                                      : (opts.dark ? c.micaDark : c.micaLight);
             if (!src.isNull()) {
-                p.drawPixmap(rect, src, QRect(origin, rect.size()));
+                p.drawPixmap(QRectF(rect), src, mapBackdropRect(src));
             } else {
                 p.fillRect(rect, flatFallbackColor(opts.material, opts.dark));
             }
@@ -549,7 +573,7 @@ void paintMaterial(QPainter &p, const QWidget *widget, const QRect &rect, const 
                 const QPoint localOff = origin - c.liveRegionRect.topLeft();
                 p.drawPixmap(rect, c.liveRegionBlurred, QRect(localOff, rect.size()));
             } else if (!c.blurredBase.isNull()) {
-                p.drawPixmap(rect, c.blurredBase, QRect(origin, rect.size()));
+                p.drawPixmap(QRectF(rect), c.blurredBase, mapBackdropRect(c.blurredBase));
             }
             const int tintAlpha = opts.tintAlpha >= 0 ? qBound(0, opts.tintAlpha, 255) : flyoutTintAlpha(opts.dark);
             QColor tint = flyoutTint(opts.dark);

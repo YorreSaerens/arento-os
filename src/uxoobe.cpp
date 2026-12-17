@@ -1,4 +1,5 @@
 #include "uxoobe.h"
+#include "sysbackends.h"
 #include "accessibility.h"
 #include "fluentfont.h"
 #include "hardware.h"
@@ -826,7 +827,7 @@ void SetupWizard::scanNetworks()
         if (code == 0) {
             const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
             for (const QString &ln : lines) {
-                const QStringList parts = ln.split(':');
+                const QStringList parts = SysBackends::splitNmcliTerse(ln);
                 if (parts.size() >= 3 && parts[1] == "connected") {
                     connected = true;
                     activeName = parts[2];
@@ -845,7 +846,7 @@ void SetupWizard::scanNetworks()
             if (wifiCode == 0) {
                 const QStringList lines = wifiOut.split('\n', Qt::SkipEmptyParts);
                 for (const QString &ln : lines) {
-                    const QStringList parts = ln.split(':');
+                    const QStringList parts = SysBackends::splitNmcliTerse(ln);
                     if (parts.size() >= 2 && !parts[0].trimmed().isEmpty()) {
                         const bool secured = parts.size() >= 3 && !parts[2].isEmpty() && parts[2] != "--";
                         addRow(m_wifiList, parts[0],

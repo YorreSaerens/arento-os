@@ -25,6 +25,7 @@
 #include <QRegularExpression>
 #include <QLocale>
 #include <QUrl>
+#include <cstdio>
 
 class SpeedSparkline : public QWidget
 {
@@ -160,8 +161,53 @@ Qt::DropAction dropActionForModifiers(Qt::KeyboardModifiers mods)
     return Qt::CopyAction;
 }
 
-QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &trashDir)
+bool isInsideDir(const QString &path, const QString &dir)
 {
+    const QString dirCanon = QFileInfo(dir).canonicalFilePath();
+    const QString parent = QFileInfo(QFileInfo(path).absolutePath()).canonicalFilePath();
+    if (dirCanon.isEmpty() || parent.isEmpty())
+        return false;
+    return parent == dirCanon || parent.startsWith(dirCanon + QLatin1Char('/'));
+}
+
+bool movePathNoClobber(const QString &from, const QString &to)
+{
+    const QFileInfo dst(to);
+    if (dst.exists() || dst.isSymLink()) {
+        // A case-only rename on a case-insensitive volume finds its own entry at `to`; the
+        // directory then does not list that spelling. QFile::rename handles that case.
+        const bool caseOnly = from != to && from.compare(to, Qt::CaseInsensitive) == 0
+            && !dst.dir().entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)
+                    .contains(dst.fileName());
+        return caseOnly && QFile::rename(from, to);
+    }
+    if (std::rename(QFile::encodeName(from).constData(), QFile::encodeName(to).constData()) == 0)
+        return true;
+    if (QFile::rename(from, to))
+        return true;
+    const QFileInfo fi(from);
+    if (fi.isSymLink()) {
+        if (QFile::link(fi.symLinkTarget(), to)) {
+            if (QFile::remove(from))
+                return true;
+            QFile::remove(to);
+        }
+        return false;
+    }
+    if (fi.isFile()) {
+        if (QFile::copy(from, to)) {
+            if (QFile::remove(from))
+                return true;
+            QFile::remove(to);
+        }
+    }
+    return false;
+}
+
+QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &trashDir, bool *rejected)
+{
+    if (rejected)
+        *rejected = false;
     bool inGroup = false;
     const QStringList lines = trashInfoContent.split('\n');
     for (QString ln : lines) {
@@ -178,8 +224,14 @@ QString trashInfoOriginalPath(const QString &trashInfoContent, const QString &tr
         if (QDir::isAbsolutePath(value))
             return QDir::cleanPath(value);
         // Relative: relative to the directory in which the trash directory resides ($topdir)
-        const QString topDir = QFileInfo(QDir::cleanPath(trashDir)).path();
-        return QDir::cleanPath(QDir(topDir).filePath(value));
+        const QString topDir = QDir::cleanPath(QFileInfo(QDir::cleanPath(trashDir)).path());
+        const QString resolved = QDir::cleanPath(QDir(topDir).filePath(value));
+        if (topDir != QLatin1String("/") && resolved != topDir && !resolved.startsWith(topDir + QLatin1Char('/'))) {
+            if (rejected)
+                *rejected = true;
+            return QString(); // Reject path traversal escaping $topdir
+        }
+        return resolved;
     }
     return QString();
 }
@@ -909,17 +961,12 @@ namespace FileOps {
 bool copyDetached(const QStringList &sources, const QString &destDir)
 {
     if (sources.isEmpty() || destDir.isEmpty()) return false;
-    QStringList quoted;
-    for (const QString &s : sources) {
-        QString q = s;
-        q.replace('\'', "'\\''");
-        quoted << ("'" + q + "'");
-    }
-    QString dst = destDir;
-    dst.replace('\'', "'\\''");
-    const QString script = QString("cp -a %1 '%2' && notify-send 'Arento Verkenner' 'Achtergrondkopie voltooid.'")
-        .arg(quoted.join(' '), dst);
-    return QProcess::startDetached("sh", {"-c", script});
+    QStringList args;
+    args << "-c"
+         << "dst=\"$1\"; shift; cp -a -t \"$dst\" -- \"$@\" && notify-send 'Arento Verkenner' 'Achtergrondkopie voltooid.'"
+         << "--" << destDir;
+    args << sources;
+    return QProcess::startDetached("sh", args);
 }
 
 QPair<QString, QStringList> buildArchiveCommand(const ArchiveCompressOptions &opts)
