@@ -21,6 +21,8 @@ struct BluetoothDevice {
 };
 
 QList<BluetoothDevice> listBluezDevices();
+// Same, without blocking; the answer is dropped when ctx is destroyed
+void listBluezDevicesAsync(QObject *ctx, std::function<void(const QList<BluetoothDevice> &)> onDone);
 bool bluezPairWithPinConfirm(const BluetoothDevice &dev, QWidget *parent = nullptr);
 bool bluezConnect(const QString &objectPath, bool connect);
 bool bluezSetPowered(bool on);
@@ -111,7 +113,8 @@ bool powerSaverEnabled();
 void setPowerSaver(bool on);
 
 // NetworkManager's own name for the profile made by "nmcli dev wifi hotspot"
-bool isHotspotActive();
+// Active hotspot profile, asynchronously (ok == false: detection failed)
+void queryHotspot(QObject *ctx, std::function<void(bool ok, const QString &uuid)> onDone);
 // Starts (re-using the saved profile and its password) or stops the hotspot; onDone gets
 // false when NetworkManager refused (no Wi-Fi adapter, no permission, nmcli missing).
 void setHotspot(bool on, QObject *ctx, std::function<void(bool ok)> onDone);

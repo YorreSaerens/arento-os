@@ -1082,11 +1082,10 @@ void QuickSettingsPopup::syncSystemState()
         if (code == 0)
             setTileState("bluetooth", out.contains(QLatin1String("Powered: yes")));
     }, 3000);
-    AsyncProc::run("env", {"LC_ALL=C", "nmcli", "-t", "-f", "NAME", "con", "show", "--active"}, this,
-                   [this](int code, const QString &out, const QString &) {
-        if (code == 0)
-            setTileState("hotspot", out.split('\n').contains(QStringLiteral("Hotspot")));
-    }, 3000);
+    SysBackends::queryHotspot(this, [this](bool ok, const QString &uuid) {
+        if (ok)
+            setTileState("hotspot", !uuid.isEmpty());
+    });
 }
 
 void QuickSettingsPopup::toggleHotspot(bool on)
@@ -1341,8 +1340,10 @@ QWidget *QuickSettingsPopup::buildBluetoothSubpage()
     connect(btPoll, &QTimer::timeout, this, [this] {
         if (!m_btListBox || !m_btListBox->isVisible())
             return;
-        if (bluetoothSignature(SysBackends::listBluezDevices()) != m_btListBox->property("deviceSignature").toString())
-            refreshBluetoothList();
+        SysBackends::listBluezDevicesAsync(m_btListBox, [this](const QList<SysBackends::BluetoothDevice> &devs) {
+            if (bluetoothSignature(devs) != m_btListBox->property("deviceSignature").toString())
+                refreshBluetoothList();
+        });
     });
     btPoll->start();
 
@@ -1392,6 +1393,12 @@ QWidget *QuickSettingsPopup::buildAccessibilitySubpage()
     });
     row("screenReader", "Verteller", "Je ingebouwde schermlezer",
         [](bool on) { Accessibility::setScreenReader(on); });
+    if (!Accessibility::screenReaderAvailable()) {
+        if (QPushButton *sw = m_switches.value("screenReader")) {
+            sw->setEnabled(false);
+            sw->setToolTip("Verteller heeft het pakket 'orca' nodig.");
+        }
+    }
     row("colorFilter", "Kleurfilters", "Kleuren eenvoudig onderscheiden",
         [](bool on) { Accessibility::setColorFilterEnabled(on); });
     vl->addSpacing(6);
@@ -1531,7 +1538,7 @@ void QuickSettingsPopup::refreshSoundMixer()
         b->setStyleSheet("QPushButton { background: rgba(128,128,128,22); border: 1px solid rgba(128,128,128,45); border-left: 3px solid #0067c0; border-radius: 6px; padding: 8px 10px; text-align: left; font-size: 11px; }"
                          "QPushButton:hover { background: rgba(0,103,192,35); }");
         connect(b, &QPushButton::clicked, this, [sink] {
-            QProcess::startDetached("pactl", {"set-default-sink", sink});
+            Accessibility::selectOutputSink(sink);
         });
         ml->addWidget(b);
     }
@@ -2727,8 +2734,9 @@ KeyboardPopup::KeyboardPopup(QWidget *parent)
         const QString xkb = k.xkb;
         const int myIdx = idx;
         connect(b, &QPushButton::clicked, this, [this, myIdx, sLbl, xkb] {
+            if (!SysBackends::applyKeyboardLayout(xkb))
+                return; // keep the previous selection
             setActiveIndex(myIdx);
-            SysBackends::applyKeyboardLayout(xkb);
             emit layoutSelected(sLbl, xkb);
             hide();
         });

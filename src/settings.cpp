@@ -77,6 +77,7 @@
 #include "appprocess.h"
 #include "shellipc.h"
 #include <memory>
+#include <functional>
 
 #ifndef ARENTO_VERSION
 #define ARENTO_VERSION "0.0.0-dev"
@@ -1803,13 +1804,13 @@ QWidget *SettingsApp::createNightLightSubpage()
         s.sync();
         const bool on = s.value("display/nightlight", false).toBool();
         const int str = qBound(10, s.value("display/nightlightStrength", 50).toInt(), 90);
-        if (auto *sw = nightRow->findChild<QAbstractButton *>(); sw && sw->isChecked() != on)
-            sw->setChecked(on);
         if (slider->value() != str) {
             QSignalBlocker b(slider);
             slider->setValue(str);
             strLbl->setText(QString("Sterkte: %1%").arg(str));
         }
+        if (auto *sw = nightRow->findChild<QAbstractButton *>(); sw && sw->isChecked() != on)
+            sw->setChecked(on);
     });
     nightSync->start();
     connect(slider, &QSlider::valueChanged, this, [strLbl](int v) {
@@ -1905,7 +1906,7 @@ QWidget *SettingsApp::createSoundSubpage()
     if (!sinks.isEmpty()) {
         vl->addWidget(makeComboRow("sound", "Kies waar u geluid wilt afspelen", "Standaarduitvoerapparaat",
             sinks, 0, m_dark, page, [](const QString &sink) {
-                QProcess::startDetached("pactl", {"set-default-sink", sink});
+                Accessibility::selectOutputSink(sink);
             }));
     }
 
@@ -2277,8 +2278,7 @@ QWidget *SettingsApp::createBluetoothPage()
     btLayout->setContentsMargins(0, 0, 0, 0);
     btLayout->setSpacing(6);
     vl->addWidget(btHost);
-    auto fillBt = [this, btHost, btLayout]() {
-        const auto devs = SysBackends::listBluezDevices();
+    auto fillBt = [this, btHost, btLayout](const QList<SysBackends::BluetoothDevice> &devs) {
         QStringList sig;
         for (const auto &d : devs)
             sig << QStringLiteral("%1|%2|%3|%4|%5").arg(d.address, d.name).arg(d.paired).arg(d.connected).arg(d.batteryPct);
@@ -2313,16 +2313,18 @@ QWidget *SettingsApp::createBluetoothPage()
             btLayout->addWidget(card);
         }
     };
-    fillBt();
+    SysBackends::listBluezDevicesAsync(btHost, fillBt);
     auto *btPoll = new QTimer(btHost);
     btPoll->setInterval(3000);
     connect(btPoll, &QTimer::timeout, btHost, [btHost, fillBt] {
         if (!btHost->isVisible()) return;
-        QStringList sig;
-        for (const auto &d : SysBackends::listBluezDevices())
-            sig << QStringLiteral("%1|%2|%3|%4|%5").arg(d.address, d.name).arg(d.paired).arg(d.connected).arg(d.batteryPct);
-        if (sig.join('\n') != btHost->property("deviceSignature").toString())
-            fillBt();
+        SysBackends::listBluezDevicesAsync(btHost, [btHost, fillBt](const QList<SysBackends::BluetoothDevice> &devs) {
+            QStringList sig;
+            for (const auto &d : devs)
+                sig << QStringLiteral("%1|%2|%3|%4|%5").arg(d.address, d.name).arg(d.paired).arg(d.connected).arg(d.batteryPct);
+            if (sig.join('\n') != btHost->property("deviceSignature").toString())
+                fillBt(devs);
+        });
     });
     btPoll->start();
 
@@ -2354,7 +2356,7 @@ QWidget *SettingsApp::createBluetoothPage()
         sl->addWidget(makeToggleRow("mouse", "Tikken om te klikken", "Enkele tik als linker muisklik", tp.tapToClick, m_dark, sub, [](bool on) {
             auto c = HardwarePro::loadTouchpadConfig(); c.tapToClick = on; HardwarePro::saveTouchpadConfig(c); HardwarePro::applyTouchpadConfig(c);
         }));
-        sl->addWidget(makeToggleRow("mouse", "Tweevinger-rechterklik", "Tik met twee vingers voor contextmenu", tp.twoFingerRightClick, m_dark, sub, [](bool on) {
+        sl->addWidget(makeToggleRow("mouse", "Tweevinger-rechterklik", "Klik met twee vingers op het touchpad voor het contextmenu (tikken regelt u met Tikken om te klikken)", tp.twoFingerRightClick, m_dark, sub, [](bool on) {
             auto c = HardwarePro::loadTouchpadConfig(); c.twoFingerRightClick = on; HardwarePro::saveTouchpadConfig(c); HardwarePro::applyTouchpadConfig(c);
         }));
         sl->addWidget(makeToggleRow("mouse", "Natuurlijk scrollen", "Scrollrichting zoals op een touchscreen", tp.naturalScroll, m_dark, sub, [](bool on) {
@@ -2906,7 +2908,15 @@ QWidget *SettingsApp::createInstalledAppsSubpage()
     listLayout->setSpacing(6);
     vl->addWidget(listHost);
 
-    auto rebuild = [this, search, sortBox, listHost, listLayout]() {
+    // Shared so that a finished uninstall can rebuild the list
+    auto rebuildSlot = std::make_shared<std::function<void()>>();
+    std::weak_ptr<std::function<void()>> weakRebuild = rebuildSlot;
+    *rebuildSlot = [this, search, sortBox, listHost, listLayout, weakRebuild]() {
+        const std::function<void()> refresh = [weakRebuild, guard = QPointer<QWidget>(listHost)] {
+            AppIndex::allApps(true); // drop the removed app from the cache
+            if (auto fn = weakRebuild.lock(); fn && guard)
+                (*fn)();
+        };
         while (QLayoutItem *it = listLayout->takeAt(0)) {
             if (it->widget()) it->widget()->deleteLater();
             delete it;
@@ -2942,26 +2952,36 @@ QWidget *SettingsApp::createInstalledAppsSubpage()
             rm->setObjectName("secondaryBtn");
             const QString desktopFile = app.desktopFile;
             const QString appName = app.name;
-            connect(rm, &QPushButton::clicked, this, [this, id, desktopFile, appName, isFlatpak] {
+            connect(rm, &QPushButton::clicked, this, [this, id, desktopFile, appName, isFlatpak, refresh] {
                 if (QMessageBox::question(this, "App verwijderen",
                         QString("Wilt u %1 verwijderen?").arg(appName)) != QMessageBox::Yes)
                     return;
                 if (isFlatpak) {
-                    AsyncProc::run("flatpak", {"uninstall", "-y", id}, this, [this, appName](int code, const QString &, const QString &err) {
+                    // One Flatpak can export several desktop files: uninstall needs the application id
+                    QString appId = id;
+                    QFile df(desktopFile);
+                    if (df.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                        for (const QString &ln : QString::fromUtf8(df.readAll()).split('\n'))
+                            if (ln.startsWith(QLatin1String("X-Flatpak=")))
+                                appId = ln.mid(10).trimmed();
+                    }
+                    AsyncProc::run("flatpak", {"uninstall", "-y", appId}, this, [this, appName, refresh](int code, const QString &, const QString &err) {
+                        if (code == 0) refresh();
                         QMessageBox::information(this, "App verwijderen", code == 0
                             ? appName + " is verwijderd." : "Verwijderen mislukt: " + err.left(200));
                     }, 300000);
                     return;
                 }
                 // Distribution packages: find the owning package, then remove it with administrator rights
-                AsyncProc::run("dpkg", {"-S", desktopFile}, this, [this, appName](int code, const QString &out, const QString &) {
+                AsyncProc::run("dpkg", {"-S", desktopFile}, this, [this, appName, refresh](int code, const QString &out, const QString &) {
                     const QString pkg = out.section(':', 0, 0).trimmed();
                     if (code != 0 || pkg.isEmpty() || pkg.contains(' ') || pkg.contains(',')) {
                         QMessageBox::warning(this, "App verwijderen",
                             appName + " is niet via een pakket geïnstalleerd en kan hier niet worden verwijderd.");
                         return;
                     }
-                    AsyncProc::run("pkexec", {"apt-get", "remove", "-y", pkg}, this, [this, appName](int c, const QString &, const QString &err) {
+                    AsyncProc::run("pkexec", {"apt-get", "remove", "-y", pkg}, this, [this, appName, refresh](int c, const QString &, const QString &err) {
+                        if (c == 0) refresh();
                         QMessageBox::information(this, "App verwijderen", c == 0
                             ? appName + " is verwijderd." : "Verwijderen mislukt: " + err.left(200));
                     }, 600000);
@@ -2974,9 +2994,9 @@ QWidget *SettingsApp::createInstalledAppsSubpage()
         if (matching > shown)
             listLayout->addWidget(new QLabel(QString("%1 van %2 apps getoond. Gebruik het zoekveld om verder te zoeken.").arg(shown).arg(matching), listHost));
     };
-    connect(search, &QLineEdit::textChanged, this, rebuild);
-    connect(sortBox, &QComboBox::currentIndexChanged, this, rebuild);
-    rebuild();
+    connect(search, &QLineEdit::textChanged, page, [rebuildSlot] { (*rebuildSlot)(); });
+    connect(sortBox, &QComboBox::currentIndexChanged, page, [rebuildSlot] { (*rebuildSlot)(); });
+    (*rebuildSlot)();
     vl->addStretch();
     return page;
 }
@@ -3367,9 +3387,12 @@ QWidget *SettingsApp::createAccessibilityPage()
         }));
     vl->addWidget(makeNavRow("contrast", "Contrastthema's", "Kleurthema's voor slechtzienden, lichtgevoeligheid", page,
         [this] { pushSubpage("Contrastthema's", createContrastThemesSubpage()); }));
-    vl->addWidget(makeToggleRow("mic", "Verteller (Orca / AT-SPI2)", "Schermlezer voor gesproken feedback", Accessibility::screenReaderEnabled(), m_dark, page, [](bool on) {
+    QWidget *narratorRow = makeToggleRow("mic", "Verteller (Orca / AT-SPI2)", "Schermlezer voor gesproken feedback", Accessibility::screenReaderEnabled(), m_dark, page, [](bool on) {
         Accessibility::setScreenReader(on);
-    }));
+    });
+    if (!Accessibility::screenReaderAvailable())
+        disableToggleRow(narratorRow, "Verteller heeft het pakket 'orca' nodig.");
+    vl->addWidget(narratorRow);
 
     vl->addWidget(makeSectionLabel("Gehoor & Interactie", page));
     vl->addWidget(makeToggleRow("keyboard", "Schermtoetsenbord (Win + Ctrl + O)", "Virtueel toetsenbord voor touchscreens en 2-in-1 laptops", false, m_dark, page, [this](bool on) {
@@ -3818,8 +3841,10 @@ QWidget *SettingsApp::createProxySubpage()
     connect(saveBtn, &QPushButton::clicked, this, [ed, status] {
         if (SysBackends::applySystemProxy(ed->text())) {
             // The shell launches new apps: update its environment too when Settings is a separate process
-            if (AppProcess::isAppProcess())
-                ShellIpc::sendSetting("proxyApply", {QStringLiteral("1")});
+            if (AppProcess::isAppProcess() && !ShellIpc::sendSetting("proxyApply", {QStringLiteral("1")})) {
+                status->setText("Proxy opgeslagen, maar niet direct toegepast in de shell. Meld u opnieuw aan.");
+                return;
+            }
             status->setText(ed->text().trimmed().isEmpty()
                 ? "Proxy uitgeschakeld. Open apps moeten opnieuw worden gestart."
                 : "Proxy ingesteld voor nieuwe apps en bij de volgende aanmelding.");

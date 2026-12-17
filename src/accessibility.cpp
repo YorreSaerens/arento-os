@@ -674,15 +674,35 @@ void setMonoAudio(bool on)
     }
 }
 
+void selectOutputSink(const QString &sink)
+{
+    if (!monoAudioEnabled() || sink == QLatin1String("arento_mono")) {
+        QProcess::startDetached("pactl", {"set-default-sink", sink});
+        return;
+    }
+    // Keep mono: rebuild the remap sink on top of the newly chosen output
+    QProcess::startDetached("/bin/sh", {"-c",
+        "for id in $(pactl list short modules | awk '/sink_name=arento_mono/ {print $1}'); do pactl unload-module \"$id\"; done; "
+        "pactl load-module module-remap-sink sink_name=arento_mono master=\"$1\" channels=1 channel_map=mono "
+        "sink_properties=device.description=Arento-Mono-audio && pactl set-default-sink arento_mono || pactl set-default-sink \"$1\"",
+        "sh", sink});
+}
+
 bool monoAudioEnabled()
 {
     return QSettings("Arento", "ArentoOS").value("accessibility/monoAudio", false).toBool();
 }
 
+bool screenReaderAvailable()
+{
+    return !QStandardPaths::findExecutable("orca").isEmpty();
+}
+
 void setScreenReader(bool enabled)
 {
-    if (enabled && QStandardPaths::findExecutable("orca").isEmpty())
-        enabled = false; // no Orca installed: do not remember a state that cannot be true
+    // Without Orca "on" cannot succeed: change nothing (toolkit-accessibility also serves other AT tools)
+    if (enabled && !screenReaderAvailable())
+        return;
     QSettings("Arento", "ArentoOS").setValue("accessibility/screenReader", enabled);
     QProcess::startDetached("gsettings", {"set", "org.gnome.desktop.interface", "toolkit-accessibility", enabled ? "true" : "false"});
     if (enabled)

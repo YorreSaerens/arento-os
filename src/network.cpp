@@ -1,6 +1,7 @@
 #include "network.h"
 #include "sysbackends.h"
 #include "asyncproc.h"
+#include <functional>
 #include <QRandomGenerator>
 #include <QTemporaryDir>
 #include "security.h"
@@ -67,6 +68,25 @@ QString wifiQrEscape(const QString &text)
 QString wifiQrPayload(const QString &ssid, const QString &password)
 {
     return QStringLiteral("WIFI:T:WPA;S:%1;P:%2;;").arg(wifiQrEscape(ssid), wifiQrEscape(password));
+}
+
+// First non-loopback entry of "nmcli -t -f NAME,DEVICE con show --active"
+static QString connectionNameFrom(const QString &out)
+{
+    for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
+        const QStringList parts = ln.split(':');
+        if (parts.size() >= 2 && parts[1] != "lo" && !parts[0].isEmpty())
+            return parts[0];
+    }
+    return {};
+}
+
+static void withActiveConnection(QObject *ctx, std::function<void(const QString &)> onDone)
+{
+    AsyncProc::run("nmcli", {"-t", "-f", "NAME,DEVICE", "con", "show", "--active"}, ctx,
+                   [onDone](int code, const QString &out, const QString &) {
+        onDone(code == 0 ? connectionNameFrom(out) : QString());
+    }, 3000);
 }
 
 QString activeConnectionName()
@@ -237,12 +257,13 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
     auto *meteredCb = new QCheckBox("Verbinding met datalimiet (beperkt achtergrond-updates & downloads)", dnsCard);
     meteredCb->setStyleSheet(QString("color:%1; font-size:13px;").arg(fg));
     meteredCb->setChecked(QSettings("Arento", "ArentoOS").value("network/metered", false).toBool());
-    QObject::connect(meteredCb, &QCheckBox::toggled, dnsCard, [](bool on) {
+    QObject::connect(meteredCb, &QCheckBox::toggled, dnsCard, [dnsCard](bool on) {
         QSettings("Arento", "ArentoOS").setValue("network/metered", on);
         // The connection may have changed since this page was opened
-        const QString activeCon = activeConnectionName();
-        if (!activeCon.isEmpty())
-            QProcess::startDetached("nmcli", {"con", "modify", activeCon, "connection.metered", on ? "yes" : "no"});
+        withActiveConnection(dnsCard, [on](const QString &activeCon) {
+            if (!activeCon.isEmpty())
+                QProcess::startDetached("nmcli", {"con", "modify", activeCon, "connection.metered", on ? "yes" : "no"});
+        });
     });
     dl->addWidget(meteredCb);
 
@@ -269,9 +290,9 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         .arg(muted, activeCon.isEmpty() ? "actieve verbinding" : activeCon), dnsCard);
     dl->addWidget(dnsMsg);
 
-    QObject::connect(applyDnsBtn, &QPushButton::clicked, dnsCard, [dnsCombo, dotCb, dnsMsg]() {
+    QObject::connect(applyDnsBtn, &QPushButton::clicked, dnsCard, [dnsCombo, dotCb, dnsMsg, dnsCard]() {
         const int idx = dnsCombo->currentIndex();
-        const QString activeCon = activeConnectionName();
+        withActiveConnection(dnsCard, [idx, dotCb, dnsMsg](const QString &activeCon) {
         QSettings st("Arento", "ArentoOS");
         st.setValue("network/dnsPreset", idx);
         st.setValue("network/dot", dotCb->isChecked());
@@ -293,16 +314,21 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         else if (idx == 2) dns = withSni("9.9.9.9 149.112.112.112", "dns.quad9.net");
         else if (idx == 3) dns = withSni("94.140.14.14 94.140.15.15", "dns.adguard.com");
 
-        if (dns.isEmpty()) {
-            QProcess::execute("nmcli", {"con", "modify", activeCon, "ipv4.dns", "", "ipv4.ignore-auto-dns", "no", "connection.dns-over-tls", "0"});
+        const QString done = dns.isEmpty()
+            ? QStringLiteral("✓ DNS teruggezet op Automatisch (DHCP) en toegepast.")
+            : QString("✓ DNS ingesteld op %1 %2 en toegepast.").arg(dns, dot ? "(DNS-over-TLS)" : "");
+        const QStringList modify = {"con", "modify", activeCon, "ipv4.dns", dns,
+                                    "ipv4.ignore-auto-dns", dns.isEmpty() ? "no" : "yes",
+                                    "connection.dns-over-tls", !dns.isEmpty() && dot ? "2" : "0"};
+        AsyncProc::run("nmcli", modify, dnsMsg, [dnsMsg, activeCon, done](int code, const QString &, const QString &err) {
+            if (code != 0) {
+                dnsMsg->setText("DNS instellen mislukt: " + err.left(120));
+                return;
+            }
             QProcess::startDetached("nmcli", {"con", "up", activeCon});
-            dnsMsg->setText("✓ DNS teruggezet op Automatisch (DHCP) en toegepast.");
-        } else {
-            QProcess::execute("nmcli", {"con", "modify", activeCon, "ipv4.dns", dns, "ipv4.ignore-auto-dns", "yes",
-                "connection.dns-over-tls", dotCb->isChecked() ? "2" : "0"});
-            QProcess::startDetached("nmcli", {"con", "up", activeCon});
-            dnsMsg->setText(QString("✓ DNS ingesteld op %1 %2 en toegepast.").arg(dns, dotCb->isChecked() ? "(DNS-over-TLS)" : ""));
-        }
+            dnsMsg->setText(done);
+        }, 15000);
+        });
     });
 
     vl->addWidget(dnsCard);
@@ -407,25 +433,21 @@ QWidget *createHotspotSubpage(bool dark, QWidget *parent)
         QProcess::startDetached("nmcli", {"dev", "wifi", "hotspot", "ssid", s, "password", p});
         statusLbl->setText(QString("<span style='color:#16a34a;'>✓ Hotspot '%1' gestart — scan de QR-code om te verbinden.</span>").arg(s));
     });
-    QObject::connect(stopBtn, &QPushButton::clicked, card, [statusLbl]() {
-        // The profile name is NetworkManager's choice: look for the active Wi-Fi profile in AP mode
-        QString apName;
-        const QString active = runCmd("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show", "--active"});
-        for (const QString &ln : active.split('\n', Qt::SkipEmptyParts)) {
-            const QStringList parts = ln.split(':');
-            if (parts.size() < 2 || parts[1] != "802-11-wireless")
-                continue;
-            if (runCmd("nmcli", {"-g", "802-11-wireless.mode", "con", "show", parts[0]}).trimmed() == "ap") {
-                apName = parts[0];
-                break;
+    QObject::connect(stopBtn, &QPushButton::clicked, card, [card, statusLbl]() {
+        // The profile name is NetworkManager's choice: look for the active hotspot profile (AP or shared ad-hoc)
+        SysBackends::queryHotspot(card, [card, statusLbl](bool ok, const QString &uuid) {
+            if (!ok) {
+                statusLbl->setText("De hotspotstatus kon niet worden opgevraagd.");
+                return;
             }
-        }
-        if (apName.isEmpty()) {
-            statusLbl->setText("Er is geen actieve hotspot.");
-            return;
-        }
-        QProcess::startDetached("nmcli", {"con", "down", apName});
-        statusLbl->setText(QString("Hotspot '%1' gestopt.").arg(apName));
+            if (uuid.isEmpty()) {
+                statusLbl->setText("Er is geen actieve hotspot.");
+                return;
+            }
+            AsyncProc::run("nmcli", {"con", "down", "uuid", uuid}, card, [statusLbl](int code, const QString &, const QString &) {
+                statusLbl->setText(code == 0 ? "Hotspot gestopt." : "De hotspot kon niet worden gestopt.");
+            }, 30000);
+        });
     });
 
     hl->addLayout(left, 1);

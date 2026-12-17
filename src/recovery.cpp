@@ -119,15 +119,17 @@ void UpdateCenterWidget::checkAllUpdates()
 
     const QString fwupdmgr = QStandardPaths::findExecutable("fwupdmgr");
     auto pending = std::make_shared<int>(fwupdmgr.isEmpty() ? 2 : 3);
-    auto fwUpdates = std::make_shared<bool>(false);
-    auto completeOne = [this, pending, fwUpdates]() {
+    m_fwPending = false;
+    m_fwFailed = false;
+    auto completeOne = [this, pending]() {
         if (--(*pending) > 0) return;
         m_bar->hide();
         m_checkBtn->setEnabled(true);
         m_instBtn->setEnabled(true);
-        m_headline->setText(!m_instBtn->isHidden() || *fwUpdates
+        m_headline->setText(!m_instBtn->isHidden() || m_fwPending
             ? "<b style='font-size:17px;'>Updates beschikbaar</b>"
-            : "<b style='font-size:17px;'>U bent up-to-date</b>");
+            : m_fwFailed ? "<b style='font-size:17px;'>Controle onvolledig: firmware niet gecontroleerd</b>"
+                         : "<b style='font-size:17px;'>U bent up-to-date</b>");
         QSettings("Arento", "ArentoOS").setValue("update/lastCheck", QDateTime::currentDateTime().toString("dd-MM-yyyy HH:mm"));
     };
 
@@ -187,13 +189,14 @@ void UpdateCenterWidget::checkAllUpdates()
     m_fwLbl->setText("Firmware controleren...");
     // Exit codes of "fwupdmgr get-updates": 0 = updates available, 2 = nothing to do
     AsyncProc::run(fwupdmgr, {"get-updates", "--no-unreported-check", "--no-metadata-check"}, this,
-                   [this, fwUpdates, completeOne](int code, const QString &, const QString &) {
+                   [this, completeOne](int code, const QString &, const QString &) {
         if (code == 0) {
-            *fwUpdates = true;
+            m_fwPending = true;
             m_fwLbl->setText("Firmware-update(s) beschikbaar. Installeren met: fwupdmgr update");
         } else if (code == 2) {
             m_fwLbl->setText("Geen firmware-updates beschikbaar voor deze hardware.");
         } else {
+            m_fwFailed = true;
             m_fwLbl->setText("De firmwarecontrole is mislukt (fwupdmgr get-updates).");
         }
         completeOne();
@@ -238,7 +241,10 @@ void UpdateCenterWidget::installAllUpdates()
         m_instBtn->setEnabled(true);
         if (aptOk && fpOk) {
             m_instBtn->hide();
-            m_headline->setText("<b style='font-size:17px;'>U bent up-to-date</b>");
+            m_headline->setText(m_fwPending
+                ? "<b style='font-size:17px;'>Pakketten bijgewerkt, firmware-update nog beschikbaar</b>"
+                : m_fwFailed ? "<b style='font-size:17px;'>Pakketten bijgewerkt, firmware niet gecontroleerd</b>"
+                             : "<b style='font-size:17px;'>U bent up-to-date</b>");
         } else {
             m_headline->setText("<b style='font-size:17px;'>Updates gedeeltelijk uitgevoerd</b>");
         }
