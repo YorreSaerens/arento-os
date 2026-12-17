@@ -1465,6 +1465,29 @@ int main(int argc, char *argv[])
         findOpts.cancelled = [] { return true; };
         ARENTO_ASSERT(ExplorerExtras::findFiles(diskTmp.path(), findOpts).isEmpty(),
                       "ExplorerExtras::findFiles stops when the search is cancelled");
+        QTemporaryDir linkTmp;
+        ARENTO_ASSERT(QFile::link(linkTmp.filePath("weg"), linkTmp.filePath("rapport.zip"))
+                          && ExplorerExtras::unusedPath(linkTmp.path(), "rapport", ".zip")
+                                 == linkTmp.filePath("rapport (2).zip"),
+                      "ExplorerExtras::unusedPath treats a dangling symlink as taken");
+
+        // Scan results follow the group mode and survive switching grouping off
+        QTemporaryDir scanTmp;
+        QDir(scanTmp.path()).mkpath("sub");
+        for (const char *name : {"sub/groot.txt", "sub/groot.pdf"}) {
+            QFile f(scanTmp.filePath(name));
+            if (f.open(QIODevice::WriteOnly)) f.write(QByteArray(1100 * 1024, 'x'));
+        }
+        Explorer scanEx(scanTmp.path());
+        scanEx.setSearchIncludeSubfolders(true);
+        scanEx.setGroupByMode(Explorer::GroupByMode::Type);
+        scanEx.setSearchSizeFilterMb(1);
+        ARENTO_ASSERT(scanEx.groupedHeaderCount() == 2,
+                      "Explorer groups search results by the chosen group mode");
+        scanEx.setGroupByMode(Explorer::GroupByMode::None);
+        ARENTO_ASSERT(scanEx.groupedHeaderCount() == 1 && scanEx.groupedItemNames().size() == 2,
+                      "Explorer keeps subfolder results when grouping is switched off");
+
         ExplorerFsModel colModel;
         colModel.setRootPath(diskTmp.path());
         ARENTO_ASSERT(colModel.columnCount() == 9

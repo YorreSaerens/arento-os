@@ -150,7 +150,8 @@ QString archiveBaseName(const QString &path)
 QString unusedPath(const QString &dir, const QString &base, const QString &ext)
 {
     QString path = QDir(dir).filePath(base + ext);
-    for (int n = 2; QFileInfo::exists(path); ++n)
+    // A dangling symlink does not "exist", but its name is taken
+    for (int n = 2; QFileInfo::exists(path) || QFileInfo(path).isSymLink(); ++n)
         path = QDir(dir).filePath(QString("%1 (%2)%3").arg(base).arg(n).arg(ext));
     return path;
 }
@@ -565,6 +566,10 @@ QString ExplorerFsModel::extraText(const QFileInfo &info, int column, std::funct
     }
     if (QStandardPaths::findExecutable("ffprobe").isEmpty())
         return QString();
+    // A failed probe is retried later, not on every repaint
+    const auto failed = m_failed.constFind(mkey);
+    if (failed != m_failed.constEnd() && QDateTime::currentMSecsSinceEpoch() - *failed < 60000)
+        return QString();
     const bool queued = m_waiting.contains(mkey);
     auto &waiting = m_waiting[mkey];
     if (onReady)
@@ -586,10 +591,14 @@ void ExplorerFsModel::startProbes() const
         ++m_running;
         auto *self = const_cast<ExplorerFsModel *>(this);
         AsyncProc::run("ffprobe", ExplorerExtras::ffprobeArguments(path), self,
-                       [self, path, mkey](int, const QString &out, const QString &) {
+                       [self, path, mkey](int code, const QString &out, const QString &) {
             --self->m_running;
-            // A failed probe is cached too, or every repaint would start it again
-            self->m_media.insert(mkey, ExplorerExtras::parseFfprobeJson(out.toUtf8()));
+            if (code == 0) {
+                self->m_media.insert(mkey, ExplorerExtras::parseFfprobeJson(out.toUtf8()));
+                self->m_failed.remove(mkey);
+            } else {
+                self->m_failed.insert(mkey, QDateTime::currentMSecsSinceEpoch());
+            }
             const auto waiting = self->m_waiting.take(mkey);
             for (const auto &ready : waiting)
                 ready();

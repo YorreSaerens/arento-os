@@ -1855,10 +1855,15 @@ bool Explorer::eventFilter(QObject *watched, QEvent *event)
 void Explorer::openInView(QAbstractItemView *view, const QModelIndex &index)
 {
     if (!index.isValid()) return;
-    if (m_splitView && view == m_splitView && isDirAt(index))
-        m_splitView->setRootIndex(m_splitModel->index(filePathOf(index)));
-    else
+    if (m_splitView && view == m_splitView && isDirAt(index)) {
+        const QString path = filePathOf(index);
+        // The opened folder must not stay selected out of sight: Delete would still act on it
+        m_splitView->clearSelection();
+        m_splitView->selectionModel()->clearCurrentIndex();
+        m_splitView->setRootIndex(m_splitModel->index(path));
+    } else {
         openItem(index);
+    }
 }
 
 void Explorer::openGroupedItem(QTreeWidgetItem *item)
@@ -2285,6 +2290,11 @@ void Explorer::applyNameFilters()
         m_model->setNameFilters({});
         return;
     }
+    // A content search stays one: a name filter would drop its matches
+    if (m_contentSearch && !m_searchQuery.isEmpty()) {
+        runContentSearch();
+        return;
+    }
     const bool deep = m_searchSubfolders && (!m_searchQuery.isEmpty() || m_searchMinMb > 0 || m_searchMaxDays > 0);
     const bool needScan = searchNeedsScan();
     if (m_groupByMode != GroupByMode::None && !needScan) {
@@ -2319,7 +2329,8 @@ void Explorer::applyNameFilters()
             below = below || fi.absolutePath() != m_currentPath;
             names << ExplorerExtras::escapeNameFilter(fi.fileName());
         }
-        if (below || m_groupByMode != GroupByMode::None) {
+        // Nothing found is shown as an empty result list: any placeholder name filter could match a file
+        if (below || found.isEmpty() || m_groupByMode != GroupByMode::None) {
             showSearchResults(found);
             return;
         }
@@ -2327,7 +2338,7 @@ void Explorer::applyNameFilters()
             m_showingResults = false;
             m_viewStack->setCurrentIndex(m_viewMode == 3 ? 1 : 0);
         }
-        m_model->setNameFilters(names.isEmpty() ? QStringList{"__no_match__"} : names);
+        m_model->setNameFilters(names);
         m_status->setText(QString("Filter actief: %1 item(s) gevonden").arg(names.size()));
         return;
     }
@@ -2356,12 +2367,6 @@ void Explorer::showSearchResults(const QStringList &paths)
     static const QStringList extraKeys = {"rechten", "auteur", "afmetingen", "duur", "bitrate"};
     for (int i = 0; i < extraKeys.size(); ++i)
         m_groupedTree->setColumnHidden(4 + i, !isExtraColumnVisible(extraKeys[i]));
-    auto *hdr = new QTreeWidgetItem(m_groupedTree);
-    hdr->setText(0, QString("Zoekresultaten (%1)").arg(paths.size()));
-    QFont bf = hdr->font(0);
-    bf.setBold(true);
-    hdr->setFont(0, bf);
-    hdr->setFirstColumnSpanned(true);
     const QDir base(m_currentPath);
     // Honour the chosen sort column and direction (0 name, 1 size, 2 type, 3 modified)
     QStringList sorted = paths;
@@ -2378,9 +2383,19 @@ void Explorer::showSearchResults(const QStringList &paths)
             cmp = fa.fileName().compare(fb.fileName(), Qt::CaseInsensitive);
         return m_sortOrder == Qt::AscendingOrder ? cmp < 0 : cmp > 0;
     });
-    for (const QString &p : sorted)
-        addGroupedItem(hdr, p, base.relativeFilePath(p));
-    hdr->setExpanded(true);
+    if (m_groupByMode != GroupByMode::None && !sorted.isEmpty()) {
+        addGroups(sorted, &base);
+    } else {
+        auto *hdr = new QTreeWidgetItem(m_groupedTree);
+        hdr->setText(0, QString("Zoekresultaten (%1)").arg(paths.size()));
+        QFont bf = hdr->font(0);
+        bf.setBold(true);
+        hdr->setFont(0, bf);
+        hdr->setFirstColumnSpanned(true);
+        for (const QString &p : sorted)
+            addGroupedItem(hdr, p, base.relativeFilePath(p));
+        hdr->setExpanded(true);
+    }
     m_showingResults = true;
     m_viewStack->setCurrentIndex(5);
     m_status->setText(QString("%1 item(s) gevonden").arg(paths.size()));
@@ -2503,9 +2518,14 @@ void Explorer::setGroupByMode(GroupByMode mode)
 {
     m_groupByMode = mode;
     if (mode == GroupByMode::None) {
-        if (!isVirtualUri(m_currentPath))
+        if (!isVirtualUri(m_currentPath)) {
+            m_showingResults = false;
             m_viewStack->setCurrentIndex(m_viewMode == 3 ? 1 : 0);
+        }
         m_status->setText("Groepering uitgeschakeld");
+        // Matches in subfolders stay listed
+        if (!isVirtualUri(m_currentPath) && searchActive())
+            applyNameFilters();
         return;
     }
     if (!isVirtualUri(m_currentPath)) {
@@ -2716,8 +2736,31 @@ void Explorer::rebuildGroupedView()
 
     const qint64 minBytes = static_cast<qint64>(m_searchMinMb) * 1024LL * 1024LL;
     const QDateTime cutoff = (m_searchMaxDays > 0) ? QDateTime::currentDateTime().addDays(-m_searchMaxDays) : QDateTime();
-    const QDate today = QDate::currentDate();
 
+    auto passes = [&](const QFileInfo &fi) {
+        if (minBytes > 0 && !fi.isDir() && fi.size() < minBytes) return false;
+        if (cutoff.isValid() && fi.lastModified() < cutoff) return false;
+        if (!m_searchQuery.isEmpty() && !fi.fileName().contains(m_searchQuery, Qt::CaseInsensitive)) return false;
+        if (!m_typeFilters.isEmpty() && !fi.isDir()) {
+            bool typeOk = false;
+            for (const QString &pattern : m_typeFilters)
+                typeOk = typeOk || fi.fileName().endsWith(pattern.mid(1), Qt::CaseInsensitive);
+            if (!typeOk) return false;
+        }
+        return true;
+    };
+
+    QStringList shownPaths;
+    for (const QFileInfo &fi : entries) {
+        if (passes(fi))
+            shownPaths << fi.absoluteFilePath();
+    }
+    addGroups(shownPaths, nullptr);
+}
+
+void Explorer::addGroups(const QStringList &paths, const QDir *labelBase)
+{
+    const QDate today = QDate::currentDate();
     auto groupKeyOf = [&](const QFileInfo &fi) {
         QString groupKey;
         if (m_groupByMode == GroupByMode::Name) {
@@ -2743,23 +2786,10 @@ void Explorer::rebuildGroupedView()
         }
         return groupKey;
     };
-    auto passes = [&](const QFileInfo &fi) {
-        if (minBytes > 0 && !fi.isDir() && fi.size() < minBytes) return false;
-        if (cutoff.isValid() && fi.lastModified() < cutoff) return false;
-        if (!m_searchQuery.isEmpty() && !fi.fileName().contains(m_searchQuery, Qt::CaseInsensitive)) return false;
-        if (!m_typeFilters.isEmpty() && !fi.isDir()) {
-            bool typeOk = false;
-            for (const QString &pattern : m_typeFilters)
-                typeOk = typeOk || fi.fileName().endsWith(pattern.mid(1), Qt::CaseInsensitive);
-            if (!typeOk) return false;
-        }
-        return true;
-    };
-
     QMap<QString, QFileInfoList> buckets;
-    for (const QFileInfo &fi : entries) {
-        if (passes(fi))
-            buckets[groupKeyOf(fi)] << fi;
+    for (const QString &p : paths) {
+        const QFileInfo fi(p);
+        buckets[groupKeyOf(fi)] << fi;
     }
 
     // Fixed header order; the Type groups follow "Bestandsmappen" alphabetically (QMap order)
@@ -2784,7 +2814,8 @@ void Explorer::rebuildGroupedView()
         hdr->setFont(0, bf);
         hdr->setFirstColumnSpanned(true);
         for (const QFileInfo &fi : list)
-            addGroupedItem(hdr, fi.absoluteFilePath(), fi.fileName());
+            addGroupedItem(hdr, fi.absoluteFilePath(),
+                           labelBase ? labelBase->relativeFilePath(fi.absoluteFilePath()) : fi.fileName());
         hdr->setExpanded(true);
     }
 }
@@ -2853,6 +2884,8 @@ void Explorer::showGvfsConnectDialog()
         if (!self) return;
         self->m_status->setText(mounted ? ("Verbonden met " + uri) : ("Verbinding mislukt: " + uri));
         self->rebuildPlaces();
+        if (mounted && self->m_currentPath == kNetworkUri)
+            self->rebuildNetworkPage();
     });
     m_status->setText(ok ? ("Verbinding maken met " + uri + "...") : ("Kan niet verbinden met " + uri));
 }
@@ -4773,8 +4806,14 @@ void Explorer::mountIsoFile(const QString &path)
             AsyncProc::run("findmnt", {"-n", "-f", "-o", "TARGET", "--source", loopDev}, this,
                            [this, loopDev](int, const QString &mnt, const QString &) {
                 if (mnt.isEmpty()) {
-                    QProcess::startDetached("udisksctl", {"loop-delete", "-b", loopDev}); // no leftover /dev/loopN
                     m_status->setText("ISO koppelen mislukt");
+                    // No leftover /dev/loopN; also finishes when the window is closed meanwhile
+                    const QPointer<Explorer> self(this);
+                    runKeepAlive("udisksctl", {"loop-delete", "-b", loopDev},
+                                 [self, loopDev](int code, const QString &, const QString &) {
+                        if (self && code != 0)
+                            self->m_status->setText("ISO koppelen mislukt; " + loopDev + " kon niet worden opgeruimd");
+                    }, 60000);
                     return;
                 }
                 rebuildPlaces();
@@ -5061,14 +5100,14 @@ void Explorer::runContentSearch()
                 below = below || fi.absolutePath() != m_currentPath;
                 names << ExplorerExtras::escapeNameFilter(fi.fileName());
             }
-            if (below || m_groupByMode != GroupByMode::None) {
+            if (below || found.isEmpty() || m_groupByMode != GroupByMode::None) {
                 showSearchResults(found);
             } else {
                 if (m_showingResults) {
                     m_showingResults = false;
                     m_viewStack->setCurrentIndex(m_viewMode == 3 ? 1 : 0);
                 }
-                m_model->setNameFilters(names.isEmpty() ? QStringList{"__no_match__"} : names);
+                m_model->setNameFilters(names);
             }
             m_status->setText(found.isEmpty()
                 ? QString("Geen bestandsinhoud gevonden voor '%1'").arg(needle)

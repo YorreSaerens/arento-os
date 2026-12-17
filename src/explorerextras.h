@@ -138,6 +138,7 @@ private:
 
     mutable QHash<QString, ExplorerExtras::MediaInfo> m_media;
     mutable QHash<QString, QList<std::function<void()>>> m_waiting; // queued or running paths
+    mutable QHash<QString, qint64> m_failed; // time of the last failed probe (ms since epoch)
     mutable QStringList m_queue;
     mutable int m_running = 0;
 };

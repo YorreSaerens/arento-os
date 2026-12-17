@@ -195,6 +195,8 @@ private:
     bool searchNeedsScan() const;
     bool searchActive() const;
     void showSearchResults(const QStringList &paths);
+    // Headers and rows of the grouped page by the chosen group mode; labels are relative to labelBase
+    void addGroups(const QStringList &paths, const QDir *labelBase);
     void addGroupedItem(QTreeWidgetItem *parent, const QString &path, const QString &label);
     // Open a file or folder from any of the file views (Enter, double-click)
     void openInView(QAbstractItemView *view, const QModelIndex &index);
