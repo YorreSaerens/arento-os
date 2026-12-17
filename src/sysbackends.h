@@ -75,6 +75,8 @@ void connectWifiWithSecret(const QString &ssid, const QString &password, bool hi
 enum class ConnectivityState { Unknown, None, Portal, Limited, Full };
 ConnectivityState queryNmConnectivity();
 bool isMeteredConnection();
+// Splits a single `nmcli -t` line on unescaped ':' delimiters and unescapes '\:' / '\\'.
+QStringList splitNmcliTerse(const QString &line);
 QList<WifiEntry> parseNmcliWifi(const QString &output);
 void scanWifiAsync(QObject *ctx, std::function<void(const QList<WifiEntry> &)> cb);
 // Tests: scanWifiAsync() delivers a copy of *nets (still asynchronously) instead of running

@@ -59,7 +59,7 @@ QString activeConnectionName()
     const QString out = runCmd("nmcli", {"-t", "-f", "NAME,DEVICE", "con", "show", "--active"});
     const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
     for (const QString &ln : lines) {
-        const QStringList parts = ln.split(':');
+        const QStringList parts = SysBackends::splitNmcliTerse(ln);
         if (parts.size() >= 2 && parts[1] != "lo" && !parts[0].isEmpty())
             return parts[0];
     }
@@ -78,9 +78,9 @@ bool togglePrimaryVpn(bool enable)
     const QString out = runCmd("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"});
     const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
     for (const QString &ln : lines) {
-        const QStringList parts = ln.split(':');
+        const QStringList parts = SysBackends::splitNmcliTerse(ln);
         if (parts.size() >= 2 && (parts[1] == "vpn" || parts[1] == "wireguard")) {
-            QProcess::startDetached("nmcli", {"con", enable ? "up" : "down", parts[0]});
+            QProcess::startDetached("nmcli", {"con", enable ? "up" : "down", "id", parts[0]});
             return true;
         }
     }
@@ -201,7 +201,7 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         const QString out = runCmd("nmcli", {"-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"});
         const QStringList lines = out.split('\n', Qt::SkipEmptyParts);
         for (const QString &ln : lines) {
-            const QStringList p = ln.split(':');
+            const QStringList p = SysBackends::splitNmcliTerse(ln);
             if (p.size() >= 3 && !p[1].trimmed().isEmpty()) {
                 const bool inUse = (p[0] == "*");
                 const QString sec = p.size() >= 4 && !p[3].isEmpty() ? p[3] : "Open";
@@ -475,10 +475,12 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
     auto refreshVpns = [vpnList]() {
         vpnList->clear();
         const QString active = runCmd("nmcli", {"-t", "-f", "NAME", "con", "show", "--active"});
-        const QStringList activeSet = active.split('\n', Qt::SkipEmptyParts);
+        QStringList activeSet;
+        for (const QString &ln : active.split('\n', Qt::SkipEmptyParts))
+            activeSet << SysBackends::splitNmcliTerse(ln).value(0);
         const QString out = runCmd("nmcli", {"-t", "-f", "NAME,TYPE", "con", "show"});
         for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
-            const QStringList p = ln.split(':');
+            const QStringList p = SysBackends::splitNmcliTerse(ln);
             if (p.size() >= 2 && (p[1] == "vpn" || p[1] == "wireguard")) {
                 const bool on = activeSet.contains(p[0]);
                 auto *it = new QListWidgetItem(QString("%1  %2   [%3 — %4]")

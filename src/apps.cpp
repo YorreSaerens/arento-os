@@ -4106,7 +4106,7 @@ OobeWizard::OobeWizard(QWidget *parent)
         if (st.waitForFinished(2000)) {
             const QStringList lines = QString::fromUtf8(st.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
             for (const QString &ln : lines) {
-                const QStringList parts = ln.split(':');
+                const QStringList parts = SysBackends::splitNmcliTerse(ln);
                 if (parts.size() >= 3 && parts[1] == "connected") {
                     wiredConnected = true;
                     activeName = parts[2] + " (" + parts[0] + ")";
@@ -4122,7 +4122,7 @@ OobeWizard::OobeWizard(QWidget *parent)
         if (wp.waitForFinished(3000)) {
             const QStringList lines = QString::fromUtf8(wp.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
             for (const QString &ln : lines) {
-                const QStringList parts = ln.split(':');
+                const QStringList parts = SysBackends::splitNmcliTerse(ln);
                 if (parts.size() >= 2 && !parts[0].trimmed().isEmpty()) {
                     const QString sec = parts.size() >= 3 && !parts[2].isEmpty() ? parts[2] : "Open";
                     auto *it = new QListWidgetItem(QString("📶  %1   (%2%  •  %3)").arg(parts[0], parts[1], sec));

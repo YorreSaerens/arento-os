@@ -1599,14 +1599,14 @@ void QuickSettingsPopup::refreshVpnList()
     int found = 0;
     if (p.waitForFinished(1200)) {
         for (const QString &ln : QString::fromUtf8(p.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts)) {
-            const QStringList parts = ln.split(':');
+            const QStringList parts = SysBackends::splitNmcliTerse(ln);
             if (parts.size() >= 3 && (parts[1].contains("vpn") || parts[1].contains("wireguard"))) {
                 const QString name = parts[0];
                 const bool active = (parts[2] == "yes");
                 auto *b = new QPushButton(QString("%1  •  %2").arg(name, active ? "Verbonden" : "Verbinden"), m_vpnListBox);
                 b->setObjectName("qsLink");
                 connect(b, &QPushButton::clicked, this, [this, name, active] {
-                    QProcess::startDetached("nmcli", {"con", active ? "down" : "up", name});
+                    QProcess::startDetached("nmcli", {"con", active ? "down" : "up", "id", name});
                     QTimer::singleShot(500, this, &QuickSettingsPopup::refreshVpnList);
                 });
                 vl->addWidget(b);
