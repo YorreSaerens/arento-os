@@ -3,6 +3,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QXmlStreamReader>
 
 namespace StorePro {
@@ -133,9 +134,19 @@ int parseAptStatusFdPercent(const QString &statusLine)
     return -1;
 }
 
+bool isValidFlatpakId(const QString &id)
+{
+    static const QRegularExpression re(QStringLiteral("\\A[A-Za-z0-9_][A-Za-z0-9_.\\-]{1,254}\\z"));
+    return re.match(id).hasMatch();
+}
+
 QStringList buildDebInstallCommand(const QString &debFilePath)
 {
-    return {"pkexec", "apt-get", "install", "-y", "--fix-broken", debFilePath};
+    // The path is passed through exactly: surrounding whitespace is part of a Linux file name
+    QString safePath = debFilePath;
+    if (!safePath.isEmpty() && !safePath.startsWith('/') && !safePath.startsWith("./") && !safePath.startsWith("../"))
+        safePath.prepend(QStringLiteral("./"));
+    return {"pkexec", "apt-get", "install", "-y", "--fix-broken", "--", safePath};
 }
 
 namespace {

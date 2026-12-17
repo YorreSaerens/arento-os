@@ -10,11 +10,16 @@
 #include <QDBusVariant>
 #include <QElapsedTimer>
 #include <QGuiApplication>
+#include <QScreen>
 #include <QLibrary>
 #include <QProcess>
+#include "asyncproc.h"
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QtGlobal>
+
+#include "waylandidle.h"
 
 #include <unistd.h>
 
@@ -205,6 +210,23 @@ IdleWatcher::Decision IdleWatcher::evaluate(qint64 idleMs, int screenOffMinutes,
     return d;
 }
 
+QStringList IdleWatcher::wlrRandrPowerArgs(const QStringList &outputs, bool off,
+                                           const QHash<QString, QPoint> &positions)
+{
+    QStringList args;
+    for (const QString &name : outputs) {
+        if (!name.isEmpty())
+            args << QStringLiteral("--output") << name
+                 << (off ? QStringLiteral("--off") : QStringLiteral("--on"));
+        // Without --pos a re-enabled output lands on 0,0, on top of the primary one
+        if (!name.isEmpty() && !off && positions.contains(name)) {
+            const QPoint p = positions.value(name);
+            args << QStringLiteral("--pos") << QStringLiteral("%1,%2").arg(p.x()).arg(p.y());
+        }
+    }
+    return args;
+}
+
 IdleWatcher::IdleWatcher(QObject *parent)
     : QObject(parent)
     , x(new X11State)
@@ -212,8 +234,16 @@ IdleWatcher::IdleWatcher(QObject *parent)
     m_lastActivityMs = monotonicMs();
     readSettings();
 
-    if (QGuiApplication::platformName() == "xcb")
+    const QString platform = QGuiApplication::platformName();
+    if (platform == QLatin1String("xcb"))
         x->dpy = XOpenDisplay(nullptr);
+    else if (platform.contains(QLatin1String("wayland"), Qt::CaseInsensitive)) {
+        m_waylandMode = true;
+        m_waylandIdle = new WaylandIdleNotifier(this);
+        connect(m_waylandIdle, &WaylandIdleNotifier::resumed, this, &IdleWatcher::simulateActivity);
+        if (!m_waylandIdle->isAvailable())
+            qWarning("Arento: compositor lacks ext-idle-notify-v1; idle lock needs another session-wide idle source");
+    }
     if (x->dpy) {
         x->root = DefaultRootWindow(x->dpy);
         x->netActiveWindow = XInternAtom(x->dpy, "_NET_ACTIVE_WINDOW", False);
@@ -309,7 +339,14 @@ qint64 IdleWatcher::serverIdleMs() const
             return qint64(x->info->idle);
         return -1;
     }
-    return m_xprintidle ? m_xprintidleMs : -1;
+    if (m_xprintidle)
+        return m_xprintidleMs;
+    if (m_waylandMode) {
+        // Only session-wide sources: our own Qt events say nothing about typing in other apps,
+        // so without one the idle time is unknown and nothing locks automatically.
+        return m_waylandIdle->isAvailable() ? m_waylandIdle->idleMs() : m_waylandSessionIdleMs;
+    }
+    return -1;
 }
 
 qint64 IdleWatcher::idleMs() const
@@ -453,17 +490,87 @@ void IdleWatcher::pollXprintidle()
         m_xprintidle->start("xprintidle", {});
 }
 
+void IdleWatcher::pollWaylandIdle()
+{
+    if (!m_waylandMode || m_waylandIdle->isAvailable())
+        return;
+    // Compositors without ext-idle-notify-v1: idle time via D-Bus (org.gnome.Mutter.IdleMonitor)
+    QDBusConnection sess = QDBusConnection::sessionBus();
+    if (!sess.isConnected()) {
+        m_waylandSessionIdleMs = -1; // never keep a stale value
+    } else {
+        QDBusMessage msg = QDBusMessage::createMethodCall(
+            QStringLiteral("org.gnome.Mutter.IdleMonitor"),
+            QStringLiteral("/org/gnome/Mutter/IdleMonitor/Core"),
+            QStringLiteral("org.gnome.Mutter.IdleMonitor"),
+            QStringLiteral("GetIdletime"));
+        auto *w = new QDBusPendingCallWatcher(sess.asyncCall(msg, 1000), this);
+        connect(w, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *call) {
+            QDBusPendingReply<qulonglong> reply = *call;
+            // On failure the idle time is unknown; never keep a stale value.
+            m_waylandSessionIdleMs = reply.isError() ? -1 : static_cast<qint64>(reply.value());
+            call->deleteLater();
+        });
+    }
+}
+
 void IdleWatcher::setScreenOff(bool off)
 {
     m_screenIsOff = off;
-    if (x->dpy)
+    if (x->dpy) {
         QProcess::startDetached("xset", {"dpms", "force", off ? "off" : "on"});
+    } else if (m_waylandMode) {
+        // m_blankedOutputs holds what still has to be switched back on; an entry only leaves
+        // the list once the command reports success, so tick() retries a failed restore.
+        if (!QStandardPaths::findExecutable(QStringLiteral("wlopm")).isEmpty()) {
+            if (off) {
+                m_blankedOutputs = QStringList{QStringLiteral("*")};
+                QProcess::startDetached(QStringLiteral("wlopm"), {QStringLiteral("--off"), QStringLiteral("*")});
+            } else {
+                restoreOutput(QStringLiteral("wlopm"), {QStringLiteral("--on"), QStringLiteral("*")},
+                              QStringLiteral("*"));
+            }
+        } else if (!QStandardPaths::findExecutable(QStringLiteral("wlr-randr")).isEmpty()) {
+            QStringList outputs = m_blankedOutputs;
+            // Switching on only retries what is still off: an output that is back may have moved
+            if (off) {
+                for (QScreen *scr : QGuiApplication::screens()) {
+                    if (!scr || scr->name().isEmpty())
+                        continue;
+                    if (!outputs.contains(scr->name()))
+                        outputs << scr->name();
+                    m_outputPositions.insert(scr->name(), scr->geometry().topLeft());
+                }
+            }
+            m_blankedOutputs = outputs;
+            if (off) {
+                const QStringList args = wlrRandrPowerArgs(outputs, true);
+                if (!args.isEmpty())
+                    QProcess::startDetached(QStringLiteral("wlr-randr"), args);
+            } else {
+                // One command per output: wlr-randr applies nothing when any name is unknown
+                for (const QString &name : std::as_const(outputs))
+                    restoreOutput(QStringLiteral("wlr-randr"), wlrRandrPowerArgs({name}, false, m_outputPositions), name);
+            }
+        }
+    }
+}
+
+void IdleWatcher::restoreOutput(const QString &program, const QStringList &args, const QString &name)
+{
+    AsyncProc::run(program, args, this, [this, name](int code, const QString &, const QString &err) {
+        // A disconnected output cannot be restored: forget it instead of retrying forever.
+        // Ignore a late answer when the screen has been blanked again in the meantime.
+        if (!m_screenIsOff && (code == 0 || err.contains(QLatin1String("unknown output"))))
+            m_blankedOutputs.removeAll(name);
+    }, 5000);
 }
 
 void IdleWatcher::tick()
 {
     readSettings();
     pollLogindIdleInhibit();
+    pollWaylandIdle();
     pollXprintidle();
 
     const qint64 idle = idleMs();
@@ -473,8 +580,12 @@ void IdleWatcher::tick()
 
     if (d.screenOff && !m_screenIsOff)
         setScreenOff(true);
-    else if (!d.screenOff)
-        m_screenIsOff = false; // input already woke the monitor
+    else if (!d.screenOff && (m_screenIsOff || !m_blankedOutputs.isEmpty())) {
+        if (m_waylandMode)
+            setScreenOff(false); // wlopm/wlr-randr outputs stay off until told otherwise
+        else
+            m_screenIsOff = false; // input already woke the monitor
+    }
 
     if (d.lock && !m_lockFired) {
         m_lockFired = true;

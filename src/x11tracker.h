@@ -13,14 +13,15 @@ struct ExternalWindow
     QString title;
     QString wmClass;
     QString mappedAppId; // "browser", "terminal", or empty for other/Wine apps
-    QRect geometry;      // Global screen-space geometry (used for per-monitor taskbar filtering)
+    QRect geometry;      // Global logical screen-space geometry
+    QRect nativeGeometry; // Raw native X11 root-space geometry (exact mixed-DPI overlap)
     bool minimized = false;
     bool demandsAttention = false;
 
     bool operator==(const ExternalWindow &o) const
     {
         return xid == o.xid && title == o.title && wmClass == o.wmClass
-            && geometry == o.geometry
+            && geometry == o.geometry && nativeGeometry == o.nativeGeometry
             && minimized == o.minimized && demandsAttention == o.demandsAttention;
     }
 };
@@ -53,6 +54,11 @@ public:
     QList<ExternalWindow> windows() const { return m_lastWindows; }
     // True when xid is a tracked (taskbar-eligible) external client window
     bool isTrackedWindow(unsigned long xid) const;
+    // Client windows from bottom to top (_NET_CLIENT_LIST_STACKING); empty when unknown
+    QList<unsigned long> stackingOrder() const;
+    // Global logical geometry of a mapped client of another process that is not a desktop or
+    // dock (also dialogs and other windows that windows() leaves out); null when it is none
+    QRect foreignViewableGeometry(unsigned long xid) const;
 
 signals:
     void windowsChanged(const QList<ExternalWindow> &windows, unsigned long activeXid);

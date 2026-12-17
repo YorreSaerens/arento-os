@@ -1,8 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
-project(ArentoOS VERSION 0.20.1 LANGUAGES CXX)
+project(ArentoOS VERSION 0.21.0 LANGUAGES CXX)
 
 # Single source of truth for the Arento OS version (Settings, `arento version`, D-Bus notifications)
 add_compile_definitions(ARENTO_VERSION="${PROJECT_VERSION}")
+# Extra translation lookup location for builds configured with a custom prefix
+add_compile_definitions(ARENTO_INSTALL_PREFIX="${CMAKE_INSTALL_PREFIX}")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -98,6 +100,10 @@ add_library(arento_core STATIC
     src/dbusnotify.h
     src/winapps.cpp
     src/winapps.h
+    src/vtscreen.cpp
+    src/vtscreen.h
+    src/terminalview.cpp
+    src/terminalview.h
     src/gaming.cpp
     src/gaming.h
     src/hardware.cpp
@@ -135,6 +141,8 @@ add_library(arento_core STATIC
     src/soundeffects.h
     src/idlelock.cpp
     src/idlelock.h
+    src/waylandidle.cpp
+    src/waylandidle.h
     src/proapps.cpp
     src/proapps.h
     src/theme.h
@@ -159,14 +167,18 @@ qt_add_resources(arento_core "arento_fonts"
         assets/fonts/selawkb.ttf
         assets/fonts/FluentSystemIcons-Regular.ttf
 )
-target_link_libraries(arento_core PUBLIC Qt6::Widgets Qt6::DBus Qt6::OpenGL Qt6::PrintSupport X11::X11)
+target_link_libraries(arento_core PUBLIC Qt6::Widgets Qt6::DBus Qt6::OpenGL Qt6::PrintSupport X11::X11 util)
+if(WAYLAND_CLIENT_FOUND AND TARGET Qt6::GuiPrivate)
+    # ext-idle-notify-v1 (idle lock), and layer shell when LayerShellQt is absent
+    target_include_directories(arento_core PUBLIC ${WAYLAND_CLIENT_INCLUDE_DIRS})
+    target_link_libraries(arento_core PUBLIC ${WAYLAND_CLIENT_LIBRARIES} Qt6::GuiPrivate)
+    target_compile_definitions(arento_core PUBLIC ARENTO_HAS_WAYLAND_CLIENT=1)
+endif()
 if(LayerShellQt_FOUND)
     target_link_libraries(arento_core PUBLIC LayerShellQt::Interface)
     target_compile_definitions(arento_core PUBLIC ARENTO_HAS_LAYERSHELLQT=1)
     message(STATUS "Arento OS: Wayland LayerShellQt6 enabled")
 elseif(WAYLAND_CLIENT_FOUND AND TARGET Qt6::GuiPrivate)
-    target_include_directories(arento_core PUBLIC ${WAYLAND_CLIENT_INCLUDE_DIRS})
-    target_link_libraries(arento_core PUBLIC ${WAYLAND_CLIENT_LIBRARIES} Qt6::GuiPrivate)
     target_compile_definitions(arento_core PUBLIC ARENTO_HAS_WLR_LAYER_SHELL=1)
     message(STATUS "Arento OS: Native zwlr_layer_shell_v1 (wayland-client) enabled")
 else()
@@ -191,8 +203,16 @@ if(ARENTO_SH)
 endif()
 
 if(Qt6LinguistTools_FOUND)
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/translations")
+    set_source_files_properties(
+        translations/arento_en.ts translations/arento_nl.ts
+        PROPERTIES OUTPUT_LOCATION "${CMAKE_CURRENT_BINARY_DIR}/translations"
+    )
     qt6_add_lrelease(arento
         TS_FILES translations/arento_en.ts translations/arento_nl.ts
         QM_FILES_OUTPUT_VARIABLE ARENTO_QM_FILES
     )
+    add_custom_target(arento_translations ALL DEPENDS ${ARENTO_QM_FILES})
+    add_dependencies(arento arento_translations)
+    install(FILES ${ARENTO_QM_FILES} DESTINATION share/arento/translations)
 endif()

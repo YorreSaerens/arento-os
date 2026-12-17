@@ -132,6 +132,7 @@ public:
 
 protected:
     void showEvent(QShowEvent *e) override;
+    void closeEvent(QCloseEvent *e) override;
     bool event(QEvent *e) override;
 
 private:
@@ -295,6 +296,7 @@ protected:
 private:
     void addTerminalTab(const QString &profile, const QString &dir);
     void closeTerminalTab(int index);
+    void closeHostWindow();
     void embedTabStripInTitleBar();
     void restoreTabStrip();
 

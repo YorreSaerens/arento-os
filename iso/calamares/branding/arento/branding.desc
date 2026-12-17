@@ -9,10 +9,10 @@ windowPlacement: center
 strings:
     productName:         Arento OS
     shortProductName:    Arento
-    version:             0.20.1
-    shortVersion:        0.20.1
-    versionedName:       Arento OS 0.20.1
-    shortVersionedName:  Arento 0.20.1
+    version:             0.21.0
+    shortVersion:        0.21.0
+    versionedName:       Arento OS 0.21.0
+    shortVersionedName:  Arento 0.21.0
     bootloaderEntryName: Arento OS
     productUrl:          https://github.com/YorreSaerens/arento-os
     supportUrl:          https://github.com/YorreSaerens/arento-os/issues
