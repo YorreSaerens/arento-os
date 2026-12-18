@@ -5391,6 +5391,39 @@ int main(int argc, char *argv[])
                       "Verkenner: detailpaneel vult de metadata asynchroon aan");
     }
 
+    // ---- Instellingen: painted theme thumbnails (Windows 11 parity) ----
+    {
+        QSettings("Arento", "ArentoOS").remove("desktop/wallpaper");
+        QSettings("Arento", "ArentoOS").setValue("desktop/color", "#0b5cad");
+        SettingsApp tileSt;
+        tileSt.resize(1060, 680);
+        tileSt.show();
+        QCoreApplication::processEvents();
+        const auto tiles = tileSt.findChildren<ThemeTile *>();
+        ARENTO_ASSERT(tiles.size() >= 6, "Instellingen: Startpagina toont 6 geschilderde themategels");
+        ThemeTile *bos = nullptr;
+        ThemeTile *bloom = nullptr;
+        for (auto *t : tiles) {
+            if (t->themeName() == "Bos") bos = t;
+            if (t->themeName() == "Bloom") bloom = t;
+        }
+        ARENTO_ASSERT(bos && bloom && bloom->isSelectedTheme() && !bos->isSelectedTheme()
+                          && bos->accessibleName() == "Bos" && bos->focusPolicy() == Qt::StrongFocus,
+                      "Instellingen: huidig thema is gemarkeerd, tegels hebben toegankelijke naam en focus");
+        QString appliedColor;
+        QObject::connect(&tileSt, &SettingsApp::backgroundColorChanged, [&](const QString &c) { appliedColor = c; });
+        bos->click();
+        ARENTO_ASSERT(appliedColor == "#14453d" && bos->isSelectedTheme() && !bloom->isSelectedTheme()
+                          && QSettings("Arento", "ArentoOS").value("desktop/color").toString() == "#14453d",
+                      "Instellingen: klik op themategel past het thema toe en verplaatst de selectie");
+        appliedColor.clear();
+        QKeyEvent enterTile(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(bloom, &enterTile);
+        ARENTO_ASSERT(appliedColor == "#0b5cad" && bloom->isSelectedTheme(),
+                      "Instellingen: Enter op een themategel past het thema toe");
+        QSettings("Arento", "ArentoOS").remove("desktop/color");
+    }
+
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
     return 0;
 }

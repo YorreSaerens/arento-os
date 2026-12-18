@@ -65,6 +65,11 @@
 #include <QStorageInfo>
 #include <QRegularExpression>
 #include <QPainter>
+#include <QPainterPath>
+#include <QKeyEvent>
+#include <QShowEvent>
+#include <QEnterEvent>
+#include <QLinearGradient>
 #include <QAbstractButton>
 #include <QStyledItemDelegate>
 #include <QAbstractItemView>
@@ -752,6 +757,167 @@ bool SettingsApp::mpvConfHwdec(const QString &conf)
     return on;
 }
 
+// ---------------------------------------------------------------------------
+// ThemeTile: painted Windows 11 style theme thumbnail
+// ---------------------------------------------------------------------------
+ThemeTile::ThemeTile(const QString &name, const QColor &wallpaper, bool darkWindow, QWidget *parent)
+    : QAbstractButton(parent), m_color(wallpaper), m_dark(darkWindow)
+{
+    setText(name);
+    setAccessibleName(name);
+    setToolTip(name);
+    setCursor(Qt::PointingHandCursor);
+    setFocusPolicy(Qt::StrongFocus);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setFixedHeight(88);
+    setProperty("selectedTheme", false);
+}
+
+void ThemeTile::setSelectedTheme(bool selected)
+{
+    if (m_selected == selected)
+        return;
+    m_selected = selected;
+    setProperty("selectedTheme", selected);
+    setAccessibleDescription(selected ? QStringLiteral("Geselecteerd") : QString());
+    update();
+}
+
+QSize ThemeTile::sizeHint() const { return QSize(112, 88); }
+QSize ThemeTile::minimumSizeHint() const { return QSize(72, 88); }
+
+void ThemeTile::enterEvent(QEnterEvent *event)
+{
+    m_hover = true;
+    update();
+    QAbstractButton::enterEvent(event);
+}
+
+void ThemeTile::leaveEvent(QEvent *event)
+{
+    m_hover = false;
+    update();
+    QAbstractButton::leaveEvent(event);
+}
+
+void ThemeTile::showEvent(QShowEvent *event)
+{
+    // Settings may have changed while this page was hidden (e.g. on the Achtergrond subpage)
+    QSettings cfg("Arento", "ArentoOS");
+    const QColor active(cfg.value("desktop/color").toString());
+    const bool hasWallpaper = !cfg.value("desktop/wallpaper").toString().isEmpty();
+    setSelectedTheme(!hasWallpaper && active.isValid() && m_color == active);
+    QAbstractButton::showEvent(event);
+}
+
+void ThemeTile::keyPressEvent(QKeyEvent *event)
+{
+    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        click();
+        event->accept();
+        return;
+    }
+    QAbstractButton::keyPressEvent(event);
+}
+
+void ThemeTile::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    const int labelH = 18;
+    const QRectF thumb(3, 3, width() - 6, height() - labelH - 6);
+
+    // Selection / hover / focus border around the thumbnail
+    QColor border(0, 0, 0, 40);
+    qreal bw = 1.0;
+    if (m_selected) { border = QColor("#0067c0"); bw = 2.5; }
+    else if (m_hover) { border = QColor("#0067c0"); bw = 1.5; }
+
+    QPainterPath clip;
+    clip.addRoundedRect(thumb, 6, 6);
+    p.save();
+    p.setClipPath(clip);
+
+    // Wallpaper gradient
+    QLinearGradient bg(thumb.topLeft(), thumb.bottomRight());
+    bg.setColorAt(0.0, m_color.lighter(150));
+    bg.setColorAt(0.55, m_color);
+    bg.setColorAt(1.0, m_color.darker(150));
+    p.fillRect(thumb, bg);
+
+    // Miniature app window
+    const QRectF win(thumb.left() + thumb.width() * 0.16, thumb.top() + thumb.height() * 0.14,
+                     thumb.width() * 0.68, thumb.height() * 0.56);
+    const QColor titleBar = m_dark ? QColor("#2b2b2b") : QColor("#f3f3f3");
+    const QColor body = m_dark ? QColor("#1f1f1f") : QColor("#ffffff");
+    const QColor lines = m_dark ? QColor(255, 255, 255, 60) : QColor(0, 0, 0, 45);
+    p.setPen(Qt::NoPen);
+    p.setBrush(body);
+    p.drawRoundedRect(win, 3, 3);
+    p.setBrush(titleBar);
+    const QRectF tb(win.left(), win.top(), win.width(), win.height() * 0.24);
+    QPainterPath tbPath;
+    tbPath.addRoundedRect(win, 3, 3);
+    QPainterPath tbClip;
+    tbClip.addRect(tb);
+    p.drawPath(tbPath.intersected(tbClip));
+    p.setBrush(lines);
+    p.drawRoundedRect(QRectF(win.left() + 4, win.top() + win.height() * 0.40, win.width() * 0.55, 2.5), 1, 1);
+    p.drawRoundedRect(QRectF(win.left() + 4, win.top() + win.height() * 0.58, win.width() * 0.40, 2.5), 1, 1);
+    p.setBrush(QColor("#0067c0"));
+    p.drawEllipse(QPointF(win.left() + 5, tb.center().y()), 1.6, 1.6);
+
+    // Thin taskbar with a few tiny rounded icons
+    const qreal tbH = qMax<qreal>(7.0, thumb.height() * 0.17);
+    const QRectF bar(thumb.left(), thumb.bottom() - tbH, thumb.width(), tbH);
+    p.setBrush(m_dark ? QColor(32, 32, 32, 235) : QColor(243, 243, 243, 235));
+    p.drawRect(bar);
+    const qreal icon = tbH * 0.46;
+    const int n = 4;
+    const qreal gap = icon * 0.7;
+    const qreal total = n * icon + (n - 1) * gap;
+    qreal x = bar.center().x() - total / 2.0;
+    const QColor iconColors[n] = {QColor("#0067c0"), QColor("#8a8a8a"), QColor("#e8a020"), QColor("#8a8a8a")};
+    for (int i = 0; i < n; ++i) {
+        p.setBrush(iconColors[i]);
+        p.drawRoundedRect(QRectF(x, bar.center().y() - icon / 2.0, icon, icon), 1.6, 1.6);
+        x += icon + gap;
+    }
+    p.restore();
+
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(border, bw));
+    p.drawRoundedRect(thumb.adjusted(bw / 2, bw / 2, -bw / 2, -bw / 2), 6, 6);
+
+    // Keyboard focus ring, independent of the selection border
+    if (hasFocus()) {
+        p.setPen(QPen(QColor("#6b6b6b"), 1.5, Qt::DashLine));
+        p.drawRoundedRect(thumb.adjusted(-1.5, -1.5, 1.5, 1.5), 7, 7);
+    }
+
+    // Theme name below the thumbnail
+    p.setPen(palette().color(QPalette::WindowText));
+    QFont f = font();
+    f.setPixelSize(12);
+    f.setBold(m_selected);
+    p.setFont(f);
+    p.drawText(QRectF(0, height() - labelH, width(), labelH), Qt::AlignCenter,
+               fontMetrics().elidedText(text(), Qt::ElideRight, width() - 4));
+}
+
+namespace {
+// Marks the tile whose wallpaper colour is the active desktop colour as selected.
+void refreshThemeTiles(QWidget *root)
+{
+    QSettings cfg("Arento", "ArentoOS");
+    const QColor active(cfg.value("desktop/color").toString());
+    const bool hasWallpaper = !cfg.value("desktop/wallpaper").toString().isEmpty();
+    for (auto *tile : root->findChildren<ThemeTile *>())
+        tile->setSelectedTheme(!hasWallpaper && active.isValid() && tile->wallpaperColor() == active);
+}
+}
+
 SettingsApp::SettingsApp(QWidget *parent)
     : QWidget(parent)
     , m_search(new QLineEdit(this))
@@ -1353,21 +1519,20 @@ QWidget *SettingsApp::createHomePage()
         {"Bloom", "#0b5cad"}, {"Nacht", "#101828"}, {"Bos", "#14453d"},
         {"Paars", "#3b1d5e"}, {"Antraciet", "#24292f"}, {"Bordeaux", "#5c1a24"}
     };
-    for (const auto &th : themes) {
-        auto *b = new QPushButton(th.first, persCard);
-        b->setFixedHeight(48);
-        b->setFocusPolicy(Qt::NoFocus);
-        b->setStyleSheet(QString("QPushButton { background: %1; color: white; border: 2px solid #d4d4d8; border-radius: 6px; font-size: 11px; font-weight: bold; }"
-                                 "QPushButton:hover { border-color: #0067c0; }").arg(th.second));
+    for (int ti = 0; ti < themes.size(); ++ti) {
+        const auto &th = themes[ti];
+        auto *b = new ThemeTile(th.first, QColor(th.second), ti == 1 || ti == 4, persCard);
         const QString hex = th.second;
-        connect(b, &QPushButton::clicked, this, [this, hex] {
+        connect(b, &QAbstractButton::clicked, this, [this, hex] {
             QSettings cfg("Arento", "ArentoOS");
             cfg.setValue("desktop/color", hex);
             cfg.remove("desktop/wallpaper");
             emit backgroundColorChanged(hex);
         });
+        connect(b, &QAbstractButton::clicked, persCard, [persCard] { refreshThemeTiles(persCard); });
         swRow->addWidget(b);
     }
+    refreshThemeTiles(persCard);
     pl->addLayout(swRow);
     pl->addWidget(makeComboRow("", "Kleurmodus", "Kies Licht of Donker voor het hele systeem",
         {"Licht", "Donker"}, m_dark ? 1 : 0, m_dark, persCard, [this](const QString &val) {
@@ -2645,14 +2810,10 @@ QWidget *SettingsApp::createPersonalizationPage()
         {"Dieppaars",    "#3b1d5e"}, {"Antraciet",     "#24292f"}, {"Bordeaux", "#5c1a24"}
     };
     for (int i = 0; i < pThemes.size(); ++i) {
-        auto *tb = new QPushButton(pThemes[i].first, page);
-        tb->setFixedHeight(44);
-        tb->setFocusPolicy(Qt::NoFocus);
-        tb->setStyleSheet(QString("QPushButton { background: %1; color: white; border: 2px solid #d4d4d8; border-radius: 6px; font-size: 11px; font-weight: 500; }"
-                                  "QPushButton:hover { border-color: #0067c0; }").arg(pThemes[i].second));
-        const QString hex = pThemes[i].second;
         const bool isDarkTheme = (i == 1 || i == 4);
-        connect(tb, &QPushButton::clicked, this, [this, hex, isDarkTheme] {
+        auto *tb = new ThemeTile(pThemes[i].first, QColor(pThemes[i].second), isDarkTheme, page);
+        const QString hex = pThemes[i].second;
+        connect(tb, &QAbstractButton::clicked, this, [this, hex, isDarkTheme] {
             QSettings cfg("Arento", "ArentoOS");
             cfg.setValue("desktop/color", hex);
             cfg.remove("desktop/wallpaper");
@@ -2661,9 +2822,11 @@ QWidget *SettingsApp::createPersonalizationPage()
             setDarkTheme(isDarkTheme);
             emit themeChanged(isDarkTheme);
         });
+        connect(tb, &QAbstractButton::clicked, page, [page] { refreshThemeTiles(page); });
         tGrid->addWidget(tb, i / 3, i % 3);
     }
     rightHero->addLayout(tGrid);
+    refreshThemeTiles(page);
     heroRow->addWidget(preview);
     heroRow->addLayout(rightHero, 1);
     vl->addLayout(heroRow);

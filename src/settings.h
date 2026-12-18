@@ -1,5 +1,7 @@
 #pragma once
 #include <QWidget>
+#include <QAbstractButton>
+#include <QColor>
 #include <QList>
 #include <QPointer>
 #include <QStringList>
@@ -10,6 +12,34 @@ class QStackedWidget;
 class QLineEdit;
 class QPushButton;
 class QLabel;
+
+// Windows 11 style theme thumbnail: a painted miniature desktop (wallpaper, app window, taskbar)
+// with the theme name below it. Behaves like a button (click, Space/Enter, focus, hover).
+class ThemeTile : public QAbstractButton
+{
+    Q_OBJECT
+public:
+    ThemeTile(const QString &name, const QColor &wallpaper, bool darkWindow, QWidget *parent = nullptr);
+    QString themeName() const { return text(); }
+    QColor wallpaperColor() const { return m_color; }
+    bool isSelectedTheme() const { return m_selected; }
+    void setSelectedTheme(bool selected);
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    void enterEvent(QEnterEvent *event) override;
+    void leaveEvent(QEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+
+private:
+    QColor m_color;
+    bool m_dark = false;
+    bool m_selected = false;
+    bool m_hover = false;
+};
 
 class SettingsApp : public QWidget
 {
