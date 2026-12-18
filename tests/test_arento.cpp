@@ -5408,6 +5408,12 @@ int main(int argc, char *argv[])
         const bool metaWasPending = detMeta && !detMeta->text().contains("Afmetingen");
         ARENTO_ASSERT(metaWasPending && waitUntil([&] { return detMeta->text().contains("Afmetingen: 40"); }),
                       "Verkenner: detailpaneel vult de metadata asynchroon aan");
+        // Focus arriving at Explorer itself (click on a NoFocus command button) keeps the active split pane
+        slowEx.setSplitPaneActive(true);
+        QFocusEvent toExplorer(QEvent::FocusIn, Qt::MouseFocusReason);
+        QApplication::sendEvent(&slowEx, &toExplorer);
+        ARENTO_ASSERT(slowEx.splitPaneActive(),
+                      "Explorer keeps the split pane active when focus reaches the container");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

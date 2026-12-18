@@ -1435,7 +1435,12 @@ void Explorer::focusInEvent(QFocusEvent *event)
     // WinWindow::focusContent() hands the focus to Explorer itself (arentoFocusSelf); pass it
     // on to the file view so that no search box shows a cursor, like Windows 11.
     QWidget::focusInEvent(event);
-    focusFileView(); // also for clicks on NoFocus buttons: the file view keeps the keyboard
+    // Also for clicks on NoFocus buttons: the file view keeps the keyboard. An active split
+    // pane stays active, so Kopiëren etc. still act on its selection.
+    if (m_splitView && m_splitViewVisible && m_splitPaneFocused)
+        m_splitView->setFocus(Qt::OtherFocusReason);
+    else
+        focusFileView();
 }
 
 bool Explorer::event(QEvent *event)
@@ -1869,7 +1874,7 @@ void Explorer::setDarkTheme(bool dark)
 
 bool Explorer::eventFilter(QObject *watched, QEvent *event)
 {
-    if ((watched == m_searchEdit || watched == m_pathEdit) && event->type() == QEvent::KeyPress) {
+    if (qobject_cast<QLineEdit *>(watched) && event->type() == QEvent::KeyPress) {
         auto *ke = static_cast<QKeyEvent *>(event);
         if (ke->modifiers() == Qt::ControlModifier && (ke->key() == Qt::Key_E || ke->key() == Qt::Key_F)) {
             m_searchEdit->setFocus(Qt::ShortcutFocusReason);
@@ -4873,6 +4878,7 @@ void Explorer::rebuildNetworkPage()
     ct->setStyleSheet("border: none; background: transparent;");
     auto *row = new QHBoxLayout();
     auto *uriEdit = new QLineEdit(connCard);
+    uriEdit->installEventFilter(this); // Ctrl+E / Ctrl+F reach the search box
     uriEdit->setPlaceholderText("smb://192.168.1.10/gedeeld  of  sftp://gebruiker@server/pad");
     auto *connBtn = new QPushButton("Verbinden", connCard);
     connBtn->setObjectName("actionBtn");
