@@ -1330,6 +1330,9 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     // Let WinWindow::focusContent() hand the opening focus to Explorer (-> file view), not the search box
     setFocusPolicy(Qt::ClickFocus);
     setProperty("arentoFocusSelf", true);
+    // QLineEdit consumes Ctrl+E itself (end of line on X11): catch it in an event filter
+    m_searchEdit->installEventFilter(this);
+    m_pathEdit->installEventFilter(this);
     // Same for Ctrl+E / Ctrl+F (search box)
     for (const QKeySequence &seq : {QKeySequence(Qt::CTRL | Qt::Key_E), QKeySequence(Qt::CTRL | Qt::Key_F)}) {
         auto *searchSc = new QShortcut(seq, m_tabStrip.data());
@@ -1432,8 +1435,7 @@ void Explorer::focusInEvent(QFocusEvent *event)
     // WinWindow::focusContent() hands the focus to Explorer itself (arentoFocusSelf); pass it
     // on to the file view so that no search box shows a cursor, like Windows 11.
     QWidget::focusInEvent(event);
-    if (event->reason() != Qt::MouseFocusReason)
-        focusFileView();
+    focusFileView(); // also for clicks on NoFocus buttons: the file view keeps the keyboard
 }
 
 bool Explorer::event(QEvent *event)
@@ -1867,6 +1869,14 @@ void Explorer::setDarkTheme(bool dark)
 
 bool Explorer::eventFilter(QObject *watched, QEvent *event)
 {
+    if ((watched == m_searchEdit || watched == m_pathEdit) && event->type() == QEvent::KeyPress) {
+        auto *ke = static_cast<QKeyEvent *>(event);
+        if (ke->modifiers() == Qt::ControlModifier && (ke->key() == Qt::Key_E || ke->key() == Qt::Key_F)) {
+            m_searchEdit->setFocus(Qt::ShortcutFocusReason);
+            m_searchEdit->selectAll();
+            return true;
+        }
+    }
     if (event->type() == QEvent::KeyPress
         && (watched == m_view || watched == m_treeView || (m_splitView && watched == m_splitView))) {
         auto *ke = static_cast<QKeyEvent *>(event);

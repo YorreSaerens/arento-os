@@ -1675,6 +1675,11 @@ int main(int argc, char *argv[])
             QApplication::sendEvent(&focusEx, &ctrlE);
             ARENTO_ASSERT(focusEx.focusWidget() == focusEx.searchBox(),
                           "Explorer Ctrl+E focuses the search box");
+            // with the search box itself focused, QLineEdit must not swallow Ctrl+E
+            QKeyEvent ctrlE2(QEvent::KeyPress, Qt::Key_E, Qt::ControlModifier);
+            QApplication::sendEvent(focusEx.searchBox(), &ctrlE2);
+            ARENTO_ASSERT(focusEx.focusWidget() == focusEx.searchBox(),
+                          "Explorer Ctrl+E keeps the search box focused when it already has focus");
         }
 
         // 27. Section 4 UI Depth Wiring: GVFS/Tags sidebar, Filter chips, Collapsible Group-By, Column widths, Undo/Redo NewFolder
