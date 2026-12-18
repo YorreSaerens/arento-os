@@ -1398,6 +1398,13 @@ void Explorer::showEvent(QShowEvent *event)
     QWidget::showEvent(event);
     if (!m_tabStripInTitleBar)
         embedTabStripInTitleBar();
+    // Windows 11 opens with focus in the file list, not in the search box (which would
+    // otherwise be the first focusable widget). Only the first show: later shows keep focus.
+    if (!m_initialFocusDone) {
+        m_initialFocusDone = true;
+        if (QWidget *v = activeView())
+            v->setFocus(Qt::OtherFocusReason);
+    }
 }
 
 bool Explorer::event(QEvent *event)
@@ -1980,6 +1987,11 @@ void Explorer::keyPressEvent(QKeyEvent *event)
         if (event->key() == Qt::Key_C) { copySelected(false); return; }
         if (event->key() == Qt::Key_X) { copySelected(true); return; }
         if (event->key() == Qt::Key_V) { pasteClipboard(); return; }
+        if (event->key() == Qt::Key_E || event->key() == Qt::Key_F) {
+            m_searchEdit->setFocus(Qt::ShortcutFocusReason);
+            m_searchEdit->selectAll();
+            return;
+        }
         if (event->key() == Qt::Key_L) {
             m_pathStack->setCurrentIndex(1);
             m_pathEdit->selectAll();
@@ -5276,4 +5288,9 @@ void Explorer::runContentSearch()
                 ? QString("Geen bestandsinhoud gevonden voor '%1'").arg(needle)
                 : QString("Inhoudszoekopdracht: %1 bestand(en) bevatten '%2'").arg(found.size()).arg(needle));
         });
+}
+
+QWidget *Explorer::searchBox() const
+{
+    return m_searchEdit;
 }

@@ -40,6 +40,7 @@ public:
     ~Explorer() override;
 
     void setDarkTheme(bool dark);
+    QWidget *searchBox() const;
 
     // Explorer 100% Depth API (also unit-testable headless)
     void duplicateTab(int index = -1);
@@ -253,6 +254,7 @@ private:
     QStackedWidget *m_viewStack = nullptr;
     QListView *m_view;
     QTreeView *m_treeView = nullptr;
+    bool m_initialFocusDone = false;
     QScrollArea *m_thisPcPage = nullptr;
     QScrollArea *m_galleryPage = nullptr;
     QScrollArea *m_networkPage = nullptr;

@@ -1664,6 +1664,19 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(ex.groupByMode() == Explorer::GroupByMode::Type && ex.itemCheckboxesEnabled(),
                       "Explorer supports Group By mode & multi-select item checkboxes");
 
+        {
+            // Windows 11 parity: opening Explorer does not put the cursor in the search box
+            Explorer focusEx(diskTmp.path());
+            focusEx.show();
+            QWidget *fw = focusEx.focusWidget();
+            ARENTO_ASSERT(fw && fw != focusEx.searchBox(),
+                          "Explorer does not focus the search box when it opens");
+            QKeyEvent ctrlE(QEvent::KeyPress, Qt::Key_E, Qt::ControlModifier);
+            QApplication::sendEvent(&focusEx, &ctrlE);
+            ARENTO_ASSERT(focusEx.focusWidget() == focusEx.searchBox(),
+                          "Explorer Ctrl+E focuses the search box");
+        }
+
         // 27. Section 4 UI Depth Wiring: GVFS/Tags sidebar, Filter chips, Collapsible Group-By, Column widths, Undo/Redo NewFolder
         ARENTO_ASSERT(ex.sidebarItemCount() >= 15,
                       "Explorer sidebar lists Windows places, drives and File Tag / Color Label entries");
