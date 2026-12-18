@@ -47,6 +47,7 @@
 #include <QStyledItemDelegate>
 #include <QShowEvent>
 #include <QShortcut>
+#include <QFocusEvent>
 #include "winwindow.h"
 #include <QMenu>
 #include <QDialog>
@@ -1326,6 +1327,18 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     // Ctrl+W while the tab bar has focus: the strip lives in the WinWindow title bar, so the
     // key would never reach Explorer::keyPressEvent(). The shortcut belongs to the strip and
     // travels with it between the title bar and Explorer's own layout.
+    // Let WinWindow::focusContent() hand the opening focus to Explorer (-> file view), not the search box
+    setFocusPolicy(Qt::ClickFocus);
+    setProperty("arentoFocusSelf", true);
+    // Same for Ctrl+E / Ctrl+F (search box)
+    for (const QKeySequence &seq : {QKeySequence(Qt::CTRL | Qt::Key_E), QKeySequence(Qt::CTRL | Qt::Key_F)}) {
+        auto *searchSc = new QShortcut(seq, m_tabStrip.data());
+        searchSc->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(searchSc, &QShortcut::activated, this, [this] {
+            m_searchEdit->setFocus(Qt::ShortcutFocusReason);
+            m_searchEdit->selectAll();
+        });
+    }
     auto *closeTabShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_W), m_tabStrip.data());
     closeTabShortcut->setObjectName(QStringLiteral("closeTabShortcut"));
     closeTabShortcut->setContext(Qt::WidgetWithChildrenShortcut);
@@ -1402,9 +1415,25 @@ void Explorer::showEvent(QShowEvent *event)
     // otherwise be the first focusable widget). Only the first show: later shows keep focus.
     if (!m_initialFocusDone) {
         m_initialFocusDone = true;
-        if (QWidget *v = activeView())
-            v->setFocus(Qt::OtherFocusReason);
+        focusFileView();
     }
+}
+
+void Explorer::focusFileView()
+{
+    QWidget *v = m_viewStack->currentIndex() == 5 ? static_cast<QWidget *>(m_groupedTree)
+                                                  : static_cast<QWidget *>(activeView());
+    if (v)
+        v->setFocus(Qt::OtherFocusReason);
+}
+
+void Explorer::focusInEvent(QFocusEvent *event)
+{
+    // WinWindow::focusContent() hands the focus to Explorer itself (arentoFocusSelf); pass it
+    // on to the file view so that no search box shows a cursor, like Windows 11.
+    QWidget::focusInEvent(event);
+    if (event->reason() != Qt::MouseFocusReason)
+        focusFileView();
 }
 
 bool Explorer::event(QEvent *event)

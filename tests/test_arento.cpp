@@ -5387,6 +5387,7 @@ int main(int argc, char *argv[])
 
         Explorer slowEx(slowTmp.path());
         slowEx.show();
+        QApplication::processEvents(); // let the initial focus change settle before picking a pane
         if (auto *detPane = slowEx.findChild<QWidget *>("detailsPane")) detPane->setVisible(true);
         slowEx.toggleSplitView();
         QTreeView *split = nullptr;

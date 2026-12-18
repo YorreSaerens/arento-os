@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QPair>
 class QMenu;
+class QFocusEvent;
 #include <QPersistentModelIndex>
 #include <QPointer>
 #include <QWidget>
@@ -131,6 +132,7 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void showEvent(QShowEvent *event) override;
+    void focusInEvent(QFocusEvent *event) override;
 
 private:
     struct TabState {
@@ -255,6 +257,7 @@ private:
     QListView *m_view;
     QTreeView *m_treeView = nullptr;
     bool m_initialFocusDone = false;
+    void focusFileView();
     QScrollArea *m_thisPcPage = nullptr;
     QScrollArea *m_galleryPage = nullptr;
     QScrollArea *m_networkPage = nullptr;
