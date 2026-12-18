@@ -67,6 +67,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QKeyEvent>
+#include <QShowEvent>
 #include <QEnterEvent>
 #include <QLinearGradient>
 #include <QAbstractButton>
@@ -799,6 +800,16 @@ void ThemeTile::leaveEvent(QEvent *event)
     QAbstractButton::leaveEvent(event);
 }
 
+void ThemeTile::showEvent(QShowEvent *event)
+{
+    // Settings may have changed while this page was hidden (e.g. on the Achtergrond subpage)
+    QSettings cfg("Arento", "ArentoOS");
+    const QColor active(cfg.value("desktop/color").toString());
+    const bool hasWallpaper = !cfg.value("desktop/wallpaper").toString().isEmpty();
+    setSelectedTheme(!hasWallpaper && active.isValid() && m_color == active);
+    QAbstractButton::showEvent(event);
+}
+
 void ThemeTile::keyPressEvent(QKeyEvent *event)
 {
     if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
@@ -822,7 +833,6 @@ void ThemeTile::paintEvent(QPaintEvent *)
     qreal bw = 1.0;
     if (m_selected) { border = QColor("#0067c0"); bw = 2.5; }
     else if (m_hover) { border = QColor("#0067c0"); bw = 1.5; }
-    else if (hasFocus()) { border = QColor("#6b6b6b"); bw = 1.5; }
 
     QPainterPath clip;
     clip.addRoundedRect(thumb, 6, 6);
@@ -879,6 +889,12 @@ void ThemeTile::paintEvent(QPaintEvent *)
     p.setBrush(Qt::NoBrush);
     p.setPen(QPen(border, bw));
     p.drawRoundedRect(thumb.adjusted(bw / 2, bw / 2, -bw / 2, -bw / 2), 6, 6);
+
+    // Keyboard focus ring, independent of the selection border
+    if (hasFocus()) {
+        p.setPen(QPen(QColor("#6b6b6b"), 1.5, Qt::DashLine));
+        p.drawRoundedRect(thumb.adjusted(-1.5, -1.5, 1.5, 1.5), 7, 7);
+    }
 
     // Theme name below the thumbnail
     p.setPen(palette().color(QPalette::WindowText));
