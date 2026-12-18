@@ -1664,6 +1664,24 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(ex.groupByMode() == Explorer::GroupByMode::Type && ex.itemCheckboxesEnabled(),
                       "Explorer supports Group By mode & multi-select item checkboxes");
 
+        {
+            // Windows 11 parity: opening Explorer does not put the cursor in the search box
+            Explorer focusEx(diskTmp.path());
+            focusEx.show();
+            QWidget *fw = focusEx.focusWidget();
+            ARENTO_ASSERT(fw && fw != focusEx.searchBox(),
+                          "Explorer does not focus the search box when it opens");
+            QKeyEvent ctrlE(QEvent::KeyPress, Qt::Key_E, Qt::ControlModifier);
+            QApplication::sendEvent(&focusEx, &ctrlE);
+            ARENTO_ASSERT(focusEx.focusWidget() == focusEx.searchBox(),
+                          "Explorer Ctrl+E focuses the search box");
+            // with the search box itself focused, QLineEdit must not swallow Ctrl+E
+            QKeyEvent ctrlE2(QEvent::KeyPress, Qt::Key_E, Qt::ControlModifier);
+            QApplication::sendEvent(focusEx.searchBox(), &ctrlE2);
+            ARENTO_ASSERT(focusEx.focusWidget() == focusEx.searchBox(),
+                          "Explorer Ctrl+E keeps the search box focused when it already has focus");
+        }
+
         // 27. Section 4 UI Depth Wiring: GVFS/Tags sidebar, Filter chips, Collapsible Group-By, Column widths, Undo/Redo NewFolder
         ARENTO_ASSERT(ex.sidebarItemCount() >= 15,
                       "Explorer sidebar lists Windows places, drives and File Tag / Color Label entries");
@@ -5374,6 +5392,7 @@ int main(int argc, char *argv[])
 
         Explorer slowEx(slowTmp.path());
         slowEx.show();
+        QApplication::processEvents(); // let the initial focus change settle before picking a pane
         if (auto *detPane = slowEx.findChild<QWidget *>("detailsPane")) detPane->setVisible(true);
         slowEx.toggleSplitView();
         QTreeView *split = nullptr;
@@ -5389,6 +5408,12 @@ int main(int argc, char *argv[])
         const bool metaWasPending = detMeta && !detMeta->text().contains("Afmetingen");
         ARENTO_ASSERT(metaWasPending && waitUntil([&] { return detMeta->text().contains("Afmetingen: 40"); }),
                       "Verkenner: detailpaneel vult de metadata asynchroon aan");
+        // Focus arriving at Explorer itself (click on a NoFocus command button) keeps the active split pane
+        slowEx.setSplitPaneActive(true);
+        QFocusEvent toExplorer(QEvent::FocusIn, Qt::MouseFocusReason);
+        QApplication::sendEvent(&slowEx, &toExplorer);
+        ARENTO_ASSERT(slowEx.splitPaneActive(),
+                      "Explorer keeps the split pane active when focus reaches the container");
     }
 
     // ---- Instellingen: painted theme thumbnails (Windows 11 parity) ----

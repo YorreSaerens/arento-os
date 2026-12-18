@@ -47,6 +47,7 @@
 #include <QStyledItemDelegate>
 #include <QShowEvent>
 #include <QShortcut>
+#include <QFocusEvent>
 #include "winwindow.h"
 #include <QMenu>
 #include <QDialog>
@@ -1326,6 +1327,21 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     // Ctrl+W while the tab bar has focus: the strip lives in the WinWindow title bar, so the
     // key would never reach Explorer::keyPressEvent(). The shortcut belongs to the strip and
     // travels with it between the title bar and Explorer's own layout.
+    // Let WinWindow::focusContent() hand the opening focus to Explorer (-> file view), not the search box
+    setFocusPolicy(Qt::ClickFocus);
+    setProperty("arentoFocusSelf", true);
+    // QLineEdit consumes Ctrl+E itself (end of line on X11): catch it in an event filter
+    m_searchEdit->installEventFilter(this);
+    m_pathEdit->installEventFilter(this);
+    // Same for Ctrl+E / Ctrl+F (search box)
+    for (const QKeySequence &seq : {QKeySequence(Qt::CTRL | Qt::Key_E), QKeySequence(Qt::CTRL | Qt::Key_F)}) {
+        auto *searchSc = new QShortcut(seq, m_tabStrip.data());
+        searchSc->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(searchSc, &QShortcut::activated, this, [this] {
+            m_searchEdit->setFocus(Qt::ShortcutFocusReason);
+            m_searchEdit->selectAll();
+        });
+    }
     auto *closeTabShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_W), m_tabStrip.data());
     closeTabShortcut->setObjectName(QStringLiteral("closeTabShortcut"));
     closeTabShortcut->setContext(Qt::WidgetWithChildrenShortcut);
@@ -1398,6 +1414,33 @@ void Explorer::showEvent(QShowEvent *event)
     QWidget::showEvent(event);
     if (!m_tabStripInTitleBar)
         embedTabStripInTitleBar();
+    // Windows 11 opens with focus in the file list, not in the search box (which would
+    // otherwise be the first focusable widget). Only the first show: later shows keep focus.
+    if (!m_initialFocusDone) {
+        m_initialFocusDone = true;
+        focusFileView();
+    }
+}
+
+void Explorer::focusFileView()
+{
+    QWidget *v = m_viewStack->currentIndex() == 5 ? static_cast<QWidget *>(m_groupedTree)
+                                                  : static_cast<QWidget *>(activeView());
+    if (v)
+        v->setFocus(Qt::OtherFocusReason);
+}
+
+void Explorer::focusInEvent(QFocusEvent *event)
+{
+    // WinWindow::focusContent() hands the focus to Explorer itself (arentoFocusSelf); pass it
+    // on to the file view so that no search box shows a cursor, like Windows 11.
+    QWidget::focusInEvent(event);
+    // Also for clicks on NoFocus buttons: the file view keeps the keyboard. An active split
+    // pane stays active, so Kopiëren etc. still act on its selection.
+    if (m_splitView && m_splitViewVisible && m_splitPaneFocused)
+        m_splitView->setFocus(Qt::OtherFocusReason);
+    else
+        focusFileView();
 }
 
 bool Explorer::event(QEvent *event)
@@ -1831,6 +1874,14 @@ void Explorer::setDarkTheme(bool dark)
 
 bool Explorer::eventFilter(QObject *watched, QEvent *event)
 {
+    if (qobject_cast<QLineEdit *>(watched) && event->type() == QEvent::KeyPress) {
+        auto *ke = static_cast<QKeyEvent *>(event);
+        if (ke->modifiers() == Qt::ControlModifier && (ke->key() == Qt::Key_E || ke->key() == Qt::Key_F)) {
+            m_searchEdit->setFocus(Qt::ShortcutFocusReason);
+            m_searchEdit->selectAll();
+            return true;
+        }
+    }
     if (event->type() == QEvent::KeyPress
         && (watched == m_view || watched == m_treeView || (m_splitView && watched == m_splitView))) {
         auto *ke = static_cast<QKeyEvent *>(event);
@@ -1980,6 +2031,11 @@ void Explorer::keyPressEvent(QKeyEvent *event)
         if (event->key() == Qt::Key_C) { copySelected(false); return; }
         if (event->key() == Qt::Key_X) { copySelected(true); return; }
         if (event->key() == Qt::Key_V) { pasteClipboard(); return; }
+        if (event->key() == Qt::Key_E || event->key() == Qt::Key_F) {
+            m_searchEdit->setFocus(Qt::ShortcutFocusReason);
+            m_searchEdit->selectAll();
+            return;
+        }
         if (event->key() == Qt::Key_L) {
             m_pathStack->setCurrentIndex(1);
             m_pathEdit->selectAll();
@@ -4822,6 +4878,7 @@ void Explorer::rebuildNetworkPage()
     ct->setStyleSheet("border: none; background: transparent;");
     auto *row = new QHBoxLayout();
     auto *uriEdit = new QLineEdit(connCard);
+    uriEdit->installEventFilter(this); // Ctrl+E / Ctrl+F reach the search box
     uriEdit->setPlaceholderText("smb://192.168.1.10/gedeeld  of  sftp://gebruiker@server/pad");
     auto *connBtn = new QPushButton("Verbinden", connCard);
     connBtn->setObjectName("actionBtn");
@@ -5276,4 +5333,9 @@ void Explorer::runContentSearch()
                 ? QString("Geen bestandsinhoud gevonden voor '%1'").arg(needle)
                 : QString("Inhoudszoekopdracht: %1 bestand(en) bevatten '%2'").arg(found.size()).arg(needle));
         });
+}
+
+QWidget *Explorer::searchBox() const
+{
+    return m_searchEdit;
 }

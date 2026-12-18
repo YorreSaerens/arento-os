@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QPair>
 class QMenu;
+class QFocusEvent;
 #include <QPersistentModelIndex>
 #include <QPointer>
 #include <QWidget>
@@ -40,6 +41,7 @@ public:
     ~Explorer() override;
 
     void setDarkTheme(bool dark);
+    QWidget *searchBox() const;
 
     // Explorer 100% Depth API (also unit-testable headless)
     void duplicateTab(int index = -1);
@@ -130,6 +132,7 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void showEvent(QShowEvent *event) override;
+    void focusInEvent(QFocusEvent *event) override;
 
 private:
     struct TabState {
@@ -253,6 +256,8 @@ private:
     QStackedWidget *m_viewStack = nullptr;
     QListView *m_view;
     QTreeView *m_treeView = nullptr;
+    bool m_initialFocusDone = false;
+    void focusFileView();
     QScrollArea *m_thisPcPage = nullptr;
     QScrollArea *m_galleryPage = nullptr;
     QScrollArea *m_networkPage = nullptr;
