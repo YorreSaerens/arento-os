@@ -21,15 +21,28 @@ public:
 
     struct LogRecord {
         QString timestamp;
-        QString level;
-        QString unit;
+        QString level;          // Windows level name
+        QString source;         // friendly source name
+        QString identifier;     // SYSLOG_IDENTIFIER, unchanged
+        QString unit;           // _SYSTEMD_UNIT, unchanged
+        QString userUnit;       // _SYSTEMD_USER_UNIT, unchanged
+        QString messageId;      // MESSAGE_ID, unchanged
+        QString eventId;        // derived from MESSAGE_ID, empty without one
         QString message;
+        int priority = -1;      // PRIORITY, -1 when the entry has none
     };
     static QList<LogRecord> parseJournalJsonLines(const QString &ndjson);
+    static QString levelName(int priority);
+    static QString friendlySourceName(const QString &identifier, const QString &unit);
+    static QString eventIdFromMessageId(const QString &messageId);
+    static bool matchesFilter(const LogRecord &rec, const QString &query);
+    static QString detailText(const LogRecord &rec);
+    static QString exportLine(const LogRecord &rec);
 
 private:
     void refreshLogs();
     void applyFilter();
+    void showDetails(int row);
     void exportLogs();
 
     QComboBox *m_levelCombo = nullptr;
