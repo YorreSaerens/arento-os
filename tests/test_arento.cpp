@@ -443,8 +443,46 @@ int main(int argc, char *argv[])
             "{\"__REALTIME_TIMESTAMP\":\"1733500000000000\",\"PRIORITY\":\"3\",\"SYSLOG_IDENTIFIER\":\"kernel\",\"MESSAGE\":\"GPU reset\"}\n"
             "{\"__REALTIME_TIMESTAMP\":\"1733500001000000\",\"PRIORITY\":\"6\",\"_SYSTEMD_UNIT\":\"arento.service\",\"MESSAGE\":\"Shell ready\"}\n";
         const auto recs = EventViewerApp::parseJournalJsonLines(sampleJournal);
-        ARENTO_ASSERT(recs.size() == 2 && recs[0].level == "Fout" && recs[0].unit == "kernel" && recs[1].level == "Info",
+        ARENTO_ASSERT(recs.size() == 2 && recs[0].level == "Fout" && recs[0].identifier == "kernel"
+                      && recs[0].source == "Kernel" && recs[1].level == "Informatie"
+                      && recs[1].unit == "arento.service" && recs[1].source == "arento",
                       "EventViewerApp parses journalctl NDJSON records & severity");
+        ARENTO_ASSERT(EventViewerApp::levelName(0) == "Kritiek" && EventViewerApp::levelName(2) == "Kritiek"
+                      && EventViewerApp::levelName(3) == "Fout" && EventViewerApp::levelName(4) == "Waarschuwing"
+                      && EventViewerApp::levelName(5) == "Informatie" && EventViewerApp::levelName(7) == "Uitgebreid"
+                      && EventViewerApp::levelName(-1) == "Informatie",
+                      "EventViewerApp uses the Windows level names");
+        ARENTO_ASSERT(EventViewerApp::friendlySourceName("", "user@1000.service") == "Gebruikerssessie"
+                      && EventViewerApp::friendlySourceName("", "session-3.scope") == "Gebruikerssessie"
+                      && EventViewerApp::friendlySourceName("systemd", "init.scope") == "Service Control Manager"
+                      && EventViewerApp::friendlySourceName("NetworkManager", "") == "Netwerk"
+                      && EventViewerApp::friendlySourceName("wireplumber", "user@1000.service") == "Audio"
+                      && EventViewerApp::friendlySourceName("", "pipewire.service") == "Audio"
+                      && EventViewerApp::friendlySourceName("bluetoothd", "") == "Bluetooth"
+                      && EventViewerApp::friendlySourceName("cupsd", "") == "Afdrukspooler"
+                      && EventViewerApp::friendlySourceName("foo", "user@1000.service") == "foo"
+                      && EventViewerApp::friendlySourceName("", "foo.service") == "foo"
+                      && EventViewerApp::friendlySourceName("", "") == "Systeem",
+                      "EventViewerApp maps units and identifiers to friendly source names");
+        const auto evRecs = EventViewerApp::parseJournalJsonLines(
+            "{\"__REALTIME_TIMESTAMP\":\"1733500000000000\",\"PRIORITY\":\"6\",\"_SYSTEMD_UNIT\":\"user@1000.service\","
+            "\"_SYSTEMD_USER_UNIT\":\"pipewire.service\",\"MESSAGE_ID\":\"39f53479d3a045ac8e11786248231fbf\",\"MESSAGE\":\"Gain %1 set\"}\n");
+        ARENTO_ASSERT(evRecs.size() == 1 && evRecs[0].source == "Audio" && !evRecs[0].eventId.isEmpty()
+                      && evRecs[0].eventId == EventViewerApp::eventIdFromMessageId(evRecs[0].messageId)
+                      && recs[0].eventId.isEmpty(),
+                      "EventViewerApp derives the event id from MESSAGE_ID only");
+        ARENTO_ASSERT(EventViewerApp::matchesFilter(evRecs[0], "audio")
+                      && EventViewerApp::matchesFilter(evRecs[0], "USER@1000")
+                      && EventViewerApp::matchesFilter(evRecs[0], "gain")
+                      && !EventViewerApp::matchesFilter(evRecs[0], "bluetooth"),
+                      "EventViewerApp filter matches friendly and raw names");
+        const QString evDetail = EventViewerApp::detailText(evRecs[0]);
+        const QString evExport = EventViewerApp::exportLine(evRecs[0]);
+        ARENTO_ASSERT(evDetail.contains("Gain %1 set") && evDetail.contains("user@1000.service")
+                      && evDetail.contains("pipewire.service")
+                      && evExport.contains("Gain %1 set") && evExport.contains("user@1000.service")
+                      && evExport.contains("pipewire.service"),
+                      "EventViewerApp keeps message and raw unit in details and export");
 
         const auto evAct = AppIndex::matchSystemActions("logboeken");
         const auto dmAct = AppIndex::matchSystemActions("apparaatbeheer");
