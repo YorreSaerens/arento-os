@@ -73,13 +73,13 @@ jobs:
           ./iso/qemu-boot-test.sh "${ISO_OUT}" qemu-boot.ppm 50
 
       - name: Upload QEMU boot screenshot artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: qemu-boot-screenshot
           path: qemu-boot.ppm
 
       - name: Upload ISO build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: arento-os-live-iso
           path: |
