@@ -2,6 +2,8 @@
 #include "snihost.h"
 #include "sysbackends.h"
 #include <QWidget>
+#include <QIcon>
+#include <QPair>
 #include <QHash>
 #include <functional>
 
@@ -161,7 +163,11 @@ class NotificationCalendarPopup : public QWidget
 public:
     explicit NotificationCalendarPopup(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
-    void addNotification(const QString &appName, const QString &title, const QString &body, uint dbusId = 0);
+    using NotificationButtons = QList<QPair<QString, QString>>; // action key, label
+    void addNotification(const QString &appName, const QString &title, const QString &body, uint dbusId = 0,
+                         const NotificationButtons &buttons = {}, const QIcon &icon = QIcon());
+    // Takes a notification out of the list; the app or the user already closed it
+    void removeNotification(uint dbusId);
     int unreadCount() const { return m_notifCount; }
     void addCalendarEvent(const QString &timeStr, const QString &title);
     QStringList todayEvents() const;
@@ -178,15 +184,23 @@ public:
 signals:
     void unreadCountChanged(int count);
     void notificationDismissed(uint dbusId);
+    void notificationActivated(uint dbusId, const QString &appName);
+    void notificationActionInvoked(uint dbusId, const QString &actionKey);
     void allNotificationsCleared();
 
 private:
     void updateFocusLabel();
     void updateFocusButton();
     void rebuildNotifEmptyState();
+    QWidget *notificationGroup(const QString &appName, const QIcon &icon);
+    void dropNotificationItem(QWidget *item);
     void refreshAgendaAndClocks();
     static QString calCardStyle(bool dark);
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
     QWidget *m_notifListBox = nullptr;
     QLabel *m_notifEmptyLbl = nullptr;
     QPushButton *m_clearAllBtn = nullptr;

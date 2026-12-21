@@ -464,6 +464,15 @@ void X11WindowTracker::closeWindow(unsigned long xid) const
     XFlush(d->display);
 }
 
+void X11WindowTracker::killWindow(unsigned long xid) const
+{
+    if (!d->display || !isTrackedWindow(xid))
+        return;
+    ScopedX11ErrorGuard guard(d->display);
+    XKillClient(d->display, static_cast<XID>(xid));
+    XFlush(d->display);
+}
+
 void X11WindowTracker::minimizeAll()
 {
     if (!d->display)

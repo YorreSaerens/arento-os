@@ -59,6 +59,11 @@ public:
     void setAppBadgeCount(const QString &appId, int count, const QColor &badgeColor = QColor("#dc2626"));
     void setCombineMode(int mode); // 0 = Always combine (icons), 1 = Never combine (wide title pills)
     int combineMode() const { return m_combineMode; }
+    // Combine mode 2: labels as long as every button fits next to the others
+    static bool labelsFit(int buttonCount, int availableWidth) { return buttonCount * kLabelButtonWidth <= availableWidth; }
+    // Windows of one app share a button: first window of every group -> all its windows
+    static QList<QList<unsigned long>> groupWindows(const QList<ExternalWindow> &windows, bool combine);
+    static constexpr int kLabelButtonWidth = 161;
     bool reorderPinnedApp(const QString &fromAppId, const QString &toAppId);
     QStringList pinnedOrder() const { return m_pinnedOrder; }
     // Saved pins, in taskbar order: built-in app ids and installed apps (AppIndex::pinIdForApp)
@@ -112,6 +117,7 @@ signals:
     void closeWindowRequested(int id);
     void externalWindowClicked(unsigned long xid);
     void closeExternalWindowRequested(unsigned long xid);
+    void endExternalTaskRequested(unsigned long xid);
     void appHovered(const QString &appId, const QPoint &globalTopCenter);
     void appHoverLeft();
     void jumpActionRequested(const QString &appId, const QString &actionKey);
@@ -143,12 +149,14 @@ private:
     void fetchLiveWeather();
     void layoutItems();
     void refreshAppIndicators();
+    void updateLabels(); // recomputes m_showLabels and applies it to all buttons
     void showOverflowMenu();
     void showPrivacyFlyout(const QString &resource, const QString &appName, QWidget *anchor);
     void rebuildSniTray();
     void ensureInternalAppButton(const QString &appId, const QString &title);
     int pickWindowForApp(const QString &appId) const;
     TaskbarAppButton *createPinnedButton(const QString &appId);
+    TaskbarAppButton *createWindowButton(const ExternalWindow &window);
     // Pinned (or built-in) app this window belongs to, else empty
     QString pinIdForWindow(const ExternalWindow &window) const;
     // Adds "Aan taakbalk vastmaken" / "Losmaken van taakbalk" and shows the menu
@@ -183,7 +191,8 @@ private:
     bool m_micMuted = false;
     QList<SniTrayItem> m_allSniItems;
     QStringList m_overflowSniServices;
-    int m_combineMode = 0;
+    int m_combineMode = 0; // 0: always combine, 1: never, 2: when the taskbar is full
+    bool m_showLabels = false;
     QPushButton *m_chevronBtn;
     QPushButton *m_langBtn;
     QPushButton *m_qsPill;
@@ -207,7 +216,8 @@ private:
     QList<ExternalWindow> m_allExternalWindows;
     QList<ExternalWindow> m_externalWindows;
     unsigned long m_activeExternalXid = 0;
-    QMap<unsigned long, TaskbarAppButton *> m_dynamicExtButtons;
+    QMap<unsigned long, TaskbarAppButton *> m_dynamicExtButtons;     // by the first window of the group
+    QMap<unsigned long, QList<unsigned long>> m_extGroups;           // same keys: all windows of the group
     QRect m_screenRect;
     MultiMonitorMode m_multiMonitorMode = MultiMonitorMode::AllScreens;
     bool m_secondaryMonitor = false;

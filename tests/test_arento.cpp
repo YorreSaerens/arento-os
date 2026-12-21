@@ -5809,6 +5809,62 @@ int main(int argc, char *argv[])
         pinCfg.remove("startmenu/folders");
     }
 
+    // ---- Meldingen met knoppen, openen met en vensters groeperen ----
+    {
+        DbusNotificationServer server;
+        QStringList used;
+        QObject::connect(&server, &DbusNotificationServer::ActionInvoked, &server,
+                         [&used](uint, const QString &key) { used << key; });
+        const uint id = server.Notify("Chat", 0, "", "Bericht", "Hoi", {"default", "Openen", "reply", "Antwoorden"},
+                                      {{"desktop-entry", "chat"}}, 5000);
+        const auto buttons = DbusNotificationServer::buttons(server.notification(id));
+        ARENTO_ASSERT(buttons.size() == 1 && buttons.first().first == "reply" && buttons.first().second == "Antwoorden"
+                          && server.notification(id).desktopEntry == "chat" && server.GetCapabilities().contains("actions"),
+                      "Meldingen: knoppen zonder de standaardactie");
+        server.invokeAction(id, "reply");
+        server.invokeAction(id, "reply");
+        ARENTO_ASSERT(used == QStringList{"reply"} && server.activeCount() == 0, "Meldingen: een knop werkt een keer en sluit de melding");
+
+        NotificationCalendarPopup centre;
+        centre.addNotification("Chat", "Een", "", 11, {{"reply", "Antwoorden"}});
+        centre.addNotification("Mail", "Twee", "", 12);
+        centre.addNotification("chat", "Drie", "", 13);
+        centre.addNotification("Chat", "Een, bijgewerkt", "", 11);
+        ARENTO_ASSERT(centre.unreadCount() == 3 && centre.findChildren<QWidget *>("notifItem").size() == 3,
+                      "Meldingencentrum: een nieuwe versie vervangt de oude");
+        centre.removeNotification(11);
+        centre.removeNotification(99);
+        centre.removeNotification(13);
+        ARENTO_ASSERT(centre.unreadCount() == 1, "Meldingencentrum: gesloten meldingen verdwijnen");
+
+        DesktopAppEntry editor;
+        editor.desktopFile = "/a/editor.desktop";
+        editor.rawExec = "editor --new %U --naam=100%%";
+        editor.execCmd = "editor --new --naam=100%";
+        editor.mimeTypes = QStringList{"text/plain"};
+        DesktopAppEntry viewer;
+        viewer.desktopFile = "/a/viewer.desktop";
+        viewer.execCmd = "viewer";
+        viewer.mimeTypes = QStringList{"image/png"};
+        ARENTO_ASSERT(AppIndex::launchCommand(editor, {"/tmp/a b.txt"}) == QStringList({"editor", "--new", "/tmp/a b.txt", "--naam=100%"})
+                          && AppIndex::launchCommand(viewer, {"/tmp/x.png"}) == QStringList({"viewer", "/tmp/x.png"}),
+                      "Openen met: het bestand komt op de plaats van de veldcode");
+        const auto forCode = AppIndex::appsForMimeType("text/x-c++src", {viewer, editor});
+        ARENTO_ASSERT(forCode.size() == 1 && forCode.first().desktopFile == editor.desktopFile,
+                      "Openen met: een app voor tekst past ook bij broncode");
+
+        QList<ExternalWindow> open(4);
+        for (int i = 0; i < open.size(); ++i)
+            open[i].xid = 300 + static_cast<unsigned long>(i);
+        open[0].wmClass = "Gimp";
+        open[2].wmClass = "gimp";
+        const auto grouped = Taskbar::groupWindows(open, true);
+        ARENTO_ASSERT(grouped.size() == 3 && grouped.first() == QList<unsigned long>({300, 302})
+                          && Taskbar::groupWindows(open, false).size() == 4,
+                      "Taakbalk: vensters van dezelfde app delen een knop, vensters zonder naam niet");
+        ARENTO_ASSERT(Taskbar::labelsFit(5, 900) && !Taskbar::labelsFit(6, 900), "Taakbalk: namen tonen zolang er plaats is");
+    }
+
     // ---- Instellingen: updategeschiedenis, bekende netwerken, muisaanwijzer ----
     {
         const auto history = RecoveryNetwork::parseAptHistory(

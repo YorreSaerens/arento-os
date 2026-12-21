@@ -3109,11 +3109,15 @@ QWidget *SettingsApp::createTaskbarSubpage()
             emitTbItems();
         }));
     vl->addWidget(makeComboRow("taskbar", "Taakbalkknoppen combineren", "Kies of app-knoppen altijd gegroepeerd worden weergegeven",
-        {"Altijd (alleen iconen)", "Nooit (met labels)"},
+        {"Altijd (alleen iconen)", "Nooit (met labels)", "Als de taakbalk vol is"},
         tbCfg.value("taskbar/combineMode", 0).toInt(), m_dark, page, [this](const QString &v) {
-            const int mode = v.startsWith("Nooit") ? 1 : 0;
+            const int mode = v.startsWith("Nooit") ? 1 : v.startsWith("Als") ? 2 : 0;
             QSettings("Arento", "ArentoOS").setValue("taskbar/combineMode", mode);
             emit taskbarCombineModeChanged(mode);
+        }));
+    vl->addWidget(makeToggleRow("apps", "Taak beëindigen", "Toont in het menu van een app op de taakbalk een knop om de app geforceerd te stoppen",
+        tbCfg.value("taskbar/endTask", false).toBool(), m_dark, page, [](bool on) {
+            QSettings("Arento", "ArentoOS").setValue("taskbar/endTask", on);
         }));
     vl->addWidget(makeToggleRow("multitask", "Taakweergave", "Knop voor virtuele bureaubladen weergeven",
         tbCfg.value("taskbar/showTaskView", true).toBool(), m_dark, page, [emitTbItems](bool on) {

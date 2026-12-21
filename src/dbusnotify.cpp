@@ -25,7 +25,7 @@ bool DbusNotificationServer::registerService()
 
 QStringList DbusNotificationServer::GetCapabilities() const
 {
-    return {"body", "persistence", "icon-static"};
+    return {"actions", "body", "persistence", "icon-static"};
 }
 
 QString DbusNotificationServer::GetServerInformation(QString &vendor, QString &version, QString &specVersion) const
@@ -70,9 +70,9 @@ void DbusNotificationServer::rememberApp(const QString &appName)
     QSettings("Arento", "ArentoOS").setValue("notifications/seenApps", apps);
 }
 
-uint DbusNotificationServer::Notify(const QString &appName, uint replacesId, const QString &,
+uint DbusNotificationServer::Notify(const QString &appName, uint replacesId, const QString &appIcon,
                                     const QString &summary, const QString &body, const QStringList &actions,
-                                    const QVariantMap &, int expireTimeout)
+                                    const QVariantMap &hints, int expireTimeout)
 {
     const QString resolvedApp = appName.isEmpty() ? "Systeem" : appName;
     const QString title = summary.isEmpty() ? resolvedApp : summary;
@@ -94,11 +94,26 @@ uint DbusNotificationServer::Notify(const QString &appName, uint replacesId, con
     }
 
     const quint64 gen = m_nextGen++;
-    m_active.insert(id, {id, gen, resolvedApp, title, body, actions});
+    ActiveNotification entry;
+    entry.id = id;
+    entry.generation = gen;
+    entry.appName = resolvedApp;
+    entry.summary = title;
+    entry.body = body;
+    entry.actions = actions.mid(0, 12);
+    entry.icon = hints.value("image-path", appIcon).toString();
+    if (entry.icon.isEmpty())
+        entry.icon = appIcon;
+    entry.desktopEntry = hints.value("desktop-entry").toString();
+    entry.resident = hints.value("resident").toBool();
+    m_active.insert(id, entry);
 
     // Honor expireTimeout (ms; -1 = server default 10s, 0 = never expire)
     const int effectiveMs = (expireTimeout < 0) ? 10000 : expireTimeout;
-    if (effectiveMs > 0) {
+    // A notification with actions stays usable in the notification centre after its toast is gone,
+    // unless the app says it only makes sense right now
+    const bool keepForCentre = !actions.isEmpty() && !hints.value("transient").toBool();
+    if (effectiveMs > 0 && !keepForCentre) {
         const int clampedMs = qBound(500, effectiveMs, 300000);
         QPointer<DbusNotificationServer> self(this);
         QTimer::singleShot(clampedMs, this, [self, id, gen] {
@@ -113,9 +128,8 @@ uint DbusNotificationServer::Notify(const QString &appName, uint replacesId, con
 
     QSettings cfg("Arento", "ArentoOS");
     const bool enabled = cfg.value("notifications/enabled", true).toBool();
-    const bool dnd = cfg.value("notifications/dnd", false).toBool()
-                  || isDndScheduleActive();
-    if (enabled && !dnd && !isAppMuted(resolvedApp)) {
+    // Niet storen only holds back the toast (Desktop): the notification centre still collects it
+    if (enabled && !isAppMuted(resolvedApp)) {
         emit notificationReceived(resolvedApp, title, body);
         emit notificationPresented(id, resolvedApp, title, body, effectiveMs);
     }
@@ -157,6 +171,22 @@ void DbusNotificationServer::clearAll()
 
 void DbusNotificationServer::invokeAction(uint id, const QString &actionKey)
 {
-    if (m_active.contains(id))
-        emit ActionInvoked(id, actionKey);
+    const auto it = m_active.constFind(id);
+    if (it == m_active.constEnd())
+        return;
+    const bool resident = it->resident;
+    emit ActionInvoked(id, actionKey);
+    if (!resident)
+        dismissNotification(id);
+}
+
+QList<QPair<QString, QString>> DbusNotificationServer::buttons(const ActiveNotification &n)
+{
+    QList<QPair<QString, QString>> out;
+    for (int i = 0; i + 1 < n.actions.size() && out.size() < 3; i += 2) {
+        const QString label = n.actions.at(i + 1).simplified().left(40);
+        if (n.actions.at(i) != QLatin1String("default") && !label.isEmpty())
+            out << qMakePair(n.actions.at(i), label);
+    }
+    return out;
 }

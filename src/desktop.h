@@ -215,6 +215,10 @@ private:
     // A requester gave up waiting: closes the selection and ignores the running capture
     void cancelSnipFlow();
     void showToast(const QString &title, const QString &message);
+    // dbusId 0: a message of Arento itself, without buttons
+    void showNotificationToast(const QString &title, const QString &message, uint dbusId);
+    void activateNotification(uint dbusId, const QString &appName);
+    QList<QToolButton *> selectedDesktopIcons() const;
     void launchPinnedApp(const QString &appId);
     void openWindow(const QString &appId, const QString &title, QWidget *content, const QSize &initialSize);
     void activateWindow(int id);
@@ -366,6 +370,7 @@ private:
     QWidget *m_toast = nullptr;
     QLabel *m_toastTitle = nullptr;
     QLabel *m_toastBody = nullptr;
+    QWidget *m_toastButtons = nullptr;
     QTimer *m_toastTimer = nullptr;
     // Knipprogramma windows in the shell that are hidden while their capture runs
     QList<QPointer<SnippingToolApp>> m_snipRequesters;

@@ -8,6 +8,7 @@
 #include "pluginapi.h"
 #include <QListWidget>
 #include "icons.h"
+#include "appindex.h"
 #include "fileops.h"
 #include "gaming.h"
 #include "security.h"
@@ -83,6 +84,7 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QMimeData>
+#include <QMimeDatabase>
 #include <QDrag>
 #include <QDropEvent>
 #include <QTimer>
@@ -5155,43 +5157,88 @@ void Explorer::showOpenWithDialog(const QString &path)
 {
     QDialog dlg(this);
     dlg.setWindowTitle("Openen met...");
-    dlg.setFixedWidth(380);
+    dlg.resize(400, 480);
     auto *vl = new QVBoxLayout(&dlg);
     vl->setContentsMargins(16, 14, 16, 14);
     vl->setSpacing(10);
 
-    auto *hdr = new QLabel(QString("<b>Kies een app om %1 te openen</b>").arg(QFileInfo(path).fileName()), &dlg);
+    auto *hdr = new QLabel(&dlg);
+    hdr->setTextFormat(Qt::PlainText);
+    hdr->setText(QString("Kies een app om %1 te openen").arg(QFileInfo(path).fileName()));
+    hdr->setWordWrap(true);
+    hdr->setStyleSheet("font-weight: 600;");
     vl->addWidget(hdr);
 
+    auto *filter = new QLineEdit(&dlg);
+    filter->setPlaceholderText("Apps zoeken");
+    filter->setClearButtonEnabled(true);
+    vl->addWidget(filter);
+
     auto *list = new QListWidget(&dlg);
-    struct AppOpt { QString name; QString cmd; QString desktopId; };
-    const QList<AppOpt> apps = {
-        {"Zen Browser", "flatpak run app.zen_browser.zen", "app.zen_browser.zen.desktop"},
-        {"ONLYOFFICE Desktop", "flatpak run org.onlyoffice.desktopeditors", "org.onlyoffice.desktopeditors.desktop"},
-        {"VSCodium", "flatpak run com.vscodium.codium", "com.vscodium.codium.desktop"},
-        {"VLC Mediaspeler", "flatpak run org.videolan.VLC", "org.videolan.VLC.desktop"},
-        {"GIMP", "flatpak run org.gimp.GIMP", "org.gimp.GIMP.desktop"},
-        {"Arento Foto's (ingebouwd)", "__photos__", ""},
-        {"Standaard systeem-app (xdg-open)", "xdg-open", ""},
-        {"Terminal", "x-terminal-emulator", ""}
-    };
-    for (const auto &a : apps) {
-        auto *it = new QListWidgetItem(a.name, list);
-        it->setData(Qt::UserRole, a.cmd);
-        it->setData(Qt::UserRole + 1, a.desktopId);
+    list->setIconSize(QSize(24, 24));
+    const QString mime = QMimeDatabase().mimeTypeForFile(path).name();
+    const QList<DesktopAppEntry> all = AppIndex::allApps();
+    QList<DesktopAppEntry> choices = AppIndex::appsForMimeType(mime, all);
+    const int suggested = int(choices.size());
+    for (const DesktopAppEntry &app : all) {
+        const bool listed = std::any_of(choices.cbegin(), choices.cend(),
+                                        [&app](const DesktopAppEntry &c) { return c.desktopFile == app.desktopFile; });
+        if (!listed)
+            choices << app;
     }
-    list->setCurrentRow(0);
-    vl->addWidget(list);
+    auto addHeading = [list](const QString &text) {
+        auto *it = new QListWidgetItem(text, list);
+        it->setFlags(Qt::NoItemFlags);
+    };
+    auto addCommand = [list](const QString &name, const QString &command, const QIcon &icon) {
+        auto *it = new QListWidgetItem(icon, name, list);
+        it->setData(Qt::UserRole, command);
+    };
+    addHeading("Aanbevolen");
+    if (mime.startsWith("image/"))
+        addCommand("Foto's", "__photos__", WinIcons::fluentGlyph("app", 24));
+    addCommand("Standaardapp", "xdg-open", WinIcons::fluentGlyph("app", 24));
+    for (int i = 0; i < choices.size(); ++i) {
+        if (i == suggested)
+            addHeading("Andere apps");
+        auto *it = new QListWidgetItem(AppIndex::iconForApp(choices.at(i), 24), choices.at(i).name, list);
+        it->setData(Qt::UserRole + 1, QFileInfo(choices.at(i).desktopFile).fileName());
+        it->setData(Qt::UserRole + 2, i);
+        it->setToolTip(choices.at(i).comment);
+    }
+    addCommand("Terminal", "x-terminal-emulator", WinIcons::fluentGlyph("app", 24));
+    list->setCurrentRow(1);
+    connect(filter, &QLineEdit::textChanged, list, [list](const QString &text) {
+        for (int i = 0; i < list->count(); ++i) {
+            QListWidgetItem *it = list->item(i);
+            it->setHidden(!text.isEmpty() && (it->flags() == Qt::NoItemFlags || !it->text().contains(text, Qt::CaseInsensitive)));
+        }
+        for (int i = 0; i < list->count(); ++i) {
+            if (!list->item(i)->isHidden() && list->item(i)->flags() != Qt::NoItemFlags) {
+                list->setCurrentRow(i);
+                break;
+            }
+        }
+    });
+    connect(list, &QListWidget::itemDoubleClicked, &dlg, &QDialog::accept);
+    vl->addWidget(list, 1);
 
     auto *alwaysChk = new QCheckBox("Altijd deze app gebruiken voor dit bestandstype", &dlg);
     vl->addWidget(alwaysChk);
+    connect(list, &QListWidget::currentItemChanged, alwaysChk, [alwaysChk](QListWidgetItem *now) {
+        const bool installed = now && !now->data(Qt::UserRole + 1).toString().isEmpty();
+        alwaysChk->setEnabled(installed); // only an installed app can become the default
+        if (!installed)
+            alwaysChk->setChecked(false);
+    });
+    alwaysChk->setEnabled(false);
 
     auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
     connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     vl->addWidget(bb);
 
-    if (dlg.exec() != QDialog::Accepted || !list->currentItem())
+    if (dlg.exec() != QDialog::Accepted || !list->currentItem() || list->currentItem()->isHidden())
         return;
 
     const QString cmd = list->currentItem()->data(Qt::UserRole).toString();
@@ -5212,11 +5259,8 @@ void Explorer::showOpenWithDialog(const QString &path)
 
     if (cmd == "__photos__") {
         emit openImageRequested(path);
-    } else if (cmd.startsWith("flatpak run ")) {
-        QStringList args = cmd.split(' ');
-        args.removeFirst();
-        args << path;
-        QProcess::startDetached("flatpak", args);
+    } else if (!deskId.isEmpty()) {
+        AppIndex::launchApp(choices.at(list->currentItem()->data(Qt::UserRole + 2).toInt()), {path});
     } else if (cmd == "x-terminal-emulator") {
         // A terminal runs a program; anything else opens in the terminal editor
         QProcess::startDetached(cmd, QFileInfo(path).isExecutable()
