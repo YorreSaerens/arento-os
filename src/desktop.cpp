@@ -530,6 +530,7 @@ Desktop::Desktop(QWidget *parent)
     connect(m_voiceTyping, &VoiceTypingBar::toastRequested, this, &Desktop::showToast);
     if (DisplayBackend::isX11())
         Accessibility::applyKeyControls();
+    ShellExtras::applyInputSettings(DisplayBackend::isX11());
     connect(m_gameBar, &GameBarOverlay::screenshotRequested, this, &Desktop::takeScreenshot);
     connect(m_gameBar, &GameBarOverlay::toastRequested, this, &Desktop::showToast);
     connect(m_gameBar, &GameBarOverlay::openStoreGamingRequested, this, &Desktop::openArentoStore);

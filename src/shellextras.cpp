@@ -1,6 +1,9 @@
 #include "shellextras.h"
 #include "icons.h"
 #include "settingsui.h"
+#include "displaybackend.h"
+#include <QApplication>
+#include <QProcess>
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
@@ -72,6 +75,79 @@ bool canHibernate()
     if (!states.open(QIODevice::ReadOnly) || !swaps.open(QIODevice::ReadOnly))
         return false;
     return canHibernate(QString::fromUtf8(states.readAll()).simplified(), QString::fromUtf8(swaps.readAll()));
+}
+
+QStringList keyRepeatArgs(int delayMs, int perSecond)
+{
+    return {"r", "rate", QString::number(qBound(150, delayMs, 2000)), QString::number(qBound(2, perSecond, 60))};
+}
+
+void applyInputSettings(bool x11)
+{
+    const QSettings cfg("Arento", "ArentoOS");
+    QApplication::setWheelScrollLines(qBound(1, cfg.value("mouse/scrollLines", 3).toInt(), 20));
+    QApplication::setDoubleClickInterval(qBound(200, cfg.value("mouse/doubleClickMs", 400).toInt(), 900));
+    if (!x11)
+        return;
+    // Only what the user changed: the rest stays with the system
+    if (cfg.contains("mouse/speed"))
+        QProcess::startDetached("xset", {"m", QString("%1/2").arg(qBound(1, cfg.value("mouse/speed").toInt(), 10)), "4"});
+    if (cfg.value("mouse/leftHanded", false).toBool())
+        QProcess::startDetached("xmodmap", {"-e", "pointer = 3 2 1"});
+    if (cfg.contains("keyboard/repeatDelay") || cfg.contains("keyboard/repeatRate"))
+        QProcess::startDetached("xset", keyRepeatArgs(cfg.value("keyboard/repeatDelay", 500).toInt(), cfg.value("keyboard/repeatRate", 25).toInt()));
+}
+
+// A combo box for a number in the settings that takes effect at once
+static void addNumber(QWidget *box, const QString &title, const QString &sub, const QString &key, int fallback,
+                      const QStringList &names, const QList<int> &values)
+{
+    auto *cb = addCombo(addCard(box, title, sub), names, qMax(0, int(values.indexOf(settings().value(key, fallback).toInt()))), title);
+    QObject::connect(cb, &QComboBox::currentIndexChanged, box, [key, values](int i) {
+        settings().setValue(key, values.value(i));
+        applyInputSettings(DisplayBackend::isX11());
+    });
+}
+
+QWidget *keyboardCards(QWidget *parent)
+{
+    auto *box = new QWidget(parent);
+    stack(box);
+    addNumber(box, "Vertraging bij ingedrukt houden", "Hoe lang het duurt voor een letter zich herhaalt", "keyboard/repeatDelay", 500,
+              {"Kort", "Normaal", "Lang", "Zeer lang"}, {250, 500, 750, 1000});
+    addNumber(box, "Herhalingssnelheid", "Hoe snel een ingedrukte letter zich herhaalt", "keyboard/repeatRate", 25,
+              {"Langzaam", "Normaal", "Snel", "Zeer snel"}, {10, 25, 35, 50});
+    return box;
+}
+
+QWidget *mouseCards(QWidget *parent)
+{
+    auto *box = new QWidget(parent);
+    stack(box);
+    addNumber(box, "Aantal regels per keer schuiven", "Geldt voor de onderdelen van Arento OS", "mouse/scrollLines", 3,
+              {"1", "3", "5", "10"}, {1, 3, 5, 10});
+    addNumber(box, "Snelheid van dubbelklikken", "Geldt voor de onderdelen van Arento OS", "mouse/doubleClickMs", 400,
+              {"Snel", "Normaal", "Langzaam"}, {250, 400, 700});
+    return box;
+}
+
+QWidget *osdCard(QWidget *parent)
+{
+    auto *box = new QWidget(parent);
+    stack(box);
+    const QStringList places{"bottom", "topleft", "top"};
+    auto *cb = addCombo(addCard(box, "Plaats van meldingen op het scherm", "Voor volume en helderheid"), {"Middenonder", "Linksboven", "Middenboven"},
+                        qMax(0, int(places.indexOf(settings().value("osd/position").toString()))), "Plaats van meldingen op het scherm");
+    QObject::connect(cb, &QComboBox::currentIndexChanged, box, [places](int i) { settings().setValue("osd/position", places.value(i)); });
+    return box;
+}
+
+QPoint osdPosition(const QString &place, const QSize &desktop, const QSize &osd)
+{
+    const int middle = (desktop.width() - osd.width()) / 2;
+    if (place == QLatin1String("topleft"))
+        return QPoint(24, 24);
+    return QPoint(middle, place == QLatin1String("top") ? 24 : desktop.height() - 122);
 }
 
 QWidget *screenSaverCard(QWidget *parent)

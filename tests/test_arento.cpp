@@ -6050,6 +6050,14 @@ int main(int argc, char *argv[])
                       "Start: map vastmaken");
         for (const auto &f : ShellExtras::footerFolders())
             ARENTO_ASSERT(f.id == "settings" || !ShellExtras::footerFolderPath(f.id).isEmpty(), "Start: map naast de aan/uit-knop");
+        ARENTO_ASSERT((ShellExtras::keyRepeatArgs(250, 35) == QStringList{"r", "rate", "250", "35"})
+                          && (ShellExtras::keyRepeatArgs(1, 999) == QStringList{"r", "rate", "150", "60"}), "Toetsenbord: herhaling binnen grenzen");
+        ARENTO_ASSERT(ShellExtras::osdPosition("", QSize(1000, 800), QSize(200, 50)) == QPoint(400, 678)
+                          && ShellExtras::osdPosition("top", QSize(1000, 800), QSize(200, 50)) == QPoint(400, 24)
+                          && ShellExtras::osdPosition("topleft", QSize(1000, 800), QSize(200, 50)) == QPoint(24, 24), "Volumemelding: plaats kiezen");
+        const QStringList alarm = ClockApp::buildSystemdAlarmArgs("07:30", "Sport");
+        ARENTO_ASSERT(alarm.contains("sh") && alarm.last() == "Sport" && alarm.at(alarm.size() - 3).contains("9 minuten uitstellen"),
+                      "Klok: een alarm kan worden uitgesteld");
         ARENTO_ASSERT(ShellIpc::isKnownSetting("shortcut") && ShellIpc::isKnownSetting("pinStart"), "Wayland: sneltoetsen via D-Bus");
     }
 

@@ -148,6 +148,7 @@ private:
     QPushButton *m_powerBtn = nullptr;
     void rebuildFooterFolders();
     QWidget *m_footerFolders = nullptr;
+    QPushButton *m_accountName = nullptr;
     QPushButton *m_sortAppsBtn = nullptr;
     QWidget *m_searchPage = nullptr;
     QListWidget *m_resultsList = nullptr;

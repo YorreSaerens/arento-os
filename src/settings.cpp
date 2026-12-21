@@ -1607,6 +1607,7 @@ static QWidget *makeNotificationsPage(bool dark)
         r.onScreenShare = on;
         SettingsPro::saveDndAutoRules(r);
     }));
+    vl->addWidget(ShellExtras::osdCard(page));
     vl->addWidget(makeSectionLabel("Meldingen van apps", page));
     QStringList apps = DbusNotificationServer::seenApps();
     apps.sort(Qt::CaseInsensitive);
@@ -2963,6 +2964,9 @@ QWidget *SettingsApp::createPersonalizationPage()
             cfg.value("startmenu/showPhoneLink", false).toBool(), m_dark, sub, [](bool on) {
             QSettings("Arento", "ArentoOS").setValue("startmenu/showPhoneLink", on);
         }));
+        sl->addWidget(makeToggleRow("user", "Accountnaam weergeven in Start", "", cfg.value("startmenu/showAccountName", true).toBool(), m_dark, sub, [](bool on) {
+            QSettings("Arento", "ArentoOS").setValue("startmenu/showAccountName", on);
+        }));
         sl->addWidget(makeSectionLabel("Mappen naast de aan/uit-knop", sub));
         sl->addWidget(ShellExtras::startFolderCards(sub));
         sl->addStretch();
@@ -3768,6 +3772,7 @@ QWidget *SettingsApp::createTypingSubpage()
                 SystemDepth::setEnabledInputMethods(list);
             }));
     }
+    vl->addWidget(ShellExtras::keyboardCards(page));
     vl->addStretch();
     return page;
 }
@@ -4326,6 +4331,7 @@ QWidget *SettingsApp::createMouseSubpage()
             QSettings("Arento", "ArentoOS").setValue("mouse/leftHanded", on);
             QProcess::startDetached("xmodmap", {"-e", on ? "pointer = 3 2 1" : "pointer = 1 2 3"});
         }));
+    vl->addWidget(ShellExtras::mouseCards(page));
     vl->addStretch();
     return page;
 }

@@ -2582,7 +2582,12 @@ QStringList ClockApp::buildSystemdAlarmArgs(const QString &hhmm, const QString &
         days = ds.join(',') + QLatin1Char(' ');
     }
     const QString cal = days + QString("*-*-* %1:00").arg(hhmm.isEmpty() ? QStringLiteral("08:00") : hhmm);
-    return {"--user", "--on-calendar=" + cal, "notify-send", "--", "Arento Wekker",
+    // Stays on screen until the user answers; "later" rings again after nine minutes. An old
+    // notify-send without buttons still shows the plain notification.
+    static const QString ring = QStringLiteral(
+        "while r=$(notify-send -t 0 -A later='9 minuten uitstellen' -A stop=Stoppen -- \"$0\" \"$1\")"
+        " || { notify-send -- \"$0\" \"$1\"; false; }; do [ \"$r\" = later ] || break; sleep 540; done");
+    return {"--user", "--on-calendar=" + cal, "sh", "-c", ring, "Arento Wekker",
             label.isEmpty() ? "Je wekker gaat af!" : label};
 }
 

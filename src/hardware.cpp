@@ -1,4 +1,6 @@
 #include "hardware.h"
+#include "shellextras.h"
+#include <QSettings>
 #include "asyncproc.h"
 #include "fluentfont.h"
 #include "acrylic.h"
@@ -184,7 +186,7 @@ void OsdPopup::showLevel(const QString &iconText, const QString &label, int perc
     m_bar->show();
     m_val->setText(QString::number(qBound(0, percent, 100)));
     m_val->show();
-    move(PopupHost::desktopOrigin(this) + QPoint((desktopSize.width() - width()) / 2, desktopSize.height() - 122));
+    move(PopupHost::desktopOrigin(this) + ShellExtras::osdPosition(QSettings("Arento", "ArentoOS").value("osd/position").toString(), desktopSize, size()));
     PopupHost::syncPlacement(this);
     show();
     raise();
@@ -198,7 +200,7 @@ void OsdPopup::showState(const QString &iconText, const QString &label, const QS
     m_label->show();
     m_bar->hide();
     m_val->hide();
-    move(PopupHost::desktopOrigin(this) + QPoint((desktopSize.width() - width()) / 2, desktopSize.height() - 122));
+    move(PopupHost::desktopOrigin(this) + ShellExtras::osdPosition(QSettings("Arento", "ArentoOS").value("osd/position").toString(), desktopSize, size()));
     PopupHost::syncPlacement(this);
     show();
     raise();

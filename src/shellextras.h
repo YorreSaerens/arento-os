@@ -27,6 +27,16 @@ QString appCategory(const QString &categories);
 bool canHibernate(const QString &powerStates, const QString &swaps);
 bool canHibernate();
 
+// Arguments for `xset r rate`: delay in ms and repeats per second, kept within sane limits
+QStringList keyRepeatArgs(int delayMs, int perSecond);
+// Pointer speed, buttons, key repeat, scrolling and double click. X11 forgets them at every login.
+void applyInputSettings(bool x11);
+QWidget *keyboardCards(QWidget *parent);
+QWidget *mouseCards(QWidget *parent);
+QWidget *osdCard(QWidget *parent);
+// Left top corner of the volume and brightness display
+QPoint osdPosition(const QString &place, const QSize &desktop, const QSize &osd);
+
 QWidget *screenSaverCard(QWidget *parent);
 QWidget *lockScreenCards(QWidget *parent);
 QWidget *startFolderCards(QWidget *parent);

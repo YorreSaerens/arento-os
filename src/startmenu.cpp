@@ -545,6 +545,7 @@ StartMenu::StartMenu(QWidget *parent)
     m_accountPicture = avatar;
     auto *userBtn = new QPushButton(userName, footer);
     userBtn->setObjectName("footerBtn");
+    m_accountName = userBtn;
     userBtn->setFocusPolicy(Qt::NoFocus);
     userBtn->setToolTip(userName);
     connect(userBtn, &QPushButton::clicked, this, [this, userBtn] {
@@ -1349,6 +1350,9 @@ void StartMenu::rebuildFooterFolders()
 void StartMenu::applySettings()
 {
     rebuildFooterFolders();
+    // Without the name the button stays: it opens the account menu
+    if (m_accountName)
+        m_accountName->setText(QSettings("Arento", "ArentoOS").value("startmenu/showAccountName", true).toBool() ? UserAccount::displayName() : QStringLiteral("\u2026"));
     if (!m_phonePanel || !m_mainPanel)
         return;
     const bool phoneLink = isPhoneLinkPanelEnabled();
