@@ -3,6 +3,7 @@
 #include "icons.h"
 #include "acrylic.h"
 #include "appindex.h"
+#include "taskbar.h"
 #include <QDialog>
 #include <QListWidget>
 #include <QPainter>
@@ -91,13 +92,13 @@ QString labelForStartApp(const QString &id)
 {
     for (const auto &a : kDefaultStartApps)
         if (id == a.id) return QString::fromUtf8(a.label);
-    return id;
+    return AppIndex::nameForPinId(id);
 }
 
 QIcon iconForStartApp(const QString &id, int sz = 34)
 {
     // One icon set for Start, search and the taskbar (WinIcons::forAppId).
-    return WinIcons::forAppId(id, sz);
+    return AppIndex::iconForPinId(id, sz);
 }
 
 // Renders a Windows 11-style 2x2 mini-preview icon grid for a Start Menu folder
@@ -430,6 +431,8 @@ StartMenu::StartMenu(QWidget *parent)
     m_allAppsList->setFrameShape(QFrame::NoFrame);
     m_allAppsList->installEventFilter(this);
     connect(m_allAppsList, &QListWidget::itemClicked, this, &StartMenu::launchAllAppsItem);
+    m_allAppsList->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_allAppsList, &QWidget::customContextMenuRequested, this, &StartMenu::showAllAppsMenu);
     allLayout->addWidget(m_allAppsList, 1);
     m_allAppsPage->hide();
     root->addWidget(m_allAppsPage, 1);
@@ -1363,6 +1366,55 @@ void StartMenu::unpinApp(const QString &appId)
     rebuildPinnedGrid();
 }
 
+bool StartMenu::isPinned(const QString &appId) const
+{
+    if (m_pinnedIds.contains(appId))
+        return true;
+    for (const StartFolder &f : m_folders) {
+        if (f.appIds.contains(appId))
+            return true;
+    }
+    return false;
+}
+
+void StartMenu::pinApp(const QString &appId)
+{
+    if (appId.isEmpty() || isPinned(appId))
+        return;
+    m_pinnedIds << appId;
+    savePinnedState();
+    rebuildPinnedGrid();
+}
+
+void StartMenu::addTaskbarPinAction(QMenu *menu, const QString &appId)
+{
+    const bool pinned = Taskbar::pinnedApps().contains(appId);
+    menu->addAction(pinned ? "Losmaken van taakbalk" : "Aan taakbalk vastmaken", this,
+                    [this, appId, pinned] { emit taskbarPinRequested(appId, !pinned); });
+}
+
+void StartMenu::showAllAppsMenu(const QPoint &pos)
+{
+    QListWidgetItem *item = m_allAppsList->itemAt(pos);
+    if (!item || !(item->flags() & Qt::ItemIsSelectable))
+        return; // a letter header
+    QString appId = item->data(Qt::UserRole).toString();
+    const int installed = item->data(Qt::UserRole + 1).toInt();
+    if (appId.isEmpty() && installed >= 0 && installed < m_installedApps.size())
+        appId = AppIndex::pinIdForApp(m_installedApps.at(installed));
+    if (appId.isEmpty())
+        return;
+    QMenu m(this);
+    m.addAction(item->icon(), "Openen", this, [this, appId] { hide(); emit openAppRequested(appId); });
+    m.addSeparator();
+    if (m_pinnedIds.contains(appId))
+        m.addAction("Losmaken van Start", this, [this, appId] { unpinApp(appId); });
+    else if (!isPinned(appId))
+        m.addAction("Aan Start vastmaken", this, [this, appId] { pinApp(appId); });
+    addTaskbarPinAction(&m, appId);
+    m.exec(m_allAppsList->viewport()->mapToGlobal(pos));
+}
+
 QString StartMenu::createFolderFromDrop(const QString &dragAppId, const QString &targetAppId)
 {
     if (dragAppId.isEmpty() || targetAppId.isEmpty() || dragAppId == targetAppId)
@@ -1539,7 +1591,9 @@ void StartMenu::rebuildPinnedGrid()
                 m.addAction("Map openen / hernoemen", this, [this, id] { openFolderDialog(id); });
             } else {
                 m.addAction("Losmaken van Start", this, [this, id] { unpinApp(id); });
-                m.addAction("Als beheerder uitvoeren", this, [this, id] {
+                if (!id.startsWith("folder:")) // "Meer apps" is a menu, not an app
+                    addTaskbarPinAction(&m, id);
+                if (!AppIndex::isInstalledAppId(id)) m.addAction("Als beheerder uitvoeren", this, [this, id] {
                     hide();
                     const QString bin = QFileInfo::exists("/usr/local/bin/arento")
                         ? QStringLiteral("/usr/local/bin/arento")
@@ -1551,9 +1605,10 @@ void StartMenu::rebuildPinnedGrid()
                     if (!xdg.isEmpty()) args << ("--xdg-runtime-dir=" + xdg);
                     QProcess::startDetached("pkexec", args);
                 });
-                m.addAction("Bestandslocatie openen", this, [this] {
+                m.addAction("Bestandslocatie openen", this, [this, id] {
                     hide();
-                    emit openPathRequested("/usr/local/bin");
+                    const QString entry = AppIndex::appForPinId(id).desktopFile;
+                    emit openPathRequested(entry.isEmpty() ? QStringLiteral("/usr/local/bin") : QFileInfo(entry).absolutePath());
                 });
                 m.addAction("App-instellingen", this, [this] {
                     hide();

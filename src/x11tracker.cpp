@@ -497,14 +497,49 @@ void X11WindowTracker::setShowingDesktop(bool show)
     XFlush(d->display);
 }
 
-void X11WindowTracker::snapWindow(unsigned long xid, const QRect &targetRect) const
+QMargins X11WindowTracker::frameMargins(unsigned long xid) const
 {
-    if (!d->display || xid == 0 || !targetRect.isValid())
+    QMargins margins;
+    if (!d->display || xid == 0)
+        return margins;
+    ScopedX11ErrorGuard guard(d->display);
+    const Atom frameExtents = XInternAtom(d->display, "_NET_FRAME_EXTENTS", False);
+    Atom actualType = None;
+    int actualFormat = 0;
+    unsigned long nitems = 0, bytesAfter = 0;
+    unsigned char *prop = nullptr;
+    if (XGetWindowProperty(d->display, static_cast<Window>(xid), frameExtents, 0, 4, False, XA_CARDINAL,
+                           &actualType, &actualFormat, &nitems, &bytesAfter, &prop) == Success && prop) {
+        if (actualFormat == 32 && nitems == 4) {
+            const auto *v = reinterpret_cast<const unsigned long *>(prop); // left, right, top, bottom
+            margins = QMargins(static_cast<int>(v[0]), static_cast<int>(v[2]),
+                               static_cast<int>(v[1]), static_cast<int>(v[3]));
+        }
+        XFree(prop);
+    }
+    return margins;
+}
+
+QRect X11WindowTracker::frameGeometry(unsigned long xid) const
+{
+    for (const auto &ew : m_lastWindows) {
+        if (ew.xid != xid)
+            continue;
+        const QScreen *scr = QGuiApplication::screenAt(ew.geometry.center());
+        const qreal dpr = scr ? qMax<qreal>(1.0, scr->devicePixelRatio()) : 1.0;
+        const QMargins m = frameMargins(xid);
+        return ew.geometry.marginsAdded(QMargins(qRound(m.left() / dpr), qRound(m.top() / dpr),
+                                                 qRound(m.right() / dpr), qRound(m.bottom() / dpr)));
+    }
+    return QRect();
+}
+
+void X11WindowTracker::unmaximizeWindow(unsigned long xid) const
+{
+    if (!d->display || xid == 0)
         return;
     ScopedX11ErrorGuard guard(d->display);
     const Window w = static_cast<Window>(xid);
-
-    // Clear maximized state first via _NET_WM_STATE
     Atom maxV = XInternAtom(d->display, "_NET_WM_STATE_MAXIMIZED_VERT", False);
     Atom maxH = XInternAtom(d->display, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
     XEvent ev;
@@ -517,6 +552,16 @@ void X11WindowTracker::snapWindow(unsigned long xid, const QRect &targetRect) co
     ev.xclient.data.l[1] = static_cast<long>(maxV);
     ev.xclient.data.l[2] = static_cast<long>(maxH);
     XSendEvent(d->display, d->root, False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    XFlush(d->display);
+}
+
+void X11WindowTracker::snapWindow(unsigned long xid, const QRect &targetRect, bool snapped) const
+{
+    if (!d->display || xid == 0 || !targetRect.isValid())
+        return;
+    unmaximizeWindow(xid); // a maximized window ignores a new size
+    ScopedX11ErrorGuard guard(d->display);
+    const Window w = static_cast<Window>(xid);
 
     // Convert logical Qt coordinates to native HiDPI screen pixels using the target screen's DPR.
     // Qt's screen geometry origin is already in native pixels; only the offset within the screen
@@ -529,15 +574,22 @@ void X11WindowTracker::snapWindow(unsigned long xid, const QRect &targetRect) co
 
     const int nx = scrOrigin.x() + qRound((targetRect.x() - scrOrigin.x()) * dpr);
     const int ny = scrOrigin.y() + qRound((targetRect.y() - scrOrigin.y()) * dpr);
-    const unsigned int nw = static_cast<unsigned int>(qMax(200, qRound(targetRect.width() * dpr)));
-    const unsigned int nh = static_cast<unsigned int>(qMax(160, qRound(targetRect.height() * dpr)));
+    // The size is that of the window contents: leave room for the title bar and borders
+    const QMargins frame = frameMargins(xid);
+    const unsigned int nw = static_cast<unsigned int>(
+        qMax(200, qRound(targetRect.width() * dpr) - frame.left() - frame.right()));
+    const unsigned int nh = static_cast<unsigned int>(
+        qMax(160, qRound(targetRect.height() * dpr) - frame.top() - frame.bottom()));
 
     XMoveResizeWindow(d->display, w, nx, ny, nw, nh);
     // Mark external window as snapped so picom squares its corners to 0px dynamically
     Atom snappedAtom = XInternAtom(d->display, "_ARENTO_SNAPPED", False);
     unsigned long one = 1;
-    XChangeProperty(d->display, w, snappedAtom, XA_CARDINAL, 32, PropModeReplace,
-                    reinterpret_cast<const unsigned char *>(&one), 1);
+    if (snapped)
+        XChangeProperty(d->display, w, snappedAtom, XA_CARDINAL, 32, PropModeReplace,
+                        reinterpret_cast<const unsigned char *>(&one), 1);
+    else
+        XDeleteProperty(d->display, w, snappedAtom);
     XMapRaised(d->display, w);
     XFlush(d->display);
 }

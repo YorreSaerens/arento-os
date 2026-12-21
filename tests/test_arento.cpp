@@ -42,6 +42,9 @@
 #include "taskmanager.h"
 #include "appusage.h"
 #include "maintenance.h"
+#include "autostart.h"
+#include "newfile.h"
+#include "windowsnap.h"
 #include "fileops.h"
 #include "winwindow.h"
 #include "fluentchrome.h"
@@ -5607,6 +5610,207 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(appliedColor == "#0b5cad" && bloom->isSelectedTheme(),
                       "Instellingen: Enter op een themategel past het thema toe");
         QSettings("Arento", "ArentoOS").remove("desktop/color");
+    }
+
+    // ---- Opstart-apps (XDG autostart) ----
+    {
+        const Autostart::Entry entry = Autostart::parse("sync.desktop",
+            "[Desktop Entry]\nName=Sync\nExec=sync --start %U 100%%\nTryExec=sync\nPath=/tmp\nTerminal=true\n"
+            "NotShowIn=KDE;\n[Desktop Action x]\nName=Anders\nHidden=true\n");
+        ARENTO_ASSERT(entry.name == "Sync" && entry.exec == "sync --start  100%" && entry.enabled && entry.terminal
+                          && entry.workingDir == "/tmp" && entry.notShowIn == QStringList{"KDE"},
+                      "Autostart leest alleen de groep [Desktop Entry] en haalt veldcodes weg");
+        ARENTO_ASSERT(!Autostart::parse("a.desktop", "[Desktop Entry]\nExec=a\nHidden=true\n").enabled
+                          && !Autostart::parse("a.desktop", "[Desktop Entry]\nExec=a\nX-GNOME-Autostart-enabled=false\n").enabled
+                          && Autostart::parse("a.desktop", "[Desktop Entry]\nExec=a\n").name == "a",
+                      "Autostart herkent uitgeschakelde items en valt terug op de bestandsnaam");
+        Autostart::Entry gnomeOnly;
+        gnomeOnly.onlyShowIn = QStringList{"GNOME"};
+        ARENTO_ASSERT(!Autostart::appliesTo(gnomeOnly, {"Arento"}) && Autostart::appliesTo(gnomeOnly, {"Arento", "GNOME"})
+                          && Autostart::appliesTo(entry, {"Arento"}) && !Autostart::appliesTo(entry, {"KDE"}),
+                      "Autostart volgt OnlyShowIn en NotShowIn");
+
+        QTemporaryDir autostartTmp;
+        const QString userDir = autostartTmp.filePath("user");
+        const QString sysDir = autostartTmp.filePath("system");
+        QDir().mkpath(sysDir);
+        const auto put = [&sysDir](const QString &name, const QByteArray &data) {
+            QFile f(QDir(sysDir).filePath(name));
+            if (f.open(QIODevice::WriteOnly)) f.write(data);
+        };
+        put("agent.desktop", "[Desktop Entry]\nName=Agent\nExec=agent\n");
+        put("nm-applet.desktop", "[Desktop Entry]\nName=Netwerk\nExec=nm-applet\n");
+        put("gnome.desktop", "[Desktop Entry]\nName=Gnome\nExec=g\nOnlyShowIn=GNOME;\n");
+        const QStringList dirs{userDir, sysDir};
+        auto items = Autostart::entries(dirs, {"Arento"});
+        ARENTO_ASSERT(items.size() == 1 && items.first().id == "agent.desktop" && items.first().enabled,
+                      "Autostart slaat items van andere bureaubladen en dubbele systeemvakonderdelen over");
+        ARENTO_ASSERT(Autostart::setEnabled("agent.desktop", false, dirs), "Autostart: uitschakelen wordt opgeslagen");
+        items = Autostart::entries(dirs, {"Arento"});
+        QFile sysAgent(QDir(sysDir).filePath("agent.desktop"));
+        ARENTO_ASSERT(items.size() == 1 && !items.first().enabled && items.first().exec == "agent"
+                          && sysAgent.open(QIODevice::ReadOnly) && !sysAgent.readAll().contains("Hidden"),
+                      "Autostart: uitschakelen gaat in de map van de gebruiker en laat het systeembestand met rust");
+        ARENTO_ASSERT(Autostart::setEnabled("agent.desktop", true, dirs)
+                          && Autostart::entries(dirs, {"Arento"}).first().enabled
+                          && !Autostart::setEnabled("../evil.desktop", true, dirs),
+                      "Autostart: weer inschakelen werkt en een id kan niet buiten de map schrijven");
+    }
+
+    // ---- Win+pijltoetsen ----
+    {
+        using WindowSnap::Action;
+        using WindowSnap::Direction;
+        const auto is = [](const WindowSnap::Step &step, WinWindow::SnapZone zone) {
+            return step.action == Action::Snap && step.zone == zone;
+        };
+        ARENTO_ASSERT(is(WindowSnap::next(WinWindow::SnapNone, false, Direction::Left), WinWindow::SnapLeft)
+                          && is(WindowSnap::next(WinWindow::SnapLeft, false, Direction::Up), WinWindow::SnapTopLeft)
+                          && is(WindowSnap::next(WinWindow::SnapLeft, false, Direction::Down), WinWindow::SnapBottomLeft)
+                          && is(WindowSnap::next(WinWindow::SnapRight, false, Direction::Up), WinWindow::SnapTopRight)
+                          && is(WindowSnap::next(WinWindow::SnapTopLeft, false, Direction::Down), WinWindow::SnapLeft)
+                          && is(WindowSnap::next(WinWindow::SnapBottomRight, false, Direction::Up), WinWindow::SnapRight),
+                      "Win+pijl: een half scherm en dan omhoog of omlaag geeft een kwart");
+        ARENTO_ASSERT(WindowSnap::next(WinWindow::SnapNone, false, Direction::Up).action == Action::Maximize
+                          && WindowSnap::next(WinWindow::SnapNone, true, Direction::Down).action == Action::Restore
+                          && WindowSnap::next(WinWindow::SnapNone, true, Direction::Up).action == Action::Nothing
+                          && WindowSnap::next(WinWindow::SnapNone, false, Direction::Down).action == Action::Minimize
+                          && WindowSnap::next(WinWindow::SnapLeft, false, Direction::Right).action == Action::Restore
+                          && WindowSnap::next(WinWindow::SnapTopLeft, false, Direction::Up).action == Action::Maximize,
+                      "Win+pijl: maximaliseren, vorige grootte en minimaliseren");
+
+        const QRect area(100, 50, 1001, 701);
+        const auto zone = [&area](WinWindow::SnapZone z) { return WindowSnap::zoneRect(area, z); };
+        ARENTO_ASSERT(zone(WinWindow::SnapLeft).united(zone(WinWindow::SnapRight)) == area
+                          && !zone(WinWindow::SnapLeft).intersects(zone(WinWindow::SnapRight))
+                          && zone(WinWindow::SnapTopLeft).united(zone(WinWindow::SnapBottomRight)) == area,
+                      "Uitlijnzones vullen het werkgebied zonder overlap");
+        ARENTO_ASSERT(WindowSnap::zoneOf(zone(WinWindow::SnapTopRight).adjusted(4, 10, -9, -12), area, 32) == WinWindow::SnapTopRight
+                          && WindowSnap::zoneOf(QRect(300, 200, 400, 300), area, 32) == WinWindow::SnapNone
+                          && WindowSnap::fills(area.adjusted(2, 2, -20, -2), area, 32),
+                      "Een venster van een andere app wordt herkend in zijn uitlijnzone");
+        const QRect second(1101, 0, 1920, 1032);
+        const QRect moved = WindowSnap::moveToArea(QRect(100, 50, 400, 300), area, second);
+        ARENTO_ASSERT(moved == QRect(1101, 0, 400, 300)
+                          && second.contains(WindowSnap::moveToArea(QRect(701, 451, 400, 300), area, second))
+                          && WindowSnap::moveToArea(QRect(0, 0, 3000, 2000), second, area) == area,
+                      "Win+Shift+pijl houdt de plaats op het andere scherm en maakt te grote vensters passend");
+
+        WinWindow snapWin(77, "Uitlijnen", new QWidget);
+        snapWin.updateWorkArea(QRect(0, 0, 1280, 752));
+        snapWin.setGeometry(120, 90, 640, 480);
+        snapWin.snapTo(WinWindow::SnapLeft, false);
+        snapWin.snapTo(WinWindow::SnapTopLeft, false);
+        ARENTO_ASSERT(snapWin.snapZone() == WinWindow::SnapTopLeft, "WinWindow: van half naar kwart");
+        snapWin.restoreNormal();
+        QElapsedTimer snapWait;
+        snapWait.start();
+        while (snapWin.geometry() != QRect(120, 90, 640, 480) && snapWait.elapsed() < 3000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        ARENTO_ASSERT(snapWin.snapZone() == WinWindow::SnapNone && snapWin.geometry() == QRect(120, 90, 640, 480),
+                      "WinWindow: vorige grootte brengt het venster terug op zijn oude plaats");
+    }
+
+    // ---- Nieuw-menu en snelkoppelingen ----
+    {
+        QTemporaryDir nieuwTmp;
+        const QDir dir(nieuwTmp.path());
+        const QString templates = dir.filePath("Sjablonen");
+        QDir().mkpath(templates);
+        {
+            QFile brief(QDir(templates).filePath("Brief.odt"));
+            if (brief.open(QIODevice::WriteOnly)) brief.write("sjabloon");
+        }
+        const QList<NewFile::Kind> kinds = NewFile::kinds(templates);
+        ARENTO_ASSERT(kinds.size() == 5 && kinds.last().label == "Brief" && NewFile::kinds(QDir::homePath()).size() == 4,
+                      "Nieuw: vaste documentsoorten plus eigen sjablonen, maar niet de hele persoonlijke map");
+        bool allMade = true;
+        for (const NewFile::Kind &kind : kinds)
+            allMade = allMade && NewFile::create(kind, dir.filePath(kind.defaultName))
+                      && !NewFile::create(kind, dir.filePath(kind.defaultName));
+        QFile brief(dir.filePath("Brief.odt"));
+        ARENTO_ASSERT(allMade && QImage(dir.filePath("Nieuwe bitmapafbeelding.bmp")).size() == QSize(640, 480)
+                          && brief.open(QIODevice::ReadOnly) && brief.readAll() == "sjabloon"
+                          && QFileInfo(dir.filePath("Nieuwe gecomprimeerde map.zip")).size() == 22,
+                      "Nieuw: maakt geldige bestanden en vervangt nooit een bestaand bestand");
+        const QString link = NewFile::createShortcut(templates, dir.path());
+        const QString again = NewFile::createShortcut(templates, dir.path());
+        ARENTO_ASSERT(QFileInfo(link).fileName() == "Sjablonen - Snelkoppeling" && QFileInfo(link).isSymLink()
+                          && QFileInfo(link).symLinkTarget() == templates && !again.isEmpty() && again != link
+                          && NewFile::createShortcut(dir.filePath("bestaat-niet"), dir.path()).isEmpty(),
+                      "Snelkoppeling maken: vrije naam, juiste doel en een fout bij een doel dat er niet is");
+    }
+
+    // ---- Vastmaken aan Start en taakbalk ----
+    {
+        DesktopAppEntry flat;
+        flat.desktopFile = "/usr/share/applications/org.voorbeeld.Tekenaar.desktop";
+        flat.execCmd = "flatpak run org.voorbeeld.Tekenaar";
+        DesktopAppEntry plain;
+        plain.desktopFile = "/usr/share/applications/gimp.desktop";
+        plain.execCmd = "/usr/bin/gimp-2.10";
+        plain.startupWmClass = "Gimp";
+        ARENTO_ASSERT(AppIndex::matchesWmClass(flat, "tekenaar") && !AppIndex::matchesWmClass(flat, "flatpak")
+                          && AppIndex::matchesWmClass(plain, "gimp") && !AppIndex::matchesWmClass(plain, "gimp-2.10")
+                          && !AppIndex::matchesWmClass(plain, QString()),
+                      "AppIndex koppelt een venster aan de juiste app");
+        ARENTO_ASSERT(AppIndex::pinIdForApp(plain) == "desktop:gimp.desktop" && AppIndex::isInstalledAppId("desktop:gimp.desktop")
+                          && !AppIndex::isInstalledAppId("notepad") && AppIndex::nameForPinId("notepad") == "Kladblok"
+                          && AppIndex::nameForPinId("desktop:bestaat-niet.desktop") == "bestaat-niet",
+                      "AppIndex: vastgemaakte apps hebben een vast id en een leesbare naam");
+
+        QSettings pinCfg("Arento", "ArentoOS");
+        pinCfg.remove("taskbar/pinnedApps");
+        pinCfg.remove("taskbar/pinnedOrder");
+        pinCfg.sync();
+        Taskbar pinTb;
+        pinTb.resize(1920, 48);
+        pinTb.show();
+        QCoreApplication::processEvents();
+        ARENTO_ASSERT(pinTb.pinnedOrder() == QStringList({"explorer", "browser", "store", "terminal", "settings"}),
+                      "Taakbalk: standaard vastgemaakte apps");
+        pinTb.addWindow(901, "notepad", "Kladblok");
+        pinTb.setAppPinned("notepad", true);
+        pinTb.setAppPinned("store", false);
+        ARENTO_ASSERT(pinTb.pinnedOrder() == QStringList({"explorer", "browser", "terminal", "settings", "notepad"})
+                          && pinTb.hasButtonForApp("notepad") && !pinTb.hasButtonForApp("store") && pinTb.appButtonCount() == 5,
+                      "Taakbalk: vastmaken neemt de knop van de open app over en losmaken haalt de knop weg");
+        pinTb.setAppPinned("notepad", false);
+        ARENTO_ASSERT(pinTb.hasButtonForApp("notepad"), "Taakbalk: een losgemaakte app die open is houdt een knop");
+        pinTb.removeWindow(901);
+        ARENTO_ASSERT(!pinTb.hasButtonForApp("notepad") && Taskbar().pinnedOrder() == pinTb.pinnedOrder(),
+                      "Taakbalk: de keuze blijft bewaard");
+        pinCfg.remove("taskbar/pinnedApps");
+        pinCfg.remove("taskbar/pinnedOrder");
+        pinCfg.sync();
+
+        StartMenu pinSm;
+        pinSm.unpinApp("notepad");
+        ARENTO_ASSERT(!pinSm.isPinned("notepad"), "Start: losmaken");
+        pinSm.pinApp("notepad");
+        pinSm.pinApp("notepad");
+        ARENTO_ASSERT(pinSm.isPinned("notepad") && StartMenu().isPinned("notepad"), "Start: vastmaken blijft bewaard");
+        pinCfg.remove("startmenu/pinnedIds");
+        pinCfg.remove("startmenu/folders");
+    }
+
+    // ---- Verkenner: tabbladen met het toetsenbord ----
+    {
+        QTemporaryDir tabTmp;
+        QDir(tabTmp.path()).mkdir("een");
+        QDir(tabTmp.path()).mkdir("twee");
+        Explorer tabEx(tabTmp.filePath("een"));
+        const auto press = [&tabEx](const QKeySequence &keys) {
+            for (QShortcut *sc : tabEx.findChildren<QShortcut *>(QString(), Qt::FindDirectChildrenOnly)) {
+                if (sc->key() == keys) emit sc->activated();
+            }
+        };
+        press(QKeySequence(Qt::ALT | Qt::Key_D));
+        ARENTO_ASSERT(tabEx.findChildren<QShortcut *>(QString(), Qt::FindDirectChildrenOnly).size() >= 20,
+                      "Verkenner: de Windows-sneltoetsen zijn er");
+        tabEx.navigateToPath(tabTmp.filePath("twee"));
+        press(QKeySequence(Qt::Key_Backspace));
+        ARENTO_ASSERT(tabEx.currentPath() == tabTmp.filePath("een"), "Verkenner: Backspace gaat naar de vorige map");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

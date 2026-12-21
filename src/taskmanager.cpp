@@ -4,6 +4,7 @@
 #include "winwindow.h"
 #include "asyncproc.h"
 #include "appprocess.h"
+#include "autostart.h"
 #include <QCoreApplication>
 #include <QPointer>
 #include <QVBoxLayout>
@@ -1724,89 +1725,23 @@ QWidget *TaskManager::buildStartupPage()
 void TaskManager::refreshStartup()
 {
     if (!m_startupTable) return;
-    QStringList files;
-    QDir sysDir("/etc/xdg/autostart");
-    for (const QString &f : sysDir.entryList({"*.desktop"}, QDir::Files, QDir::Name))
-        files << f;
-    QDir usrDir(QDir::homePath() + "/.config/autostart");
-    for (const QString &f : usrDir.entryList({"*.desktop"}, QDir::Files, QDir::Name)) {
-        if (!files.contains(f)) files << f;
-    }
-    m_startupTable->setRowCount(int(files.size()));
-    for (int i = 0; i < files.size(); ++i) {
-        QString nm = files[i];
-        nm.chop(8);
-        bool disabled = false;
-        const QString effPath = QFile::exists(usrDir.filePath(files[i])) ? usrDir.filePath(files[i]) : sysDir.filePath(files[i]);
-        QFile uf(effPath);
-        if (uf.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            bool inEntry = false;
-            for (const QString &ln : QString::fromUtf8(uf.readAll()).split('\n')) {
-                const QString t = ln.trimmed();
-                if (t.startsWith('[') && t.endsWith(']')) { inEntry = (t == QLatin1String("[Desktop Entry]")); continue; }
-                if (inEntry && (t == QLatin1String("Hidden=true") || t == QLatin1String("X-GNOME-Autostart-enabled=false")))
-                    disabled = true;
-            }
-        }
-        auto *it0 = new QTableWidgetItem(nm);
-        it0->setData(Qt::UserRole, files[i]);
+    const QList<Autostart::Entry> items = Autostart::entries();
+    m_startupTable->setRowCount(int(items.size()));
+    for (int i = 0; i < items.size(); ++i) {
+        auto *it0 = new QTableWidgetItem(items.at(i).name);
+        it0->setData(Qt::UserRole, items.at(i).id);
         m_startupTable->setItem(i, 0, it0);
-        m_startupTable->setItem(i, 1, new QTableWidgetItem(disabled ? "Uitgeschakeld" : "Ingeschakeld"));
-        m_startupTable->setItem(i, 2, new QTableWidgetItem(startupImpactLabel(disabled)));
+        m_startupTable->setItem(i, 1, new QTableWidgetItem(items.at(i).enabled ? "Ingeschakeld" : "Uitgeschakeld"));
+        m_startupTable->setItem(i, 2, new QTableWidgetItem(startupImpactLabel(!items.at(i).enabled)));
     }
 }
 
 void TaskManager::toggleStartupItem()
 {
     if (!m_startupTable || m_startupTable->currentRow() < 0) return;
-    const int r = m_startupTable->currentRow();
-    const QString desktopFile = m_startupTable->item(r, 0)->data(Qt::UserRole).toString();
-    const bool currentlyDisabled = (m_startupTable->item(r, 1)->text() == "Uitgeschakeld");
-    const QString usrDirPath = QDir::homePath() + "/.config/autostart";
-    QDir().mkpath(usrDirPath);
-    const QString target = QDir(usrDirPath).filePath(desktopFile);
-    const QString sysSrc = QDir("/etc/xdg/autostart").filePath(desktopFile);
-
-    // Read existing user override or system desktop file to preserve Exec=, Icon=, etc.
-    QStringList lines;
-    const QString srcPath = QFile::exists(target) ? target : sysSrc;
-    QFile in(srcPath);
-    if (in.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        lines = QString::fromUtf8(in.readAll()).split('\n');
-        in.close();
-    } else {
-        lines << "[Desktop Entry]" << "Type=Application"
-              << QString("Name=%1").arg(m_startupTable->item(r, 0)->text());
-    }
-
-    const QString hiddenLine = currentlyDisabled ? QStringLiteral("Hidden=false") : QStringLiteral("Hidden=true");
-    bool inEntry = false;
-    bool foundHidden = false;
-    QStringList outLines;
-    for (const QString &ln : lines) {
-        const QString t = ln.trimmed();
-        if (t.startsWith('[') && t.endsWith(']')) {
-            if (inEntry && !foundHidden) { outLines << hiddenLine; foundHidden = true; }
-            inEntry = (t == QLatin1String("[Desktop Entry]"));
-            outLines << ln;
-        } else if (inEntry && t.startsWith("Hidden=")) {
-            outLines << hiddenLine;
-            foundHidden = true;
-        } else if (inEntry && t.startsWith("X-GNOME-Autostart-enabled=")) {
-            outLines << (currentlyDisabled ? QStringLiteral("X-GNOME-Autostart-enabled=true")
-                                           : QStringLiteral("X-GNOME-Autostart-enabled=false"));
-        } else {
-            outLines << ln;
-        }
-    }
-    if (!foundHidden)
-        outLines << hiddenLine;
-
-    QSaveFile f(target);
-    if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        f.write((outLines.join('\n') + '\n').toUtf8());
-        f.commit();
-    }
+    const int row = m_startupTable->currentRow();
+    const bool disabled = m_startupTable->item(row, 1)->text() == "Uitgeschakeld";
+    Autostart::setEnabled(m_startupTable->item(row, 0)->data(Qt::UserRole).toString(), disabled);
     refreshStartup();
 }
 

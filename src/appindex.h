@@ -14,6 +14,7 @@ struct DesktopAppEntry {
     QString desktopFile;
     QString workingDir;    // Path=
     bool terminal = false; // Terminal=true
+    QString startupWmClass; // StartupWMClass=
 };
 
 struct SystemActionEntry {
@@ -60,6 +61,18 @@ QIcon iconForApp(const DesktopAppEntry &app, int size = 24);
 void launchApp(const DesktopAppEntry &app);
 // Program + arguments that launchApp() starts (Terminal=true entries run inside a terminal)
 QStringList launchCommand(const DesktopAppEntry &app);
+
+// Pins on Start and the taskbar: built-in apps by their id ("notepad"), installed apps by
+// "desktop:<file name>" ("desktop:firefox-esr.desktop")
+QString pinIdForApp(const DesktopAppEntry &app);
+bool isInstalledAppId(const QString &pinId);
+// Entry without a desktopFile when the app is not installed (any more)
+DesktopAppEntry appForPinId(const QString &pinId);
+QString nameForPinId(const QString &pinId);
+QIcon iconForPinId(const QString &pinId, int size);
+// Does a window with this WM_CLASS belong to the app? (StartupWMClass, file name or program)
+bool matchesWmClass(const DesktopAppEntry &app, const QString &wmClass);
+DesktopAppEntry appForWmClass(const QString &wmClass);
 
 // Parses [Desktop Action ...] Jump List entries from a .desktop file
 QList<DesktopActionEntry> parseDesktopActions(const QString &desktopContent);

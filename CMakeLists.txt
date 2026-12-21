@@ -84,6 +84,12 @@ add_library(arento_core STATIC
     src/appusage.h
     src/maintenance.cpp
     src/maintenance.h
+    src/autostart.cpp
+    src/autostart.h
+    src/windowsnap.cpp
+    src/windowsnap.h
+    src/newfile.cpp
+    src/newfile.h
     src/apps.cpp
     src/apps.h
     src/store.cpp

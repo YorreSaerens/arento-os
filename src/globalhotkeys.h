@@ -63,7 +63,9 @@ public:
         ActAltF4,
         ActWinX,
         ActSecurity,      // Ctrl+Alt+Del
-        ActTaskManager    // Ctrl+Shift+Esc
+        ActTaskManager,   // Ctrl+Shift+Esc
+        ActPrintScreen,   // PrtScn: choose a region
+        ActPrintWindow    // Alt+PrtScn: active window to the clipboard
     };
 
     // Pure decision helper for the "Win key alone" gesture (unit-testable without X11):

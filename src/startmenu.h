@@ -14,6 +14,7 @@ class QListWidget;
 class QListWidgetItem;
 class QLabel;
 class QPushButton;
+class QMenu;
 
 struct StartFolder {
     QString id;
@@ -43,6 +44,10 @@ public:
     bool renameFolder(const QString &folderId, const QString &newName);
     int folderCount() const { return m_folders.size(); }
     void unpinApp(const QString &appId);
+    // Adds an app (built-in id or AppIndex::pinIdForApp) at the end of "Vastgemaakt"
+    void pinApp(const QString &appId);
+    // On the grid itself or in one of its folders
+    bool isPinned(const QString &appId) const;
     void savePinnedState() const;
     void loadPinnedState();
     void setLayoutMode(LayoutMode mode);
@@ -95,6 +100,7 @@ signals:
     void openPathRequested(const QString &path);
     void shutdownRequested();
     void systemActionRequested(const QString &actionId);
+    void taskbarPinRequested(const QString &appId, bool pinned);
 
 protected:
     void paintEvent(QPaintEvent *e) override;
@@ -112,6 +118,8 @@ private:
     void rebuildPinnedGrid();
     void rebuildAllAppsList();
     void launchAllAppsItem(QListWidgetItem *item);
+    void showAllAppsMenu(const QPoint &pos);
+    void addTaskbarPinAction(QMenu *menu, const QString &appId);
     void applyRecommendationLayout();
     void updatePages();
     int pinsPerPage() const;

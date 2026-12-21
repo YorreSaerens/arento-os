@@ -260,6 +260,8 @@ void GlobalHotkeyManager::registerDefaults()
     registerHotkey(ActSecurity,      XK_Delete,    Ctrl | Mod1Mask);
     registerHotkey(ActSecurity,      XK_KP_Delete, Ctrl | Mod1Mask);
     registerHotkey(ActTaskManager,   XK_Escape,    Ctrl | Shift);
+    registerHotkey(ActPrintScreen,   XK_Print,     0);
+    registerHotkey(ActPrintWindow,   XK_Print,     Mod1Mask);
 
     // Win key on its own: grab Super_L / Super_R without modifiers. While Super is held
     // the passive grab turns into an active keyboard grab, so every Super+<key> combo is

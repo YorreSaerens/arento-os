@@ -17,6 +17,7 @@
 #include "sysbackends.h"
 #include "popups.h"
 #include "appindex.h"
+#include "autostart.h"
 #include "taskbar.h"
 #include "displaybackend.h"
 #include "soundeffects.h"
@@ -1100,6 +1101,11 @@ void SettingsApp::openPage(const QString &page)
         pushSubpage("Taakbalk", createTaskbarSubpage());
     } else if (key == QLatin1String("accounts")) {
         showSection(6);
+    } else if (key == QLatin1String("accessibility")) {
+        showSection(9);
+    } else if (key == QLatin1String("about")) {
+        showSection(1);
+        pushSubpage("Info", createAboutSubpage());
     } else if (key == QLatin1String("yourinfo")) {
         showSection(6);
         pushSubpage("Uw info", createUserInfoSubpage());
@@ -4335,71 +4341,12 @@ QWidget *SettingsApp::createStartupAppsSubpage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(6);
 
-    QStringList files;
-    QDir sysDir("/etc/xdg/autostart");
-    for (const QString &f : sysDir.entryList({"*.desktop"}, QDir::Files, QDir::Name))
-        files << f;
-    QDir usrDir(QDir::homePath() + "/.config/autostart");
-    for (const QString &f : usrDir.entryList({"*.desktop"}, QDir::Files, QDir::Name)) {
-        if (!files.contains(f)) files << f;
-    }
-
-    if (files.isEmpty()) {
+    const QList<Autostart::Entry> items = Autostart::entries();
+    if (items.isEmpty())
         vl->addWidget(makeInfoCard("Opstart-apps", "Geen opstart-apps gevonden", page));
-    } else {
-        for (const QString &fn : files) {
-            QString nm = fn;
-            nm.chop(8);
-            bool disabled = false;
-            const QString effPath = QFile::exists(usrDir.filePath(fn)) ? usrDir.filePath(fn) : sysDir.filePath(fn);
-            QFile uf(effPath);
-            if (uf.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                bool inEntry = false;
-                for (const QString &ln : QString::fromUtf8(uf.readAll()).split('\n')) {
-                    const QString t = ln.trimmed();
-                    if (t.startsWith('[') && t.endsWith(']')) { inEntry = (t == QLatin1String("[Desktop Entry]")); continue; }
-                    if (inEntry && (t == QLatin1String("Hidden=true") || t == QLatin1String("X-GNOME-Autostart-enabled=false")))
-                        disabled = true;
-                }
-            }
-            vl->addWidget(makeToggleRow("power", nm, fn, !disabled, m_dark, page, [fn, nm](bool enable) {
-                const QString usrDirPath = QDir::homePath() + "/.config/autostart";
-                QDir().mkpath(usrDirPath);
-                const QString target = QDir(usrDirPath).filePath(fn);
-                const QString srcPath = QFile::exists(target) ? target : QDir("/etc/xdg/autostart").filePath(fn);
-                QStringList lines;
-                QFile in(srcPath);
-                if (in.open(QIODevice::ReadOnly | QIODevice::Text))
-                    lines = QString::fromUtf8(in.readAll()).split('\n');
-                else
-                    lines << "[Desktop Entry]" << "Type=Application" << ("Name=" + nm);
-                bool inEntry = false;
-                bool foundHidden = false;
-                const QString hiddenLine = enable ? QStringLiteral("Hidden=false") : QStringLiteral("Hidden=true");
-                QStringList outLines;
-                for (const QString &ln : lines) {
-                    const QString t = ln.trimmed();
-                    if (t.startsWith('[') && t.endsWith(']')) {
-                        if (inEntry && !foundHidden) { outLines << hiddenLine; foundHidden = true; }
-                        inEntry = (t == QLatin1String("[Desktop Entry]"));
-                        outLines << ln;
-                    } else if (inEntry && t.startsWith("Hidden=")) {
-                        outLines << hiddenLine;
-                        foundHidden = true;
-                    } else if (inEntry && t.startsWith("X-GNOME-Autostart-enabled=")) {
-                        outLines << (enable ? QStringLiteral("X-GNOME-Autostart-enabled=true") : QStringLiteral("X-GNOME-Autostart-enabled=false"));
-                    } else {
-                        outLines << ln;
-                    }
-                }
-                if (!foundHidden) outLines << hiddenLine;
-                QSaveFile out(target);
-                if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
-                    out.write((outLines.join('\n') + '\n').toUtf8());
-                    out.commit();
-                }
-            }));
-        }
+    for (const Autostart::Entry &item : items) {
+        vl->addWidget(makeToggleRow("power", item.name, "Start automatisch als je je aanmeldt", item.enabled, m_dark, page,
+                                    [id = item.id](bool enable) { Autostart::setEnabled(id, enable); }));
     }
     vl->addStretch();
     return page;

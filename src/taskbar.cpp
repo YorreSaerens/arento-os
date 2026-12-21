@@ -40,6 +40,7 @@
 #include <QSettings>
 #include <QDBusConnection>
 #include <QVariantMap>
+#include <QAction>
 #include <functional>
 
 static QIcon resolveExternalAppIcon(const QString &wmClass)
@@ -463,135 +464,9 @@ Taskbar::Taskbar(QWidget *parent)
     m_centerLayout->addWidget(m_search);
     m_centerLayout->addWidget(m_taskView);
 
-    struct Pinned { const char *id; const char *tip; QIcon icon; };
-    const Pinned pinned[] = {
-        {"explorer", "Verkenner",    WinIcons::explorer(28)},
-        {"browser",  "Browser",      WinIcons::browser(28)},
-        {"store",    "Arento Store", WinIcons::store(28)},
-        {"terminal", "Terminal",     WinIcons::terminal(28)},
-        {"settings", "Instellingen", WinIcons::settings(28)},
-    };
-    for (const auto &p : pinned) {
-        auto *btn = new TaskbarAppButton(p.id, p.icon, p.tip, m_centerBox);
-        const QString appId = p.id;
-        const QString tip = p.tip;
-        m_pinnedOrder << appId;
-        connect(btn, &QPushButton::clicked, this, [this, appId] {
-            QList<unsigned long> mapped;
-            for (const auto &ew : m_externalWindows) {
-                if (ew.mappedAppId == appId)
-                    mapped << ew.xid;
-            }
-            if (!mapped.isEmpty()) {
-                // Several windows of one app: clicking the active one moves on to the next (Windows-like)
-                const int activeIdx = mapped.indexOf(m_activeExternalXid);
-                if (activeIdx >= 0 && mapped.size() > 1)
-                    emit externalWindowClicked(mapped.at((activeIdx + 1) % mapped.size()));
-                else
-                    emit externalWindowClicked(activeIdx >= 0 ? mapped.at(activeIdx) : mapped.first());
-                return;
-            }
-            int existingId = -1;
-            for (auto it = m_windowAppId.cbegin(); it != m_windowAppId.cend(); ++it) {
-                if (it.value() == appId) {
-                    existingId = it.key();
-                    if (existingId == m_activeId) break;
-                }
-            }
-            if (existingId != -1)
-                emit windowClicked(existingId);
-            else
-                emit pinnedAppClicked(appId);
-        });
-        connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, appId, tip](const QPoint &pos) {
-            QMenu m(this);
-            // Rich Windows 11 Jump Lists per pinned app
-            if (appId == "explorer") {
-                ContextMenu::addItem(&m, "home", "Thuis", [this] { emit jumpActionRequested("explorer", "home"); });
-                ContextMenu::addItem(&m, "download", "Downloads", [this] { emit jumpActionRequested("explorer", "downloads"); });
-                ContextMenu::addItem(&m, "document", "Documenten", [this] { emit jumpActionRequested("explorer", "documents"); });
-                ContextMenu::addItem(&m, "desktop", "Bureaublad", [this] { emit jumpActionRequested("explorer", "desktop"); });
-                ContextMenu::addItem(&m, "pc", "Deze pc", [this] { emit jumpActionRequested("explorer", "thispc"); });
-                m.addSeparator();
-            } else if (appId == "browser") {
-                ContextMenu::addItem(&m, "new_tab", "Nieuw venster", [this] { emit jumpActionRequested("browser", "new"); });
-                ContextMenu::addItem(&m, "eye", "Nieuw InPrivate-venster", [this] { emit jumpActionRequested("browser", "private"); });
-                m.addSeparator();
-            } else if (appId == "settings") {
-                ContextMenu::addItem(&m, "display", "Beeldscherm", [this] { emit jumpActionRequested("settings", "display"); });
-                ContextMenu::addItem(&m, "sound", "Geluid", [this] { emit jumpActionRequested("settings", "sound"); });
-                ContextMenu::addItem(&m, "network", "Netwerk en internet", [this] { emit jumpActionRequested("settings", "network"); });
-                m.addSeparator();
-            } else if (appId == "store") {
-                m.addAction("Arento Store openen", this, [this] { emit pinnedAppClicked("store"); });
-                m.addSeparator();
-            } else {
-                // External .desktop Jump Lists ([Desktop Action ...])
-                const auto matched = AppIndex::searchApps(tip, 1);
-                if (!matched.isEmpty()) {
-                    const auto jActs = AppIndex::desktopActionsForFile(matched.first().desktopFile);
-                    for (const auto &ja : jActs) {
-                        // Same Terminal= and Path= handling as the app itself
-                        DesktopAppEntry action = matched.first();
-                        action.execCmd = ja.execCmd;
-                        m.addAction(ja.name, this, [action] { AppIndex::launchApp(action); });
-                    }
-                    if (!jActs.isEmpty()) m.addSeparator();
-                }
-            }
-            // Windows 11: the app itself (with its icon), then window actions
-            m.addAction(btn->icon(), tip, this, [this, appId] { emit pinnedAppClicked(appId); });
-            int openId = -1;
-            for (auto it = m_windowAppId.cbegin(); it != m_windowAppId.cend(); ++it) {
-                if (it.value() == appId) { openId = it.key(); break; }
-            }
-            if (openId != -1) {
-                m.addSeparator();
-                ContextMenu::addItem(&m, "close", "Venster sluiten", [this, openId] { emit closeWindowRequested(openId); });
-            }
-            m.exec(btn->mapToGlobal(pos));
-        });
-        m_pinnedButtons.insert(appId, btn);
-        btn->onEnter = [this, btn, appId] {
-            emit appHovered(appId, btn->mapToGlobal(QPoint(btn->width() / 2, 0)));
-        };
-        btn->onLeave = [this] {
-            emit appHoverLeft();
-        };
-        btn->onFileDropped = [this, appId](const QString &filePath) {
-            emit fileDroppedOnApp(appId, filePath);
-        };
-        btn->onDragHoverRaise = [this, appId] {
-            emit dragHoverRaiseRequested(appId);
-        };
-        btn->onReorderedFrom = [this, appId](const QString &fromId) {
-            reorderPinnedApp(fromId, appId);
-        };
-        btn->onNewInstance = [this, appId](bool asAdmin) {
-            emit launchNewInstanceRequested(appId, asAdmin);
-        };
-        m_centerLayout->addWidget(btn);
-    }
-
-    // Restore the order the user dragged the pinned apps into
-    {
-        const QStringList saved = QSettings("Arento", "ArentoOS").value("taskbar/pinnedOrder").toStringList();
-        QStringList ord;
-        for (const QString &id : saved) {
-            if (m_pinnedOrder.contains(id) && !ord.contains(id)) ord << id;
-        }
-        for (const QString &id : std::as_const(m_pinnedOrder)) {
-            if (!ord.contains(id)) ord << id;
-        }
-        m_pinnedOrder = ord;
-        const int base = m_centerLayout->indexOf(m_taskView) + 1;
-        for (int i = 0; i < m_pinnedOrder.size(); ++i) {
-            if (auto *b = m_pinnedButtons.value(m_pinnedOrder[i], nullptr)) {
-                m_centerLayout->removeWidget(b);
-                m_centerLayout->insertWidget(base + i, b);
-            }
-        }
-    }
+    m_pinnedOrder = pinnedApps();
+    for (const QString &id : std::as_const(m_pinnedOrder))
+        m_centerLayout->addWidget(createPinnedButton(id));
 
     // Overflow (...) button shown automatically when open apps exceed taskbar width
     m_overflowBtn = new QPushButton("\u2026", m_centerBox);
@@ -804,6 +679,209 @@ Taskbar::Taskbar(QWidget *parent)
     QTimer::singleShot(1500, this, &Taskbar::fetchLiveWeather);
 }
 
+QStringList Taskbar::pinnedApps()
+{
+    const QSettings cfg("Arento", "ArentoOS");
+    const QStringList apps = cfg.contains("taskbar/pinnedApps")
+        ? cfg.value("taskbar/pinnedApps").toStringList()
+        : QStringList{"explorer", "browser", "store", "terminal", "settings"};
+    // The order the user dragged the pinned apps into; a new pin comes last
+    QStringList out;
+    for (const QString &id : cfg.value("taskbar/pinnedOrder").toStringList() + apps) {
+        if (apps.contains(id) && !out.contains(id))
+            out << id;
+    }
+    return out;
+}
+
+void Taskbar::setAppPinned(const QString &appId, bool pinned)
+{
+    if (appId.isEmpty() || pinnedApps().contains(appId) == pinned)
+        return;
+    QStringList apps = pinnedApps();
+    if (pinned)
+        apps << appId;
+    else
+        apps.removeAll(appId);
+    QSettings cfg("Arento", "ArentoOS");
+    cfg.setValue("taskbar/pinnedApps", apps);
+    cfg.setValue("taskbar/pinnedOrder", apps);
+    reloadPinnedApps();
+    emit pinnedAppsChanged();
+}
+
+void Taskbar::reloadPinnedApps()
+{
+    const QStringList wanted = pinnedApps();
+    const QStringList shown = m_pinnedButtons.keys();
+    for (const QString &id : shown) {
+        if (wanted.contains(id))
+            continue;
+        TaskbarAppButton *btn = m_pinnedButtons.take(id);
+        m_overflowedButtons.removeAll(btn);
+        m_centerLayout->removeWidget(btn);
+        btn->hide();
+        btn->deleteLater();
+    }
+    m_pinnedOrder = wanted;
+    const int base = m_centerLayout->indexOf(m_taskView) + 1;
+    for (int i = 0; i < m_pinnedOrder.size(); ++i) {
+        const QString &id = m_pinnedOrder.at(i);
+        // The pinned button takes over from the button of the running app
+        if (TaskbarAppButton *running = m_internalAppButtons.take(id)) {
+            m_internalAppOrder.removeAll(id);
+            m_overflowedButtons.removeAll(running);
+            m_centerLayout->removeWidget(running);
+            running->hide();
+            running->deleteLater();
+        }
+        TaskbarAppButton *btn = m_pinnedButtons.value(id, nullptr);
+        if (!btn) {
+            btn = createPinnedButton(id);
+            btn->setDark(m_dark);
+            btn->setLabelMode(m_combineMode == 1, btn->toolTip());
+        } else {
+            m_centerLayout->removeWidget(btn);
+        }
+        m_centerLayout->insertWidget(base + i, btn);
+    }
+    // An app that is still open keeps a button of its own
+    for (auto it = m_windowAppId.cbegin(); it != m_windowAppId.cend(); ++it) {
+        if (!m_pinnedButtons.contains(it.value()))
+            ensureInternalAppButton(it.value(), m_windowTitles.value(it.key()));
+    }
+    setExternalWindows(m_allExternalWindows, m_activeExternalXid);
+}
+
+QString Taskbar::pinIdForWindow(const ExternalWindow &window) const
+{
+    if (!window.mappedAppId.isEmpty() && !AppIndex::isInstalledAppId(window.mappedAppId))
+        return window.mappedAppId;
+    for (const QString &id : m_pinnedOrder) {
+        if (AppIndex::isInstalledAppId(id) && AppIndex::matchesWmClass(m_pinnedEntries.value(id), window.wmClass))
+            return id;
+    }
+    return QString();
+}
+
+void Taskbar::execAppMenu(QMenu &menu, const QPoint &globalPos, const QString &appId, bool endsWithClose)
+{
+    QAction *pin = nullptr;
+    const bool pinned = m_pinnedButtons.contains(appId);
+    if (!appId.isEmpty()) {
+        pin = new QAction(pinned ? QStringLiteral("Losmaken van taakbalk") : QStringLiteral("Aan taakbalk vastmaken"), &menu);
+        // "Venster sluiten" stays the last item, like in Windows
+        menu.insertAction(endsWithClose ? menu.actions().value(menu.actions().size() - 1) : nullptr, pin);
+    }
+    // Afterwards, not from the menu: this removes the button that is showing it
+    if (menu.exec(globalPos) == pin && pin)
+        QTimer::singleShot(0, this, [this, appId, pinned] { setAppPinned(appId, !pinned); });
+}
+
+TaskbarAppButton *Taskbar::createPinnedButton(const QString &appId)
+{
+    const QString tip = AppIndex::nameForPinId(appId);
+    if (AppIndex::isInstalledAppId(appId))
+        m_pinnedEntries.insert(appId, AppIndex::appForPinId(appId));
+    auto *btn = new TaskbarAppButton(appId, AppIndex::iconForPinId(appId, 28), tip, m_centerBox);
+    connect(btn, &QPushButton::clicked, this, [this, appId] {
+        QList<unsigned long> mapped;
+        for (const auto &ew : m_externalWindows) {
+            if (ew.mappedAppId == appId)
+                mapped << ew.xid;
+        }
+        if (!mapped.isEmpty()) {
+            // Several windows of one app: clicking the active one moves on to the next (Windows-like)
+            const int activeIdx = mapped.indexOf(m_activeExternalXid);
+            if (activeIdx >= 0 && mapped.size() > 1)
+                emit externalWindowClicked(mapped.at((activeIdx + 1) % mapped.size()));
+            else
+                emit externalWindowClicked(activeIdx >= 0 ? mapped.at(activeIdx) : mapped.first());
+            return;
+        }
+        int existingId = -1;
+        for (auto it = m_windowAppId.cbegin(); it != m_windowAppId.cend(); ++it) {
+            if (it.value() == appId) {
+                existingId = it.key();
+                if (existingId == m_activeId) break;
+            }
+        }
+        if (existingId != -1)
+            emit windowClicked(existingId);
+        else
+            emit pinnedAppClicked(appId);
+    });
+    connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, appId, tip](const QPoint &pos) {
+        QMenu m(this);
+        // Rich Windows 11 Jump Lists per pinned app
+        if (appId == "explorer") {
+            ContextMenu::addItem(&m, "home", "Thuis", [this] { emit jumpActionRequested("explorer", "home"); });
+            ContextMenu::addItem(&m, "download", "Downloads", [this] { emit jumpActionRequested("explorer", "downloads"); });
+            ContextMenu::addItem(&m, "document", "Documenten", [this] { emit jumpActionRequested("explorer", "documents"); });
+            ContextMenu::addItem(&m, "desktop", "Bureaublad", [this] { emit jumpActionRequested("explorer", "desktop"); });
+            ContextMenu::addItem(&m, "pc", "Deze pc", [this] { emit jumpActionRequested("explorer", "thispc"); });
+            m.addSeparator();
+        } else if (appId == "browser") {
+            ContextMenu::addItem(&m, "new_tab", "Nieuw venster", [this] { emit jumpActionRequested("browser", "new"); });
+            ContextMenu::addItem(&m, "eye", "Nieuw InPrivate-venster", [this] { emit jumpActionRequested("browser", "private"); });
+            m.addSeparator();
+        } else if (appId == "settings") {
+            ContextMenu::addItem(&m, "display", "Beeldscherm", [this] { emit jumpActionRequested("settings", "display"); });
+            ContextMenu::addItem(&m, "sound", "Geluid", [this] { emit jumpActionRequested("settings", "sound"); });
+            ContextMenu::addItem(&m, "network", "Netwerk en internet", [this] { emit jumpActionRequested("settings", "network"); });
+            m.addSeparator();
+        } else if (appId == "store") {
+            m.addAction("Arento Store openen", this, [this] { emit pinnedAppClicked("store"); });
+            m.addSeparator();
+        } else {
+            // External .desktop Jump Lists ([Desktop Action ...])
+            const auto matched = AppIndex::isInstalledAppId(appId)
+                ? QList<DesktopAppEntry>{m_pinnedEntries.value(appId)} : AppIndex::searchApps(tip, 1);
+            if (!matched.isEmpty()) {
+                const auto jActs = AppIndex::desktopActionsForFile(matched.first().desktopFile);
+                for (const auto &ja : jActs) {
+                    // Same Terminal= and Path= handling as the app itself
+                    DesktopAppEntry action = matched.first();
+                    action.execCmd = ja.execCmd;
+                    m.addAction(ja.name, this, [action] { AppIndex::launchApp(action); });
+                }
+                if (!jActs.isEmpty()) m.addSeparator();
+            }
+        }
+        // Windows 11: the app itself (with its icon), then window actions
+        m.addAction(btn->icon(), tip, this, [this, appId] { emit pinnedAppClicked(appId); });
+        int openId = -1;
+        for (auto it = m_windowAppId.cbegin(); it != m_windowAppId.cend(); ++it) {
+            if (it.value() == appId) { openId = it.key(); break; }
+        }
+        if (openId != -1) {
+            m.addSeparator();
+            ContextMenu::addItem(&m, "close", "Venster sluiten", [this, openId] { emit closeWindowRequested(openId); });
+        }
+        execAppMenu(m, btn->mapToGlobal(pos), appId, openId != -1);
+    });
+    m_pinnedButtons.insert(appId, btn);
+    btn->onEnter = [this, btn, appId] {
+        emit appHovered(appId, btn->mapToGlobal(QPoint(btn->width() / 2, 0)));
+    };
+    btn->onLeave = [this] {
+        emit appHoverLeft();
+    };
+    btn->onFileDropped = [this, appId](const QString &filePath) {
+        emit fileDroppedOnApp(appId, filePath);
+    };
+    btn->onDragHoverRaise = [this, appId] {
+        emit dragHoverRaiseRequested(appId);
+    };
+    btn->onReorderedFrom = [this, appId](const QString &fromId) {
+        reorderPinnedApp(fromId, appId);
+    };
+    btn->onNewInstance = [this, appId](bool asAdmin) {
+        emit launchNewInstanceRequested(appId, asAdmin);
+    };
+    return btn;
+}
+
 void Taskbar::updateBatteryTooltip()
 {
     QString batInfo = "Netstroom (100%)";
@@ -917,7 +995,7 @@ void Taskbar::ensureInternalAppButton(const QString &appId, const QString &title
                              [this, ids] {
                                  for (int wid : ids) emit closeWindowRequested(wid);
                              });
-        m.exec(btn->mapToGlobal(pos));
+        execAppMenu(m, btn->mapToGlobal(pos), appId, true);
     });
     btn->onEnter = [this, btn, appId] {
         emit appHovered(appId, btn->mapToGlobal(QPoint(btn->width() / 2, 0)));
@@ -1103,8 +1181,11 @@ QIcon taskbarIconForWindow(const QString &mappedAppId, const QString &wmClass, c
 void Taskbar::setExternalWindows(const QList<ExternalWindow> &windows, unsigned long activeXid)
 {
     m_allExternalWindows = windows;
+    // An installed app that is pinned: its windows belong to the pinned button
+    for (ExternalWindow &ew : m_allExternalWindows)
+        ew.mappedAppId = pinIdForWindow(ew);
     m_externalWindows = filterWindowsForScreen(
-        windows, m_screenRect, m_multiMonitorMode == MultiMonitorMode::OnlyThisScreen);
+        m_allExternalWindows, m_screenRect, m_multiMonitorMode == MultiMonitorMode::OnlyThisScreen);
     // _NET_ACTIVE_WINDOW may point at the shell's own Desktop window (built-in app focused):
     // only treat it as an external activation when it is a tracked client window.
     bool activeIsClient = false;
@@ -1134,7 +1215,12 @@ void Taskbar::setExternalWindows(const QList<ExternalWindow> &windows, unsigned 
                 m.addAction(btn->icon(), btn->toolTip(), this, [this, xid] { emit externalWindowClicked(xid); });
                 m.addSeparator();
                 ContextMenu::addItem(&m, "close", "Venster sluiten", [this, xid] { emit closeExternalWindowRequested(xid); });
-                m.exec(btn->mapToGlobal(pos));
+                QString appId;
+                for (const auto &w : std::as_const(m_externalWindows)) {
+                    if (w.xid == xid)
+                        appId = w.mappedAppId.isEmpty() ? AppIndex::pinIdForApp(AppIndex::appForWmClass(w.wmClass)) : w.mappedAppId;
+                }
+                execAppMenu(m, btn->mapToGlobal(pos), appId, true);
             });
             const QString extId = QString("ext:%1").arg(ew.xid);
             btn->onEnter = [this, btn, extId] {

@@ -1,4 +1,5 @@
 #include "winwindow.h"
+#include "windowsnap.h"
 #include "icons.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -438,10 +439,12 @@ void WinWindow::toggleMaximize()
         return;
     }
     hideSnapFlyout();
+    const bool wasSnapped = m_snapZone != SnapNone;
     m_snapZone = SnapNone;
     QRect target;
     if (!m_maximized) {
-        m_normalGeometry = geometry();
+        if (!wasSnapped || !m_normalGeometry.isValid())
+            m_normalGeometry = geometry(); // a half or quarter is not the size to go back to
         m_maximized = true;
         m_maxBtn->setToolTip("Vorige grootte");
         target = m_workArea.isValid() ? m_workArea : geometry();
@@ -461,29 +464,36 @@ void WinWindow::toggleMaximize()
     }
 }
 
+void WinWindow::restoreNormal()
+{
+    if (m_standalone) {
+        showNormal();
+        return;
+    }
+    if (m_maximized) {
+        toggleMaximize();
+        return;
+    }
+    if (m_snapZone == SnapNone)
+        return;
+    hideSnapFlyout();
+    m_snapZone = SnapNone;
+    applyStyle();
+    if (!m_normalGeometry.isValid())
+        return;
+    auto *anim = new QPropertyAnimation(this, "geometry", this);
+    anim->setDuration(150);
+    anim->setEasingCurve(QEasingCurve::OutCubic);
+    anim->setStartValue(geometry());
+    anim->setEndValue(m_normalGeometry);
+    anim->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
 QRect WinWindow::snapRectFor(SnapZone zone) const
 {
     if (!m_workArea.isValid())
         return geometry();
-    const int x = m_workArea.x();
-    const int y = m_workArea.y();
-    const int w = m_workArea.width();
-    const int h = m_workArea.height();
-
-    switch (zone) {
-    case SnapLeft:          return QRect(x, y, w / 2, h);
-    case SnapRight:         return QRect(x + w / 2, y, w - w / 2, h);
-    case SnapLeftTwoThirds: return QRect(x, y, (w * 2) / 3, h);
-    case SnapRightOneThird: return QRect(x + (w * 2) / 3, y, w - (w * 2) / 3, h);
-    case SnapTopLeft:       return QRect(x, y, w / 2, h / 2);
-    case SnapTopRight:      return QRect(x + w / 2, y, w - w / 2, h / 2);
-    case SnapBottomLeft:    return QRect(x, y + h / 2, w / 2, h - h / 2);
-    case SnapBottomRight:   return QRect(x + w / 2, y + h / 2, w - w / 2, h - h / 2);
-    case SnapLeftThird:     return QRect(x, y, w / 3, h);
-    case SnapCenterThird:   return QRect(x + w / 3, y, w / 3, h);
-    case SnapRightThird:    return QRect(x + (w * 2) / 3, y, w - (w * 2) / 3, h);
-    default:                return geometry();
-    }
+    return zone == SnapNone ? geometry() : WindowSnap::zoneRect(m_workArea, zone);
 }
 
 void WinWindow::snapTo(SnapZone zone, bool emitSignal)

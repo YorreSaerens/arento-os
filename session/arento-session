@@ -19,9 +19,9 @@ esac
 export QT_QPA_PLATFORM=xcb
 # XDG_CURRENT_DESKTOP=Arento: XDG autostart entries with OnlyShowIn=GNOME
 # (tracker-miner, goa, evolution alarm notify, gnome-software, ...) are not
-# meant for this desktop. Nothing in this session runs XDG autostart for them
-# anyway (we start plain `openbox`, not `openbox-session`). Remaining GNOME
-# daemons are D-Bus/systemd activated; see docs/USER_GUIDE.md
+# meant for this desktop. The shell itself starts the other entries once per
+# login (src/autostart.cpp); we start plain `openbox`, not `openbox-session`,
+# so nothing runs them twice. Remaining GNOME daemons are D-Bus/systemd activated; see docs/USER_GUIDE.md
 # ("GNOME-achtergronddiensten") for opt-in `systemctl --user mask` commands.
 # We deliberately do not mask them here: user units are shared with any GNOME
 # session of the same user.
