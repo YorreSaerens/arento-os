@@ -1,5 +1,6 @@
 #include "security.h"
 #include "asyncproc.h"
+#include "powersecurity.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -152,7 +153,34 @@ bool runElevatedCommand(const QString &actionTitle, const QString &program,
     return !timedOut && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
 }
 
-void scanPathWithClamAV(const QString &path, QWidget *parent)
+// Asks what to do with the threats of a scan and reports what could not be moved
+static void offerQuarantine(const QList<PowerSecurity::DetectedThreat> &threats, QWidget *parent)
+{
+    QStringList lines;
+    for (const auto &t : threats)
+        lines << QString("%1\n    %2").arg(t.path, t.name);
+    QMessageBox box(QMessageBox::Warning, "Arento Beveiliging — Bedreiging gedetecteerd!",
+                    QString("%1 bedreiging(en) gevonden. In quarantaine kunnen de bestanden niet meer worden uitgevoerd; "
+                            "je kunt ze later terugzetten of verwijderen via Instellingen › Privacy en beveiliging.").arg(threats.size()),
+                    QMessageBox::NoButton, parent);
+    box.setInformativeText(lines.mid(0, 8).join('\n') + (lines.size() > 8 ? QString("\n… en nog %1").arg(lines.size() - 8) : QString()));
+    box.setTextFormat(Qt::PlainText);
+    auto *quarantine = box.addButton("In quarantaine plaatsen", QMessageBox::AcceptRole);
+    box.addButton("Niets doen", QMessageBox::RejectRole);
+    box.exec();
+    if (box.clickedButton() != quarantine)
+        return;
+    QStringList failed;
+    for (const auto &t : threats) {
+        if (!PowerSecurity::QuarantineManager::quarantineFile(t.path, t.name))
+            failed << t.path;
+    }
+    if (!failed.isEmpty())
+        QMessageBox::warning(parent, "Arento Beveiliging",
+                             "Deze bestanden konden niet in quarantaine worden geplaatst (geen rechten of al verdwenen):\n" + failed.join('\n'));
+}
+
+void scanPathWithClamAV(const QString &path, QWidget *parent, const std::function<void()> &onDone)
 {
     if (QStandardPaths::findExecutable("clamscan").isEmpty()) {
         if (QMessageBox::question(parent, "Arento Beveiliging",
@@ -161,14 +189,22 @@ void scanPathWithClamAV(const QString &path, QWidget *parent)
             QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c",
                 "sudo apt-get update && sudo apt-get install -y clamav && sudo freshclam; read -p 'Klaar. Druk op Enter...'"});
         }
+        if (onDone) onDone();
         return;
     }
     QPointer<QWidget> safeParent(parent);
     QObject *ctx = parent ? static_cast<QObject *>(parent) : static_cast<QObject *>(qApp);
-    AsyncProc::run("clamscan", {"--no-summary", "-r", "--", path}, ctx,
-                   [safeParent, path](int code, const QString &out, const QString &err) {
+    AsyncProc::run("clamscan", {"--no-summary", "--infected", "-r",
+                                "--exclude-dir=^" + QRegularExpression::escape(PowerSecurity::QuarantineManager::quarantineDir()),
+                                "--", path}, ctx,
+                   [safeParent, path, onDone](int code, const QString &out, const QString &err) {
+        if (onDone) onDone();
+        const auto threats = PowerSecurity::parseClamscanThreats(out);
         if (code == 0) {
             QMessageBox::information(safeParent, "Arento Beveiliging", QString("Geen bedreigingen gevonden in:\n%1").arg(path));
+        } else if (code == 1 && !threats.isEmpty()) {
+            offerQuarantine(threats, safeParent);
+            if (onDone && safeParent) onDone(); // the number of quarantined files has changed
         } else if (code == 1) {
             QMessageBox::warning(safeParent, "Arento Beveiliging — Bedreiging gedetecteerd!", out.isEmpty() ? "Malware gedetecteerd." : out);
         } else {
@@ -376,9 +412,11 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
         "Snelle scan (Downloads)", [this] {
             m_scanBar->show();
             m_scanLog->setText("Downloads scannen met ClamAV...");
-            Security::scanPathWithClamAV(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation), this);
-            m_scanBar->hide();
-            refreshStatus();
+            Security::scanPathWithClamAV(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation), this, [this] {
+                m_scanBar->hide();
+                m_scanLog->setText("Klaar.");
+                refreshStatus();
+            });
         }), 0, 1);
 
     // Card 3: App Sandboxing (AppArmor + Flatpak)
@@ -476,7 +514,8 @@ void SecurityCenterApp::refreshStatus()
     // 2. ClamAV status
     m_avStatus->setText(QStandardPaths::findExecutable("clamscan").isEmpty()
         ? "On-demand scanner (ClamAV) optioneel beschikbaar — klik op 'Snelle scan' om te installeren."
-        : "\u2705 ClamAV-scanner gereed — 0 bedreigingen gedetecteerd.");
+        : QString("\u2705 ClamAV-scanner gereed — %1 bestand(en) in quarantaine.")
+              .arg(PowerSecurity::QuarantineManager::entries().size()));
 
     // 3. AppArmor + Flatpak Sandbox
     const bool aa = QDir("/sys/kernel/security/apparmor").exists();

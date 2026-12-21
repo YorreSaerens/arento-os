@@ -36,6 +36,7 @@
 #include "settingsdaemon.h"
 #include "shellipc.h"
 #include "asyncproc.h"
+#include "maintenance.h"
 #include "idlelock.h"
 #include "displaybackend.h"
 #include "fluentchrome.h"
@@ -794,6 +795,9 @@ Desktop::Desktop(QWidget *parent)
 
     // Reserve the taskbar area in the WM work area once the native Desktop window exists
     QTimer::singleShot(0, this, &Desktop::applyTaskbarStrut);
+    // Opslaggevoel schedule and automatic Store updates
+    auto *maintenance = new BackgroundMaintenance(this);
+    connect(maintenance, &BackgroundMaintenance::toastRequested, this, &Desktop::showToast);
     // The mono-audio sink lives in the audio server only: re-create it after sign-in
     SettingsApp::restoreMonoAudio();
 
@@ -1512,11 +1516,36 @@ bool Desktop::takeScreenshot()
             });
             connect(ov, &SnipOverlay::regionCaptured, this, [this, ov](const QPixmap &cropped) {
                 ov->deleteLater();
-                deliverSnip(cropped);
+                if (!m_snipForText) {
+                    deliverSnip(cropped);
+                    return;
+                }
+                finishSnipFlow(false); // no knipsel for a Knipprogramma that joined this capture
+                SnippingToolApp::recognizeText(cropped.toImage(), this, [this](bool ok, const QString &text) {
+                    if (!ok) {
+                        showToast("Tekst-extractor", "Tekstherkenning is mislukt of duurde te lang.");
+                    } else if (text.isEmpty()) {
+                        showToast("Tekst-extractor", "Geen tekst herkend in deze selectie.");
+                    } else {
+                        QApplication::clipboard()->setText(text);
+                        showToast("Tekst-extractor", "De tekst staat op het klembord.");
+                    }
+                });
             });
         });
     });
     return true;
+}
+
+void Desktop::extractTextFromScreen()
+{
+    if (m_snipFlowActive || (m_lockScreen && m_lockScreen->isEngaged()))
+        return;
+    if (QStandardPaths::findExecutable("tesseract").isEmpty()) {
+        showToast("Tekst-extractor", "Installeer 'tesseract-ocr' om tekst op het scherm te herkennen.");
+        return;
+    }
+    m_snipForText = takeScreenshot();
 }
 
 bool Desktop::takeFullScreenshot()
@@ -1548,6 +1577,7 @@ bool Desktop::takeFullScreenshot()
 void Desktop::finishSnipFlow(bool captured, const QString &error)
 {
     m_snipFlowActive = false;
+    m_snipForText = false;
     m_snipOverlay.clear();
     const QList<QPointer<SnippingToolApp>> requesters = m_snipRequesters;
     m_snipRequesters.clear();
@@ -4928,6 +4958,10 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         }
     } else if ((mods & Qt::MetaModifier) && (mods & Qt::ShiftModifier) && e->key() == Qt::Key_S) {
         takeScreenshot();
+    } else if ((mods & Qt::MetaModifier) && (mods & Qt::ShiftModifier) && e->key() == Qt::Key_T) {
+        extractTextFromScreen();
+    } else if ((mods & Qt::MetaModifier) && (mods & Qt::AltModifier) && e->key() == Qt::Key_A) {
+        openAiAssistant();
     } else if ((mods & Qt::MetaModifier) && (mods & Qt::ShiftModifier) && e->key() == Qt::Key_C) {
         openColorPicker();
     } else if ((mods & Qt::MetaModifier) && (mods & Qt::ShiftModifier) && e->key() == Qt::Key_M) {

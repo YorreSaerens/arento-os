@@ -878,7 +878,7 @@ void StoreAppV2::showLibraryPage()
     auto *ucl = new QVBoxLayout(updCard);
     ucl->setContentsMargins(16, 12, 16, 12);
     ucl->setSpacing(6);
-    auto *autoUpd = new QCheckBox("Automatische app-updates op de achtergrond inschakelen", updCard);
+    auto *autoUpd = new QCheckBox("Flatpak-apps elke dag automatisch bijwerken (niet via een verbinding met datalimiet)", updCard);
     autoUpd->setChecked(QSettings("Arento", "ArentoOS").value("store/autoUpdate", true).toBool());
     connect(autoUpd, &QCheckBox::toggled, this, [](bool on) {
         QSettings("Arento", "ArentoOS").setValue("store/autoUpdate", on);

@@ -3191,8 +3191,8 @@ WidgetsPopup::WidgetsPopup(QWidget *parent)
     connect(addWidBtn, &QPushButton::clicked, this, [this, addWidBtn] {
         QMenu m(addWidBtn);
         const QList<QPair<QString, QString>> catalog = {
-            {"weather", "Weer"}, {"stocks", "Beurskoersen & Media"}, {"sysmon", "CPU/GPU-grafiek (Live)"},
-            {"todo", "Takenlijst (To-Do)"}, {"pomodoro", "Pomodoro-timer"}, {"sports", "Sportuitslagen"},
+            {"weather", "Weer"}, {"media", "Mediabediening"}, {"sysmon", "CPU/GPU-grafiek (Live)"},
+            {"todo", "Takenlijst (To-Do)"}, {"pomodoro", "Pomodoro-timer"},
             {"rss", "Eigen RSS-feed"}
         };
         for (const auto &c : catalog) {
@@ -3209,8 +3209,8 @@ WidgetsPopup::WidgetsPopup(QWidget *parent)
     bl->addLayout(headRow);
 
     QSettings wCfg("Arento", "ArentoOS");
-    const QStringList defOrder = {"weather", "stocks", "sysmon", "todo", "pomodoro", "sports", "rss"};
-    m_widgetOrder = wCfg.value("widgets/order", defOrder).toStringList();
+    const QStringList defOrder = {"weather", "media", "sysmon", "todo", "pomodoro", "rss"};
+    m_widgetOrder = knownWidgets(wCfg.value("widgets/order", defOrder).toStringList());
     m_rssUrl = wCfg.value("widgets/rssUrl", "https://feeds.nos.nl/nosnieuwsalgemeen").toString();
     for (const QString &id : defOrder)
         m_widgetSizes.insert(id, wCfg.value("widgets/size_" + id, int(WidgetSize::Medium)).toInt());
@@ -3260,6 +3260,18 @@ WidgetsPopup::WidgetsPopup(QWidget *parent)
 
     hl->addWidget(rail);
     hl->addWidget(board, 1);
+}
+
+QStringList WidgetsPopup::knownWidgets(const QStringList &saved)
+{
+    static const QStringList known = {"weather", "media", "sysmon", "todo", "pomodoro", "rss"};
+    QStringList ids;
+    for (const QString &s : saved) {
+        const QString id = s == QLatin1String("stocks") ? QStringLiteral("media") : s;
+        if (known.contains(id) && !ids.contains(id))
+            ids << id;
+    }
+    return ids;
 }
 
 void WidgetsPopup::setWidgetEnabled(const QString &id, bool enabled)
@@ -3314,11 +3326,10 @@ QWidget *WidgetsPopup::buildWidgetCard(const QString &id, QWidget *parent)
     auto *hdr = new QHBoxLayout;
     QString title = id;
     if (id == "weather") title = "Weer";
-    else if (id == "stocks") title = "Beurskoersen & Media";
+    else if (id == "media") title = "Mediabediening";
     else if (id == "sysmon") title = "CPU / GPU-grafiek (Live)";
     else if (id == "todo") title = "Takenlijst";
     else if (id == "pomodoro") title = "Pomodoro-timer";
-    else if (id == "sports") title = "Sportuitslagen";
     else if (id == "rss") title = "Eigen RSS-feed";
 
     auto *tl = new QLabel("<b>" + title + "</b>", card);
@@ -3344,14 +3355,6 @@ QWidget *WidgetsPopup::buildWidgetCard(const QString &id, QWidget *parent)
     hdr->addWidget(optBtn);
     vl->addLayout(hdr);
 
-    auto notConnected = [card](const QString &what) {
-        auto *nc = new QLabel(QString("<span style='color:#71717a;'>Niet verbonden — voeg een bron toe</span><br>"
-                                      "<span style='color:#a1a1aa;font-size:10px;'>%1</span>").arg(what), card);
-        nc->setWordWrap(true);
-        nc->setObjectName("widgetNotConnected");
-        return nc;
-    };
-
     if (id == "weather") {
         auto *wt = new QHBoxLayout;
         auto *wi = new QLabel(card);
@@ -3366,8 +3369,7 @@ QWidget *WidgetsPopup::buildWidgetCard(const QString &id, QWidget *parent)
         m_weatherFcLbl->setStyleSheet("font-size: 11px;");
         vl->addWidget(m_weatherFcLbl);
         applyWeatherLabels();
-    } else if (id == "stocks") {
-        vl->addWidget(notConnected("Beurskoersen vereisen een externe databron (geen gratis bron zonder API-sleutel)."));
+    } else if (id == "media") {
         auto *medRow = new QHBoxLayout;
         auto *bPrev = new QPushButton("\u23EE", card); bPrev->setFixedSize(30, 26);
         auto *bPlay = new QPushButton("\u23EF", card); bPlay->setFixedSize(32, 26);
@@ -3460,8 +3462,6 @@ QWidget *WidgetsPopup::buildWidgetCard(const QString &id, QWidget *parent)
         pr->addWidget(startB);
         pr->addWidget(rstB);
         vl->addLayout(pr);
-    } else if (id == "sports") {
-        vl->addWidget(notConnected("Sportuitslagen vereisen een externe databron."));
     } else if (id == "rss") {
         auto *rssRow = new QHBoxLayout;
         auto *rssEdit = new QLineEdit(m_rssUrl, card);

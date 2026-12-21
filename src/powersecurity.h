@@ -61,9 +61,17 @@ public:
     static bool quarantineFile(const QString &filePath, const QString &threatName, const QString &quarantineDir = QString());
     static bool restoreFile(const QString &id);
     static bool deletePermanently(const QString &id);
-    static QList<QuarantineEntry> entries();
+    static QList<QuarantineEntry> entries(); // read from disk: scans run in other Arento processes too
+    static QString quarantineDir();
     static void clearForTests();
 };
+
+struct DetectedThreat {
+    QString path;
+    QString name;
+};
+// "<path>: <name> FOUND" lines of clamscan
+QList<DetectedThreat> parseClamscanThreats(const QString &output);
 
 struct SmartScreenVerdict {
     bool trusted = true;

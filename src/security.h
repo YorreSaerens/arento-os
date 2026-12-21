@@ -2,6 +2,7 @@
 #include <QWidget>
 #include <QDialog>
 #include <QString>
+#include <functional>
 
 class QLabel;
 class QPushButton;
@@ -14,8 +15,9 @@ bool runElevatedCommand(const QString &actionTitle, const QString &program,
                         const QStringList &args, QWidget *parent = nullptr,
                         QString *outputOut = nullptr, int timeoutMs = 120000);
 
-// Scan a file or directory with ClamAV (clamscan)
-void scanPathWithClamAV(const QString &path, QWidget *parent = nullptr);
+// Scan a file or directory with ClamAV (clamscan); offers to quarantine what it finds.
+// onDone runs when the scan has ended or could not start, and again after quarantining.
+void scanPathWithClamAV(const QString &path, QWidget *parent = nullptr, const std::function<void()> &onDone = {});
 
 // Verify Windows Hello PIN (SHA-256 salted hash in QSettings)
 bool hasPinConfigured();

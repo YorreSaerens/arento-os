@@ -12,8 +12,8 @@
 | `Win + Tab` | Taakweergave & Virtuele bureaubladen |
 | `Win + Z` | Snap Layouts openen |
 | `Win + Shift + S` | Knipprogramma Pro |
-| `Win + Shift + T` | Tekst-extractor (OCR) |
-| `Win + Alt + A` | Arento AI Context-actie |
+| `Win + Shift + T` | Tekst-extractor: selecteer een gebied, de tekst komt op het klembord (OCR) |
+| `Win + Alt + A` | Arento AI openen |
 | `F3` (in Verkenner) | Split-view aan/uit |
 | `Ctrl + Z` / `Ctrl + Y` | Ongedaan maken / Opnieuw |
 
@@ -23,7 +23,7 @@
 
 ## Probleemoplossing
 - **Logboeken bekijken**: Open *Logboeken* (`journalctl`) vanuit het Startmenu.
-- **Herstelmodus**: Kies *Arento Herstelmodus (WinRE / GRUB-Btrfs)* in het GRUB-opstartmenu voor opstartreparatie of Timeshift-snapshot-herstel.
+- **Herstelmodus**: Houd `Shift` ingedrukt tijdens het opstarten voor het GRUB-menu en kies *Geavanceerde opties* › *recovery mode*. Een Timeshift-herstelpunt zet je terug in Timeshift zelf of met `sudo timeshift --restore` in een terminal.
 - **Win-toetsen doen niets / foutmelding "kfmclient"**: een standaard Openbox-`rc.xml` bindt `Win + E` aan `kfmclient`. `arento-session` vervangt zo'n bestand bij de volgende aanmelding door `/etc/xdg/arento/openbox/rc.xml` (zonder Win-sneltoetsen); het oude bestand blijft bewaard als `~/.config/openbox/rc.xml.pre-arento`.
 - **Geen vervaging (blur)**: picom gebruikt de GLX-backend met dual_kawase-blur alleen bij hardware-OpenGL (`mesa-utils` vereist voor de detectie). In VM's zonder 3D-versnelling valt hij veilig terug op `xrender` zonder blur. Forceer met `ARENTO_PICOM_BACKEND=xrender` of `glx` in `~/.config/arento/locale.env`.
 

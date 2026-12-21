@@ -4424,20 +4424,50 @@ void Explorer::showProperties()
     dl->addStretch();
     tabs->addTab(tDet, "Details");
 
-    // Tab 4: Vorige versies (Timeshift / Btrfs snapshots)
+    // Tab 4: Vorige versies (Timeshift snapshots)
     auto *tVer = new QWidget(tabs);
     auto *vvl = new QVBoxLayout(tVer);
-    vvl->addWidget(new QLabel("<b>Vorige versies (Timeshift / Btrfs-snapshots)</b>", tVer));
-    const QDir snapDir("/timeshift/snapshots");
-    if (snapDir.exists()) {
-        const auto snaps = snapDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
-        vvl->addWidget(new QLabel(snaps.isEmpty()
-            ? "Geen snapshots gevonden in /timeshift/snapshots."
-            : QString("%1 herstelpunt(en) beschikbaar:\n• %2").arg(snaps.size()).arg(snaps.mid(0, 6).join("\n• ")), tVer));
-    } else {
-        vvl->addWidget(new QLabel("Geen lokale Timeshift-snapshots gevonden.\nMaak een herstelpunt aan via Instellingen › Systeem › Systeemherstel.", tVer));
-    }
-    vvl->addStretch();
+    vvl->addWidget(new QLabel("<b>Vorige versies uit Timeshift-herstelpunten</b>", tVer));
+    auto *verList = new QListWidget(tVer);
+    verList->setAccessibleName("Vorige versies");
+    auto *verStatus = new QLabel("Vorige versies zoeken...", tVer);
+    verStatus->setWordWrap(true);
+    auto *verBtn = new QPushButton(fi.isDir() ? "Map openen" : "Kopie terugzetten", tVer);
+    verBtn->setEnabled(false);
+    vvl->addWidget(verList, 1);
+    vvl->addWidget(verStatus);
+    vvl->addWidget(verBtn, 0, Qt::AlignLeft);
+    auto versions = std::make_shared<QList<ExplorerExtras::FileVersion>>();
+    AsyncTask::run(tVer, [path] { return ExplorerExtras::previousVersions(path); },
+                   [versions, verList, verStatus](const QList<ExplorerExtras::FileVersion> &found) {
+        *versions = found;
+        for (const auto &v : found)
+            verList->addItem(QString("%1   (%2, herstelpunt %3)")
+                .arg(v.modified.toString("dd-MM-yyyy HH:mm"), formatSize(v.size), v.snapshot));
+        verStatus->setText(found.isEmpty()
+            ? QStringLiteral("Geen vorige versies gevonden. Timeshift slaat persoonlijke mappen standaard niet op; "
+                             "dat kun je in Timeshift zelf aanzetten.")
+            : QStringLiteral("Een teruggezette kopie komt naast het huidige bestand te staan."));
+    });
+    connect(verList, &QListWidget::currentRowChanged, verBtn, [verBtn](int row) { verBtn->setEnabled(row >= 0); });
+    connect(verBtn, &QPushButton::clicked, tVer, [versions, verList, verStatus, verBtn, path, isDir = fi.isDir()] {
+        const int row = verList->currentRow();
+        if (row < 0 || row >= versions->size())
+            return;
+        const ExplorerExtras::FileVersion version = versions->at(row);
+        if (isDir) {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(version.path));
+            return;
+        }
+        verBtn->setEnabled(false);
+        verStatus->setText("Kopie terugzetten...");
+        AsyncTask::run(verStatus, [version, path] { return ExplorerExtras::restoreVersionCopy(version, path); },
+                       [verStatus, verBtn](const QString &copy) {
+            verBtn->setEnabled(true);
+            verStatus->setText(copy.isEmpty() ? QStringLiteral("Terugzetten is mislukt (geen rechten of te weinig ruimte).")
+                                              : "Teruggezet als " + QFileInfo(copy).fileName());
+        });
+    });
     tabs->addTab(tVer, "Vorige versies");
 
     vl->addWidget(tabs, 1);

@@ -80,6 +80,10 @@ add_library(arento_core STATIC
     src/x11tracker.h
     src/taskmanager.cpp
     src/taskmanager.h
+    src/appusage.cpp
+    src/appusage.h
+    src/maintenance.cpp
+    src/maintenance.h
     src/apps.cpp
     src/apps.h
     src/store.cpp

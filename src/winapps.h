@@ -1,6 +1,8 @@
 #pragma once
 #include <QWidget>
+#include <QImage>
 #include <QPixmap>
+#include <functional>
 #include <QPoint>
 #include <QRect>
 #include <QColor>
@@ -74,6 +76,10 @@ public:
     static QString uniqueSnipPath(const QString &dir, const QDateTime &when);
     // Writes the PNG through QSaveFile: true only when the file is complete on disk
     static bool saveSnipPng(const QPixmap &snip, const QString &path);
+    // Text in a picture through tesseract, without waiting. ok is false when tesseract is
+    // missing, fails or takes too long; not called once context is gone.
+    static void recognizeText(const QImage &image, QObject *context,
+                              const std::function<void(bool ok, const QString &text)> &done);
 
 signals:
     // fullScreen: capture the whole screen at once instead of a rectangle selection
