@@ -1,8 +1,10 @@
 #pragma once
 #include <QWidget>
 #include <QColor>
+#include <QHash>
 #include <QMap>
 #include <QList>
+#include "appindex.h"
 #include "x11tracker.h"
 #include "snihost.h"
 
@@ -12,6 +14,7 @@ class QTimer;
 class QHBoxLayout;
 class TaskbarAppButton;
 class QDateTime;
+class QMenu;
 
 // Icon the taskbar shows for an app window (built-in app id, else WM_CLASS lookup).
 QIcon taskbarIconForWindow(const QString &mappedAppId, const QString &wmClass, const QString &title);
@@ -58,6 +61,11 @@ public:
     int combineMode() const { return m_combineMode; }
     bool reorderPinnedApp(const QString &fromAppId, const QString &toAppId);
     QStringList pinnedOrder() const { return m_pinnedOrder; }
+    // Saved pins, in taskbar order: built-in app ids and installed apps (AppIndex::pinIdForApp)
+    static QStringList pinnedApps();
+    void setAppPinned(const QString &appId, bool pinned);
+    // Shows the saved pins (another taskbar changed them)
+    void reloadPinnedApps();
     void setExternalTrayItems(const QList<SniTrayItem> &items);
     void setTrayItemOverflow(const QString &service, bool inOverflow);
     bool isTrayItemOverflow(const QString &service) const;
@@ -94,6 +102,7 @@ signals:
     void searchClicked();
     void taskViewClicked();
     void pinnedAppClicked(const QString &appId);
+    void pinnedAppsChanged();
     void chevronClicked();
     void langClicked();
     void quickSettingsClicked();
@@ -139,6 +148,11 @@ private:
     void rebuildSniTray();
     void ensureInternalAppButton(const QString &appId, const QString &title);
     int pickWindowForApp(const QString &appId) const;
+    TaskbarAppButton *createPinnedButton(const QString &appId);
+    // Pinned (or built-in) app this window belongs to, else empty
+    QString pinIdForWindow(const ExternalWindow &window) const;
+    // Adds "Aan taakbalk vastmaken" / "Losmaken van taakbalk" and shows the menu
+    void execAppMenu(QMenu &menu, const QPoint &globalPos, const QString &appId, bool endsWithClose);
 
     // Left: Widgets / Weather pill
     QPushButton *m_widgetsBtn;
@@ -153,6 +167,7 @@ private:
     QPushButton *m_overflowBtn = nullptr;
     QMap<QString, TaskbarAppButton *> m_pinnedButtons;
     QStringList m_pinnedOrder;
+    QHash<QString, DesktopAppEntry> m_pinnedEntries; // pinned installed apps
     QList<TaskbarAppButton *> m_overflowedButtons;
 
     // Right: Chevron, Language, Unified Quick Settings pill, Unified Clock+Bell pill, Show Desktop sliver

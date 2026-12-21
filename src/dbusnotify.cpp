@@ -52,12 +52,31 @@ bool DbusNotificationServer::isAppMuted(const QString &appName)
     return list.contains(appName.trimmed().toLower());
 }
 
+QStringList DbusNotificationServer::seenApps()
+{
+    return QSettings("Arento", "ArentoOS").value("notifications/seenApps").toStringList();
+}
+
+void DbusNotificationServer::rememberApp(const QString &appName)
+{
+    // Any program can send any name: keep the list and its lines short
+    const QString name = appName.simplified().left(64);
+    QStringList apps = seenApps();
+    if (name.isEmpty() || apps.contains(name, Qt::CaseInsensitive))
+        return;
+    apps << name;
+    while (apps.size() > 50)
+        apps.removeFirst();
+    QSettings("Arento", "ArentoOS").setValue("notifications/seenApps", apps);
+}
+
 uint DbusNotificationServer::Notify(const QString &appName, uint replacesId, const QString &,
                                     const QString &summary, const QString &body, const QStringList &actions,
                                     const QVariantMap &, int expireTimeout)
 {
     const QString resolvedApp = appName.isEmpty() ? "Systeem" : appName;
     const QString title = summary.isEmpty() ? resolvedApp : summary;
+    rememberApp(resolvedApp);
 
     uint id = 0;
     if (replacesId > 0 && m_active.contains(replacesId)) {
@@ -111,7 +130,7 @@ bool DbusNotificationServer::isDndScheduleActive(const QTime &now)
     const int startH = cfg.value("notifications/dndStartHour", 23).toInt();
     const int endH   = cfg.value("notifications/dndEndHour", 7).toInt();
     const int h = now.hour();
-    if (startH > endH)
+    if (startH >= endH)
         return (h >= startH || h < endH);
     return (h >= startH && h < endH);
 }

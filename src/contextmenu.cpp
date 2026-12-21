@@ -360,8 +360,10 @@ QMenu *buildMenu(QWidget *parent, const QString &sizeKey, const QString &sortKey
     menu->addSeparator();
     QMenu *nw = ContextMenu::addSubmenu(menu, QStringLiteral("add"), QStringLiteral("Nieuw"));
     ContextMenu::addItem(nw, QStringLiteral("folder"), QStringLiteral("Map"), h.newFolder);
+    ContextMenu::addItem(nw, QStringLiteral("link"), QStringLiteral("Snelkoppeling"), h.newShortcut);
     nw->addSeparator();
-    ContextMenu::addItem(nw, QStringLiteral("document"), QStringLiteral("Tekstdocument"), h.newTextFile);
+    for (const NewFile::Kind &kind : NewFile::kinds())
+        ContextMenu::addItem(nw, kind.icon, kind.label, [h, kind] { if (h.newFile) h.newFile(kind); });
     menu->addSeparator();
     ContextMenu::addItem(menu, QStringLiteral("display"), QStringLiteral("Beeldscherminstellingen"), h.displaySettings);
     ContextMenu::addItem(menu, QStringLiteral("brush"), QStringLiteral("Persoonlijke instellingen"), h.personalization);

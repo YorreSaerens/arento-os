@@ -39,7 +39,12 @@ public:
     void closeWindow(unsigned long xid) const;
     void minimizeAll();
     void setShowingDesktop(bool show);
-    void snapWindow(unsigned long xid, const QRect &targetRect) const;
+    // snapped: fills a part of the screen (square corners); false for a free position
+    void snapWindow(unsigned long xid, const QRect &targetRect, bool snapped = true) const;
+    // The window with its title bar and borders, in global logical pixels
+    QRect frameGeometry(unsigned long xid) const;
+    // Drops the maximized state: the window manager puts the earlier size back
+    void unmaximizeWindow(unsigned long xid) const;
     // Live preview of an app window. A window that cannot be grabbed right now (minimized)
     // returns the last preview taken while it was visible, or an empty pixmap.
     QPixmap captureWindowThumbnail(unsigned long xid, const QSize &maxSize = QSize(220, 130)) const;
@@ -65,6 +70,7 @@ signals:
 
 private:
     void poll();
+    QMargins frameMargins(unsigned long xid) const; // native pixels
 
     struct Impl;
     Impl *d;

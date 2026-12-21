@@ -1,6 +1,7 @@
 #pragma once
 #include <functional>
 #include <QWidget>
+#include <QHash>
 #include <QMap>
 #include <QPixmap>
 #include <QList>
@@ -9,7 +10,10 @@
 #include <QRect>
 #include <QSet>
 #include <QPointer>
+#include <QElapsedTimer>
+#include "newfile.h"
 #include "powertoys.h"
+#include "windowsnap.h"
 
 class Taskbar;
 class StartMenu;
@@ -108,9 +112,11 @@ private:
     void closeActiveWindow();
     bool desktopHasFocus() const;
     void promptDesktopName(const QString &title, const QString &initial,
-                           const std::function<void(const QString &)> &done);
+                           const std::function<void(const QString &)> &done,
+                           const QString &label = QStringLiteral("Naam:"));
     void newDesktopFolder();
-    void newDesktopTextFile();
+    void newDesktopFile(const NewFile::Kind &kind);
+    void newDesktopShortcut();
     void fillClassicDesktopMenu(class QMenu *menu);
     void showWinXMenu();
     void runWinXAction(const QString &action);
@@ -120,7 +126,12 @@ private:
     void minimizeAllWindows();
     void restoreMinimizedAll();
     void minimizeOtherWindows();
-    void minimizeOrRestoreActive();
+    // The external window that has the keyboard, 0 when it is one of ours
+    unsigned long activeExternalWindow() const;
+    QRect screenWorkArea(QScreen *screen) const; // without the taskbar, global coordinates
+    // Win+arrow and Win+Shift+Left/Right on the window that has the keyboard
+    void snapActiveWindow(WindowSnap::Direction direction);
+    void moveActiveWindowToScreen(int step);
     void addVirtualDesktop();
     void closeCurrentVirtualDesktop();
     void bringBuiltinWindowToFront(int id);
@@ -133,6 +144,8 @@ private:
     void hidePopups();
     void placeChildren();
     void rebuildDesktopIcons();
+    // Columns from top to bottom over the whole work area; what does not fit is behind "Nog N items"
+    void layoutDesktopIcons();
     void createTrayPopups();
     void openExplorerAt(const QString &path = QString());
     void openSettings();
@@ -180,6 +193,18 @@ private:
     // false: a capture in the other mode is running, so this request gets no knipsel
     bool takeScreenshot();
     bool takeFullScreenshot();
+    // Win+PrtScn: the whole screen to Schermafbeeldingen and the clipboard
+    void saveScreenshot();
+    // Alt+PrtScn: the active window to the clipboard
+    void copyActiveWindowScreenshot();
+    // Path of the PNG in Schermafbeeldingen, empty when saving failed
+    static QString saveSnip(const QPixmap &snip);
+    // Win+P
+    void showProjectMenu();
+    // Win+Space
+    void nextKeyboardLayout();
+    // Win+Ctrl+Enter
+    void toggleScreenReader();
     // Win+Shift+T: select a region and put the text in it on the clipboard
     void extractTextFromScreen();
     // Copies, saves and opens a captured knipsel in the Knipprogramma
@@ -238,6 +263,18 @@ private:
     X11WindowTracker *m_x11 = nullptr;
     QWidget *m_iconArea;
     QList<QToolButton *> m_desktopIcons;
+    QToolButton *m_moreDesktopIcons = nullptr;
+    int m_desktopItemCount = 0; // also the items without a button of their own
+    struct ExternalSnap {
+        WinWindow::SnapZone zone = WinWindow::SnapNone;
+        bool maximized = false;
+        QRect rect;          // where the last shortcut put it
+        QRect normal;        // free position to go back to
+        QElapsedTimer since; // the tracker needs up to half a second to see the new position
+    };
+    // State of an external window: just after a shortcut what that did, else read from its position
+    ExternalSnap externalSnap(unsigned long xid) const;
+    QHash<unsigned long, ExternalSnap> m_extSnaps;
     QMap<int, WinWindow *> m_windows;
     QMap<int, QString> m_windowAppIds;
     QMap<int, int> m_windowDesktop;
@@ -343,6 +380,6 @@ private:
     bool m_colorCapturePending = false;
     bool m_screenCastPending = false;
     QPointer<SnipOverlay> m_snipOverlay;
-    // Primary screen as a pixmap (empty with an error text when that is not possible)
-    void captureScreen(const std::function<void(const QPixmap &, const QString &)> &done);
+    // A screen (default: the primary one) as a pixmap, empty with an error text when that is not possible
+    void captureScreen(const std::function<void(const QPixmap &, const QString &)> &done, QScreen *screen = nullptr);
 };

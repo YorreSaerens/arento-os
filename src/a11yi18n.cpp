@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QLabel>
 #include <QLineEdit>
+#include <QSaveFile>
 #include <QSettings>
 
 namespace A11yI18n {
@@ -116,11 +117,20 @@ bool isMousePointerLocatorEnabled()
     return QSettings("Arento", "ArentoOS").value("a11y/mouseLocatorCtrl", false).toBool();
 }
 
-void setCursorSizeAndColor(int sizePx, const QColor &color)
+bool setCursorSize(int sizePx)
 {
-    QSettings s("Arento", "ArentoOS");
-    s.setValue("a11y/cursorSize", qBound(24, sizePx, 96));
-    s.setValue("a11y/cursorColor", color.name());
+    const int size = qBound(24, sizePx, 96);
+    const QString dir = QDir::homePath() + QStringLiteral("/.config/arento");
+    if (!QDir().mkpath(dir))
+        return false;
+    QSaveFile env(dir + QStringLiteral("/cursor.env"));
+    if (!env.open(QIODevice::WriteOnly | QIODevice::Text))
+        return false;
+    env.write(QStringLiteral("export XCURSOR_SIZE=%1\n").arg(size).toUtf8());
+    if (!env.commit())
+        return false;
+    QSettings("Arento", "ArentoOS").setValue("a11y/cursorSize", size);
+    return true;
 }
 
 int cursorSizePx()

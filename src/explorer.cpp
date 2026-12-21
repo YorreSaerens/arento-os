@@ -773,11 +773,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
 
     connect(btnNew, &QPushButton::clicked, this, [this, btnNew] {
         QMenu m(this);
-        QAction *folderAct = m.addAction("Map", this, &Explorer::newFolder);
-        folderAct->setIcon(WinIcons::folder(16));
-        m.addSeparator();
-        QAction *textAct = m.addAction("Tekstdocument", this, &Explorer::newTextFile);
-        textAct->setIcon(WinIcons::fileDoc(16));
+        fillNewMenu(&m);
         m.exec(btnNew->mapToGlobal(QPoint(0, btnNew->height())));
     });
     connect(btnCut, &QPushButton::clicked, this, [this] { copySelected(true); });
@@ -1323,6 +1319,29 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         auto *sc = new QShortcut(ns.first, this);
         sc->setContext(Qt::WidgetWithChildrenShortcut);
         connect(sc, &QShortcut::activated, this, ns.second);
+    }
+    // Real shortcuts, not keyPressEvent(): the file view would use some of these keys itself.
+    // A text field keeps Backspace, Shift+Delete and its other editing keys.
+    auto addShortcut = [this](const QKeySequence &keys, std::function<void()> run) {
+        auto *sc = new QShortcut(keys, this);
+        sc->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(sc, &QShortcut::activated, this, [run] { run(); });
+    };
+    addShortcut(QKeySequence(Qt::Key_Backspace), [this] { goBack(); });
+    addShortcut(QKeySequence(Qt::SHIFT | Qt::Key_Delete), [this] { deletePermanently(); });
+    addShortcut(QKeySequence(Qt::ALT | Qt::Key_D), [this] { focusAddressBar(); });
+    addShortcut(QKeySequence(Qt::Key_F4), [this] { focusAddressBar(); });
+    addShortcut(QKeySequence(Qt::Key_F6), [this] { focusNextPane(); });
+    addShortcut(QKeySequence(Qt::Key_F11), [this] { toggleFullScreen(); });
+    addShortcut(QKeySequence(Qt::CTRL | Qt::Key_Tab), [this] { stepTab(+1); });
+    addShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Tab), [this] { stepTab(-1); });
+    for (int n = 1; n <= 9; ++n) {
+        // Ctrl+9 is the last tab, like in Windows and in browsers
+        addShortcut(QKeySequence(Qt::CTRL | static_cast<Qt::Key>(Qt::Key_0 + n)), [this, n] {
+            const int index = n == 9 ? m_tabs->count() - 1 : n - 1;
+            if (index < m_tabs->count())
+                m_tabs->setCurrentIndex(index);
+        });
     }
     // Ctrl+W while the tab bar has focus: the strip lives in the WinWindow title bar, so the
     // key would never reach Explorer::keyPressEvent(). The shortcut belongs to the strip and
@@ -2036,12 +2055,7 @@ void Explorer::keyPressEvent(QKeyEvent *event)
             m_searchEdit->selectAll();
             return;
         }
-        if (event->key() == Qt::Key_L) {
-            m_pathStack->setCurrentIndex(1);
-            m_pathEdit->selectAll();
-            m_pathEdit->setFocus();
-            return;
-        }
+        if (event->key() == Qt::Key_L) { focusAddressBar(); return; }
     }
     QWidget::keyPressEvent(event);
 }
@@ -3652,9 +3666,7 @@ void Explorer::buildBackgroundContextMenu(QMenu *menu)
     if (canWrite) {
         menu->addSeparator();
         QMenu *nw = ContextMenu::addSubmenu(menu, "add", "Nieuw");
-        ContextMenu::addItem(nw, "folder", "Map", [this] { newFolder(); }, "Ctrl+Shift+N");
-        nw->addSeparator();
-        ContextMenu::addItem(nw, "document", "Tekstdocument", [this] { newTextFile(); });
+        fillNewMenu(nw);
         menu->addSeparator();
         // Properties of the folder itself: a right-click on empty space drops the selection
         ContextMenu::addItem(menu, "properties", "Eigenschappen", [this] {
@@ -3720,6 +3732,7 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
         menu.addAction("Pad kopiëren", this, &Explorer::shareSelected);
         menu.addAction("Delen...", this, [this, path] { showShareMenu(path); });
         menu.addAction("Naam wijzigen", this, &Explorer::renameSelected);
+        menu.addAction("Snelkoppeling maken", this, &Explorer::createShortcuts);
         menu.addAction("Verwijderen", this, &Explorer::deleteSelected);
         if (lower.endsWith(".zip") || lower.endsWith(".tar") || lower.endsWith(".tar.gz")
             || lower.endsWith(".tar.xz") || lower.endsWith(".tgz") || lower.endsWith(".7z")
@@ -3852,7 +3865,7 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
         menu.addAction("Opnieuw (Ctrl+Y)", this, &Explorer::redoLastAction);
     const QString newDir = realTarget ? folderTarget : targetDir;
     menu.addAction("Nieuwe map", this, [this, newDir] { newFolderIn(newDir); });
-    menu.addAction("Nieuw tekstdocument", this, [this, newDir] { newTextFileIn(newDir); });
+    fillNewMenu(menu.addMenu("Nieuw"), newDir);
     menu.addSeparator();
     menu.addAction("Contextmenu aanpassen (24H2)...", this, &Explorer::showCustomizeContextMenuDialog);
 }
@@ -3898,27 +3911,96 @@ void Explorer::newFolderIn(const QString &dir)
         createFolderIn(target, name);
 }
 
-void Explorer::newTextFile()
+void Explorer::fillNewMenu(QMenu *menu, const QString &dir)
 {
-    newTextFileIn(QString());
+    ContextMenu::addItem(menu, "folder", "Map", [this, dir] { newFolderIn(dir); }, "Ctrl+Shift+N");
+    ContextMenu::addItem(menu, "link", "Snelkoppeling", [this, dir] { newShortcutIn(dir); });
+    menu->addSeparator();
+    for (const NewFile::Kind &kind : NewFile::kinds())
+        ContextMenu::addItem(menu, kind.icon, kind.label, [this, kind, dir] { newFileIn(kind, dir); });
 }
 
-void Explorer::newTextFileIn(const QString &dir)
+void Explorer::newFileIn(const NewFile::Kind &kind, const QString &dir)
 {
     const QString folder = dir.isEmpty() ? activePanePath() : dir;
     if (isVirtualUri(folder)) return;
     bool ok = false;
-    const QString name = QInputDialog::getText(this, "Nieuw tekstdocument", "Naam:", QLineEdit::Normal, "Nieuw document.txt", &ok);
-    if (ok && !name.isEmpty()) {
-        const QString target = QDir(folder).filePath(name);
-        QFile f(target);
-        // Never silently truncate an existing file to 0 bytes.
-        if (f.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
-            f.close();
-        } else {
-            m_status->setText("Bestand bestaat al of kon niet worden aangemaakt: " + name);
+    const QString name = QInputDialog::getText(this, kind.label, "Naam:", QLineEdit::Normal, kind.defaultName, &ok).trimmed();
+    if (!ok || name.isEmpty())
+        return;
+    // Never replaces an existing file
+    if (name.contains('/') || !NewFile::create(kind, QDir(folder).filePath(name)))
+        m_status->setText("Bestand bestaat al of kon niet worden aangemaakt: " + name);
+}
+
+void Explorer::newShortcutIn(const QString &dir)
+{
+    const QString folder = dir.isEmpty() ? activePanePath() : dir;
+    if (isVirtualUri(folder)) return;
+    bool ok = false;
+    const QString typed = QInputDialog::getText(this, "Snelkoppeling maken", "Locatie van het bestand of de map:",
+                                                QLineEdit::Normal, QDir::homePath() + '/', &ok).trimmed();
+    if (!ok || typed.isEmpty())
+        return;
+    const QString target = typed.startsWith("~/") ? QDir::homePath() + typed.mid(1)
+                                                  : pathForDriveInput(typed, mountPointsOf(driveVolumes()));
+    if (NewFile::createShortcut(target, folder).isEmpty())
+        m_status->setText("Snelkoppeling maken is niet gelukt: " + typed);
+}
+
+void Explorer::createShortcuts()
+{
+    int made = 0;
+    int failed = 0;
+    for (const QModelIndex &i : selectedFileIndexes()) {
+        const QString path = filePathOf(i);
+        if (NewFile::createShortcut(path, QFileInfo(path).absolutePath()).isEmpty())
+            ++failed;
+        else
+            ++made;
+    }
+    if (failed > 0)
+        m_status->setText(QString("%1 snelkoppeling(en) gemaakt, %2 niet gelukt").arg(made).arg(failed));
+    else if (made > 0)
+        m_status->setText(QString("%1 snelkoppeling(en) gemaakt").arg(made));
+}
+
+void Explorer::focusAddressBar()
+{
+    m_pathStack->setCurrentIndex(1);
+    m_pathEdit->selectAll();
+    m_pathEdit->setFocus();
+}
+
+void Explorer::stepTab(int step)
+{
+    const int count = m_tabs->count();
+    if (count > 1)
+        m_tabs->setCurrentIndex((m_tabs->currentIndex() + step + count) % count);
+}
+
+void Explorer::focusNextPane()
+{
+    // F6: navigation pane, files, address bar, search box
+    if (m_places->hasFocus())
+        focusFileView();
+    else if (m_searchEdit->hasFocus())
+        m_places->setFocus(Qt::ShortcutFocusReason);
+    else if (m_pathEdit->hasFocus())
+        m_searchEdit->setFocus(Qt::ShortcutFocusReason);
+    else
+        focusAddressBar();
+}
+
+void Explorer::toggleFullScreen()
+{
+    for (QWidget *w = parentWidget(); w; w = w->parentWidget()) {
+        if (auto *host = qobject_cast<WinWindow *>(w); host && !host->isStandalone()) {
+            host->toggleMaximize(); // part of the desktop window: this is as large as it gets
+            return;
         }
     }
+    window()->setWindowState(window()->windowState() ^ Qt::WindowFullScreen);
 }
 
 void Explorer::copySelected(bool cut)
@@ -4308,6 +4390,49 @@ void Explorer::deleteSelected()
             }
         }
     }
+}
+
+void Explorer::deletePermanently()
+{
+    QStringList paths;
+    bool allInTrash = true;
+    for (const QModelIndex &i : selectedFileIndexes()) {
+        const QString p = filePathOf(i);
+        if (p.isEmpty())
+            continue;
+        paths << p;
+        allInTrash = allInTrash && !trashFilesDirContaining(p).isEmpty();
+    }
+    if (paths.isEmpty())
+        return;
+    if (allInTrash) {
+        deleteSelected(); // asks the same question and clears the .trashinfo files as well
+        return;
+    }
+    const QString what = paths.size() == 1 ? QString("'%1'").arg(QFileInfo(paths.first()).fileName())
+                                           : QString("deze %1 items").arg(paths.size());
+    if (QMessageBox::warning(this, "Definitief verwijderen",
+            QString("Weet je zeker dat je %1 definitief wilt verwijderen?\n"
+                    "Dit gaat niet naar de Prullenbak en kan niet ongedaan worden gemaakt.").arg(what),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return;
+    m_status->setText("Bezig met verwijderen...");
+    AsyncTask::run(this, [paths] {
+        int failed = 0;
+        for (const QString &p : paths) {
+            const QFileInfo fi(p);
+            // A link to a folder: only the link goes, never what is in the folder
+            const bool removed = (fi.isDir() && !fi.isSymLink()) ? QDir(p).removeRecursively() : QFile::remove(p);
+            if (!removed)
+                ++failed;
+        }
+        return failed;
+    }, [this, total = int(paths.size())](int failed) {
+        refreshView();
+        m_status->setText(failed > 0
+            ? QString("%1 item(s) definitief verwijderd, %2 kon(den) niet worden verwijderd").arg(total - failed).arg(failed)
+            : QString("%1 item(s) definitief verwijderd").arg(total));
+    });
 }
 
 void Explorer::showProperties()

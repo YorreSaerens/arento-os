@@ -19,9 +19,9 @@ esac
 export QT_QPA_PLATFORM=xcb
 # XDG_CURRENT_DESKTOP=Arento: XDG autostart entries with OnlyShowIn=GNOME
 # (tracker-miner, goa, evolution alarm notify, gnome-software, ...) are not
-# meant for this desktop. Nothing in this session runs XDG autostart for them
-# anyway (we start plain `openbox`, not `openbox-session`). Remaining GNOME
-# daemons are D-Bus/systemd activated; see docs/USER_GUIDE.md
+# meant for this desktop. The shell itself starts the other entries once per
+# login (src/autostart.cpp); we start plain `openbox`, not `openbox-session`,
+# so nothing runs them twice. Remaining GNOME daemons are D-Bus/systemd activated; see docs/USER_GUIDE.md
 # ("GNOME-achtergronddiensten") for opt-in `systemctl --user mask` commands.
 # We deliberately do not mask them here: user units are shared with any GNOME
 # session of the same user.
@@ -84,6 +84,9 @@ export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
 # Proxy chosen in Settings -> Netwerk
 # shellcheck disable=SC1091
 [ -f "$HOME/.config/arento/proxy.env" ] && . "$HOME/.config/arento/proxy.env"
+# Mouse pointer size chosen in Settings -> Toegankelijkheid
+# shellcheck disable=SC1091
+[ -f "$HOME/.config/arento/cursor.env" ] && . "$HOME/.config/arento/cursor.env"
 
 dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
     XDG_CONFIG_DIRS QT_QPA_PLATFORMTHEME XCURSOR_THEME XCURSOR_SIZE LANG LC_ALL 2>/dev/null || true

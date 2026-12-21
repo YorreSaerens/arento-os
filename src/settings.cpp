@@ -3,6 +3,7 @@
 #include "useraccount.h"
 #include "systemdepth.h"
 #include "settingspro.h"
+#include "dbusnotify.h"
 #include "hardwarepro.h"
 #include "proapps2.h"
 #include "proapps3.h"
@@ -17,6 +18,7 @@
 #include "sysbackends.h"
 #include "popups.h"
 #include "appindex.h"
+#include "autostart.h"
 #include "taskbar.h"
 #include "displaybackend.h"
 #include "soundeffects.h"
@@ -1100,6 +1102,11 @@ void SettingsApp::openPage(const QString &page)
         pushSubpage("Taakbalk", createTaskbarSubpage());
     } else if (key == QLatin1String("accounts")) {
         showSection(6);
+    } else if (key == QLatin1String("accessibility")) {
+        showSection(9);
+    } else if (key == QLatin1String("about")) {
+        showSection(1);
+        pushSubpage("Info", createAboutSubpage());
     } else if (key == QLatin1String("yourinfo")) {
         showSection(6);
         pushSubpage("Uw info", createUserInfoSubpage());
@@ -1559,6 +1566,46 @@ QWidget *SettingsApp::createHomePage()
 // ============================================================================
 // 1. Systeem (exact Windows 11 hierarchical list)
 // ============================================================================
+static QWidget *makeNotificationsPage(bool dark)
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(6);
+    const QSettings cfg("Arento", "ArentoOS");
+    auto save = [](const QString &key, const QVariant &value) { QSettings("Arento", "ArentoOS").setValue(key, value); };
+    vl->addWidget(makeToggleRow("", "Meldingen", "Meldingen ontvangen van apps en andere afzenders",
+        cfg.value("notifications/enabled", true).toBool(), dark, page, [save](bool on) { save("notifications/enabled", on); }));
+    vl->addWidget(makeToggleRow("", "Niet storen", "Meldingen stil ontvangen zonder popups",
+        cfg.value("notifications/dnd", false).toBool(), dark, page, [save](bool on) { save("notifications/dnd", on); }));
+
+    vl->addWidget(makeSectionLabel("Niet storen automatisch inschakelen", page));
+    vl->addWidget(makeToggleRow("night", "Tijdens deze uren", "Elke dag tussen de tijden hieronder",
+        cfg.value("notifications/dndSchedule", false).toBool(), dark, page, [save](bool on) { save("notifications/dndSchedule", on); }));
+    QStringList hours;
+    for (int h = 0; h < 24; ++h)
+        hours << QString("%1:00").arg(h, 2, 10, QLatin1Char('0'));
+    vl->addWidget(makeComboRow("", "Begintijd", "", hours, cfg.value("notifications/dndStartHour", 23).toInt(), dark, page,
+        [save](const QString &v) { save("notifications/dndStartHour", v.left(2).toInt()); }));
+    vl->addWidget(makeComboRow("", "Eindtijd", "", hours, cfg.value("notifications/dndEndHour", 7).toInt(), dark, page,
+        [save](const QString &v) { save("notifications/dndEndHour", v.left(2).toInt()); }));
+
+    vl->addWidget(makeSectionLabel("Meldingen van apps", page));
+    QStringList apps = DbusNotificationServer::seenApps();
+    apps.sort(Qt::CaseInsensitive);
+    if (apps.isEmpty())
+        vl->addWidget(makeInfoCard("Apps", "Een app staat hier zodra die een melding heeft gestuurd", page));
+    for (const QString &app : apps) {
+        QWidget *row = makeToggleRow("", app, "", !DbusNotificationServer::isAppMuted(app), dark, page,
+                                     [app](bool on) { DbusNotificationServer::setAppMuted(app, !on); });
+        if (auto *name = row->findChild<QLabel *>("cardTitle"))
+            name->setTextFormat(Qt::PlainText); // the app chose this text
+        vl->addWidget(row);
+    }
+    vl->addStretch();
+    return page;
+}
+
 QWidget *SettingsApp::createSystemPage()
 {
     auto *page = new QWidget;
@@ -1589,20 +1636,7 @@ QWidget *SettingsApp::createSystemPage()
     layout->addWidget(makeNavRow("sound", "Geluid", "Volumeniveaus, uitvoer, invoer, geluidsapparaten", page,
         [this] { pushSubpage("Geluid", createSoundSubpage()); }));
     layout->addWidget(makeNavRow("bell", "Meldingen", "Waarschuwingen van apps en systeem, niet storen", page, [this] {
-        auto *sub = new QWidget;
-        auto *vl = new QVBoxLayout(sub);
-        vl->setContentsMargins(0, 4, 0, 0);
-        QSettings cfg("Arento", "ArentoOS");
-        vl->addWidget(makeToggleRow("", "Meldingen", "Meldingen ontvangen van apps en andere afzenders",
-            cfg.value("notifications/enabled", true).toBool(), m_dark, sub, [](bool on) {
-                QSettings("Arento", "ArentoOS").setValue("notifications/enabled", on);
-            }));
-        vl->addWidget(makeToggleRow("", "Niet storen", "Meldingen stil ontvangen zonder popups",
-            cfg.value("notifications/dnd", false).toBool(), m_dark, sub, [](bool on) {
-                QSettings("Arento", "ArentoOS").setValue("notifications/dnd", on);
-            }));
-        vl->addStretch();
-        pushSubpage("Meldingen", sub);
+        pushSubpage("Meldingen", makeNotificationsPage(m_dark));
     }));
     layout->addWidget(makeNavRow("focus", "Focus", "Afleiding verminderen", page, [this] {
         auto *sub = new QWidget;
@@ -3081,10 +3115,6 @@ QWidget *SettingsApp::createTaskbarSubpage()
             QSettings("Arento", "ArentoOS").setValue("taskbar/combineMode", mode);
             emit taskbarCombineModeChanged(mode);
         }));
-    vl->addWidget(makeToggleRow("night", "Niet storen-tijdschema (23:00–07:00)", "Dempt meldingen automatisch tijdens de nachtelijke stille uren",
-        tbCfg.value("notifications/dndSchedule", false).toBool(), m_dark, page, [](bool on) {
-            QSettings("Arento", "ArentoOS").setValue("notifications/dndSchedule", on);
-        }));
     vl->addWidget(makeToggleRow("multitask", "Taakweergave", "Knop voor virtuele bureaubladen weergeven",
         tbCfg.value("taskbar/showTaskView", true).toBool(), m_dark, page, [emitTbItems](bool on) {
             QSettings("Arento", "ArentoOS").setValue("taskbar/showTaskView", on);
@@ -3729,10 +3759,10 @@ QWidget *SettingsApp::createGamingPage()
     });
     vl->addWidget(instBtn, 0, Qt::AlignLeft);
 
-    vl->addWidget(makeSectionLabel("Gaming Pro Hub (Gamescope, GE-Proton, Controllers & Anti-Cheat)", page));
+    vl->addWidget(makeSectionLabel("Gaming Pro Hub (Gamescope, GE-Proton & Controllers)", page));
     vl->addWidget(makeInfoCard("Ondersteunde Game-launchers (8)", GamingPro::supportedGameLaunchers().join("  •  "), page));
     vl->addWidget(makeInfoCard("Gamescope Big Picture / Console-sessie & HDR/FSR",
-        "Per-game launch-profielen (GE-Proton, DXVK/VKD3D, FSR/NIS, FPS-limiet), 1% lows HUD & AreWeAntiCheatYet actief", page));
+        "Per-game launch-profielen (GE-Proton, DXVK/VKD3D, FSR/NIS, FPS-limiet) & 1% lows HUD", page));
     vl->addStretch();
     return page;
 }
@@ -3759,6 +3789,13 @@ QWidget *SettingsApp::createAccessibilityPage()
         {"Uit", "Deuteranopie", "Protanopie", "Tritanopie", "Grijswaarden"},
         qMax(0, QStringList({"Uit", "Deuteranopie", "Protanopie", "Tritanopie", "Grijswaarden"}).indexOf(Accessibility::currentColorFilter())), m_dark, page, [](const QString &mode) {
             Accessibility::applyColorFilter(mode);
+        }));
+    static const QList<int> cursorSizes = {24, 32, 48, 64};
+    vl->addWidget(makeComboRow("mouse", "Grootte van de muisaanwijzer", "Geldt nadat je je opnieuw hebt aangemeld",
+        {"Standaard", "Groot", "Groter", "Extra groot"}, qMax(0, int(cursorSizes.indexOf(A11yI18n::cursorSizePx()))), m_dark, page,
+        [](const QString &v) {
+            const int index = int(QStringList{"Standaard", "Groot", "Groter", "Extra groot"}.indexOf(v));
+            A11yI18n::setCursorSize(cursorSizes.value(index, 24));
         }));
     vl->addWidget(makeNavRow("contrast", "Contrastthema's", "Kleurthema's voor slechtzienden, lichtgevoeligheid", page,
         [this] { pushSubpage("Contrastthema's", createContrastThemesSubpage()); }));
@@ -4018,6 +4055,49 @@ QWidget *SettingsApp::createPrivacyPage()
     return page;
 }
 
+static QWidget *makeUpdateHistoryPage()
+{
+    auto *page = new QWidget;
+    auto *vl = new QVBoxLayout(page);
+    vl->setContentsMargins(0, 4, 0, 0);
+    vl->setSpacing(6);
+    // The log of apt and its older, compressed parts; readable for every user
+    vl->addWidget(makeAsyncRows(page, "sh", {"-c", "zcat -f /var/log/apt/history.log* 2>/dev/null"},
+                                [page](QVBoxLayout *rows, const QString &out) {
+        const QList<RecoveryNetwork::AptHistoryEntry> history = RecoveryNetwork::parseAptHistory(out);
+        if (history.isEmpty())
+            rows->addWidget(makeInfoCard("Updategeschiedenis", "Er zijn nog geen updates geïnstalleerd", page));
+        for (const auto &entry : history.mid(0, 40)) {
+            QStringList what;
+            if (!entry.upgraded.isEmpty()) what << QString("%1 bijgewerkt").arg(entry.upgraded.size());
+            if (!entry.installed.isEmpty()) what << QString("%1 geïnstalleerd").arg(entry.installed.size());
+            if (!entry.removed.isEmpty()) what << QString("%1 verwijderd").arg(entry.removed.size());
+            if (entry.failed) what << QString("niet gelukt");
+            const QStringList packages = entry.upgraded + entry.installed + entry.removed;
+            QString names = packages.mid(0, 5).join(", ");
+            if (packages.size() > 5)
+                names += QString(" en %1 andere").arg(packages.size() - 5);
+            auto *card = new QWidget(page);
+            card->setObjectName("card");
+            auto *cl = new QVBoxLayout(card);
+            cl->setContentsMargins(16, 10, 16, 10);
+            cl->setSpacing(1);
+            auto *title = new QLabel(QString("%1: %2").arg(QLocale().toString(entry.when, QLocale::ShortFormat),
+                                                           what.isEmpty() ? QString("geen wijzigingen") : what.join(", ")), card);
+            title->setObjectName("cardTitle");
+            auto *detail = new QLabel(names, card);
+            detail->setObjectName("cardMuted");
+            detail->setWordWrap(true);
+            detail->setToolTip(packages.mid(0, 60).join('\n'));
+            cl->addWidget(title);
+            cl->addWidget(detail);
+            rows->addWidget(card);
+        }
+    }, 6));
+    vl->addStretch();
+    return page;
+}
+
 QWidget *SettingsApp::createUpdatePage()
 {
     auto *page = new QWidget;
@@ -4025,6 +4105,8 @@ QWidget *SettingsApp::createUpdatePage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(10);
     vl->addWidget(new UpdateCenterWidget(m_dark, page));
+    vl->addWidget(makeNavRow("clock", "Updategeschiedenis", "Welke systeemonderdelen wanneer zijn bijgewerkt", page,
+        [this] { pushSubpage("Updategeschiedenis", makeUpdateHistoryPage()); }));
     vl->addWidget(makeNavRow("check", "Systeemherstel, Snapshots & Back-up", "Timeshift-herstelpunten, USB/NAS-back-up en deze pc opnieuw instellen", page, [this] {
         pushSubpage("Systeemherstel & Back-up", new RecoveryCenterWidget(m_dark));
     }));
@@ -4053,6 +4135,8 @@ void SettingsApp::showSearchResults(const QString &query)
         {"Beeldscherm & resolutie", "beeldscherm resolutie scherm display monitor xrandr hdr schaal scaling", "display", [this] { showSection(1); pushSubpage("Beeldscherm", createDisplaySubpage()); }},
         {"Nachtlamp", "nachtlamp nacht licht night light blauw gamma", "night", [this] { showSection(1); pushSubpage("Beeldscherm", createDisplaySubpage()); pushSubpage("Nachtlamp", createNightLightSubpage()); }},
         {"Geluid & volume", "geluid audio sound volume speaker microfoon mic uitvoer pactl pipewire", "sound", [this] { showSection(1); pushSubpage("Geluid", createSoundSubpage()); }},
+        {"Meldingen & niet storen", "meldingen notifications melding niet storen dnd stille uren tijdschema dempen", "bell", [this] { showSection(1); pushSubpage("Meldingen", makeNotificationsPage(m_dark)); }},
+        {"Updategeschiedenis", "update geschiedenis history bijgewerkt apt log", "clock", [this] { showSection(11); pushSubpage("Updategeschiedenis", makeUpdateHistoryPage()); }},
         {"Energie & batterij", "energie batterij battery power slaapstand sleep profiel besparing", "power", [this] { showSection(1); }},
         {"Opslag & schijven", "opslag storage schijf ruimte gb disk", "storage", [this] { showSection(1); pushSubpage("Opslag", createStorageSubpage()); }},
         {"Info & specificaties", "info about over cpu ram kernel naam versie", "info", [this] { showSection(1); pushSubpage("Info", createAboutSubpage()); }},
@@ -4147,6 +4231,47 @@ QWidget *SettingsApp::createMouseSubpage()
     return page;
 }
 
+// Print jobs that are waiting or printing, each with a cancel button
+static void showPrintQueue(QWidget *box)
+{
+    AsyncProc::run("env", {"LC_ALL=C", "lpstat", "-o"}, box, [box](int, const QString &out, const QString &) {
+        auto *rows = static_cast<QVBoxLayout *>(box->layout());
+        while (QLayoutItem *item = rows->takeAt(0)) {
+            if (item->widget())
+                item->widget()->deleteLater();
+            delete item;
+        }
+        const QList<HardwarePro::PrintJobInfo> jobs = HardwarePro::parseLpstatJobs(out);
+        if (jobs.isEmpty())
+            rows->addWidget(makeInfoCard("Afdrukwachtrij", "Er wacht niets op afdrukken", box));
+        for (const HardwarePro::PrintJobInfo &job : jobs) {
+            auto *row = new QWidget(box);
+            row->setObjectName("card");
+            auto *rl = new QHBoxLayout(row);
+            rl->setContentsMargins(14, 10, 14, 10);
+            auto *info = new QLabel(QString("Taak %1 op %2 (%3, %4)").arg(job.jobId.section('-', -1), job.printer, job.owner,
+                                                                          QLocale().formattedDataSize(job.sizeBytes)), row);
+            info->setObjectName("cardTitle");
+            auto *cancelBtn = new QPushButton("Annuleren", row);
+            cancelBtn->setObjectName("secondaryBtn");
+            cancelBtn->setAccessibleName("Afdruktaak " + job.jobId + " annuleren");
+            QObject::connect(cancelBtn, &QPushButton::clicked, box, [box, info, cancelBtn, id = job.jobId] {
+                cancelBtn->setEnabled(false);
+                const QStringList cmd = HardwarePro::buildCancelPrintJobCommand(id);
+                AsyncProc::run(cmd.first(), cmd.mid(1), info, [box, info](int code, const QString &, const QString &) {
+                    if (code == 0)
+                        showPrintQueue(box);
+                    else
+                        info->setText("Annuleren is niet gelukt. Je kunt alleen je eigen taken annuleren.");
+                });
+            });
+            rl->addWidget(info, 1);
+            rl->addWidget(cancelBtn);
+            rows->addWidget(row);
+        }
+    });
+}
+
 QWidget *SettingsApp::createPrintersSubpage()
 {
     auto *page = new QWidget;
@@ -4182,6 +4307,17 @@ QWidget *SettingsApp::createPrintersSubpage()
             }
         }
     }));
+    vl->addWidget(makeSectionLabel("Afdrukwachtrij", page));
+    auto *queue = new QWidget(page);
+    auto *queueRows = new QVBoxLayout(queue);
+    queueRows->setContentsMargins(0, 0, 0, 0);
+    queueRows->setSpacing(6);
+    vl->addWidget(queue);
+    showPrintQueue(queue);
+    auto *refreshBtn = new QPushButton("Wachtrij vernieuwen", page);
+    refreshBtn->setObjectName("secondaryBtn");
+    connect(refreshBtn, &QPushButton::clicked, queue, [queue] { showPrintQueue(queue); });
+    vl->addWidget(refreshBtn, 0, Qt::AlignLeft);
     auto *cupsBtn = new QPushButton("CUPS Printerbeheer openen in browser", page);
     cupsBtn->setObjectName("actionBtn");
     cupsBtn->setFixedWidth(280);
@@ -4335,71 +4471,12 @@ QWidget *SettingsApp::createStartupAppsSubpage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(6);
 
-    QStringList files;
-    QDir sysDir("/etc/xdg/autostart");
-    for (const QString &f : sysDir.entryList({"*.desktop"}, QDir::Files, QDir::Name))
-        files << f;
-    QDir usrDir(QDir::homePath() + "/.config/autostart");
-    for (const QString &f : usrDir.entryList({"*.desktop"}, QDir::Files, QDir::Name)) {
-        if (!files.contains(f)) files << f;
-    }
-
-    if (files.isEmpty()) {
+    const QList<Autostart::Entry> items = Autostart::entries();
+    if (items.isEmpty())
         vl->addWidget(makeInfoCard("Opstart-apps", "Geen opstart-apps gevonden", page));
-    } else {
-        for (const QString &fn : files) {
-            QString nm = fn;
-            nm.chop(8);
-            bool disabled = false;
-            const QString effPath = QFile::exists(usrDir.filePath(fn)) ? usrDir.filePath(fn) : sysDir.filePath(fn);
-            QFile uf(effPath);
-            if (uf.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                bool inEntry = false;
-                for (const QString &ln : QString::fromUtf8(uf.readAll()).split('\n')) {
-                    const QString t = ln.trimmed();
-                    if (t.startsWith('[') && t.endsWith(']')) { inEntry = (t == QLatin1String("[Desktop Entry]")); continue; }
-                    if (inEntry && (t == QLatin1String("Hidden=true") || t == QLatin1String("X-GNOME-Autostart-enabled=false")))
-                        disabled = true;
-                }
-            }
-            vl->addWidget(makeToggleRow("power", nm, fn, !disabled, m_dark, page, [fn, nm](bool enable) {
-                const QString usrDirPath = QDir::homePath() + "/.config/autostart";
-                QDir().mkpath(usrDirPath);
-                const QString target = QDir(usrDirPath).filePath(fn);
-                const QString srcPath = QFile::exists(target) ? target : QDir("/etc/xdg/autostart").filePath(fn);
-                QStringList lines;
-                QFile in(srcPath);
-                if (in.open(QIODevice::ReadOnly | QIODevice::Text))
-                    lines = QString::fromUtf8(in.readAll()).split('\n');
-                else
-                    lines << "[Desktop Entry]" << "Type=Application" << ("Name=" + nm);
-                bool inEntry = false;
-                bool foundHidden = false;
-                const QString hiddenLine = enable ? QStringLiteral("Hidden=false") : QStringLiteral("Hidden=true");
-                QStringList outLines;
-                for (const QString &ln : lines) {
-                    const QString t = ln.trimmed();
-                    if (t.startsWith('[') && t.endsWith(']')) {
-                        if (inEntry && !foundHidden) { outLines << hiddenLine; foundHidden = true; }
-                        inEntry = (t == QLatin1String("[Desktop Entry]"));
-                        outLines << ln;
-                    } else if (inEntry && t.startsWith("Hidden=")) {
-                        outLines << hiddenLine;
-                        foundHidden = true;
-                    } else if (inEntry && t.startsWith("X-GNOME-Autostart-enabled=")) {
-                        outLines << (enable ? QStringLiteral("X-GNOME-Autostart-enabled=true") : QStringLiteral("X-GNOME-Autostart-enabled=false"));
-                    } else {
-                        outLines << ln;
-                    }
-                }
-                if (!foundHidden) outLines << hiddenLine;
-                QSaveFile out(target);
-                if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
-                    out.write((outLines.join('\n') + '\n').toUtf8());
-                    out.commit();
-                }
-            }));
-        }
+    for (const Autostart::Entry &item : items) {
+        vl->addWidget(makeToggleRow("power", item.name, "Start automatisch als je je aanmeldt", item.enabled, m_dark, page,
+                                    [id = item.id](bool enable) { Autostart::setEnabled(id, enable); }));
     }
     vl->addStretch();
     return page;
@@ -4623,7 +4700,38 @@ QWidget *SettingsApp::createLockScreenSubpage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(10);
 
-    vl->addWidget(makeInfoCard("Achtergrond", "Gebruikt huidige bureaubladachtergrond", page));
+    QWidget *background = makeInfoCard("Achtergrond", "", page);
+    auto *backgroundName = background->findChild<QLabel *>("cardVal");
+    auto showBackground = [backgroundName] {
+        const QString own = QSettings("Arento", "ArentoOS").value("lockscreen/wallpaper").toString();
+        backgroundName->setTextFormat(Qt::PlainText);
+        backgroundName->setText(own.isEmpty() ? QString("Zelfde als het bureaublad")
+                                : QFileInfo::exists(own) ? QFileInfo(own).fileName()
+                                                         : QString("Afbeelding niet gevonden, bureaubladachtergrond wordt gebruikt"));
+    };
+    showBackground();
+    vl->addWidget(background);
+    auto *backgroundRow = new QHBoxLayout();
+    auto *pictureBtn = new QPushButton("Afbeelding kiezen...", page);
+    pictureBtn->setObjectName("actionBtn");
+    connect(pictureBtn, &QPushButton::clicked, this, [this, showBackground] {
+        const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+        const QString path = QFileDialog::getOpenFileName(this, "Kies een afbeelding", dir, "Afbeeldingen (*.png *.jpg *.jpeg *.bmp *.webp)");
+        if (path.isEmpty())
+            return;
+        QSettings("Arento", "ArentoOS").setValue("lockscreen/wallpaper", path);
+        showBackground();
+    });
+    auto *sameBtn = new QPushButton("Zelfde als het bureaublad", page);
+    sameBtn->setObjectName("secondaryBtn");
+    connect(sameBtn, &QPushButton::clicked, page, [showBackground] {
+        QSettings("Arento", "ArentoOS").remove("lockscreen/wallpaper");
+        showBackground();
+    });
+    backgroundRow->addWidget(pictureBtn);
+    backgroundRow->addWidget(sameBtn);
+    backgroundRow->addStretch();
+    vl->addLayout(backgroundRow);
     auto *btnRow = new QHBoxLayout();
     auto *lockBtn = new QPushButton("Nu vergrendelen (Win + L)", page);
     lockBtn->setObjectName("actionBtn");

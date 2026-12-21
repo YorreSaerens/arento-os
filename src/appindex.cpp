@@ -122,6 +122,7 @@ QList<DesktopAppEntry> scanApplicationDirs(const QStringList &dirs)
                 else if (ln.startsWith("Categories=")) e.categories = ln.mid(11).trimmed();
                 else if (ln.startsWith("Path=") && e.workingDir.isEmpty()) e.workingDir = decodeDesktopString(ln.mid(5).trimmed());
                 else if (ln == "Terminal=true") e.terminal = true;
+                else if (ln.startsWith("StartupWMClass=")) e.startupWmClass = ln.mid(15).trimmed();
             }
             if (!hidden && !e.name.isEmpty() && !e.execCmd.isEmpty() && !seenNames.contains(e.name.toLower() + '\n' + e.execCmd)) {
                 // Only an identical name and command counts as the same app: a different app
@@ -179,6 +180,72 @@ void launchApp(const DesktopAppEntry &app)
     const QString prog = parts.takeFirst();
     const QString dir = !app.workingDir.isEmpty() && QDir(app.workingDir).exists() ? app.workingDir : QString();
     QProcess::startDetached(prog, parts, dir);
+}
+
+static const QLatin1String kInstalledAppPrefix("desktop:");
+
+QString pinIdForApp(const DesktopAppEntry &app)
+{
+    return app.desktopFile.isEmpty() ? QString() : kInstalledAppPrefix + QFileInfo(app.desktopFile).fileName();
+}
+
+bool isInstalledAppId(const QString &pinId)
+{
+    return pinId.startsWith(kInstalledAppPrefix);
+}
+
+DesktopAppEntry appForPinId(const QString &pinId)
+{
+    if (isInstalledAppId(pinId)) {
+        for (const DesktopAppEntry &app : allApps()) {
+            if (pinIdForApp(app) == pinId)
+                return app;
+        }
+    }
+    return DesktopAppEntry();
+}
+
+QString nameForPinId(const QString &pinId)
+{
+    if (isInstalledAppId(pinId)) {
+        const QString name = appForPinId(pinId).name;
+        return name.isEmpty() ? QFileInfo(pinId.mid(kInstalledAppPrefix.size())).completeBaseName() : name;
+    }
+    for (const BuiltinAppEntry &b : builtinApps()) {
+        if (b.id == pinId)
+            return b.name;
+    }
+    return pinId;
+}
+
+QIcon iconForPinId(const QString &pinId, int size)
+{
+    return isInstalledAppId(pinId) ? iconForApp(appForPinId(pinId), size) : WinIcons::forAppId(pinId, size);
+}
+
+bool matchesWmClass(const DesktopAppEntry &app, const QString &wmClass)
+{
+    if (wmClass.isEmpty())
+        return false;
+    auto same = [&wmClass](const QString &s) { return !s.isEmpty() && s.compare(wmClass, Qt::CaseInsensitive) == 0; };
+    if (!app.startupWmClass.isEmpty())
+        return same(app.startupWmClass);
+    const QString base = QFileInfo(app.desktopFile).completeBaseName();
+    if (same(base) || same(base.section('.', -1))) // org.gnome.Calculator
+        return true;
+    // Starters say nothing about the app they start
+    static const QStringList kStarters{"flatpak", "env", "sh", "bash", "python3", "java", "wine", "snap", "pkexec", "gtk-launch"};
+    const QString program = QFileInfo(QProcess::splitCommand(app.execCmd).value(0)).fileName();
+    return !kStarters.contains(program) && same(program);
+}
+
+DesktopAppEntry appForWmClass(const QString &wmClass)
+{
+    for (const DesktopAppEntry &app : allApps()) {
+        if (matchesWmClass(app, wmClass))
+            return app;
+    }
+    return DesktopAppEntry();
 }
 
 QStringList recentFiles(int maxResults)

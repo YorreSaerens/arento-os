@@ -1279,6 +1279,12 @@ QWidget *QuickSettingsPopup::buildProjectSubpage()
     return page;
 }
 
+void QuickSettingsPopup::showProjectPage()
+{
+    refreshProjectList();
+    m_stack->setCurrentIndex(8);
+}
+
 void QuickSettingsPopup::refreshProjectList()
 {
     if (!m_projectListBox) return;
@@ -3010,6 +3016,7 @@ KeyboardPopup::KeyboardPopup(QWidget *parent)
         const QString xkb = k.xkb;
         const int myIdx = idx;
         b->setProperty("xkb", xkb);
+        b->setProperty("layoutName", QString::fromUtf8(k.name));
         connect(b, &QPushButton::clicked, this, [this, myIdx, sLbl, xkb] {
             if (!SysBackends::applyKeyboardLayout(xkb))
                 return; // keep the previous selection
@@ -3045,13 +3052,28 @@ KeyboardPopup::KeyboardPopup(QWidget *parent)
     outer->addWidget(footer);
 }
 
-void KeyboardPopup::showEvent(QShowEvent *event)
+void KeyboardPopup::syncActiveLayout()
 {
     // The layout may have been changed in Settings since the last time
     const QString saved = SysBackends::savedKeyboardLayout();
     for (int i = 0; i < m_items.size(); ++i)
         if (m_items[i]->property("xkb").toString() == saved)
             setActiveIndex(i);
+}
+
+QString KeyboardPopup::activateNext()
+{
+    syncActiveLayout();
+    if (m_items.isEmpty())
+        return QString();
+    const int idx = (m_active + 1) % int(m_items.size());
+    m_items.at(idx)->click(); // applies the layout; the selection only moves when that worked
+    return m_active == idx ? m_items.at(idx)->property("layoutName").toString() : QString();
+}
+
+void KeyboardPopup::showEvent(QShowEvent *event)
+{
+    syncActiveLayout();
     QWidget::showEvent(event);
 }
 

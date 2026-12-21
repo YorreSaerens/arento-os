@@ -70,6 +70,8 @@ public:
     void setStandalone(bool on);
     bool isStandalone() const { return m_standalone; }
     void toggleMaximize();
+    // Back to the free size from a maximized or snapped window
+    void restoreNormal();
     void snapTo(SnapZone zone, bool emitSignal = true);
     QRect snapRectFor(SnapZone zone) const;
     void updateWorkArea(const QRect &workArea);

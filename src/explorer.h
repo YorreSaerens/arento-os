@@ -1,4 +1,5 @@
 #pragma once
+#include "newfile.h"
 #include <QFileDevice>
 #include <QDir>
 #include <QPair>
@@ -166,8 +167,16 @@ private:
     void fillClassicContextMenu(QMenu *menu, const QPersistentModelIndex &idx, const QString &targetDir = QString());
     void newFolder();
     void newFolderIn(const QString &dir);
-    void newTextFile();
-    void newTextFileIn(const QString &dir);
+    void newFileIn(const NewFile::Kind &kind, const QString &dir);
+    void newShortcutIn(const QString &dir);
+    // Folder, shortcut and every document kind; empty dir = the folder of the pane in use
+    void fillNewMenu(QMenu *menu, const QString &dir = QString());
+    // "Snelkoppeling maken" for the selected items, next to them
+    void createShortcuts();
+    void focusAddressBar();
+    void stepTab(int step);
+    void focusNextPane();
+    void toggleFullScreen();
     void copySelected(bool cut);
     void shareSelected();
     // "Delen": e-mail the file or hand over to LocalSend when installed
@@ -181,6 +190,8 @@ private:
     QString dropTargetDir(QObject *viewport, const QPoint &pos) const;
     bool handleFileDropEvent(QObject *viewport, QEvent *event);
     void deleteSelected();
+    // Shift+Delete: past the Prullenbak, after a warning
+    void deletePermanently();
     void renameSelected();
     void showProperties();
     void extractArchive(const QString &path);

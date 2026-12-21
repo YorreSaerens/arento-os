@@ -7,6 +7,7 @@
 #include <QPoint>
 #include <QString>
 #include <functional>
+#include "newfile.h"
 
 class QAction;
 class QMenu;
@@ -58,7 +59,8 @@ struct MenuHandlers {
     std::function<void(bool)> showIcons;
     std::function<void()> refresh;
     std::function<void()> newFolder;
-    std::function<void()> newTextFile;
+    std::function<void(const NewFile::Kind &)> newFile;
+    std::function<void()> newShortcut;
     std::function<void()> displaySettings;
     std::function<void()> personalization;
     std::function<void()> openTerminal;

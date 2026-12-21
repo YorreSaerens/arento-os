@@ -208,6 +208,79 @@ void togglePrimaryVpn(bool enable, QObject *context, std::function<void(bool fou
 // ============================================================================
 // 1. Wi-Fi, Datalimiet, Verborgen Netwerk & Privé-DNS (DoT)
 // ============================================================================
+QList<SavedWifi> parseSavedWifi(const QString &nmcliOutput)
+{
+    QList<SavedWifi> out;
+    for (const QString &line : nmcliOutput.split('\n', Qt::SkipEmptyParts)) {
+        const QStringList cols = SysBackends::splitNmcliTerse(line);
+        if (cols.size() >= 4 && cols.at(2) == QLatin1String("802-11-wireless"))
+            out << SavedWifi{cols.at(0), cols.at(1), cols.at(3) == QLatin1String("yes")};
+    }
+    return out;
+}
+
+// Rows of the "Bekende netwerken" card: connect automatically, and forget
+static void showSavedWifi(QWidget *box, bool dark)
+{
+    AsyncProc::run("nmcli", {"-t", "-f", "NAME,UUID,TYPE,AUTOCONNECT", "connection", "show"}, box,
+                   [box, dark](int, const QString &out, const QString &) {
+        auto *rows = static_cast<QVBoxLayout *>(box->layout());
+        while (QLayoutItem *item = rows->takeAt(0)) {
+            if (item->widget())
+                item->widget()->deleteLater();
+            delete item;
+        }
+        const QString fg = dark ? "#f4f4f5" : "#18181b";
+        const QList<SavedWifi> networks = parseSavedWifi(out);
+        if (networks.isEmpty()) {
+            auto *none = new QLabel("Geen opgeslagen Wi-Fi-netwerken.", box);
+            none->setStyleSheet(QString("color:%1; font-size:12px;").arg(fg));
+            rows->addWidget(none);
+        }
+        for (const SavedWifi &net : networks) {
+            auto *row = new QWidget(box);
+            auto *hl = new QHBoxLayout(row);
+            hl->setContentsMargins(0, 0, 0, 0);
+            auto *name = new QLabel(row);
+            name->setTextFormat(Qt::PlainText); // the owner of the network chose this text
+            name->setText(net.name);
+            name->setStyleSheet(QString("color:%1; font-size:13px;").arg(fg));
+            auto *autoCb = new QCheckBox("Automatisch verbinden", row);
+            autoCb->setAccessibleName("Automatisch verbinden met " + net.name);
+            autoCb->setStyleSheet(QString("color:%1; font-size:12px;").arg(fg));
+            autoCb->setChecked(net.autoConnect);
+            auto *forgetBtn = new QPushButton("Vergeten", row);
+            forgetBtn->setAccessibleName(net.name + " vergeten");
+            forgetBtn->setStyleSheet(secondaryBtnStyle(dark));
+            hl->addWidget(name, 1);
+            hl->addWidget(autoCb);
+            hl->addWidget(forgetBtn);
+            rows->addWidget(row);
+            QObject::connect(autoCb, &QCheckBox::toggled, row, [box, dark, uuid = net.uuid](bool on) {
+                AsyncProc::run("nmcli", {"connection", "modify", "uuid", uuid, "connection.autoconnect", on ? "yes" : "no"}, box,
+                               [box, dark](int code, const QString &, const QString &) {
+                    if (code != 0)
+                        showSavedWifi(box, dark); // back to what NetworkManager has
+                }, 10000);
+            });
+            QObject::connect(forgetBtn, &QPushButton::clicked, row, [box, dark, net] {
+                QMessageBox ask(QMessageBox::Question, "Netwerk vergeten",
+                                QString("'%1' vergeten? Het wachtwoord wordt van deze pc verwijderd.").arg(net.name),
+                                QMessageBox::Yes | QMessageBox::No, box);
+                ask.setTextFormat(Qt::PlainText);
+                if (ask.exec() != QMessageBox::Yes)
+                    return;
+                AsyncProc::run("nmcli", {"connection", "delete", "uuid", net.uuid}, box,
+                               [box, dark](int code, const QString &, const QString &) {
+                    if (code != 0)
+                        QMessageBox::warning(box, "Netwerk vergeten", "Het netwerk kon niet worden verwijderd.");
+                    showSavedWifi(box, dark);
+                }, 10000);
+            });
+        }
+    }, 5000);
+}
+
 QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
 {
     auto *page = new QWidget(parent);
@@ -314,6 +387,21 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
     });
     doScan();
     vl->addWidget(wifiCard);
+
+    auto *savedCard = new QWidget(page);
+    savedCard->setObjectName("netCard");
+    savedCard->setStyleSheet(cardStyle(dark));
+    auto *sl = new QVBoxLayout(savedCard);
+    sl->setContentsMargins(16, 14, 16, 14);
+    sl->setSpacing(8);
+    sl->addWidget(new QLabel(QString("<b style='font-size:14px;color:%1;'>Bekende netwerken</b>").arg(fg), savedCard));
+    auto *savedBox = new QWidget(savedCard);
+    auto *savedRows = new QVBoxLayout(savedBox);
+    savedRows->setContentsMargins(0, 0, 0, 0);
+    savedRows->setSpacing(6);
+    sl->addWidget(savedBox);
+    showSavedWifi(savedBox, dark);
+    vl->addWidget(savedCard);
 
     // Card 2: Metered Connection + Private DNS (Cloudflare / Quad9 / DNS-over-TLS)
     auto *dnsCard = new QWidget(page);

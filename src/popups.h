@@ -68,6 +68,8 @@ class QuickSettingsPopup : public QWidget
 public:
     explicit QuickSettingsPopup(QWidget *parent = nullptr);
     void resetToMain();
+    // Win+P: straight to "Projecteren"
+    void showProjectPage();
     void setDarkTheme(bool dark);
     QStringList visibleTileIds() const;
     void setTileHidden(const QString &id, bool hidden);
@@ -250,6 +252,8 @@ class KeyboardPopup : public QWidget
 public:
     explicit KeyboardPopup(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
+    // Win+Space: switches to the next layout and returns its name (empty when that failed)
+    QString activateNext();
 
 signals:
     void layoutSelected(const QString &shortLabel, const QString &xkbCode);
@@ -260,6 +264,7 @@ protected:
 
 private:
     void setActiveIndex(int idx);
+    void syncActiveLayout();
     QList<QPushButton *> m_items;
     int m_active = 0;
 };
