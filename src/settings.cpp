@@ -19,6 +19,7 @@
 #include "popups.h"
 #include "appindex.h"
 #include "autostart.h"
+#include "settingsextra.h"
 #include "taskbar.h"
 #include "displaybackend.h"
 #include "soundeffects.h"
@@ -49,6 +50,7 @@
 #include <QProgressBar>
 #include <QFileDialog>
 #include <QInputDialog>
+#include <QColorDialog>
 #include <QPointer>
 #include <QSettings>
 #include <QSysInfo>
@@ -1675,6 +1677,7 @@ QWidget *SettingsApp::createSystemPage()
         vl->addWidget(makeComboRow("", "Vergrendelen na inactiviteit", "Niet tijdens volledig scherm-video, games of andere blokkeringen",
             idleLabels, idleMins.indexOf(cfg.value("security/lockAfterMinutes", 15).toInt()), m_dark, sub,
             [minsOf](const QString &v) { QSettings("Arento", "ArentoOS").setValue("security/lockAfterMinutes", minsOf(v)); }));
+        vl->addWidget(SettingsExtra::powerCards(sub));
         vl->addWidget(makeToggleRow("power", "Energiebesparingsmodus (animaties & achtergrondsync beperken)",
             "Schakelt UI-animaties uit en activeert het energiebesparingsprofiel voor langere accuduur",
             cfg.value("power/saverMode", false).toBool(), m_dark, sub, [](bool on) {
@@ -2501,6 +2504,8 @@ QWidget *SettingsApp::createStorageSubpage()
             SettingsPro::saveStorageSenseConfig(c);
         }));
 
+    vl->addWidget(makeNavRow("storage", "Stations controleren en optimaliseren", "Gezondheid van schijven en TRIM voor SSD's", page,
+        [this] { pushSubpage("Stations controleren en optimaliseren", SettingsExtra::driveHealthPage()); }));
     // Disk Usage by Category (Apps, Documenten, Afbeeldingen, Video's, Tijdelijke bestanden, Systeem)
     vl->addWidget(makeSectionLabel("Schijfgebruik per categorie", page));
     // Scans the home folder: on a worker thread, the bar and cards appear when it is done
@@ -2820,6 +2825,10 @@ QWidget *SettingsApp::createNetworkPage()
     });
     vl->addWidget(makeNavRow("globe", "Ethernet", "IP-adres, interface en verbindingsdetails", page,
         [this] { pushSubpage("Ethernet", createEthernetSubpage()); }));
+    vl->addWidget(makeNavRow("globe", "IP-adres en DNS", "Vast IP-adres, DNS-servers, datalimiet en netwerk opnieuw instellen", page,
+        [this] { pushSubpage("IP-adres en DNS", SettingsExtra::connectionsPage()); }));
+    vl->addWidget(makeNavRow("wifi", "Bedrijfs- en schoolnetwerk", "Wi-Fi met gebruikersnaam en wachtwoord, zoals eduroam", page,
+        [this] { pushSubpage("Bedrijfs- en schoolnetwerk", SettingsExtra::enterpriseWifiPage()); }));
     vl->addWidget(makeNavRow("lock", "VPN (WireGuard & OpenVPN)", "Importeer .conf / .ovpn profielen met 1 klik", page,
         [this] { pushSubpage("VPN", Network::createVpnSubpage(m_dark)); }));
     vl->addWidget(makeNavRow("hotspot", "Mobiele hotspot & QR-code", "Deel je internetverbinding met scanbare Wi-Fi QR-code", page,
@@ -3026,6 +3035,7 @@ QWidget *SettingsApp::createBackgroundSubpage()
     row->addWidget(spotBtn);
     row->addStretch();
     vl->addLayout(row);
+    vl->addWidget(SettingsExtra::slideshowCard(page));
     vl->addStretch();
     return page;
 }
@@ -3044,6 +3054,7 @@ QWidget *SettingsApp::createColorsSubpage()
             setDarkTheme(dark);
             emit themeChanged(dark);
         }));
+    vl->addWidget(SettingsExtra::themeScheduleCard(page));
     vl->addWidget(makeToggleRow("hdr", "Transparantie-effecten", "Vensters en oppervlakken worden doorschijnend weergegeven",
         QSettings("Arento", "ArentoOS").value("theme/transparency", true).toBool(), m_dark, page, [](bool on) {
             QSettings("Arento", "ArentoOS").setValue("theme/transparency", on);
@@ -3083,6 +3094,18 @@ QWidget *SettingsApp::createColorsSubpage()
         });
         acl->addWidget(sw);
     }
+    auto *ownAccent = new QPushButton("Aangepast", accCard);
+    ownAccent->setObjectName("secondaryBtn");
+    connect(ownAccent, &QPushButton::clicked, this, [this] {
+        QSettings s("Arento", "ArentoOS");
+        const QColor c = QColorDialog::getColor(QColor(s.value("ui/accent", "#0067c0").toString()), this, "Accentkleur");
+        if (!c.isValid())
+            return;
+        s.setValue("ui/accent", c.name());
+        s.setValue("theme/accent", c.name());
+        ArentoTheme::applyAppTheme(qApp, m_dark);
+    });
+    acl->addWidget(ownAccent);
     vl->addWidget(accCard);
     vl->addStretch();
     return page;
@@ -3282,6 +3305,8 @@ QWidget *SettingsApp::createAppsPage()
         sl->addStretch();
         pushSubpage("Video afspelen", sub);
     }));
+    vl->addWidget(SettingsExtra::webAppCard(page));
+    vl->addWidget(SettingsExtra::appListCard(page));
     vl->addWidget(makeNavRow("power", "Opstarten", "Apps die automatisch worden gestart wanneer u zich aanmeldt", page,
         [this] { pushSubpage("Opstarten", createStartupAppsSubpage()); }));
     vl->addStretch();
@@ -3440,10 +3465,23 @@ QWidget *SettingsApp::createDefaultAppsSubpage()
             chgBtn->setObjectName("secondaryBtn");
             connect(chgBtn, &QPushButton::clicked, this, [this, key = m.key, cur = m.desktopId, search] {
                 bool ok = false;
-                const QString next = QInputDialog::getText(this, "Standaard-app voor " + key,
-                    "Desktop-ID of app-naam:", QLineEdit::Normal, cur, &ok);
-                if (ok && !next.trimmed().isEmpty()) {
-                    SettingsPro::setDefaultAppForKey(key, next.trimmed());
+                // Apps that say they open this type; all apps when none does
+                const QList<DesktopAppEntry> all = AppIndex::allApps();
+                QList<DesktopAppEntry> apps = AppIndex::appsForMimeType(SettingsPro::mimeTypeForDefaultAppKey(key), all);
+                if (apps.isEmpty())
+                    apps = all;
+                QStringList names;
+                int current = 0;
+                for (const DesktopAppEntry &app : std::as_const(apps)) {
+                    const QString id = QFileInfo(app.desktopFile).fileName();
+                    if (id == cur)
+                        current = int(names.size());
+                    names << QString("%1 (%2)").arg(app.name, id);
+                }
+                const QString choice = QInputDialog::getItem(this, "Standaard-app voor " + key, "Openen met:", names, current, false, &ok);
+                const int index = int(names.indexOf(choice));
+                if (ok && index >= 0) {
+                    SettingsPro::setDefaultAppForKey(key, QFileInfo(apps.at(index).desktopFile).fileName());
                     emit search->textChanged(search->text());
                 }
             });
@@ -3625,6 +3663,7 @@ QWidget *SettingsApp::createTimeLanguagePage()
                 SystemDepth::LanguageManager::instance().setLanguage(idx >= 0 ? langCodes[idx] : "nl_NL");
             }));
 
+        sl->addWidget(SettingsExtra::regionCard(sub));
         sl->addWidget(makeInfoCard("Actieve systeem-locale (LANG)", qEnvironmentVariable("LANG", "nl_BE.UTF-8"), sub));
         sl->addStretch();
         pushSubpage("Taal en regio", sub);
@@ -3656,6 +3695,8 @@ QWidget *SettingsApp::createDateTimeSubpage()
             QSettings("Arento", "ArentoOS").setValue("time/ntp", on);
             QProcess::startDetached("pkexec", {"timedatectl", "set-ntp", on ? "true" : "false"});
         }));
+    vl->addWidget(SettingsExtra::timeServerCard(page));
+    vl->addWidget(SettingsExtra::extraClocksCard(page));
     vl->addWidget(makeInfoCard("Tijdzone", QString::fromUtf8(QTimeZone::systemTimeZoneId()), page));
     vl->addWidget(makeSectionLabel("Interactieve Tijdzone-wereldkaart", page));
     auto *tzMap = new SystemDepth::WorldTimezoneMapWidget(QString::fromUtf8(QTimeZone::systemTimeZoneId()), page);
@@ -3938,6 +3979,8 @@ QWidget *SettingsApp::createPrivacyPage()
     fwl->addWidget(fwBtn);
     vl->addWidget(fwCard);
 
+    vl->addWidget(makeNavRow("shield", "Firewallregels", "Poorten toestaan of blokkeren", page,
+        [this] { pushSubpage("Firewallregels", SettingsExtra::firewallRulesPage()); }));
     vl->addWidget(makeToggleRow("location", "Locatietoegang",
         "Apps toestaan uw locatie te gebruiken via GeoClue (Arento zelf gebruikt geen locatie: Weer gebruikt de stad die u invoert)",
         QSettings("Arento", "ArentoOS").value("privacy/location", false).toBool(), m_dark, page, [](bool on) {
@@ -4150,6 +4193,11 @@ void SettingsApp::showSearchResults(const QString &query)
         {"USB-apparaten", "usb apparaat device lsusb", "usb", [this] { showSection(2); pushSubpage("USB", createUsbSubpage()); }},
         {"Camera's", "camera webcam video", "camera", [this] { showSection(2); pushSubpage("Camera's", createCamerasSubpage()); }},
         {"Ethernet, Wi-Fi & IP-adres", "ethernet ip netwerk network wifi vpn internet", "globe", [this] { showSection(3); pushSubpage("Ethernet", createEthernetSubpage()); }},
+        {"IP-adres en DNS", "ip adres dns vast statisch gateway dhcp netwerk opnieuw instellen", "globe", [this] { showSection(3); pushSubpage("IP-adres en DNS", SettingsExtra::connectionsPage()); }},
+        {"Bedrijfs- en schoolnetwerk", "eduroam 802.1x bedrijf school wifi wpa enterprise", "wifi", [this] { showSection(3); pushSubpage("Bedrijfs- en schoolnetwerk", SettingsExtra::enterpriseWifiPage()); }},
+        {"Firewallregels", "firewall regel poort ufw blokkeren toestaan", "shield", [this] { showSection(10); pushSubpage("Firewallregels", SettingsExtra::firewallRulesPage()); }},
+        {"Scannen", "scanner scannen document sane", "printer", [this] { showSection(2); pushSubpage("Scannen", SettingsExtra::scannerPage()); }},
+        {"Stations controleren", "schijf gezondheid smart trim ssd optimaliseren defragmenteren", "storage", [this] { showSection(1); pushSubpage("Stations", SettingsExtra::driveHealthPage()); }},
         {"Proxy", "proxy http server", "proxy", [this] { showSection(3); pushSubpage("Proxy", createProxySubpage()); }},
         {"Achtergrond & wallpaper", "achtergrond wallpaper background kleur bloom", "image", [this] { showSection(4); pushSubpage("Achtergrond", createBackgroundSubpage()); }},
         {"Kleuren (Licht / Donker)", "kleur color licht light donker dark mode thema theme transparantie", "palette", [this] { showSection(4); pushSubpage("Kleuren", createColorsSubpage()); }},
@@ -4283,6 +4331,9 @@ QWidget *SettingsApp::createPrintersSubpage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(8);
 
+    vl->addWidget(SettingsExtra::addPrinterCard(page, {}));
+    vl->addWidget(makeNavRow("printer", "Scannen", "Een document scannen naar Afbeeldingen", page,
+        [this] { pushSubpage("Scannen", SettingsExtra::scannerPage()); }));
     // C locale: the "printer " header prefix checked below is translated otherwise
     vl->addWidget(makeAsyncRows(page, "env", {"LC_ALL=C", "lpstat", "-p"}, [page](QVBoxLayout *rows, const QString &out) {
         if (out.isEmpty()) {
@@ -4447,6 +4498,7 @@ QWidget *SettingsApp::createFontsSubpage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(6);
 
+    vl->addWidget(SettingsExtra::fontInstallCard(page));
     const QStringList fams = QFontDatabase::families();
     vl->addWidget(makeInfoCard("Aantal geïnstalleerde lettertypen", QString::number(fams.size()), page));
     for (int i = 0; i < qMin(20, fams.size()); ++i) {
@@ -4599,13 +4651,8 @@ QWidget *SettingsApp::createUserInfoSubpage()
     // Same account data as the account header (not the possibly stale groups of this session)
     const bool isAdmin = UserAccount::isAdministrator();
     vl->addWidget(makeInfoCard("Accounttype", isAdmin ? QStringLiteral("Administrator") : QStringLiteral("Standaardgebruiker"), page));
-    auto *pwBtn = new QPushButton("Wachtwoord wijzigen", page);
-    pwBtn->setObjectName("secondaryBtn");
-    pwBtn->setFixedWidth(280);
-    connect(pwBtn, &QPushButton::clicked, this, [] {
-        QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c", "passwd; read -p 'Druk op Enter...'"});
-    });
-    vl->addWidget(pwBtn);
+    vl->addWidget(SettingsExtra::passwordCard(page));
+    vl->addWidget(SettingsExtra::dynamicLockCard(page));
     vl->addStretch();
     return page;
 }

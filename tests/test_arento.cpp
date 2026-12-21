@@ -61,6 +61,8 @@
 #include "explorer.h"
 #include "explorerextras.h"
 #include "settings.h"
+#include "settingsextra.h"
+#include <QTimeZone>
 #include "systemdepth.h"
 #include "settingspro.h"
 #include "proapps2.h"
@@ -5863,6 +5865,36 @@ int main(int argc, char *argv[])
                           && Taskbar::groupWindows(open, false).size() == 4,
                       "Taakbalk: vensters van dezelfde app delen een knop, vensters zonder naam niet");
         ARENTO_ASSERT(Taskbar::labelsFit(5, 900) && !Taskbar::labelsFit(6, 900), "Taakbalk: namen tonen zolang er plaats is");
+    }
+
+    // ---- Instellingen: extra kaarten ----
+    {
+        using namespace SettingsExtra;
+        ARENTO_ASSERT(isIpv4("192.168.1.1") && !isIpv4("192.168.1") && !isIpv4("192.168.1.256") && !isIpv4("192.168.01.1")
+                          && isIpv4WithPrefix("10.0.0.2/8") && !isIpv4WithPrefix("10.0.0.2") && !isIpv4WithPrefix("10.0.0.2/33"),
+                      "Netwerk: controle van IPv4-adressen");
+        QString error;
+        const QStringList manual = ipv4ModifyArgs({true, "192.168.1.20/24", "192.168.1.1", "1.1.1.1, 9.9.9.9"}, &error);
+        ARENTO_ASSERT(error.isEmpty() && manual.value(1) == "manual" && manual.contains("1.1.1.1,9.9.9.9") && manual.last() == "yes",
+                      "Netwerk: vast adres met eigen DNS");
+        const QStringList automatic = ipv4ModifyArgs({false, "onzin", "", ""}, &error);
+        ARENTO_ASSERT(automatic.value(1) == "auto" && !automatic.contains("onzin") && automatic.last() == "no", "Netwerk: automatisch wist het vaste adres");
+        ARENTO_ASSERT(ipv4ModifyArgs({true, "192.168.1.20", "", ""}, &error).isEmpty() && !error.isEmpty()
+                          && ipv4ModifyArgs({false, "", "", "dns.example"}, &error).isEmpty(), "Netwerk: foute invoer wordt geweigerd");
+        ARENTO_ASSERT(parseNmcliFields("ipv4.method:auto\n802-11-wireless.cloned-mac-address:AA:BB\n").value("802-11-wireless.cloned-mac-address") == "AA:BB",
+                      "Netwerk: een waarde kan dubbele punten bevatten");
+        const auto rules = parseUfwRules("Status: active\n\n     To    Action   From\n[ 1] 22/tcp   ALLOW IN    Anywhere\n[12] 80   DENY IN   Anywhere (v6)\n");
+        ARENTO_ASSERT(rules.size() == 2 && rules.last().number == 12 && rules.first().text.startsWith("[ 1] 22/tcp"), "Firewall: regels lezen");
+        ARENTO_ASSERT(ufwAddArgs(true, "8080", "tcp") == QStringList({"ufw", "allow", "8080/tcp"}) && ufwAddArgs(false, "53", "TCP en UDP").last() == "53"
+                          && ufwAddArgs(true, "70000", "tcp").isEmpty() && ufwAddArgs(true, "--reset", "tcp").isEmpty(), "Firewall: alleen geldige poorten");
+        ARENTO_ASSERT(isDarkAt(QTime(23, 0), QTime(20, 0), QTime(7, 0)) && isDarkAt(QTime(6, 59), QTime(20, 0), QTime(7, 0))
+                          && !isDarkAt(QTime(7, 0), QTime(20, 0), QTime(7, 0)) && !isDarkAt(QTime(9, 0), QTime(8, 0), QTime(8, 0)), "Donker op vaste tijden");
+        ARENTO_ASSERT(nextPicture({"a", "b"}, "b") == "a" && nextPicture({"a", "b"}, "x") == "a" && nextPicture({}, "a").isEmpty(), "Diavoorstelling: volgorde");
+        ARENTO_ASSERT(localeEnv("nl_BE.utf8").contains("LC_TIME=nl_BE.utf8\n") && localeEnv("nl_BE; rm x").isEmpty(), "Regionale notatie");
+        ARENTO_ASSERT(sleepIsDue(600000, 10, false) && !sleepIsDue(600000, 10, true) && !sleepIsDue(600000, 0, false), "Slaapstand na inactiviteit");
+        const QDateTime noon(QDate(2026, 12, 22), QTime(12, 0), QTimeZone::utc());
+        ARENTO_ASSERT(extraClockLines(noon, {"Asia/Tokyo", "", "Nergens/Niets"}).size() == 1
+                          && extraClockLines(noon, {"Asia/Tokyo"}).first().endsWith("21:00"), "Extra klokken");
     }
 
     // ---- Instellingen: updategeschiedenis, bekende netwerken, muisaanwijzer ----

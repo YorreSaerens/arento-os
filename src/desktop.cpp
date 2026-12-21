@@ -25,6 +25,7 @@
 #include "acrylic.h"
 #include "snapoverlays.h"
 #include "dbusnotify.h"
+#include "settingsextra.h"
 #include "winapps.h"
 #include "sysapps.h"
 #include "aiassistant.h"
@@ -854,6 +855,13 @@ Desktop::Desktop(QWidget *parent)
     // Opslaggevoel schedule and automatic Store updates
     auto *maintenance = new BackgroundMaintenance(this);
     connect(maintenance, &BackgroundMaintenance::toastRequested, this, &Desktop::showToast);
+    auto *schedule = new PersonalSchedule(this);
+    connect(schedule, &PersonalSchedule::wallpaperWanted, this, &Desktop::setWallpaper);
+    connect(schedule, &PersonalSchedule::lockWanted, this, &Desktop::lockScreen);
+    connect(schedule, &PersonalSchedule::darkThemeWanted, this, [this](bool dark) {
+        QSettings("Arento", "ArentoOS").setValue("theme/dark", dark);
+        applyGlobalTheme(dark);
+    });
     // The mono-audio sink lives in the audio server only: re-create it after sign-in
     SettingsApp::restoreMonoAudio();
 

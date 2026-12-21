@@ -1,4 +1,5 @@
 #include "taskbar.h"
+#include "settingsextra.h"
 #include "contextmenu.h"
 #include <algorithm>
 #include "icons.h"
@@ -1881,7 +1882,11 @@ QString Taskbar::clockText(const QDateTime &now, bool showSeconds)
 
 void Taskbar::updateClock()
 {
-    m_clockLabel->setText(clockText(QDateTime::currentDateTime(), m_showSeconds));
+    const QDateTime now = QDateTime::currentDateTime();
+    m_clockLabel->setText(clockText(now, m_showSeconds));
+    QStringList tip{QLocale().toString(now, "dddd d MMMM yyyy")};
+    tip += SettingsExtra::extraClockLines(now, QSettings("Arento", "ArentoOS").value("time/extraClocks").toStringList());
+    m_clockPill->setToolTip(tip.join('\n'));
     // The pill follows the text (seconds, long date formats) instead of a fixed width
     const QFontMetrics fm(m_clockLabel->font());
     int textW = 0;

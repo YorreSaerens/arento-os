@@ -84,6 +84,11 @@ export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
 # Proxy chosen in Settings -> Netwerk
 # shellcheck disable=SC1091
 [ -f "$HOME/.config/arento/proxy.env" ] && . "$HOME/.config/arento/proxy.env"
+# Date, number and currency format chosen in Settings -> Tijd en taal
+if [ -f "$HOME/.config/arento/locale.env" ]; then
+    # shellcheck disable=SC1091
+    . "$HOME/.config/arento/locale.env"
+fi
 # Mouse pointer size chosen in Settings -> Toegankelijkheid
 # shellcheck disable=SC1091
 [ -f "$HOME/.config/arento/cursor.env" ] && . "$HOME/.config/arento/cursor.env"

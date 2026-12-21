@@ -1,4 +1,6 @@
 #include "idlelock.h"
+#include "appindex.h"
+#include "settingsextra.h"
 
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
@@ -319,6 +321,10 @@ void IdleWatcher::readSettings()
         m_screenOffMin = cfg.value("power/screenOffMinutes", 10).toInt();
     }
     m_lockMin = cfg.value("security/lockAfterMinutes", 15).toInt();
+    const bool battery = AppIndex::isOnBatteryPower();
+    if (battery)
+        m_screenOffMin = cfg.value("power/screenOffMinutesBattery", m_screenOffMin).toInt();
+    m_sleepMin = cfg.value(battery ? "power/sleepMinutesBattery" : "power/sleepMinutesAc", 0).toInt();
     m_screenOffMin = qMax(0, m_screenOffMin);
     m_lockMin = qMax(0, m_lockMin);
 }
@@ -592,6 +598,14 @@ void IdleWatcher::tick()
         emit lockRequested();
     } else if (!d.lock) {
         m_lockFired = false;
+    }
+
+    if (!SettingsExtra::sleepIsDue(idle, m_sleepMin, isInhibited())) {
+        if (m_sleepMin <= 0 || idle < qint64(m_sleepMin) * 60000)
+            m_sleepFired = false;
+    } else if (!m_sleepFired) {
+        m_sleepFired = true;
+        QProcess::startDetached("systemctl", {"suspend"}); // locks first, see onPrepareForSleep()
     }
 }
 

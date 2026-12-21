@@ -118,6 +118,8 @@ private:
     qint64 m_lockedSinceMs = 0;
     int m_screenOffMin = 10;
     int m_lockMin = 15;
+    int m_sleepMin = 0;
+    bool m_sleepFired = false; // once per idle period: waking up does not reset the idle time
     bool m_locked = false;
     bool m_screenIsOff = false;
     bool m_lockFired = false;
