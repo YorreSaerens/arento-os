@@ -62,45 +62,26 @@ QString formatShortcutTooltip(const QString &label, const QString &shortcut)
 QList<ThemePack> builtinThemePacks()
 {
     return {
-        {"arento_bloom",    "Arento Bloom (Standaard)", "#0067c0", false, "bloom_light.png",    "bloom_dark.png",    "fluent_soft", "Arento-Light"},
-        {"arento_midnight", "Arento Midnight",          "#60cdff", true,  "midnight_light.png", "midnight_dark.png", "fluent_deep", "Arento-Dark"},
-        {"arento_emerald",  "Noorderlicht Smaragd",     "#10b981", true,  "aurora_light.png",   "aurora_dark.png",   "fluent_soft", "Arento-Dark"},
-        {"arento_sunset",   "Zonsondergang Koper",      "#ea580c", false, "sunset_light.png",   "sunset_dark.png",   "fluent_warm", "Arento-Light"}
+        {"arento_bloom",    "Arento Bloom (Standaard)", "#0067c0", false, QString()},
+        {"arento_midnight", "Arento Midnight",          "#60cdff", true,  "#101828"},
+        {"arento_emerald",  "Noorderlicht Smaragd",     "#10b981", true,  "#14453d"},
+        {"arento_sunset",   "Zonsondergang Koper",      "#ea580c", false, "#7c2d12"}
     };
 }
 
 void applyThemePack(const ThemePack &pack)
 {
     QSettings s("Arento", "ArentoOS");
-    s.setValue("ui/themePack", pack.id);
     s.setValue("ui/accent", pack.accentHex);
     s.setValue("theme/accent", pack.accentHex);
     s.setValue("theme/dark", pack.darkMode);
     s.setValue("ui/darkMode", pack.darkMode);
-    s.setValue("ui/soundSet", pack.soundSet);
-    s.setValue("ui/cursorTheme", pack.cursorTheme);
-}
-
-QList<DynamicWallpaperItem> builtin4kWallpapers()
-{
-    return {
-        {"wp01", "Arento Bloom 4K",       "bloom_light.png",    "bloom_dark.png"},
-        {"wp02", "Noorderlicht 4K",       "aurora_light.png",   "aurora_dark.png"},
-        {"wp03", "Alpen Bergtop 4K",      "alps_light.png",     "alps_dark.png"},
-        {"wp04", "Noordzee Kust 4K",      "coast_light.png",    "coast_dark.png"},
-        {"wp05", "Ardennen Bos 4K",       "forest_light.png",   "forest_dark.png"},
-        {"wp06", "Minimal Glass 4K",      "glass_light.png",    "glass_dark.png"},
-        {"wp07", "Duinen Goud 4K",        "dunes_light.png",    "dunes_dark.png"},
-        {"wp08", "Sterrenhemel 4K",       "cosmos_light.png",   "cosmos_dark.png"},
-        {"wp09", "Architectuur Licht 4K", "arch_light.png",     "arch_dark.png"},
-        {"wp10", "Abstract Golven 4K",    "waves_light.png",    "waves_dark.png"}
-    };
-}
-
-QString selectWallpaperForHour(const DynamicWallpaperItem &wp, int currentHour)
-{
-    const bool isDay = (currentHour >= 7 && currentHour < 20);
-    return isDay ? wp.lightPath : wp.darkPath;
+    // Without a colour and an own picture the desktop shows the standard wallpaper
+    s.remove("desktop/wallpaper");
+    if (pack.backgroundHex.isEmpty())
+        s.remove("desktop/color");
+    else
+        s.setValue("desktop/color", pack.backgroundHex);
 }
 
 ShimmerSkeletonWidget::ShimmerSkeletonWidget(int rows, QWidget *parent)

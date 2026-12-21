@@ -180,6 +180,8 @@ private:
     // false: a capture in the other mode is running, so this request gets no knipsel
     bool takeScreenshot();
     bool takeFullScreenshot();
+    // Win+Shift+T: select a region and put the text in it on the clipboard
+    void extractTextFromScreen();
     // Copies, saves and opens a captured knipsel in the Knipprogramma
     void deliverSnip(const QPixmap &snip);
     // Ends a capture started by takeScreenshot()/takeFullScreenshot(): the requesting
@@ -335,6 +337,7 @@ private:
     // cancelled capture's late callbacks apart from the next one
     bool m_snipFlowActive = false;
     bool m_snipFlowFull = false;
+    bool m_snipForText = false; // the running region capture is for extractTextFromScreen()
     quint64 m_snipFlowId = 0;
     // A colour picker / screencast picker request is waiting for its screen capture
     bool m_colorCapturePending = false;

@@ -3,6 +3,7 @@
 #include "theme.h"
 #include "winwindow.h"
 #include "asyncproc.h"
+#include "appprocess.h"
 #include <QCoreApplication>
 #include <QPointer>
 #include <QVBoxLayout>
@@ -32,6 +33,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -198,6 +200,10 @@ struct ProcInfo {
     double memMb = 0.0;
     double cpuPct = 0.0;
     double diskMbps = 0.0;
+    int ppid = 0;
+    bool netReadable = false; // its sockets are visible to us (own process, or running as root)
+    quint64 netBytes = 0;     // TCP bytes since the previous sample
+    double netMbps = 0.0;
     quint64 cpuTicks = 0;
     int nice = 0;
     int threads = 0;
@@ -486,6 +492,7 @@ QList<ProcInfo> readProcesses(const QHash<int, quint64> &prevTicks, quint64 tota
         for (const QString &line : content.split('\n')) {
             if (line.startsWith("Name:")) info.name = line.mid(5).trimmed();
             else if (line.startsWith("State:")) info.state = line.mid(6).trimmed();
+            else if (line.startsWith("PPid:")) info.ppid = line.mid(5).trimmed().toInt();
             else if (line.startsWith("VmRSS:")) {
                 const auto parts = line.mid(6).simplified().split(' ');
                 if (!parts.isEmpty()) info.memMb = parts[0].toDouble() / 1024.0;
@@ -494,6 +501,7 @@ QList<ProcInfo> readProcesses(const QHash<int, quint64> &prevTicks, quint64 tota
         if (info.name.isEmpty() || info.memMb <= 0.1)
             continue;
         info.name = resolveProcName(pid, info.name);
+        info.netReadable = ::access(QString("/proc/%1/fd").arg(pid).toLatin1().constData(), R_OK) == 0;
 
         readProcStat(pid, info.cpuTicks, info.nice, info.threads, info.startTime);
         outTicks.insert(pid, info.cpuTicks);
@@ -788,6 +796,33 @@ void readNetBytes(quint64 &rx, quint64 &tx)
         }
     }
 }
+
+// TCP counters of all visible sockets. Waits for `ss` (iproute2): only call it on the scan thread.
+bool readTcpSockets(AppUsage::SocketTable &out)
+{
+    QProcess ss;
+    ss.start("ss", {"-H", "-O", "-t", "-i", "-n", "-p"});
+    if (!ss.waitForFinished(2000)) {
+        ss.kill();
+        ss.waitForFinished(500);
+        return false;
+    }
+    if (ss.exitStatus() != QProcess::NormalExit || ss.exitCode() != 0)
+        return false;
+    out = AppUsage::parseSsSockets(QString::fromLocal8Bit(ss.readAllStandardOutput()));
+    return true;
+}
+
+QString historyFilePath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/arento/app-history.json";
+}
+
+QString currentBootId()
+{
+    QFile f("/proc/sys/kernel/random/boot_id");
+    return f.open(QIODevice::ReadOnly) ? QString::fromLatin1(f.readAll()).trimmed() : QString();
+}
 } // namespace
 
 struct TaskManager::Sample {
@@ -801,12 +836,16 @@ struct TaskManager::Sample {
     QList<ProcInfo> procs;
     QHash<int, quint64> ticks;
     QHash<int, quint64> io;
+    AppUsage::SocketTable sockets;
+    bool socketsValid = false;
+    bool netRates = false; // two measurements in a row: the network column has real values
 };
 
 TaskManager::~TaskManager()
 {
     if (m_scanThread)
         m_scanThread->wait();
+    saveHistory();
 }
 
 TaskManager::TaskManager(QWidget *parent)
@@ -1551,25 +1590,108 @@ QWidget *TaskManager::buildHistoryPage()
     auto *btnRun = makeCommand(page, "new", "Nieuwe taak uitvoeren");
     auto *btnClear = makeCommand(page, "delete", "Gebruiksgeschiedenis verwijderen");
     vl->addWidget(buildPageHeader(page, "App-geschiedenis", {btnRun, btnClear}));
-    auto *t = makeTable(page, 4, {"Naam", "CPU-tijd", "Netwerk"});
-    const char *apps[4][3] = {
-        {"Arento OS Shell", "0:00:14", "0 MB"},
-        {"Verkenner",       "0:00:03", "0 MB"},
-        {"Instellingen",    "0:00:01", "0 MB"},
-        {"Firefox Browser", "0:00:08", "2,4 MB"},
-    };
-    for (int r = 0; r < 4; ++r)
-        for (int c = 0; c < 3; ++c)
-            t->setItem(r, c, new QTableWidgetItem(apps[r][c]));
-    addBody(vl, t);
+    m_historyNote = new QLabel(page);
+    m_historyNote->setObjectName("tmCardDesc");
+    m_historyNote->setWordWrap(true);
+    m_historyNote->setContentsMargins(16, 0, 16, 8);
+    vl->addWidget(m_historyNote);
+    m_historyTable = makeTable(page, 0, {"Naam", "CPU-tijd", "Netwerk (TCP)"});
+    m_historyTable->setObjectName("tmHistoryTable");
+    m_historyTable->setAccessibleName("App-geschiedenis");
+    addBody(vl, m_historyTable);
+
+    QByteArray saved;
+    QFile f(historyFilePath());
+    if (f.open(QIODevice::ReadOnly))
+        saved = f.readAll();
+    m_history = AppUsage::History::fromJson(saved, currentBootId(), QDateTime::currentDateTime());
+    m_historySaved.start();
+    showHistory();
+
     connect(btnRun, &QToolButton::clicked, this, &TaskManager::runNewTask);
-    connect(btnClear, &QToolButton::clicked, this, [t] {
-        for (int r = 0; r < t->rowCount(); ++r) {
-            t->setItem(r, 1, new QTableWidgetItem("0:00:00"));
-            t->setItem(r, 2, new QTableWidgetItem("0 MB"));
-        }
+    connect(btnClear, &QToolButton::clicked, this, [this] {
+        m_history.clear(QDateTime::currentDateTime());
+        saveHistory();
+        showHistory();
     });
     return page;
+}
+
+// Adds the last sample to the totals per app. Helper processes (browser tabs, a command in the
+// terminal) count for the app that started them.
+void TaskManager::updateHistory()
+{
+    QHash<int, const ProcInfo *> byPid;
+    QSet<QString> alive;
+    const auto keyOf = [](const ProcInfo &p) { return QString("%1:%2").arg(p.pid).arg(p.startTime); };
+    for (const ProcInfo &p : std::as_const(m_sample->procs)) {
+        byPid.insert(p.pid, &p);
+        alive.insert(keyOf(p));
+    }
+    const auto appOf = [&byPid](const ProcInfo &p) -> QString {
+        const ProcInfo *cur = &p;
+        for (int depth = 0; cur && depth < 32; ++depth) {
+            if (!cur->appId.isEmpty()) {
+                const QString title = AppProcess::windowInfo(cur->appId).title;
+                return title.isEmpty() ? cur->appId : title;
+            }
+            if (cur->isApp)
+                return cur->name;
+            if (cur->category == CatShell) // the shell itself; not what it or the session started
+                return cur == &p && cur->name == QLatin1String("arento") ? QStringLiteral("Arento OS Shell") : QString();
+            cur = byPid.value(cur->ppid, nullptr);
+        }
+        return QString();
+    };
+    QList<AppUsage::ProcessUsage> usage;
+    for (const ProcInfo &p : std::as_const(m_sample->procs)) {
+        if (p.startTime == 0)
+            continue; // ended during the scan
+        const QString app = appOf(p);
+        if (!app.isEmpty())
+            usage.append({keyOf(p), app, p.cpuTicks, p.netBytes});
+    }
+    m_history.add(usage, alive);
+    if (m_historySaved.elapsed() > 30000)
+        saveHistory();
+    showHistory();
+}
+
+void TaskManager::showHistory()
+{
+    if (!m_historyTable)
+        return;
+    const QList<AppUsage::AppTotal> totals = m_history.totals();
+    const long ticksPerSecond = ::sysconf(_SC_CLK_TCK);
+    m_historyTable->setRowCount(int(totals.size()));
+    for (int i = 0; i < totals.size(); ++i) {
+        const AppUsage::AppTotal &t = totals.at(i);
+        m_historyTable->setItem(i, 0, new QTableWidgetItem(t.app));
+        m_historyTable->setItem(i, 1, new QTableWidgetItem(AppUsage::formatCpuTime(t.cpuTicks, ticksPerSecond)));
+        m_historyTable->setItem(i, 2, new QTableWidgetItem(fmtNum(double(t.netBytes) / 1e6, 1) + " MB"));
+    }
+    const QLocale nl(QLocale::Dutch, QLocale::Netherlands);
+    m_historyNote->setText(QString("Gebruik sinds %1. CPU-tijd telt van apps die draaien terwijl Taakbeheer open is; "
+                                   "netwerkverkeer telt alleen zolang Taakbeheer open is.")
+                               .arg(nl.toString(m_history.since(), "d MMMM yyyy HH:mm")));
+}
+
+void TaskManager::saveHistory()
+{
+    m_historySaved.restart();
+    const QString path = historyFilePath();
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly))
+        return;
+    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner); // which apps are used is private
+    f.write(m_history.toJson(currentBootId()));
+    f.commit();
+}
+
+QString TaskManager::startupImpactLabel(bool disabled)
+{
+    return disabled ? QStringLiteral("Geen") : QStringLiteral("Niet gemeten");
 }
 
 QWidget *TaskManager::buildStartupPage()
@@ -1630,7 +1752,7 @@ void TaskManager::refreshStartup()
         it0->setData(Qt::UserRole, files[i]);
         m_startupTable->setItem(i, 0, it0);
         m_startupTable->setItem(i, 1, new QTableWidgetItem(disabled ? "Uitgeschakeld" : "Ingeschakeld"));
-        m_startupTable->setItem(i, 2, new QTableWidgetItem("Laag"));
+        m_startupTable->setItem(i, 2, new QTableWidgetItem(startupImpactLabel(disabled)));
     }
 }
 
@@ -2057,8 +2179,20 @@ void TaskManager::refresh()
 
     // Only plain data goes to the worker; X11 is read here, on the GUI thread
     const auto scan = [sample, totalDelta, secs, guiPids = readX11WindowPids(),
-                       prevTicks = m_prevProcTicks, prevIo = m_prevProcIo] {
+                       prevTicks = m_prevProcTicks, prevIo = m_prevProcIo,
+                       prevSockets = m_prevSockets, hadSockets = m_socketsValid, firstScan = !m_sample] {
         sample->procs = readProcesses(prevTicks, totalDelta, sample->ticks, guiPids, prevIo, sample->io, secs);
+        if (firstScan)
+            return; // runs on the GUI thread: do not wait for a program
+        sample->socketsValid = readTcpSockets(sample->sockets);
+        if (!sample->socketsValid || !hadSockets)
+            return;
+        sample->netRates = true;
+        const QHash<int, quint64> bytes = AppUsage::bytesPerProcess(prevSockets, sample->sockets);
+        for (ProcInfo &p : sample->procs) {
+            p.netBytes = bytes.value(p.pid);
+            p.netMbps = double(p.netBytes) * 8.0 / 1e6 / secs;
+        }
     };
     if (!m_sample) {
         scan();
@@ -2085,6 +2219,9 @@ void TaskManager::applySample(const std::shared_ptr<Sample> &sample)
     ++m_sampleCount;
     m_prevProcTicks = sample->ticks;
     m_prevProcIo = sample->io;
+    m_prevSockets = sample->sockets;
+    m_socketsValid = sample->socketsValid;
+    updateHistory();
 
     const int cpuPct = sample->cpuPct;
     const int ramPct = sample->ramPct;
@@ -2328,11 +2465,14 @@ void TaskManager::showProcesses()
                 it->setText(2, fmtNum(p.cpuPct, 1) + "%");
                 it->setText(3, fmtNum(p.memMb, 1) + " MB");
                 it->setText(4, fmtNum(p.diskMbps, 1) + " MB/s");
-                it->setText(5, "0 Mbps");
+                const bool netKnown = m_sample->netRates && p.netReadable;
+                it->setText(5, netKnown ? fmtNum(p.netMbps, 1) + " Mbps" : QStringLiteral("–"));
+                it->setToolTip(5, netKnown ? QStringLiteral("TCP-verkeer van dit proces")
+                                           : QStringLiteral("Netwerkgebruik van dit proces is niet (of nog niet) te meten"));
                 shade(it, 2, p.cpuPct);
                 shade(it, 3, totMb > 0 ? 100.0 * p.memMb / totMb : 0.0);
                 shade(it, 4, qMin(100.0, p.diskMbps * 10.0));
-                shade(it, 5, 0.0);
+                shade(it, 5, qMin(100.0, p.netMbps));
                 place(it, parent);
                 // Expandable app row: its window underneath, like Windows lists an app's windows.
                 if (!p.windowTitle.isEmpty() && p.windowTitle != p.name && p.windowTitle != p.displayName) {

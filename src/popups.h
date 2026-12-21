@@ -290,6 +290,8 @@ public:
 
     // Customizable board API (add/remove/reorder, S/M/L size, RSS feed)
     QStringList activeWidgetIds() const { return m_widgetOrder; }
+    // Saved order without widgets that no longer exist; "stocks" lives on as "media"
+    static QStringList knownWidgets(const QStringList &saved);
     void setWidgetEnabled(const QString &id, bool enabled);
     void setWidgetSize(const QString &id, WidgetSize sz);
     WidgetSize widgetSize(const QString &id) const;

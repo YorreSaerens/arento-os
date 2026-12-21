@@ -9,6 +9,7 @@
 #include <QElapsedTimer>
 #include <QPointer>
 #include <memory>
+#include "appusage.h"
 
 class QListWidget;
 class QStackedWidget;
@@ -47,6 +48,9 @@ public:
     static QString columnHeader(const QString &name, double percent);
     // Services status column from systemd's active and sub state ("active"/"exited" -> "Actief").
     static QString serviceStatusLabel(const QString &activeState, const QString &subState);
+    // Startup impact column. Arento does not start XDG autostart entries itself, so there is no
+    // measurement to show: "Geen" for a disabled entry, otherwise "Niet gemeten" (as Windows words it).
+    static QString startupImpactLabel(bool disabled);
 
     // Introspection (tests / accessibility)
     QStringList navLabels() const;            // rail items, "Instellingen" last
@@ -96,6 +100,9 @@ private:
     void setAllExpanded(bool expanded);
     void controlService(const QString &action);
     void toggleStartupItem();
+    void updateHistory();
+    void showHistory();
+    void saveHistory();
 
     QWidget *m_titleStrip = nullptr;
     QLabel *m_titleIcon = nullptr;
@@ -118,6 +125,8 @@ private:
     QTableWidget *m_detailsTable = nullptr;
     QTableWidget *m_servicesTable = nullptr;
     QTableWidget *m_startupTable = nullptr;
+    QTableWidget *m_historyTable = nullptr;
+    QLabel *m_historyNote = nullptr;
 
     QList<QToolButton *> m_procCommands;
     QToolButton *m_endBtn = nullptr;
@@ -170,6 +179,10 @@ private:
     quint64 m_prevNetTx = 0;
     QHash<int, quint64> m_prevProcTicks;
     QHash<int, quint64> m_prevProcIo;
+    AppUsage::SocketTable m_prevSockets;
+    bool m_socketsValid = false; // m_prevSockets holds a real measurement
+    AppUsage::History m_history;
+    QElapsedTimer m_historySaved;
     QVector<CoreTicks> m_prevCoreTicks;
     QString m_cpuModel;
     int m_cpuCores = 0;

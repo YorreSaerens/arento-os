@@ -59,6 +59,8 @@ ARENTO_RECOMMENDS=(
     # idle-time fallback when libXss is missing
     "xprintidle"
     "network-manager"
+    # ss (network use per process in Taakbeheer)
+    "iproute2"
     "pipewire"
     "pipewire-pulse"
     "wireplumber"

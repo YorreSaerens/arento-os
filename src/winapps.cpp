@@ -760,11 +760,6 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
             m_status->setText("Installeer 'tesseract-ocr' voor automatische tekstherkenning.");
             return;
         }
-        // The folder lives until tesseract is done (the lambda keeps it)
-        auto tmpDir = std::make_shared<QTemporaryDir>();
-        if (!tmpDir->isValid()) return;
-        const QString tmp = tmpDir->filePath("ocr.png");
-        m_canvas->image().save(tmp);
         m_status->setText("Tekst herkennen...");
         ocrBtn->setEnabled(false);
         // Whatever is copied while tesseract runs must stay on the clipboard
@@ -772,11 +767,10 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
         auto *watch = new QObject(this);
         connect(QApplication::clipboard(), &QClipboard::dataChanged, watch,
                 [clipboardChanged] { *clipboardChanged = true; });
-        AsyncProc::run("tesseract", {tmp, "stdout"}, this,
-                       [this, ocrBtn, tmpDir, watch, clipboardChanged](int code, const QString &txt, const QString &) {
+        recognizeText(m_canvas->image(), this, [this, ocrBtn, watch, clipboardChanged](bool ok, const QString &txt) {
             delete watch;
             ocrBtn->setEnabled(true);
-            if (code != 0) {
+            if (!ok) {
                 m_status->setText("Tekstherkenning mislukt of duurde te lang.");
                 return;
             }
@@ -788,13 +782,27 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
                 QApplication::clipboard()->setText(txt);
                 m_status->setText("Tekst herkend en gekopieerd naar klembord!");
             }
-        }, 8000);
+        });
     });
 
     setSnipMode(0);
     if (!initialSnip.isNull())
         setSnip(initialSnip);
     setDarkTheme(false);
+}
+
+void SnippingToolApp::recognizeText(const QImage &image, QObject *context,
+                                    const std::function<void(bool ok, const QString &text)> &done)
+{
+    // The folder lives until tesseract is done (the lambda keeps it)
+    auto tmpDir = std::make_shared<QTemporaryDir>();
+    const QString file = tmpDir->filePath("ocr.png");
+    if (!tmpDir->isValid() || !image.save(file)) {
+        done(false, QString());
+        return;
+    }
+    AsyncProc::run("tesseract", {file, "stdout"}, context,
+                   [tmpDir, done](int code, const QString &text, const QString &) { done(code == 0, text); }, 8000);
 }
 
 SnippingToolApp::~SnippingToolApp()

@@ -6,7 +6,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QMap>
+#include <QLockFile>
 #include <QSaveFile>
 #include <QSettings>
 #include <QUuid>
@@ -145,69 +145,80 @@ static bool moveFileSafe(const QString &src, const QString &dst)
     return true;
 }
 
-static QMap<QString, int> &quarantineOrigPerms()
-{
-    static QMap<QString, int> perms;
-    return perms;
-}
-
 static QString &quarantineMetaPath()
 {
     static QString path = defaultQuarantineDir() + "/metadata.json";
     return path;
 }
 
-static void saveQuarantineMetadata(const QList<QuarantineEntry> &store)
-{
-    const QString metaPath = quarantineMetaPath();
-    QDir().mkpath(QFileInfo(metaPath).absolutePath());
-    QJsonArray arr;
-    for (const auto &e : store) {
-        QJsonObject o;
-        o["id"] = e.id;
-        o["originalPath"] = e.originalPath;
-        o["quarantinedPath"] = e.quarantinedPath;
-        o["threatName"] = e.threatName;
-        o["detectedAt"] = e.detectedAt.toString(Qt::ISODate);
-        if (quarantineOrigPerms().contains(e.id))
-            o["origPerms"] = quarantineOrigPerms().value(e.id);
-        arr.append(o);
-    }
-    QSaveFile sf(metaPath);
-    if (sf.open(QIODevice::WriteOnly)) {
-        sf.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
-        if (sf.commit())
-            QFile::setPermissions(metaPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    }
-}
+namespace {
+struct StoredEntry {
+    QuarantineEntry entry;
+    int origPerms = -1; // unknown
+};
 
-static QList<QuarantineEntry> &quarantineStore()
+// Settings, the security centre and Explorer each run in their own process: every change is a
+// read-modify-write of the metadata file under this lock.
+class QuarantineLock
 {
-    static QList<QuarantineEntry> store;
-    static bool loaded = false;
-    if (!loaded) {
-        loaded = true;
-        QFile f(quarantineMetaPath());
-        if (f.open(QIODevice::ReadOnly)) {
-            const QJsonArray arr = QJsonDocument::fromJson(f.readAll()).array();
-            for (const QJsonValue &v : arr) {
-                const QJsonObject o = v.toObject();
-                QuarantineEntry e;
-                e.id = o["id"].toString();
-                e.originalPath = o["originalPath"].toString();
-                e.quarantinedPath = o["quarantinedPath"].toString();
-                e.threatName = o["threatName"].toString();
-                e.detectedAt = QDateTime::fromString(o["detectedAt"].toString(), Qt::ISODate);
-                if (!e.id.isEmpty() && QFileInfo::exists(e.quarantinedPath)) {
-                    store.append(e);
-                    if (o.contains("origPerms"))
-                        quarantineOrigPerms().insert(e.id, o["origPerms"].toInt());
-                }
-            }
-        }
+public:
+    QuarantineLock()
+        : m_lock(quarantineMetaPath() + ".lock")
+    {
+        QDir().mkpath(QFileInfo(quarantineMetaPath()).absolutePath());
+        m_locked = m_lock.tryLock(3000);
+    }
+    bool locked() const { return m_locked; }
+
+private:
+    QLockFile m_lock;
+    bool m_locked = false;
+};
+
+QList<StoredEntry> loadQuarantine()
+{
+    QList<StoredEntry> store;
+    QFile f(quarantineMetaPath());
+    if (!f.open(QIODevice::ReadOnly))
+        return store;
+    const QJsonArray arr = QJsonDocument::fromJson(f.readAll()).array();
+    for (const QJsonValue &v : arr) {
+        const QJsonObject o = v.toObject();
+        StoredEntry s;
+        s.entry.id = o["id"].toString();
+        s.entry.originalPath = o["originalPath"].toString();
+        s.entry.quarantinedPath = o["quarantinedPath"].toString();
+        s.entry.threatName = o["threatName"].toString();
+        s.entry.detectedAt = QDateTime::fromString(o["detectedAt"].toString(), Qt::ISODate);
+        s.origPerms = o["origPerms"].toInt(-1);
+        if (!s.entry.id.isEmpty() && QFileInfo::exists(s.entry.quarantinedPath))
+            store.append(s);
     }
     return store;
 }
+
+bool saveQuarantine(const QList<StoredEntry> &store)
+{
+    QJsonArray arr;
+    for (const StoredEntry &s : store) {
+        QJsonObject o;
+        o["id"] = s.entry.id;
+        o["originalPath"] = s.entry.originalPath;
+        o["quarantinedPath"] = s.entry.quarantinedPath;
+        o["threatName"] = s.entry.threatName;
+        o["detectedAt"] = s.entry.detectedAt.toString(Qt::ISODate);
+        if (s.origPerms >= 0)
+            o["origPerms"] = s.origPerms;
+        arr.append(o);
+    }
+    QSaveFile sf(quarantineMetaPath());
+    if (!sf.open(QIODevice::WriteOnly))
+        return false;
+    sf.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    sf.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+    return sf.commit();
+}
+} // namespace
 
 bool QuarantineManager::quarantineFile(const QString &filePath, const QString &threatName, const QString &quarantineDir)
 {
@@ -216,56 +227,82 @@ bool QuarantineManager::quarantineFile(const QString &filePath, const QString &t
     if (fi.isSymLink() || !fi.exists() || !fi.isFile()) return false;
     const QFileDevice::Permissions origPerms = QFile::permissions(filePath);
     const QString qDir = quarantineDir.isEmpty() ? defaultQuarantineDir() : quarantineDir;
-    QDir().mkpath(qDir);
     quarantineMetaPath() = QDir(qDir).filePath("metadata.json");
+    const QuarantineLock lock; // creates the folder
+    if (!lock.locked()) return false;
+    QFile::setPermissions(qDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    const QString dst = QDir(qDir).filePath(id + "_" + fi.fileName() + ".quarantine");
+    const QString dst = QDir(qDir).filePath(id + ".quarantine");
     if (!moveFileSafe(filePath, dst)) return false;
     QFile::setPermissions(dst, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    quarantineOrigPerms().insert(id, static_cast<int>(origPerms));
-    quarantineStore().append({id, filePath, dst, threatName, QDateTime::currentDateTime()});
-    saveQuarantineMetadata(quarantineStore());
-    return true;
+    QList<StoredEntry> store = loadQuarantine();
+    store.append(StoredEntry{{id, fi.absoluteFilePath(), dst, threatName, QDateTime::currentDateTime()}, static_cast<int>(origPerms)});
+    if (saveQuarantine(store))
+        return true;
+    // Without its record the file could never be found again: put it back
+    if (moveFileSafe(dst, filePath))
+        QFile::setPermissions(filePath, origPerms);
+    return false;
 }
 
 bool QuarantineManager::restoreFile(const QString &id)
 {
-    auto &st = quarantineStore();
-    for (int i = 0; i < st.size(); ++i) {
-        if (st[i].id == id) {
-            if (moveFileSafe(st[i].quarantinedPath, st[i].originalPath)) {
-                if (quarantineOrigPerms().contains(id)) {
-                    QFile::setPermissions(st[i].originalPath,
-                        static_cast<QFileDevice::Permissions>(quarantineOrigPerms().take(id)));
-                }
-                st.removeAt(i);
-                saveQuarantineMetadata(st);
-                return true;
-            }
-            return false;
-        }
+    const QuarantineLock lock;
+    if (!lock.locked()) return false;
+    QList<StoredEntry> store = loadQuarantine();
+    for (int i = 0; i < store.size(); ++i) {
+        const StoredEntry s = store.at(i);
+        if (s.entry.id != id) continue;
+        QDir().mkpath(QFileInfo(s.entry.originalPath).absolutePath());
+        // Never overwrites a file that has taken the old name meanwhile
+        if (!moveFileSafe(s.entry.quarantinedPath, s.entry.originalPath)) return false;
+        if (s.origPerms >= 0)
+            QFile::setPermissions(s.entry.originalPath, static_cast<QFileDevice::Permissions>(s.origPerms));
+        store.removeAt(i);
+        saveQuarantine(store); // a record left behind is skipped: its file is gone
+        return true;
     }
     return false;
 }
 
 bool QuarantineManager::deletePermanently(const QString &id)
 {
-    auto &st = quarantineStore();
-    for (int i = 0; i < st.size(); ++i) {
-        if (st[i].id == id) {
-            if (QFileInfo::exists(st[i].quarantinedPath) && !QFile::remove(st[i].quarantinedPath))
-                return false;
-            quarantineOrigPerms().remove(id);
-            st.removeAt(i);
-            saveQuarantineMetadata(st);
-            return true;
-        }
+    const QuarantineLock lock;
+    if (!lock.locked()) return false;
+    QList<StoredEntry> store = loadQuarantine();
+    for (int i = 0; i < store.size(); ++i) {
+        if (store.at(i).entry.id != id) continue;
+        if (!QFile::remove(store.at(i).entry.quarantinedPath)) return false;
+        store.removeAt(i);
+        saveQuarantine(store);
+        return true;
     }
     return false;
 }
 
-QList<QuarantineEntry> QuarantineManager::entries() { return quarantineStore(); }
-void QuarantineManager::clearForTests() { quarantineStore().clear(); quarantineOrigPerms().clear(); }
+QList<QuarantineEntry> QuarantineManager::entries()
+{
+    QList<QuarantineEntry> list;
+    for (const StoredEntry &s : loadQuarantine())
+        list.append(s.entry);
+    return list;
+}
+
+QString QuarantineManager::quarantineDir() { return defaultQuarantineDir(); }
+void QuarantineManager::clearForTests() { quarantineMetaPath() = defaultQuarantineDir() + "/metadata.json"; }
+
+QList<DetectedThreat> parseClamscanThreats(const QString &output)
+{
+    QList<DetectedThreat> threats;
+    const QString suffix = QStringLiteral(" FOUND");
+    for (const QString &line : output.split('\n', Qt::SkipEmptyParts)) {
+        // The last ": " separates the name: a path can contain ": " itself
+        const int sep = int(line.lastIndexOf(QLatin1String(": ")));
+        if (sep > 0 && line.endsWith(suffix))
+            threats.append({line.left(sep), line.mid(sep + 2).chopped(suffix.size())});
+    }
+    return threats;
+}
 
 SmartScreenVerdict evaluateSmartScreen(const QString &filePath, const QString &originUrl)
 {

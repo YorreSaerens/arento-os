@@ -156,6 +156,38 @@ QString unusedPath(const QString &dir, const QString &base, const QString &ext)
     return path;
 }
 
+QList<FileVersion> previousVersions(const QString &path, const QString &snapshotRoot)
+{
+    QList<FileVersion> versions;
+    const QFileInfo current(path);
+    QDateTime newerModified = current.lastModified();
+    qint64 newerSize = current.size();
+    const QStringList snapshots = QDir(snapshotRoot).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
+    for (const QString &snapshot : snapshots) {
+        const QFileInfo old(snapshotRoot + '/' + snapshot + "/localhost" + current.absoluteFilePath());
+        if (!old.exists() || old.isDir() != current.isDir())
+            continue;
+        // Whole seconds: a snapshot on another file system can store less precise times
+        if (!old.isDir() && old.size() == newerSize
+            && old.lastModified().toSecsSinceEpoch() == newerModified.toSecsSinceEpoch())
+            continue;
+        newerModified = old.lastModified();
+        newerSize = old.size();
+        versions.append({snapshot, old.absoluteFilePath(), old.lastModified(), old.size()});
+    }
+    return versions;
+}
+
+QString restoreVersionCopy(const FileVersion &version, const QString &originalPath)
+{
+    const QFileInfo fi(originalPath);
+    const bool dotFile = fi.completeBaseName().isEmpty(); // ".bashrc" has no extension
+    const QString base = dotFile ? fi.fileName() : fi.completeBaseName();
+    const QString ext = dotFile || fi.suffix().isEmpty() ? QString() : QChar('.') + fi.suffix();
+    const QString target = unusedPath(fi.absolutePath(), QString("%1 (versie %2)").arg(base, version.snapshot), ext);
+    return QFile::copy(version.path, target) ? target : QString();
+}
+
 QString escapeNameFilter(const QString &name)
 {
     QString out;

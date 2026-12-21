@@ -101,6 +101,19 @@ QList<FolderUsage> scanLargestFolders(const QString &rootDir, int maxFolders = 1
 // SHA-256 as hex; empty when the file cannot be read or *cancel is set. Blocks: use a worker thread.
 QByteArray sha256OfFile(const QString &path, const std::atomic_bool *cancel = nullptr);
 
+// Older copies of a file or folder in the Timeshift (rsync) snapshots, newest first. Copies equal to
+// the current file or to the next newer one are left out. Reads the disk: use a worker thread.
+struct FileVersion {
+    QString snapshot; // "2026-12-01_10-00-01"
+    QString path;     // inside the snapshot
+    QDateTime modified;
+    qint64 size = 0;
+};
+QList<FileVersion> previousVersions(const QString &path, const QString &snapshotRoot = QStringLiteral("/timeshift/snapshots"));
+// Copies a version next to the current file as "<name> (versie <snapshot>)<ext>", so nothing is
+// overwritten. Returns the new path, empty on failure. Blocks while copying.
+QString restoreVersionCopy(const FileVersion &version, const QString &originalPath);
+
 // 5. 24H2 Customizable Context Menu Extensions
 bool isContextExtensionEnabled(const QString &extId);
 void setContextExtensionEnabled(const QString &extId, bool enabled);

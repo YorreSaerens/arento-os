@@ -2437,16 +2437,33 @@ QWidget *SettingsApp::createStorageSubpage()
     scl->addWidget(cleanBtn, 0, Qt::AlignLeft);
     vl->addWidget(senseCard);
 
-    // Automatic Storage Sense Schedule (Daily/Weekly/Monthly: Trash >30d, Downloads >60d, old kernels)
+    // Automatic Storage Sense schedule, carried out by BackgroundMaintenance in the shell
     const auto ssCfg = SettingsPro::loadStorageSenseConfig();
     vl->addWidget(makeComboRow("storage", "Automatisch Opslaggevoel-schema",
-        "Ruimt automatisch Prullenbak (>30d), Downloads (>60d) en oude systeembestanden op",
+        "Ruimt op de achtergrond op volgens de keuzes hieronder, zolang je bent aangemeld",
         {"Uit", "Elke dag", "Elke week", "Elke maand"}, static_cast<int>(ssCfg.schedule), m_dark, page, [](const QString &v) {
             auto c = SettingsPro::loadStorageSenseConfig();
             c.schedule = v.contains("dag") ? SettingsPro::StorageSchedule::Daily
                        : v.contains("week") ? SettingsPro::StorageSchedule::Weekly
                        : v.contains("maand") ? SettingsPro::StorageSchedule::Monthly
                        : SettingsPro::StorageSchedule::Off;
+            SettingsPro::saveStorageSenseConfig(c);
+        }));
+    const auto daysIndex = [](const QList<int> &days, int value) { return qMax(0, int(days.indexOf(value))); };
+    // "30 dagen" -> 30, "Nooit" -> 0
+    const auto daysOf = [](const QString &v) { return v.section(' ', 0, 0).toInt(); };
+    vl->addWidget(makeComboRow("delete", "Prullenbak", "Verwijdert items definitief als ze langer dan dit in de Prullenbak staan",
+        {"Nooit", "14 dagen", "30 dagen", "60 dagen"}, daysIndex({0, 14, 30, 60}, ssCfg.trashMaxDays), m_dark, page,
+        [daysOf](const QString &v) {
+            auto c = SettingsPro::loadStorageSenseConfig();
+            c.trashMaxDays = daysOf(v);
+            SettingsPro::saveStorageSenseConfig(c);
+        }));
+    vl->addWidget(makeComboRow("folder", "Downloads", "Verplaatst losse bestanden die zo lang niet zijn gebruikt naar de Prullenbak",
+        {"Nooit", "30 dagen", "60 dagen"}, daysIndex({0, 30, 60}, ssCfg.downloadsMaxDays), m_dark, page,
+        [daysOf](const QString &v) {
+            auto c = SettingsPro::loadStorageSenseConfig();
+            c.downloadsMaxDays = daysOf(v);
             SettingsPro::saveStorageSenseConfig(c);
         }));
 
@@ -2834,8 +2851,8 @@ QWidget *SettingsApp::createPersonalizationPage()
 
     vl->addWidget(makeNavRow("image", "Achtergrond", "Achtergrondafbeelding, kleur, Bloom-wallpaper", page,
         [this] { pushSubpage("Achtergrond", createBackgroundSubpage()); }));
-    vl->addWidget(makeNavRow("palette", "Themapakketten & Dynamische 4K-achtergronden",
-        "Wissel met 1 klik tussen complete themapakketten (achtergrond + accent + geluid + cursor) & 10 dynamische 4K-achtergronden",
+    vl->addWidget(makeNavRow("palette", "Themapakketten",
+        "Wissel met 1 klik van achtergrond, accentkleur en lichte of donkere modus",
         page, [this] {
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
@@ -2847,19 +2864,24 @@ QWidget *SettingsApp::createPersonalizationPage()
             card->setObjectName("card");
             auto *cl = new QHBoxLayout(card);
             cl->setContentsMargins(14, 10, 14, 10);
-            cl->addWidget(new QLabel(QString("<b>%1</b><br><span style='color:#71717a;font-size:11px;'>Accent: %2  •  Cursor: %3  •  Geluid: %4</span>")
-                .arg(tp.name, tp.accentHex, tp.cursorTheme, tp.soundSet), card), 1);
+            cl->addWidget(new QLabel(QString("<b>%1</b><br><span style='color:#71717a;font-size:11px;'>%2 modus  •  Accent: %3  •  Achtergrond: %4</span>")
+                .arg(tp.name, tp.darkMode ? QStringLiteral("Donkere") : QStringLiteral("Lichte"), tp.accentHex,
+                     tp.backgroundHex.isEmpty() ? QStringLiteral("Bloom") : tp.backgroundHex), card), 1);
             auto *btn = new QPushButton("Toepassen", card);
             btn->setObjectName("actionBtn");
             connect(btn, &QPushButton::clicked, this, [this, tp] {
                 UxOobe::applyThemePack(tp);
+                if (tp.backgroundHex.isEmpty())
+                    emit wallpaperChanged("/usr/local/share/arento/wallpaper.jpg");
+                else
+                    emit backgroundColorChanged(tp.backgroundHex);
+                ArentoTheme::applyAppTheme(qApp, tp.darkMode);
                 setDarkTheme(tp.darkMode);
                 emit themeChanged(tp.darkMode);
             });
             cl->addWidget(btn);
             sl->addWidget(card);
         }
-        sl->addWidget(makeSectionLabel(QString("Dynamische 4K-collectie (%1 achtergronden — licht/donker op tijdstip)").arg(UxOobe::builtin4kWallpapers().size()), sub));
         sl->addStretch();
         pushSubpage("Themapakketten", sub);
     }));
@@ -3932,14 +3954,63 @@ QWidget *SettingsApp::createPrivacyPage()
         });
     }));
     vl->addWidget(makeNavRow("lock", "Malware-quarantaine",
-        "Bestanden die door de virusscanner in quarantaine zijn geplaatst",
+        "Bestanden die je na een virusscan in quarantaine hebt geplaatst",
         page, [this] {
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
         sl->setSpacing(8);
-        sl->addWidget(makeInfoCard("Real-time Malware-quarantaine (clamonacc)",
-            QString("%1 item(s) in quarantaine").arg(PowerSecurity::QuarantineManager::entries().size()), sub));
+        const auto items = PowerSecurity::QuarantineManager::entries();
+        auto *count = new QLabel(sub);
+        count->setObjectName("secLabel");
+        const auto showCount = [count] {
+            const auto n = PowerSecurity::QuarantineManager::entries().size();
+            count->setText(n == 0 ? QStringLiteral("Er staan geen bestanden in quarantaine")
+                                  : QString("%1 bestand(en) in quarantaine").arg(n));
+        };
+        showCount();
+        sl->addWidget(count);
+        for (const auto &item : items) {
+            auto *card = new QWidget(sub);
+            card->setObjectName("card");
+            auto *cl = new QHBoxLayout(card);
+            cl->setContentsMargins(14, 10, 14, 10);
+            const QString name = QFileInfo(item.originalPath).fileName();
+            auto *info = new QLabel(QString("<b>%1</b><br><span style='color:#71717a;font-size:11px;'>%2  •  %3<br>%4</span>")
+                .arg(name.toHtmlEscaped(), item.threatName.toHtmlEscaped(),
+                     item.detectedAt.toString("dd-MM-yyyy HH:mm"), item.originalPath.toHtmlEscaped()), card);
+            info->setWordWrap(true);
+            cl->addWidget(info, 1);
+            auto *restore = new QPushButton("Terugzetten", card);
+            restore->setAccessibleName("Terugzetten: " + name);
+            auto *remove = new QPushButton("Verwijderen", card);
+            remove->setAccessibleName("Definitief verwijderen: " + name);
+            const auto act = [this, card, showCount](const QString &question, const QString &error, const std::function<bool()> &action) {
+                if (QMessageBox::warning(this, "Malware-quarantaine", question, QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+                    != QMessageBox::Yes)
+                    return;
+                if (!action()) {
+                    QMessageBox::warning(this, "Malware-quarantaine", error);
+                    return;
+                }
+                card->hide();
+                card->deleteLater();
+                showCount();
+            };
+            connect(restore, &QPushButton::clicked, card, [act, name, id = item.id] {
+                act(QString("'%1' is als bedreiging herkend. Toch terugzetten op de oude plaats?").arg(name),
+                    "Terugzetten is mislukt. Misschien staat er al een bestand met deze naam.",
+                    [id] { return PowerSecurity::QuarantineManager::restoreFile(id); });
+            });
+            connect(remove, &QPushButton::clicked, card, [act, name, id = item.id] {
+                act(QString("'%1' definitief verwijderen? Dit kan niet ongedaan worden gemaakt.").arg(name),
+                    "Verwijderen is mislukt.",
+                    [id] { return PowerSecurity::QuarantineManager::deletePermanently(id); });
+            });
+            cl->addWidget(restore);
+            cl->addWidget(remove);
+            sl->addWidget(card);
+        }
         sl->addStretch();
         pushSubpage("Malware-quarantaine", sub);
     }));

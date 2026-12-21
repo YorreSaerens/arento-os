@@ -124,33 +124,39 @@ void saveStorageSenseConfig(const StorageSenseConfig &cfg)
     s.setValue("storage/schedule", static_cast<int>(cfg.schedule));
     s.setValue("storage/trashMaxDays", cfg.trashMaxDays);
     s.setValue("storage/downloadsMaxDays", cfg.downloadsMaxDays);
-    s.setValue("storage/cleanOldKernels", cfg.cleanOldKernels);
 }
 
 StorageSenseConfig loadStorageSenseConfig()
 {
     QSettings s("Arento", "ArentoOS");
     StorageSenseConfig c;
-    c.schedule = static_cast<StorageSchedule>(qBound(0, s.value("storage/schedule", 2).toInt(), 3));
-    c.trashMaxDays = s.value("storage/trashMaxDays", 30).toInt();
-    c.downloadsMaxDays = s.value("storage/downloadsMaxDays", 60).toInt();
-    c.cleanOldKernels = s.value("storage/cleanOldKernels", true).toBool();
+    c.schedule = static_cast<StorageSchedule>(qBound(0, s.value("storage/schedule", static_cast<int>(c.schedule)).toInt(), 3));
+    c.trashMaxDays = s.value("storage/trashMaxDays", c.trashMaxDays).toInt();
+    c.downloadsMaxDays = s.value("storage/downloadsMaxDays", c.downloadsMaxDays).toInt();
     return c;
 }
 
-QString generateStorageSenseTimerUnit(const StorageSenseConfig &cfg)
+int storageScheduleDays(StorageSchedule schedule)
 {
-    QString onCal = "weekly";
-    if (cfg.schedule == StorageSchedule::Daily) onCal = "daily";
-    else if (cfg.schedule == StorageSchedule::Monthly) onCal = "monthly";
-    return QString("[Unit]\nDescription=Arento OS Opslaggevoel automatische opschoning\n\n"
-                   "[Timer]\nOnCalendar=%1\nPersistent=true\n\n"
-                   "[Install]\nWantedBy=timers.target\n").arg(onCal);
+    switch (schedule) {
+    case StorageSchedule::Off:     return 0;
+    case StorageSchedule::Daily:   return 1;
+    case StorageSchedule::Weekly:  return 7;
+    case StorageSchedule::Monthly: return 30;
+    }
+    return 0;
 }
 
-int runStorageSenseCleanup(const StorageSenseConfig &cfg, bool dryRun, const QString &overrideTrashDir)
+bool isUnusedDownload(const QDateTime &modified, const QDateTime &changed, const QDateTime &read, const QDateTime &cutoff)
 {
-    int cleaned = 0;
+    // A download can carry the old modification time of the server: the other two times count as well
+    return modified.isValid() && modified <= cutoff && changed.isValid() && changed <= cutoff
+           && (!read.isValid() || read <= cutoff);
+}
+
+StorageSenseResult runStorageSenseCleanup(const StorageSenseConfig &cfg, bool dryRun, const QString &overrideTrashDir)
+{
+    StorageSenseResult result;
     const QDateTime now = QDateTime::currentDateTime();
     const QString trashDir = overrideTrashDir.isEmpty()
         ? (QDir::homePath() + "/.local/share/Trash/files")
@@ -164,7 +170,8 @@ int runStorageSenseCleanup(const StorageSenseConfig &cfg, bool dryRun, const QSt
                  QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) {
             // Prefer Freedesktop Trash DeletionDate from .trashinfo over file mtime so
             // recently trashed older files are never permanently deleted early.
-            QDateTime deletedAt = fi.lastModified();
+            // Without that file the change time (set when it was moved here) guards against the same.
+            QDateTime deletedAt = qMax(fi.lastModified(), fi.metadataChangeTime());
             const QString infoPath = QDir(trashInfoDir).filePath(fi.fileName() + ".trashinfo");
             QFile infoF(infoPath);
             if (infoF.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -179,18 +186,35 @@ int runStorageSenseCleanup(const StorageSenseConfig &cfg, bool dryRun, const QSt
                 }
             }
             if (deletedAt <= cutoff) {
-                ++cleaned;
-                if (!dryRun) {
+                if (dryRun) {
+                    ++result.trashDeleted;
+                } else {
                     const bool removed = (!fi.isSymLink() && fi.isDir())
                         ? QDir(fi.absoluteFilePath()).removeRecursively()
                         : QFile::remove(fi.absoluteFilePath());
+                    if (removed)
+                        ++result.trashDeleted;
                     if (removed && QFile::exists(infoPath))
                         QFile::remove(infoPath);
                 }
             }
         }
     }
-    return cleaned;
+    // After the Prullenbak, so that a download always stays there for the whole period first.
+    // Only loose files: the dates of a folder say nothing about the use of its contents.
+    const QString downloads = overrideTrashDir.isEmpty()
+        ? QStandardPaths::writableLocation(QStandardPaths::DownloadLocation) : QString();
+    // Without a Downloads folder of its own the location can be the home folder itself
+    if (cfg.downloadsMaxDays > 0 && !downloads.isEmpty() && QDir(downloads) != QDir::home()) {
+        const QDateTime cutoff = now.addDays(-cfg.downloadsMaxDays);
+        for (const QFileInfo &fi : QDir(downloads).entryInfoList(QDir::Files | QDir::NoSymLinks)) {
+            if (!isUnusedDownload(fi.lastModified(), fi.metadataChangeTime(), fi.lastRead(), cutoff))
+                continue;
+            if (dryRun || QFile::moveToTrash(fi.absoluteFilePath()))
+                ++result.downloadsTrashed;
+        }
+    }
+    return result;
 }
 
 // ============================================================================

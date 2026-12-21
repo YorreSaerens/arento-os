@@ -40,6 +40,8 @@
 #include "soundeffects.h"
 #include "proapps.h"
 #include "taskmanager.h"
+#include "appusage.h"
+#include "maintenance.h"
 #include "fileops.h"
 #include "winwindow.h"
 #include "fluentchrome.h"
@@ -104,6 +106,7 @@
 #include "useraccount.h"
 #include <QListWidget>
 #include <QTreeView>
+#include <QTableWidget>
 #include <QTreeWidget>
 #include <QFileSystemModel>
 #include <QHeaderView>
@@ -1261,6 +1264,10 @@ int main(int argc, char *argv[])
                       wp.moveWidget("pomodoro", -1),
                       "WidgetsPopup supports S/M/L sizing, reordering, Pomodoro, CPU/GPU graph & custom RSS");
 
+        ARENTO_ASSERT(WidgetsPopup::knownWidgets({"stocks", "sports", "rss", "media", "weather"}) == QStringList({"media", "rss", "weather"}) &&
+                      !wp.activeWidgetIds().contains("sports"),
+                      "WidgetsPopup drops the removed widgets from a saved order and keeps the media controls");
+
         LockScreen ls;
         ARENTO_ASSERT(ls.findChild<QLabel *>("lockClock") != nullptr && ls.findChild<QLabel *>("lockDate") != nullptr,
                       "LockScreen lock stage shows the large Windows 11 clock and date");
@@ -1550,6 +1557,31 @@ int main(int argc, char *argv[])
 #endif
         }
 
+        {
+            QTemporaryDir verTmp;
+            const QString original = verTmp.filePath("werk/nota.txt");
+            const auto write = [](const QString &path, const QByteArray &text) {
+                QDir().mkpath(QFileInfo(path).absolutePath());
+                QFile f(path);
+                if (f.open(QIODevice::WriteOnly)) f.write(text);
+            };
+            write(original, "versie drie");
+            const QString root = verTmp.filePath("snapshots");
+            write(root + "/2026-12-01_10-00-01/localhost" + original, "een");
+            write(root + "/2026-12-02_10-00-01/localhost" + original, "versie twee");
+            QDir().mkpath(root + "/2026-12-03_10-00-01/localhost"); // file did not exist there
+            const auto versions = ExplorerExtras::previousVersions(original, root);
+            // "versie twee" has the same size as the current file and may have the same second
+            ARENTO_ASSERT(!versions.isEmpty() && versions.last().snapshot == "2026-12-01_10-00-01" && versions.last().size == 3 &&
+                          ExplorerExtras::previousVersions(original, verTmp.filePath("geen")).isEmpty(),
+                          "Previous versions are found in Timeshift snapshots");
+            const QString copy = ExplorerExtras::restoreVersionCopy(versions.last(), original);
+            QFile restored(copy), current(original);
+            ARENTO_ASSERT(QFileInfo(copy).fileName() == "nota (versie 2026-12-01_10-00-01).txt" &&
+                          restored.open(QIODevice::ReadOnly) && restored.readAll() == "een" &&
+                          current.open(QIODevice::ReadOnly) && current.readAll() == "versie drie",
+                          "Restoring a previous version leaves the current file alone");
+        }
         ExplorerExtras::FileTagStore::addTag("/tmp/demo.pdf", "Rood");
         ARENTO_ASSERT(ExplorerExtras::FileTagStore::tagsForFile("/tmp/demo.pdf").contains("Rood") &&
                       ExplorerExtras::FileTagStore::filesWithTag("Rood").contains("/tmp/demo.pdf"),
@@ -1854,11 +1886,55 @@ int main(int argc, char *argv[])
                       !SettingsPro::searchDefaultAppMappings("steam:").isEmpty(),
                       "Default Apps per extension & URI protocol search and persist");
 
-        SettingsPro::StorageSenseConfig ssCfg{SettingsPro::StorageSchedule::Daily, 30, 60, true};
+        SettingsPro::StorageSenseConfig ssCfg{SettingsPro::StorageSchedule::Daily, 30, 60};
+        ARENTO_ASSERT(SettingsPro::loadStorageSenseConfig().schedule == SettingsPro::StorageSchedule::Off &&
+                      SettingsPro::loadStorageSenseConfig().downloadsMaxDays == 0,
+                      "Storage Sense deletes nothing until the user picks a schedule");
         SettingsPro::saveStorageSenseConfig(ssCfg);
         ARENTO_ASSERT(SettingsPro::loadStorageSenseConfig().schedule == SettingsPro::StorageSchedule::Daily &&
-                      SettingsPro::generateStorageSenseTimerUnit(ssCfg).contains("OnCalendar=daily"),
-                      "Automatic Storage Sense schedule persists & generates systemd timer");
+                      SettingsPro::loadStorageSenseConfig().downloadsMaxDays == 60 &&
+                      SettingsPro::storageScheduleDays(SettingsPro::StorageSchedule::Off) == 0 &&
+                      SettingsPro::storageScheduleDays(SettingsPro::StorageSchedule::Weekly) == 7,
+                      "Automatic Storage Sense schedule persists and maps to days");
+        {
+            QTemporaryDir trash;
+            QDir(trash.path()).mkpath("files");
+            QDir(trash.path()).mkpath("info");
+            const auto put = [&trash](const QString &name, const QByteArray &text) {
+                QFile f(trash.filePath(name));
+                if (f.open(QIODevice::WriteOnly)) f.write(text);
+            };
+            const auto info = [](const QDateTime &when) {
+                return QByteArray("[Trash Info]\nPath=/x\nDeletionDate=" + when.toString(Qt::ISODate).toUtf8() + "\n");
+            };
+            const QDateTime now = QDateTime::currentDateTime();
+            put("files/oud.txt", "a");
+            put("info/oud.txt.trashinfo", info(now.addDays(-31)));
+            put("files/nieuw.txt", "b");
+            put("info/nieuw.txt.trashinfo", info(now.addDays(-2)));
+            put("files/zonder-info.txt", "c");
+            const auto counted = SettingsPro::runStorageSenseCleanup(ssCfg, true, trash.filePath("files"));
+            ARENTO_ASSERT(counted.trashDeleted == 1 && QFile::exists(trash.filePath("files/oud.txt")),
+                          "Storage Sense dry run only counts");
+            const auto cleaned = SettingsPro::runStorageSenseCleanup(ssCfg, false, trash.filePath("files"));
+            ARENTO_ASSERT(cleaned.trashDeleted == 1 && cleaned.downloadsTrashed == 0 &&
+                          !QFile::exists(trash.filePath("files/oud.txt")) && !QFile::exists(trash.filePath("info/oud.txt.trashinfo")) &&
+                          QFile::exists(trash.filePath("files/nieuw.txt")) && QFile::exists(trash.filePath("files/zonder-info.txt")),
+                          "Storage Sense deletes only items that are in the trash long enough");
+            const QDateTime cutoff = now.addDays(-60);
+            ARENTO_ASSERT(SettingsPro::isUnusedDownload(now.addDays(-90), now.addDays(-80), now.addDays(-70), cutoff) &&
+                          !SettingsPro::isUnusedDownload(now.addDays(-900), now.addDays(-1), now.addDays(-70), cutoff) &&
+                          !SettingsPro::isUnusedDownload(now.addDays(-90), now.addDays(-80), now.addDays(-3), cutoff),
+                          "Storage Sense keeps downloads that are new here or were opened recently");
+            ARENTO_ASSERT(BackgroundMaintenance::isDue(QDateTime(), now, 7) && !BackgroundMaintenance::isDue(QDateTime(), now, 0) &&
+                          !BackgroundMaintenance::isDue(now.addDays(-6), now, 7) && BackgroundMaintenance::isDue(now.addDays(-7), now, 7) &&
+                          BackgroundMaintenance::isDue(now.addDays(3), now, 7),
+                          "Background maintenance knows when a task is due");
+            ARENTO_ASSERT(BackgroundMaintenance::isMetered("no (guessed)\nyes\n") && BackgroundMaintenance::isMetered("yes (guessed)") &&
+                          !BackgroundMaintenance::isMetered("no (guessed)\nunknown\n") && !BackgroundMaintenance::isMetered(QString()),
+                          "Store updates recognise a metered connection");
+        }
+        SettingsPro::saveStorageSenseConfig(SettingsPro::StorageSenseConfig());
 
         const auto diskCats = SettingsPro::scanDiskUsageByCategory(diskTmp.path());
         ARENTO_ASSERT(diskCats.size() == 6, "Disk Usage by Category reports all 6 categories");
@@ -2486,7 +2562,28 @@ int main(int argc, char *argv[])
                       !QFile::exists(suspectFile) &&
                       PowerSecurity::QuarantineManager::restoreFile(PowerSecurity::QuarantineManager::entries().first().id) &&
                       QFile::exists(suspectFile),
-                      "Real-time Malware Quarantine isolates and restores files cleanly");
+                      "Malware quarantine isolates and restores files cleanly");
+        {
+            using Quarantine = PowerSecurity::QuarantineManager;
+            const bool moved = Quarantine::quarantineFile(suspectFile, "EICAR", diskTmp.path() + "/q");
+            const auto items = Quarantine::entries();
+            QFile newer(suspectFile); // the old name is taken again meanwhile
+            if (newer.open(QIODevice::WriteOnly)) newer.write("nieuw");
+            newer.close();
+            ARENTO_ASSERT(moved && items.size() == 1 && items.first().originalPath == suspectFile && items.first().threatName == "EICAR" &&
+                          !Quarantine::restoreFile(items.first().id) && Quarantine::entries().size() == 1,
+                          "Quarantine never overwrites a newer file when restoring");
+            const QString held = items.first().quarantinedPath;
+            ARENTO_ASSERT(QFile::exists(held) && Quarantine::deletePermanently(items.first().id) && !QFile::exists(held) &&
+                          Quarantine::entries().isEmpty() && !Quarantine::deletePermanently("onbekend"),
+                          "Quarantine deletes a file for good on request");
+            Quarantine::clearForTests();
+            const auto threats = PowerSecurity::parseClamscanThreats(
+                "/home/x/Downloads/a: b.exe: Win.Test.EICAR_HDB-1 FOUND\n/home/x/ok.txt: OK\nLibClamAV Warning: oud\n");
+            ARENTO_ASSERT(threats.size() == 1 && threats.first().path == "/home/x/Downloads/a: b.exe" &&
+                          threats.first().name == "Win.Test.EICAR_HDB-1",
+                          "clamscan output is parsed into path and threat name");
+        }
         PowerSecurity::setAppFirewallRule("com.app.Test", PowerSecurity::NetworkZone::Public, false);
         PowerSecurity::PrivacyAuditLog::clearForTests();
         PowerSecurity::PrivacyAuditLog::record("Zoom", "camera");
@@ -2569,23 +2666,41 @@ int main(int argc, char *argv[])
         // 39. Sections 18 & 19: UX Polish + Install, Boot & OOBE (Debian 13 Trixie + ARM64)
         UxOobe::ShimmerSkeletonWidget skel(4);
         UxOobe::FriendlyEmptyStateWidget emptySt("Geen verbinding", "Controleer uw netwerk", "Opnieuw proberen", [] {});
-        const auto wps = UxOobe::builtin4kWallpapers();
         const auto isoArm = UxOobe::debian13LiveIsoProfile("arm64");
         ARENTO_ASSERT(skel.rowCount() == 4 &&
                       UxOobe::generateOverlayScrollbarQss(true).contains("QScrollBar") &&
                       UxOobe::generateFreedesktopIconThemeIndex().contains("Arento Fluent Icons") &&
                       UxOobe::generateFluentCursorThemeIndex(true).contains("Dark") &&
                       UxOobe::formatShortcutTooltip("Kopiëren", "Ctrl+C") == "Kopiëren (Ctrl+C)" &&
-                      UxOobe::builtinThemePacks().size() >= 4 && wps.size() == 10 &&
-                      UxOobe::selectWallpaperForHour(wps.first(), 14) == wps.first().lightPath &&
-                      UxOobe::selectWallpaperForHour(wps.first(), 23) == wps.first().darkPath &&
+                      UxOobe::builtinThemePacks().size() >= 4 &&
                       UxOobe::generateCalamaresBrandingDesc().contains("Arento OS") &&
                       UxOobe::windows11BitLockerDualBootChecklist().size() == 4 &&
                       UxOobe::oemOobeRequiredSteps().size() == 8 &&
                       UxOobe::generateFlickerFreeGrubPlymouthConfig().contains("quiet splash") &&
                       isoArm.debianSuite == "trixie" && isoArm.arch == "arm64" &&
                       UxOobe::supportedArm64Targets().size() == 3,
-                      "Sections 18 & 19 Shimmer skeletons, Theme Packs, 10 dynamic 4K wallpapers, Calamares QML, BitLocker checklist, OEM OOBE, flicker-free boot, Debian 13 & ARM64 work");
+                      "Sections 18 & 19 Shimmer skeletons, Theme Packs, Calamares QML, BitLocker checklist, OEM OOBE, flicker-free boot, Debian 13 & ARM64 work");
+
+        {
+            // A theme pack changes exactly what its card promises: accent, mode and background
+            QSettings s("Arento", "ArentoOS");
+            const QStringList keys = {"ui/accent", "theme/accent", "theme/dark", "ui/darkMode", "desktop/color", "desktop/wallpaper"};
+            QHash<QString, QVariant> before;
+            for (const QString &k : keys)
+                if (s.contains(k)) before.insert(k, s.value(k));
+            const auto packs = UxOobe::builtinThemePacks();
+            s.setValue("desktop/wallpaper", "/tmp/eigen.jpg");
+            UxOobe::applyThemePack(packs.at(1));
+            const bool coloured = s.value("desktop/color").toString() == packs.at(1).backgroundHex && !s.contains("desktop/wallpaper")
+                                  && s.value("theme/dark").toBool() && s.value("ui/accent").toString() == packs.at(1).accentHex;
+            UxOobe::applyThemePack(packs.at(0));
+            const bool standard = packs.at(0).backgroundHex.isEmpty() && !s.contains("desktop/color") && !s.value("theme/dark").toBool();
+            for (const QString &k : keys) {
+                if (before.contains(k)) s.setValue(k, before.value(k));
+                else s.remove(k);
+            }
+            ARENTO_ASSERT(coloured && standard, "Theme packs apply accent, light/dark mode and desktop background");
+        }
 
         // 39b. Windows 11-style OOBE (UxOobe::SetupWizard) + procedural system sounds
         {
@@ -4029,6 +4144,51 @@ int main(int argc, char *argv[])
         const QStringList tmNavWant = {"Processen", "Prestaties", "App-geschiedenis", "Opstart-apps",
                                        "Gebruikers", "Details", "Services", "Instellingen"};
         ARENTO_ASSERT(tmNav == tmNavWant, "Taakbeheer: navigatiebalk met zeven pagina's en Instellingen onderaan");
+        {
+            auto *tmHistory = tmWin.findChild<QTableWidget *>("tmHistoryTable");
+            bool tmFake = false;
+            for (int r = 0; tmHistory && r < tmHistory->rowCount(); ++r)
+                tmFake = tmFake || tmHistory->item(r, 0)->text() == "Firefox Browser";
+            ARENTO_ASSERT(tmHistory && !tmFake && TaskManager::startupImpactLabel(false) == "Niet gemeten"
+                              && TaskManager::startupImpactLabel(true) == "Geen",
+                          "Taakbeheer: geen verzonnen geschiedenis of opstartimpact");
+        }
+        {
+            const QString ssOut =
+                "ESTAB 0 0 192.168.1.5:43210 93.184.216.34:443 users:((\"Web Content\",pid=1234,fd=56)) cubic bytes_sent:1000 bytes_acked:1001 bytes_received:5000 segs_out:9\n"
+                "ESTAB 0 0 [2001:db8::5]:5000 [2001:db8::1]:443 users:((\"curl\",pid=77,fd=3))\n"
+                "\t cubic bytes_acked:200 bytes_received:300\n"
+                "ESTAB 0 0 127.0.0.1:9000 127.0.0.1:9001 users:((\"lokaal\",pid=5,fd=3)) bytes_received:999\n"
+                "TIME-WAIT 0 0 192.168.1.5:43211 93.184.216.34:443\n";
+            const auto first = AppUsage::parseSsSockets(ssOut);
+            auto second = first;
+            second["192.168.1.5:43210|93.184.216.34:443"].bytes += 250;
+            second.insert("192.168.1.5:50000|1.1.1.1:443", {1234, 40});
+            const auto moved = AppUsage::bytesPerProcess(first, second);
+            ARENTO_ASSERT(first.size() == 2 && first.value("192.168.1.5:43210|93.184.216.34:443").bytes == 6000
+                              && first.value("[2001:db8::5]:5000|[2001:db8::1]:443").bytes == 500
+                              && moved.value(1234) == 290 && moved.value(77) == 0,
+                          "Taakbeheer: netwerkgebruik per proces komt uit de TCP-tellers van ss");
+
+            const QDateTime t0(QDate(2026, 12, 1), QTime(10, 0));
+            auto history = AppUsage::History::fromJson(QByteArray(), "boot-a", t0);
+            history.add({{"1:10", "Firefox", 500, 100}, {"2:11", "Firefox", 100, 0}}, {"1:10", "2:11"});
+            history.add({{"1:10", "Firefox", 700, 50}}, {"1:10"});
+            const bool summed = history.totals().size() == 1 && history.totals().first().cpuTicks == 800
+                                && history.totals().first().netBytes == 150 && history.since() == t0;
+            // Reopened in the same boot: already counted time is not counted twice
+            auto same = AppUsage::History::fromJson(history.toJson("boot-a"), "boot-a", t0.addDays(1));
+            same.add({{"1:10", "Firefox", 710, 0}}, {"1:10"});
+            // After a restart the same PID and start time can be another process
+            auto other = AppUsage::History::fromJson(history.toJson("boot-a"), "boot-b", t0.addDays(1));
+            other.add({{"1:10", "Firefox", 30, 0}}, {"1:10"});
+            const bool persisted = same.totals().first().cpuTicks == 810 && other.totals().first().cpuTicks == 830 && same.since() == t0;
+            same.clear(t0.addDays(2));
+            same.add({{"1:10", "Firefox", 715, 0}}, {"1:10"});
+            ARENTO_ASSERT(summed && persisted && same.totals().first().cpuTicks == 5 && same.since() == t0.addDays(2)
+                              && AppUsage::formatCpuTime(6500, 100) == "0:01:05",
+                          "Taakbeheer: app-geschiedenis telt op, blijft bewaard en begint na wissen opnieuw");
+        }
         const QStringList tmCmds = tmWin.commandLabels();
         const QStringList tmCmdsWant = {"Nieuwe taak uitvoeren", QString::fromUtf8("Taak beëindigen"),
                                         QString::fromUtf8("Efficiëntiemodus"), "Weergave"};

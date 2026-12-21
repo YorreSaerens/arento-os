@@ -31,24 +31,12 @@ struct ThemePack {
     QString name;
     QString accentHex;
     bool darkMode = false;
-    QString wallpaperLight;
-    QString wallpaperDark;
-    QString soundSet;
-    QString cursorTheme;
+    QString backgroundHex; // desktop colour; empty = the standard Bloom wallpaper
 };
 
 QList<ThemePack> builtinThemePacks();
+// Stores accent, light/dark mode and desktop background; the caller tells the shell about it
 void applyThemePack(const ThemePack &pack);
-
-struct DynamicWallpaperItem {
-    QString id;
-    QString name;
-    QString lightPath;
-    QString darkPath;
-};
-
-QList<DynamicWallpaperItem> builtin4kWallpapers(); // 10+ light/dark dynamic wallpapers
-QString selectWallpaperForHour(const DynamicWallpaperItem &wp, int currentHour);
 
 class ShimmerSkeletonWidget : public QWidget
 {
