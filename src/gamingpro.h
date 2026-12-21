@@ -2,6 +2,7 @@
 #include <QColor>
 #include <QList>
 #include <QMap>
+#include <QSize>
 #include <QString>
 #include <QStringList>
 
@@ -35,6 +36,10 @@ struct GameLaunchProfile {
 
 void saveGameLaunchProfile(const GameLaunchProfile &prof);
 GameLaunchProfile loadGameLaunchProfile(const QString &gameId);
+bool hasGameLaunchProfile(const QString &gameId);
+void removeGameLaunchProfile(const QString &gameId);
+// gamescope around a game: its resolution, upscaling to the screen, frame limit and HDR
+QStringList gamescopeArgs(const GameLaunchProfile &prof, const QSize &screen);
 QStringList buildGameLaunchEnv(const GameLaunchProfile &prof);
 
 // 4. Live Game Bar Performance HUD (FPS, 1% lows, frametimes, GPU/CPU/VRAM)

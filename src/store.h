@@ -1,6 +1,7 @@
 #pragma once
 #include <QWidget>
 #include <QStringList>
+#include <QPointer>
 #include <QSet>
 #include <functional>
 
@@ -77,6 +78,8 @@ private:
     QProgressBar *m_queueBar = nullptr;
     QList<StoreEntry> m_queue;
     bool m_queueRunning = false;
+    QPointer<QProcess> m_queueProc;
+    bool m_queueCancelled = false;
     QString m_liveSearchQuery; // last query searched live on Flathub
     QString m_runningId; // queue entry being installed right now
     // What the scroll area shows, so it can be rebuilt when the installed list arrives

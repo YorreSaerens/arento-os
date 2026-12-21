@@ -13,6 +13,7 @@
 #include <QScrollArea>
 #include <QLineEdit>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QProgressBar>
 #include <QProcess>
@@ -271,6 +272,15 @@ StoreAppV2::StoreAppV2(QWidget *parent)
                               "QProgressBar::chunk { background: white; border-radius: 4px; }");
     qbl->addWidget(m_queueLbl, 1);
     qbl->addWidget(m_queueBar);
+    auto *cancelBtn = new QPushButton("Annuleren", m_queueBanner);
+    cancelBtn->setStyleSheet("QPushButton { background: rgba(255,255,255,40); color: white; border: none; border-radius: 4px; padding: 5px 12px; }");
+    connect(cancelBtn, &QPushButton::clicked, this, [this] {
+        m_queue.clear();
+        m_queueCancelled = true;
+        if (m_queueProc)
+            m_queueProc->terminate(); // what is already downloaded is used the next time
+    });
+    qbl->addWidget(cancelBtn);
     m_queueBanner->hide();
 
     rwl->addWidget(topBar);
@@ -1122,6 +1132,20 @@ void StoreAppV2::showDetailPage(const StoreEntry &entry)
             uninstallEntry(entry, progBar, statusLbl, rmBtn);
         });
         btnRow->addWidget(rmBtn);
+        const QString data = QDir::homePath() + "/.var/app/" + entry.flatpakId;
+        if (StorePro::isValidFlatpakId(entry.flatpakId) && QDir(data).exists()) {
+            auto *resetBtn = new QPushButton("Opnieuw instellen", heroCard);
+            resetBtn->setObjectName("secBtn");
+            resetBtn->setToolTip("De app begint opnieuw, zonder instellingen en aanmeldingen");
+            connect(resetBtn, &QPushButton::clicked, this, [this, entry, data, statusLbl] {
+                if (QMessageBox::question(this, "Arento Store", QString("Alle gegevens en instellingen van %1 naar de Prullenbak verplaatsen?").arg(entry.name.toHtmlEscaped())) != QMessageBox::Yes)
+                    return;
+                AsyncProc::run("flatpak", {"kill", entry.flatpakId}, statusLbl, [data, statusLbl](int, const QString &, const QString &) {
+                    statusLbl->setText(QFile::moveToTrash(data) ? "De app begint de volgende keer opnieuw" : "De gegevens konden niet worden verplaatst");
+                });
+            });
+            btnRow->addWidget(resetBtn);
+        }
     }
     btnRow->addStretch();
 
@@ -1318,6 +1342,7 @@ void StoreAppV2::processQueueNext()
         return;
     }
     m_queueRunning = true;
+    m_queueCancelled = false;
     const StoreEntry cur = m_queue.takeFirst();
     m_runningId = cur.flatpakId.isEmpty() ? cur.id : cur.flatpakId;
     if (m_queueBanner && m_queueLbl) {
@@ -1325,6 +1350,7 @@ void StoreAppV2::processQueueNext()
         m_queueBanner->show();
     }
     auto *proc = new QProcess(this);
+    m_queueProc = proc;
     connect(proc, &QProcess::errorOccurred, this, [this, proc, cur](QProcess::ProcessError err) {
         if (err != QProcess::FailedToStart) return;
         proc->deleteLater();
@@ -1337,6 +1363,8 @@ void StoreAppV2::processQueueNext()
         refreshInstalledCache();
         if (st == QProcess::NormalExit && code == 0) {
             emit toastRequested("Arento Store", QString("%1 is geïnstalleerd!").arg(cur.name));
+        } else if (m_queueCancelled) {
+            emit toastRequested("Arento Store", QString("Installatie van %1 is geannuleerd.").arg(cur.name));
         } else {
             const QString why = QString::fromUtf8(proc->readAllStandardError()).trimmed().section('\n', -1);
             emit toastRequested("Arento Store", QString("Installatie van %1 is mislukt. %2").arg(cur.name, why).trimmed());
@@ -1351,7 +1379,7 @@ void StoreAppV2::processQueueNext()
     // The Flathub remote may not exist yet (fresh installation); the ID is passed as $1, never spliced
     proc->start("sh", {"-c",
                        "flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
-                       " && flatpak install -y --user --noninteractive -- flathub \"$1\"",
+                       " && exec flatpak install -y --user --noninteractive -- flathub \"$1\"",
                        "sh", cur.flatpakId});
 }
 

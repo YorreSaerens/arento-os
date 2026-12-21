@@ -64,6 +64,7 @@
 #include "settingsextra.h"
 #include "appextras.h"
 #include "systemtools.h"
+#include "assist.h"
 #include <QTimeZone>
 #include "systemdepth.h"
 #include "settingspro.h"
@@ -5990,6 +5991,40 @@ int main(int argc, char *argv[])
             ARENTO_ASSERT(!w->findChildren<QLabel *>().isEmpty(), "Systeembeheer: pagina opent");
             delete w;
         }
+    }
+
+    // ---- Toegankelijkheid, gaming en AI ----
+    {
+        const Assist::SpeechEngine whisper{"whisper-cli", "/m/ggml-base.bin"};
+        ARENTO_ASSERT(whisper.ready() && !(Assist::SpeechEngine{"whisper-cli", ""}).ready() && !Assist::SpeechEngine().ready()
+                          && Assist::transcribeArgs(whisper, "/t/a.wav", "nl").join(' ') == "-m /m/ggml-base.bin -l nl -nt -f /t/a.wav",
+                      "Spraak: alleen klaar met een taalmodel");
+        QTemporaryDir icons;
+        QDir().mkpath(icons.path() + "/Groot Zwart/cursors");
+        QDir().mkpath(icons.path() + "/Papirus/apps");
+        QDir().mkpath(icons.path() + "/fout'$(x)/cursors");
+        ARENTO_ASSERT(Assist::cursorThemes({icons.path()}) == QStringList{"Groot Zwart"}, "Muisaanwijzer: alleen echte en veilige stijlen");
+        ARENTO_ASSERT(!A11yI18n::setCursorTheme("a'; rm x") && A11yI18n::setCursorTheme("Groot Zwart") && A11yI18n::setCursorSize(48), "Muisaanwijzer: stijl opslaan");
+        QFile env(QDir::homePath() + "/.config/arento/cursor.env");
+        ARENTO_ASSERT(env.open(QIODevice::ReadOnly) && env.readAll() == "export XCURSOR_SIZE=48\nexport XCURSOR_THEME='Groot Zwart'\n",
+                      "Muisaanwijzer: grootte en stijl samen");
+        A11yI18n::setCursorTheme(QString());
+
+        Gaming::CaptureOptions capture;
+        capture.microphone = true;
+        ARENTO_ASSERT(Gaming::captureArgs(capture, "1920x1080", ":0+0,0").contains("[geluid]")
+                          && !Gaming::captureArgs({30, 23, false, false, 30}, "1x1", ":0").contains("pulse"), "Opname: geluid en microfoon");
+        GamingPro::GameLaunchProfile prof;
+        prof.gameId = "proef-spel";
+        prof.gamescopeWidth = 1280;
+        prof.gamescopeHeight = 720;
+        prof.fpsLimit = 60;
+        GamingPro::saveGameLaunchProfile(prof);
+        ARENTO_ASSERT(GamingPro::hasGameLaunchProfile("proef-spel")
+                          && GamingPro::gamescopeArgs(prof, QSize(1920, 1080)).join(' ') == "-w 1280 -h 720 -W 1920 -H 1080 -f -F fsr -r 60 --",
+                      "Spelprofiel: gamescope");
+        GamingPro::removeGameLaunchProfile("proef-spel");
+        ARENTO_ASSERT(!GamingPro::hasGameLaunchProfile("proef-spel"), "Spelprofiel verwijderen");
     }
 
     // ---- Instellingen: extra kaarten ----

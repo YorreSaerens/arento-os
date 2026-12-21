@@ -21,6 +21,7 @@
 #include "autostart.h"
 #include "settingsextra.h"
 #include "systemtools.h"
+#include "assist.h"
 #include "taskbar.h"
 #include "displaybackend.h"
 #include "soundeffects.h"
@@ -3784,6 +3785,9 @@ QWidget *SettingsApp::createGamingPage()
             QSettings("Arento", "ArentoOS").setValue("gaming/dxvk", on);
         }));
 
+    vl->addWidget(makeSectionLabel("Opnamen", page));
+    vl->addWidget(Gaming::captureCards(page));
+
     vl->addWidget(makeSectionLabel("Gaming-stack & Hardware", page));
     auto *gpuCard = makeInfoCard("Grafische kaart (GPU)", st.gpuName, page);
     vl->addWidget(gpuCard);
@@ -3812,7 +3816,7 @@ QWidget *SettingsApp::createGamingPage()
     vl->addWidget(makeSectionLabel("Gaming Pro Hub (Gamescope, GE-Proton & Controllers)", page));
     vl->addWidget(makeInfoCard("Ondersteunde Game-launchers (8)", GamingPro::supportedGameLaunchers().join("  •  "), page));
     vl->addWidget(makeInfoCard("Gamescope Big Picture / Console-sessie & HDR/FSR",
-        "Per-game launch-profielen (GE-Proton, DXVK/VKD3D, FSR/NIS, FPS-limiet) & 1% lows HUD", page));
+        "Resolutie, opschalen, limiet en HDR per Windows-game: kies Spelprofiel bij het starten van een .exe", page));
     vl->addStretch();
     return page;
 }
@@ -3855,6 +3859,7 @@ QWidget *SettingsApp::createAccessibilityPage()
     if (!Accessibility::screenReaderAvailable())
         disableToggleRow(narratorRow, "Verteller heeft het pakket 'orca' nodig.");
     vl->addWidget(narratorRow);
+    vl->addWidget(Assist::visionCards(page));
 
     vl->addWidget(makeSectionLabel("Gehoor & Interactie", page));
     vl->addWidget(makeToggleRow("keyboard", "Schermtoetsenbord (Win + Ctrl + O)", "Virtueel toetsenbord voor touchscreens en 2-in-1 laptops", false, m_dark, page, [this](bool on) {
@@ -3878,6 +3883,8 @@ QWidget *SettingsApp::createAccessibilityPage()
             QSettings("Arento", "ArentoOS").setValue("accessibility/stickyKeys", on);
             x11SetStickyKeys(on);
         }));
+    vl->addWidget(Assist::keyboardCards(page));
+    vl->addWidget(Assist::hearingCards(page));
     vl->addStretch();
     return page;
 }

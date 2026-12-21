@@ -42,6 +42,7 @@ class DbusNotificationServer;
 class GameBarOverlay;
 class OsdPopup;
 class MagnifierOverlay;
+class VoiceTypingBar;
 class OnScreenKeyboard;
 class LiveCaptionsBar;
 class SnippingToolApp;
@@ -340,6 +341,7 @@ private:
     GameBarOverlay *m_gameBar = nullptr;
     OsdPopup *m_osd = nullptr;
     MagnifierOverlay *m_magnifier = nullptr;
+    VoiceTypingBar *m_voiceTyping = nullptr;
     OnScreenKeyboard *m_osk = nullptr;
     LiveCaptionsBar *m_captions = nullptr;
     GlobalHotkeyManager *m_globalHotkeys = nullptr;

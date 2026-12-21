@@ -28,6 +28,7 @@ bool isMousePointerLocatorEnabled();
 // Mouse pointer size for the next login; the session scripts read ~/.config/arento/cursor.env
 bool setCursorSize(int sizePx);
 int cursorSizePx();
+bool setCursorTheme(const QString &name); // empty: the standard one
 QStringList buildXkbAccessibilityArgs(bool stickyKeys, bool filterKeys, bool mouseKeys);
 void setVisualSoundFlashEnabled(bool enabled);
 bool isVisualSoundFlashEnabled();

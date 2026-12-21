@@ -26,6 +26,11 @@
 #include <QDateTime>
 #include <csignal>
 #include <QStandardPaths>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include "gamingpro.h"
+#include "settingsui.h"
 #include <QRegularExpression>
 #include <QCryptographicHash>
 #include <QPainter>
@@ -34,6 +39,101 @@
 #include <QJsonObject>
 
 namespace Gaming {
+
+CaptureOptions captureOptions()
+{
+    const QSettings cfg("Arento", "ArentoOS");
+    CaptureOptions o;
+    o.fps = qBound(15, cfg.value("gaming/captureFps", o.fps).toInt(), 120);
+    o.crf = qBound(15, cfg.value("gaming/captureCrf", o.crf).toInt(), 35);
+    o.systemSound = cfg.value("gaming/captureSound", 1).toInt() == 1;
+    o.microphone = cfg.value("gaming/captureMic", 0).toInt() == 1;
+    o.replaySeconds = qBound(15, cfg.value("gaming/replaySeconds", o.replaySeconds).toInt(), 600);
+    return o;
+}
+
+QStringList captureArgs(const CaptureOptions &o, const QString &size, const QString &display)
+{
+    QStringList args{"-y", "-f", "x11grab", "-video_size", size, "-framerate", QString::number(o.fps), "-i", display};
+    if (o.systemSound)
+        args << "-f" << "pulse" << "-i" << "@DEFAULT_MONITOR@";
+    if (o.microphone)
+        args << "-f" << "pulse" << "-i" << "default";
+    if (o.systemSound && o.microphone)
+        args << "-filter_complex" << "[1:a][2:a]amix=inputs=2:duration=longest[geluid]" << "-map" << "0:v" << "-map" << "[geluid]";
+    return args << "-pix_fmt" << "yuv420p" << "-c:v" << "libx264" << "-preset" << "veryfast" << "-crf" << QString::number(o.crf);
+}
+
+QWidget *captureCards(QWidget *parent)
+{
+    using namespace SettingsUi;
+    auto *box = new QWidget(parent);
+    stack(box);
+    struct Choice { const char *title; const char *sub; const char *key; QStringList labels; QList<int> values; int now; };
+    const CaptureOptions o = captureOptions();
+    const QList<Choice> choices{
+        {"Beelden per seconde", "", "gaming/captureFps", {"30", "60", "120"}, {30, 60, 120}, o.fps},
+        {"Videokwaliteit", "Een hogere kwaliteit geeft grotere bestanden", "gaming/captureCrf", {"Standaard", "Hoog", "Zeer hoog"}, {23, 20, 17}, o.crf},
+        {"Geluid van de pc opnemen", "", "gaming/captureSound", {"Uit", "Aan"}, {0, 1}, o.systemSound},
+        {"Microfoon opnemen", "", "gaming/captureMic", {"Uit", "Aan"}, {0, 1}, o.microphone},
+        {"Achteraf opslaan", "Hoeveel de herhaling van de Game Bar bewaart", "gaming/replaySeconds",
+         {"30 seconden", "1 minuut", "2 minuten", "5 minuten"}, {30, 60, 120, 300}, o.replaySeconds},
+    };
+    for (const Choice &c : choices) {
+        auto *cb = addCombo(addCard(box, c.title, c.sub), c.labels, qMax(0, int(c.values.indexOf(c.now))), c.title);
+        QObject::connect(cb, &QComboBox::currentIndexChanged, box, [key = QString(c.key), values = c.values](int i) { settings().setValue(key, values.value(i)); });
+    }
+    return box;
+}
+
+void editGameProfile(const QString &gameId, const QString &name, QWidget *parent)
+{
+    QDialog dlg(parent);
+    dlg.setWindowTitle("Spelprofiel: " + name);
+    auto *form = new QFormLayout(&dlg);
+    auto prof = GamingPro::loadGameLaunchProfile(gameId);
+    const QStringList sizes{"1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"};
+    auto *size = new QComboBox(&dlg);
+    size->addItems(sizes);
+    size->setCurrentText(QString("%1x%2").arg(prof.gamescopeWidth).arg(prof.gamescopeHeight));
+    const QStringList scalers{"none", "fsr", "nis"};
+    auto *scaler = new QComboBox(&dlg);
+    scaler->addItems({"Geen", "AMD FSR", "NVIDIA NIS"});
+    scaler->setCurrentIndex(qMax(0, int(scalers.indexOf(prof.upscaler))));
+    const QList<int> limits{0, 30, 60, 90, 120, 144};
+    auto *fps = new QComboBox(&dlg);
+    fps->addItems({"Geen limiet", "30", "60", "90", "120", "144"});
+    fps->setCurrentIndex(qMax(0, int(limits.indexOf(prof.fpsLimit))));
+    auto *hdr = new QCheckBox("HDR", &dlg);
+    hdr->setChecked(prof.hdrEnabled);
+    form->addRow("Resolutie van het spel", size);
+    form->addRow("Opschalen", scaler);
+    form->addRow("Beelden per seconde", fps);
+    form->addRow(hdr);
+    auto *hint = new QLabel(probeGamingStack().hasGamescope ? QString("Het spel draait in gamescope, op volledig scherm.")
+                                                            : QString("Voor resolutie, opschalen en HDR is gamescope nodig. Zonder gamescope werkt alleen de limiet."), &dlg);
+    hint->setWordWrap(true);
+    form->addRow(hint);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel | QDialogButtonBox::Reset, &dlg);
+    buttons->button(QDialogButtonBox::Save)->setText("Opslaan");
+    buttons->button(QDialogButtonBox::Cancel)->setText("Annuleren");
+    buttons->button(QDialogButtonBox::Reset)->setText("Geen profiel");
+    form->addRow(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    QObject::connect(buttons->button(QDialogButtonBox::Reset), &QPushButton::clicked, &dlg, [&dlg, gameId] {
+        GamingPro::removeGameLaunchProfile(gameId);
+        dlg.reject();
+    });
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    prof.gamescopeWidth = size->currentText().section('x', 0, 0).toInt();
+    prof.gamescopeHeight = size->currentText().section('x', 1).toInt();
+    prof.upscaler = scalers.value(scaler->currentIndex());
+    prof.fpsLimit = limits.value(fps->currentIndex());
+    prof.hdrEnabled = hdr->isChecked();
+    GamingPro::saveGameLaunchProfile(prof);
+}
 
 void launchWindowsBinary(const QString &filePath, QWidget *parent)
 {
@@ -117,6 +217,11 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
         }
 
         auto *row = new QHBoxLayout();
+        auto *profileBtn = new QPushButton("Spelprofiel...", &dlg);
+        QObject::connect(profileBtn, &QPushButton::clicked, &dlg, [&dlg, prefixDir, fi] {
+            editGameProfile(QFileInfo(prefixDir).fileName(), fi.completeBaseName(), &dlg);
+        });
+        row->addWidget(profileBtn);
         row->addStretch();
         auto *cancelBtn = new QPushButton("Annuleren", &dlg);
         auto *runBtn = new QPushButton("Starten met Wine", &dlg);
@@ -186,6 +291,18 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
         args = isMsi ? QStringList{"msiexec", "/i", filePath} : QStringList{filePath};
     }
 
+    const QString profileId = QFileInfo(prefixDir).fileName();
+    if (!isMsi && GamingPro::hasGameLaunchProfile(profileId)) {
+        const auto prof = GamingPro::loadGameLaunchProfile(profileId);
+        for (const QString &pair : GamingPro::buildGameLaunchEnv(prof))
+            env.insert(pair.section('=', 0, 0), pair.section('=', 1));
+        if (st.hasGamescope) {
+            const QScreen *scr = QGuiApplication::primaryScreen();
+            const QSize size = scr ? scr->size() * scr->devicePixelRatio() : QSize(1920, 1080);
+            args = GamingPro::gamescopeArgs(prof, size) + QStringList{program} + args;
+            program = "gamescope";
+        }
+    }
     if (useMh) {
         args.prepend(program);
         program = "mangohud";
@@ -527,9 +644,9 @@ GameBarOverlay::GameBarOverlay(QWidget *parent)
     });
     m_recBtn = new QPushButton("\u23FA  Gameplay opnemen (MP4)", capCard);
     connect(m_recBtn, &QPushButton::clicked, this, &GameBarOverlay::toggleRecording);
-    m_replayBtn = new QPushButton("\u21BA  Replay Buffer (30s): UIT", capCard);
+    m_replayBtn = new QPushButton("\u21BA  Herhaling: UIT", capCard);
     connect(m_replayBtn, &QPushButton::clicked, this, &GameBarOverlay::toggleReplayBuffer);
-    auto *saveReplayBtn = new QPushButton("Laatste 30s opslaan", capCard);
+    auto *saveReplayBtn = new QPushButton("Herhaling opslaan", capCard);
     connect(saveReplayBtn, &QPushButton::clicked, this, &GameBarOverlay::saveReplayClip);
 
     auto *volLbl = new QLabel("Master volume", capCard);
@@ -754,11 +871,10 @@ void GameBarOverlay::toggleRecording()
         const qreal dpr = scr ? qMax<qreal>(1.0, scr->devicePixelRatio()) : 1.0;
         const QString sz = QString("%1x%2").arg(qRound(sg.width() * dpr)).arg(qRound(sg.height() * dpr));
         const QString dispIn = QString("%1+%2,%3").arg(disp).arg(sg.x()).arg(sg.y());
-        m_recProc->start("ffmpeg", {"-y", "-f", "x11grab", "-video_size", sz, "-framerate", "60",
-                                    "-i", dispIn, "-pix_fmt", "yuv420p", m_recPath});
+        m_recProc->start("ffmpeg", Gaming::captureArgs(Gaming::captureOptions(), sz, dispIn) + QStringList{m_recPath});
     }
     m_recBtn->setText("\u23F9  Opname stoppen");
-    emit toastRequested("Arento Game Bar", "60fps gameplay-opname gestart!");
+    emit toastRequested("Arento Game Bar", "Gameplay-opname gestart!");
 }
 
 void GameBarOverlay::toggleReplayBuffer()
@@ -768,8 +884,8 @@ void GameBarOverlay::toggleReplayBuffer()
         m_replayProc = nullptr;
         m_replayStopping = proc;
         Gaming::stopRecorderAsync(proc, 3000, [proc] { proc->deleteLater(); });
-        m_replayBtn->setText("\u21BA  Replay Buffer (30s): UIT");
-        emit toastRequested("Arento Game Bar", "30s Replay Buffer gestopt.");
+        m_replayBtn->setText("\u21BA  Herhaling: UIT");
+        emit toastRequested("Arento Game Bar", "De herhaling is gestopt.");
         return;
     }
     if (QStandardPaths::findExecutable("ffmpeg").isEmpty()) {
@@ -811,14 +927,16 @@ void GameBarOverlay::toggleReplayBuffer()
     const QString sz = QString("%1x%2").arg(qRound(sg.width() * dpr)).arg(qRound(sg.height() * dpr));
     const QString dispIn = QString("%1+%2,%3").arg(disp).arg(sg.x()).arg(sg.y());
     m_replayProc = new QProcess(this);
-    m_replayProc->start("ffmpeg", {
-        "-y", "-f", "x11grab", "-video_size", sz, "-framerate", "30", "-i", dispIn,
-        "-c:v", "libx264", "-preset", "ultrafast",
-        "-f", "segment", "-segment_time", "5", "-segment_wrap", "6",
-        ringDir + "/seg_%02d.mp4"
-    });
-    m_replayBtn->setText("\u21BA  Replay Buffer (30s): AAN");
-    emit toastRequested("Arento Game Bar", "30-seconden Replay Buffer actief.");
+    // Pieces of five seconds; one more than asked, because the newest is still being written.
+    // Pieces of an earlier, longer setting would come back in the clip.
+    for (const QString &old : QDir(ringDir).entryList({"seg_*.mp4"}, QDir::Files))
+        QFile::remove(ringDir + '/' + old);
+    const auto options = Gaming::captureOptions();
+    m_replayProc->start("ffmpeg", Gaming::captureArgs(options, sz, dispIn)
+        + QStringList{"-g", QString::number(options.fps * 5), "-f", "segment", "-segment_time", "5", "-segment_wrap",
+                      QString::number(options.replaySeconds / 5 + 1), "-reset_timestamps", "1", ringDir + "/seg_%03d.mp4"});
+    m_replayBtn->setText(QString("\u21BA  Herhaling (%1 s): AAN").arg(options.replaySeconds));
+    emit toastRequested("Arento Game Bar", QString("De laatste %1 seconden worden steeds bewaard.").arg(options.replaySeconds));
 }
 
 void GameBarOverlay::saveReplayClip()
@@ -852,7 +970,7 @@ void GameBarOverlay::saveReplayClip()
     QDir().mkpath(outDir);
     const QString out = QDir(outDir).filePath("ArentoReplay_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".mp4");
     QProcess::startDetached("ffmpeg", {"-y", "-f", "concat", "-i", "list.txt", "-c", "copy", out}, ringDir);
-    emit toastRequested("Arento Game Bar", "Laatste 30s opgeslagen naar " + QFileInfo(out).fileName());
+    emit toastRequested("Arento Game Bar", "De herhaling is opgeslagen als " + QFileInfo(out).fileName());
 }
 
 void GameBarOverlay::paintEvent(QPaintEvent *)

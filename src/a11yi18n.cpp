@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QLabel>
 #include <QLineEdit>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSettings>
 
@@ -117,9 +118,8 @@ bool isMousePointerLocatorEnabled()
     return QSettings("Arento", "ArentoOS").value("a11y/mouseLocatorCtrl", false).toBool();
 }
 
-bool setCursorSize(int sizePx)
+static bool writeCursorEnv(int size, const QString &theme)
 {
-    const int size = qBound(24, sizePx, 96);
     const QString dir = QDir::homePath() + QStringLiteral("/.config/arento");
     if (!QDir().mkpath(dir))
         return false;
@@ -127,9 +127,28 @@ bool setCursorSize(int sizePx)
     if (!env.open(QIODevice::WriteOnly | QIODevice::Text))
         return false;
     env.write(QStringLiteral("export XCURSOR_SIZE=%1\n").arg(size).toUtf8());
-    if (!env.commit())
+    if (!theme.isEmpty())
+        env.write(QStringLiteral("export XCURSOR_THEME='%1'\n").arg(theme).toUtf8());
+    return env.commit();
+}
+
+bool setCursorSize(int sizePx)
+{
+    QSettings cfg("Arento", "ArentoOS");
+    const int size = qBound(24, sizePx, 96);
+    if (!writeCursorEnv(size, cfg.value("a11y/cursorTheme").toString()))
         return false;
-    QSettings("Arento", "ArentoOS").setValue("a11y/cursorSize", size);
+    cfg.setValue("a11y/cursorSize", size);
+    return true;
+}
+
+bool setCursorTheme(const QString &name)
+{
+    // The shell of the session reads the file: only a plain name goes in
+    static const QRegularExpression safe(QStringLiteral("^[A-Za-z0-9 ._-]*$"));
+    if (!safe.match(name).hasMatch() || name.contains('\n') || !writeCursorEnv(cursorSizePx(), name))
+        return false;
+    QSettings("Arento", "ArentoOS").setValue("a11y/cursorTheme", name);
     return true;
 }
 

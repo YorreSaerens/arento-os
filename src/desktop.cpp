@@ -43,6 +43,8 @@
 #include "asyncproc.h"
 #include "maintenance.h"
 #include "systemtools.h"
+#include "assist.h"
+#include "a11yi18n.h"
 #include "idlelock.h"
 #include "displaybackend.h"
 #include "fluentchrome.h"
@@ -520,6 +522,10 @@ Desktop::Desktop(QWidget *parent)
     m_magnifier = new MagnifierOverlay(this);
     m_osk = new OnScreenKeyboard(this);
     m_captions = new LiveCaptionsBar(this);
+    m_voiceTyping = new VoiceTypingBar(this);
+    connect(m_voiceTyping, &VoiceTypingBar::toastRequested, this, &Desktop::showToast);
+    if (DisplayBackend::isX11())
+        Accessibility::applyKeyControls();
     connect(m_gameBar, &GameBarOverlay::screenshotRequested, this, &Desktop::takeScreenshot);
     connect(m_gameBar, &GameBarOverlay::toastRequested, this, &Desktop::showToast);
     connect(m_gameBar, &GameBarOverlay::openStoreGamingRequested, this, &Desktop::openArentoStore);
@@ -1903,6 +1909,8 @@ void Desktop::showNotificationToast(const QString &title, const QString &message
     if (!cfg.value("notifications/enabled", true).toBool() || cfg.value("notifications/dnd", false).toBool()
         || DbusNotificationServer::isDndScheduleActive())
         return;
+    if (A11yI18n::isVisualSoundFlashEnabled())
+        Assist::flashScreen();
     m_toast->setProperty("dbusNotifId", dbusId);
     // Apps choose these texts: never read them as HTML
     m_toastTitle->setTextFormat(dbusId > 0 ? Qt::PlainText : Qt::AutoText);
@@ -5444,6 +5452,7 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         else if (e->key() == Qt::Key_Tab) showTaskView();
         else if (e->key() == Qt::Key_S || e->key() == Qt::Key_Q) toggleSearchPopup();
         else if (e->key() == Qt::Key_P) showProjectMenu();
+        else if (e->key() == Qt::Key_H && m_voiceTyping) m_voiceTyping->toggle();
         else if (e->key() == Qt::Key_Space) nextKeyboardLayout();
         else if (e->key() == Qt::Key_Print) saveScreenshot();
         else if (e->key() == Qt::Key_Left) snapActiveWindow(WindowSnap::Direction::Left);
