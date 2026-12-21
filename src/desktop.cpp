@@ -4973,25 +4973,8 @@ void Desktop::onExternalWindowSnapped(unsigned long xid, int zoneInt)
         return;
     const auto zone = static_cast<WinWindow::SnapZone>(zoneInt);
     const QRect workArea(0, 0, width(), height() - m_taskbar->height());
-    auto zoneRect = [&](WinWindow::SnapZone z) -> QRect {
-        const int w = workArea.width(), h = workArea.height();
-        switch (z) {
-        case WinWindow::SnapLeft:          return QRect(0, 0, w / 2, h);
-        case WinWindow::SnapRight:         return QRect(w / 2, 0, w - w / 2, h);
-        case WinWindow::SnapLeftTwoThirds: return QRect(0, 0, (w * 2) / 3, h);
-        case WinWindow::SnapRightOneThird: return QRect((w * 2) / 3, 0, w - (w * 2) / 3, h);
-        case WinWindow::SnapLeftThird:     return QRect(0, 0, w / 3, h);
-        case WinWindow::SnapCenterThird:   return QRect(w / 3, 0, w / 3, h);
-        case WinWindow::SnapRightThird:    return QRect((w * 2) / 3, 0, w - (w * 2) / 3, h);
-        case WinWindow::SnapTopLeft:       return QRect(0, 0, w / 2, h / 2);
-        case WinWindow::SnapTopRight:      return QRect(w / 2, 0, w - w / 2, h / 2);
-        case WinWindow::SnapBottomLeft:    return QRect(0, h / 2, w / 2, h - h / 2);
-        case WinWindow::SnapBottomRight:   return QRect(w / 2, h / 2, w - w / 2, h - h / 2);
-        default:                           return workArea;
-        }
-    };
 
-    m_x11->snapWindow(xid, zoneRect(zone).translated(mapToGlobal(QPoint(0, 0))));
+    m_x11->snapWindow(xid, WindowSnap::zoneRect(workArea, zone).translated(mapToGlobal(QPoint(0, 0))));
     m_lastSnappedExtXid = xid;
 
     startSnapAssist(zone, -1, xid);

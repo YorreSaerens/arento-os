@@ -23,7 +23,13 @@
 | `Alt + PrtScn` | Actieve venster naar het klembord |
 | `Win + Shift + S` | Knipprogramma Pro |
 | `Win + Shift + T` | Tekst-extractor: selecteer een gebied, de tekst komt op het klembord (OCR) |
-| `Win + Alt + A` | Arento AI openen |
+| `Win + Alt + A` of `Win + C` | Arento AI openen |
+| `Win + H` | Spraak typen (vereist `whisper.cpp` en een model) |
+| `Win + ,` | Even naar het bureaublad kijken, zolang je `Win` ingedrukt houdt |
+| `Win + F` | Feedback-hub |
+| `Win + Esc` | Vergrootglas sluiten |
+| `Win + Ctrl + C` / `V` / `M` | Kleurfilter aan/uit / geluid / toegankelijkheid |
+| `Win + Alt + R` / `G` / `K` | Opname starten of stoppen / laatste moment bewaren / microfoon dempen |
 | `Ctrl + Shift + D` (in Verkenner) | Split-view aan/uit |
 | `F3` of `Ctrl + E` (in Verkenner) | Zoeken |
 | `Ctrl + D` (in Verkenner) | Verwijderen |
@@ -34,6 +40,14 @@
 | `Shift + Delete` (in Verkenner) | Definitief verwijderen, na een waarschuwing |
 
 Apps vastmaken: klik met rechts op een app in *Alle apps* of op een knop in de taakbalk en kies *Aan Start vastmaken* of *Aan taakbalk vastmaken*.
+
+Een bestand of map kun je vanuit Verkenner aan Start vastmaken. De mappen naast de aan/uit-knop kies je in *Instellingen › Persoonlijke instellingen › Start*.
+
+## Beheer, back-up en telefoon
+- **Systeembeheer** (in Instellingen): schijfopruiming, taakplanner, probleemoplossers, optionele onderdelen, herstelpunten, usb-apparaten en configuratiebestanden.
+- **Bestandsgeschiedenis** bewaart versies van je bestanden op een externe schijf. Terugzetten kan via *Vorige versies* in Verkenner.
+- **Vergrendelscherm** toont mediabediening en van welke apps er meldingen zijn, nooit de tekst. Beide kunnen uit. De schermbeveiliging stel je op dezelfde pagina in; die vergrendelt niet.
+- **Telefoonkoppeling** toont meldingen en bestanden van je telefoon via KDE Connect. Het telefoonscherm vereist `scrcpy`, dat in Debian alleen via backports (contrib) te krijgen is.
 
 ## Hardware-compatibiliteit
 - **x86_64 (amd64)**: Volledig ondersteund op Debian 12/13 (Intel, AMD, NVIDIA met MOK-signing wizard).
