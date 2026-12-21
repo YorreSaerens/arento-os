@@ -42,7 +42,7 @@ EventViewerApp::EventViewerApp(QWidget *parent)
     m_levelCombo->setFixedWidth(175);
 
     m_searchEdit = new QLineEdit(this);
-    m_searchEdit->setPlaceholderText("Filter op service of melding...");
+    m_searchEdit->setPlaceholderText("Filter op bron of bericht...");
     m_searchEdit->setFixedWidth(220);
 
     auto *refreshBtn = new QPushButton("Vernieuwen", this);
@@ -55,20 +55,20 @@ EventViewerApp::EventViewerApp(QWidget *parent)
 
     auto *split = new QSplitter(Qt::Vertical, this);
     m_table = new QTableWidget(0, 4, split);
-    m_table->setHorizontalHeaderLabels({"Niveau", "Datum en tijd", "Bron / Service", "Bericht"});
+    m_table->setHorizontalHeaderLabels({"Niveau", "Datum en tijd", "Bron", "Gebeurtenis-id"});
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->verticalHeader()->setVisible(false);
     m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    m_table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    m_table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
 
     m_detail = new QTextEdit(split);
     m_detail->setReadOnly(true);
     m_detail->setPlaceholderText("Selecteer een logregel om de volledige details te bekijken...");
-    m_detail->setFixedHeight(110);
+    m_detail->setMinimumHeight(110);
 
     split->addWidget(m_table);
     split->addWidget(m_detail);
@@ -84,14 +84,8 @@ EventViewerApp::EventViewerApp(QWidget *parent)
     connect(exportBtn, &QPushButton::clicked, this, &EventViewerApp::exportLogs);
     connect(m_levelCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { refreshLogs(); });
     connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString &) { applyFilter(); });
-    connect(m_table, &QTableWidget::currentCellChanged, this, [this](int row, int, int, int) {
-        if (row < 0 || row >= m_table->rowCount()) return;
-        const QString lvl = m_table->item(row, 0) ? m_table->item(row, 0)->text() : "";
-        const QString ts  = m_table->item(row, 1) ? m_table->item(row, 1)->text() : "";
-        const QString src = m_table->item(row, 2) ? m_table->item(row, 2)->text() : "";
-        const QString msg = m_table->item(row, 3) ? m_table->item(row, 3)->text() : "";
-        m_detail->setPlainText(QString("Niveau: %1\nTijdstip: %2\nBron: %3\n\n%4").arg(lvl, ts, src, msg));
-    });
+    connect(m_table, &QTableWidget::currentCellChanged, this,
+            [this](int row, int, int, int) { showDetails(row); });
 
     setDarkTheme(false);
     refreshLogs();
@@ -117,10 +111,100 @@ void EventViewerApp::setDarkTheme(bool dark)
     }
 }
 
+// The five level names of the Windows Event Viewer, from a syslog priority
+QString EventViewerApp::levelName(int priority)
+{
+    if (priority >= 0 && priority <= 2) return "Kritiek";
+    if (priority == 3) return "Fout";
+    if (priority == 4) return "Waarschuwing";
+    if (priority == 7) return "Uitgebreid";
+    return "Informatie";
+}
+
+static QString withoutUnitSuffix(const QString &name)
+{
+    for (const char *suffix : {".service", ".scope"}) {
+        if (name.endsWith(QLatin1String(suffix)))
+            return name.left(name.size() - int(qstrlen(suffix)));
+    }
+    return name;
+}
+
+static QString knownSourceName(const QString &name)
+{
+    if (name.startsWith("user@") || name.startsWith("user-runtime-dir@")
+        || (name.startsWith("session-") && name.endsWith(".scope")))
+        return "Gebruikerssessie";
+    const QString n = withoutUnitSuffix(name).toLower();
+    if (n == "systemd" || n == "init.scope" || n == "init") return "Service Control Manager";
+    if (n == "kernel") return "Kernel";
+    if (n == "networkmanager" || n == "wpa_supplicant") return "Netwerk";
+    if (n == "pipewire" || n == "pipewire-pulse" || n == "wireplumber") return "Audio";
+    if (n == "bluetoothd" || n == "bluetooth") return "Bluetooth";
+    if (n == "cups" || n == "cupsd" || n == "cups-browsed") return "Afdrukspooler";
+    return QString();
+}
+
+// The identifier says who wrote the entry; the unit only counts without one
+QString EventViewerApp::friendlySourceName(const QString &identifier, const QString &unit)
+{
+    const QString name = identifier.isEmpty() ? unit : identifier;
+    if (name.isEmpty()) return "Systeem";
+    const QString known = knownSourceName(name);
+    return known.isEmpty() ? withoutUnitSuffix(name) : known;
+}
+
+// A stable number per journal message type; without MESSAGE_ID there is none
+QString EventViewerApp::eventIdFromMessageId(const QString &messageId)
+{
+    if (messageId.isEmpty()) return QString();
+    return QString::number(qChecksum(messageId.toLower().toLatin1()));
+}
+
+bool EventViewerApp::matchesFilter(const LogRecord &rec, const QString &query)
+{
+    if (query.isEmpty()) return true;
+    for (const QString *field : {&rec.source, &rec.identifier, &rec.unit, &rec.userUnit,
+                                 &rec.message, &rec.level, &rec.eventId}) {
+        if (field->contains(query, Qt::CaseInsensitive)) return true;
+    }
+    return false;
+}
+
+// Labelled raw journal fields of an entry, only those that are present
+static QStringList rawFields(const EventViewerApp::LogRecord &rec)
+{
+    QStringList out;
+    if (!rec.identifier.isEmpty()) out << "SYSLOG_IDENTIFIER: " + rec.identifier;
+    if (!rec.unit.isEmpty()) out << "_SYSTEMD_UNIT: " + rec.unit;
+    if (!rec.userUnit.isEmpty()) out << "_SYSTEMD_USER_UNIT: " + rec.userUnit;
+    if (!rec.messageId.isEmpty()) out << "MESSAGE_ID: " + rec.messageId;
+    if (rec.priority >= 0) out << "PRIORITY: " + QString::number(rec.priority);
+    return out;
+}
+
+QString EventViewerApp::detailText(const LogRecord &rec)
+{
+    QStringList head = {"Niveau: " + rec.level, "Datum en tijd: " + rec.timestamp, "Bron: " + rec.source};
+    if (!rec.eventId.isEmpty()) head << "Gebeurtenis-id: " + rec.eventId;
+    QString text = rec.message + "\n\n" + head.join('\n');
+    const QStringList raw = rawFields(rec);
+    if (!raw.isEmpty()) text += "\n\n" + raw.join('\n');
+    return text;
+}
+
+QString EventViewerApp::exportLine(const LogRecord &rec)
+{
+    // concatenated, not arg(): a message may itself contain %1
+    QString line = "[" + rec.timestamp + "] [" + rec.level + "] " + rec.source;
+    const QStringList raw = rawFields(rec);
+    if (!raw.isEmpty()) line += " (" + raw.join(", ") + ")";
+    return line + ": " + rec.message + "\n";
+}
+
 QList<EventViewerApp::LogRecord> EventViewerApp::parseJournalJsonLines(const QString &ndjson)
 {
     QList<LogRecord> out;
-    static const char *kLevelNames[] = {"Noodgeval", "Alarm", "Kritiek", "Fout", "Waarschuwing", "Melding", "Info", "Debug"};
     for (const QString &line : ndjson.split('\n', Qt::SkipEmptyParts)) {
         const QJsonDocument doc = QJsonDocument::fromJson(line.toUtf8());
         if (!doc.isObject()) continue;
@@ -128,13 +212,19 @@ QList<EventViewerApp::LogRecord> EventViewerApp::parseJournalJsonLines(const QSt
         LogRecord rec;
         const qint64 usec = o.value("__REALTIME_TIMESTAMP").toString().toLongLong();
         rec.timestamp = usec > 0
-            ? QDateTime::fromMSecsSinceEpoch(usec / 1000).toString("yyyy-MM-dd HH:mm:ss")
+            ? QDateTime::fromMSecsSinceEpoch(usec / 1000).toString("dd-MM-yyyy HH:mm:ss")
             : "--";
-        const int prio = o.value("PRIORITY").toString("6").toInt();
-        rec.level = (prio >= 0 && prio <= 7) ? QString::fromUtf8(kLevelNames[prio]) : "Info";
-        rec.unit = o.value("SYSLOG_IDENTIFIER").toString();
-        if (rec.unit.isEmpty())
-            rec.unit = o.value("_SYSTEMD_UNIT").toString("systeem");
+        bool hasPrio = false;
+        const int prio = o.value("PRIORITY").toString().toInt(&hasPrio);
+        rec.priority = hasPrio && prio >= 0 && prio <= 7 ? prio : -1;
+        rec.level = levelName(rec.priority);
+        rec.identifier = o.value("SYSLOG_IDENTIFIER").toString();
+        rec.unit = o.value("_SYSTEMD_UNIT").toString();
+        rec.userUnit = o.value("_SYSTEMD_USER_UNIT").toString();
+        // the user unit is the more precise one: _SYSTEMD_UNIT is then user@<uid>.service
+        rec.source = friendlySourceName(rec.identifier, rec.userUnit.isEmpty() ? rec.unit : rec.userUnit);
+        rec.messageId = o.value("MESSAGE_ID").toString();
+        rec.eventId = eventIdFromMessageId(rec.messageId);
         const QJsonValue msg = o.value("MESSAGE");
         if (msg.isArray()) {
             // journald writes a message that is not valid UTF-8 as an array of bytes
@@ -153,7 +243,7 @@ QList<EventViewerApp::LogRecord> EventViewerApp::parseJournalJsonLines(const QSt
 void EventViewerApp::refreshLogs()
 {
     m_status->setText("Gebeurtenissen ophalen...");
-    QStringList args = {"-n", "200", "-r", "--output=json", "--no-pager"};
+    QStringList args = {"-n", "200", "-r", "--output=json", "--all", "--no-pager"};
     const int idx = m_levelCombo->currentIndex();
     if (idx == 1) args << "-p" << "err";
     else if (idx == 2) args << "-p" << "warning..warning";
@@ -170,26 +260,40 @@ void EventViewerApp::refreshLogs()
 
 void EventViewerApp::applyFilter()
 {
-    const QString q = m_searchEdit->text().trimmed().toLower();
+    const QString q = m_searchEdit->text().trimmed();
     m_table->setRowCount(0);
+    m_detail->clear();
     int shown = 0;
-    for (const auto &r : m_records) {
-        if (!q.isEmpty() && !r.unit.toLower().contains(q) && !r.message.toLower().contains(q) && !r.level.toLower().contains(q))
+    for (int i = 0; i < m_records.size(); ++i) {
+        const LogRecord &r = m_records.at(i);
+        if (!matchesFilter(r, q))
             continue;
         const int row = m_table->rowCount();
         m_table->insertRow(row);
         auto *lvlItem = new QTableWidgetItem(r.level);
-        if (r.level == "Fout" || r.level == "Kritiek" || r.level == "Noodgeval")
+        lvlItem->setData(Qt::UserRole, i);
+        if (r.level == "Fout" || r.level == "Kritiek")
             lvlItem->setForeground(QColor("#ef4444"));
         else if (r.level == "Waarschuwing")
             lvlItem->setForeground(QColor("#f59e0b"));
         m_table->setItem(row, 0, lvlItem);
         m_table->setItem(row, 1, new QTableWidgetItem(r.timestamp));
-        m_table->setItem(row, 2, new QTableWidgetItem(r.unit));
-        m_table->setItem(row, 3, new QTableWidgetItem(r.message));
+        m_table->setItem(row, 2, new QTableWidgetItem(r.source));
+        m_table->setItem(row, 3, new QTableWidgetItem(r.eventId));
         ++shown;
     }
+    // like Windows, the newest event is selected so its message is readable
+    if (shown > 0) m_table->setCurrentCell(0, 0);
     m_status->setText(QString("%1 van %2 gebeurtenissen weergegeven").arg(shown).arg(m_records.size()));
+}
+
+void EventViewerApp::showDetails(int row)
+{
+    const QTableWidgetItem *item = row >= 0 ? m_table->item(row, 0) : nullptr;
+    if (!item) return;
+    const int i = item->data(Qt::UserRole).toInt();
+    if (i >= 0 && i < m_records.size())
+        m_detail->setPlainText(detailText(m_records.at(i)));
 }
 
 void EventViewerApp::exportLogs()
@@ -200,7 +304,7 @@ void EventViewerApp::exportLogs()
     QFile f(path);
     if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
         for (const auto &r : m_records)
-            f.write(QString("[%1] [%2] %3: %4\n").arg(r.timestamp, r.level, r.unit, r.message).toUtf8());
+            f.write(exportLine(r).toUtf8());
         m_status->setText("Geëxporteerd naar " + path);
     }
 }
