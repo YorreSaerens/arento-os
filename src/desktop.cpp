@@ -1,10 +1,12 @@
 #include "desktop.h"
+#include "a11yi18n.h"
 #include "appindex.h"
 #include "autostart.h"
 #include "hardwarepro.h"
 #include "sysbackends.h"
 #include "useraccount.h"
 #include <QFrame>
+#include <QImageReader>
 #include <QSysInfo>
 #include <memory>
 #include "fluentfont.h"
@@ -1267,6 +1269,22 @@ void Desktop::openOobeWizard()
     });
 }
 
+// The picture chosen for the lock screen, empty when it follows the desktop
+static QPixmap ownLockWallpaper(const QSize &screenSize)
+{
+    const QString path = QSettings("Arento", "ArentoOS").value("lockscreen/wallpaper").toString();
+    if (path.isEmpty())
+        return QPixmap();
+    QImageReader reader(path);
+    reader.setAutoTransform(true);
+    // Decoding at screen size keeps locking quick with a photo of many megapixels
+    const QSize full = reader.size();
+    const QSize fit = full.scaled(screenSize, Qt::KeepAspectRatioByExpanding);
+    if (full.isValid() && fit.width() < full.width())
+        reader.setScaledSize(fit);
+    return QPixmap::fromImage(reader.read());
+}
+
 void Desktop::lockScreen()
 {
     if (!m_lockScreen) return;
@@ -1284,8 +1302,9 @@ void Desktop::lockScreen()
     // An open selection holds the keyboard above the lock screen, and a capture still running
     // would open one after locking
     cancelSnipFlow();
-    m_lockScreen->setWallpaper(m_wallpaper, m_bgColor);
     QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen();
+    const QPixmap ownWallpaper = ownLockWallpaper(scr ? scr->size() * scr->devicePixelRatio() : size());
+    m_lockScreen->setWallpaper(ownWallpaper.isNull() ? m_wallpaper : ownWallpaper, m_bgColor);
     m_lockScreen->engage(scr ? scr->virtualGeometry() : geometry());
     if (m_idle)
         m_idle->setLocked(true);
@@ -1755,7 +1774,8 @@ void Desktop::showToast(const QString &title, const QString &message)
     // Notification contents must never appear on top of the lock screen
     if (m_lockScreen && m_lockScreen->isEngaged()) return;
     QSettings cfg("Arento", "ArentoOS");
-    if (!cfg.value("notifications/enabled", true).toBool() || cfg.value("notifications/dnd", false).toBool())
+    if (!cfg.value("notifications/enabled", true).toBool() || cfg.value("notifications/dnd", false).toBool()
+        || DbusNotificationServer::isDndScheduleActive())
         return;
     m_toastTitle->setText(title);
     m_toastBody->setText(message);
@@ -4528,10 +4548,10 @@ void Desktop::syncExternalThemes(bool dark)
         "gtk-theme-name=%2\n"
         "gtk-icon-theme-name=%3\n"
         "gtk-cursor-theme-name=Adwaita\n"
-        "gtk-cursor-theme-size=24\n"
+        "gtk-cursor-theme-size=%4\n"
         "gtk-font-name=Selawik 10\n"
         "gtk-decoration-layout=:minimize,maximize,close\n")
-        .arg(dark ? "1" : "0", themeName, iconTheme);
+        .arg(dark ? "1" : "0", themeName, iconTheme, QString::number(A11yI18n::cursorSizePx()));
     const QString fluentCss = FluentChrome::generateGtkCss(dark);
 
     // 1. Sync GTK3 & GTK4 (libadwaita / GIMP / ONLYOFFICE / Zen Browser) with Fluent CSD CSS

@@ -23,6 +23,10 @@ fi
 if [ -f "$HOME/.config/arento/scale.env" ]; then
     . "$HOME/.config/arento/scale.env"
 fi
+# Mouse pointer size chosen in Settings -> Toegankelijkheid
+if [ -f "$HOME/.config/arento/cursor.env" ]; then
+    . "$HOME/.config/arento/cursor.env"
+fi
 if [ -f "$HOME/.config/arento/proxy.env" ]; then
     . "$HOME/.config/arento/proxy.env"
 fi

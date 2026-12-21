@@ -1,4 +1,5 @@
 #pragma once
+#include <QDateTime>
 #include <QList>
 #include <QMap>
 #include <QString>
@@ -14,6 +15,17 @@ QStringList buildAtomicUpgradeCommand(const QString &imageRef); // bootc / OSTre
 bool isWithinActiveHours(int currentHour, int startHour = 8, int endHour = 22);
 QStringList buildResticBackupCommand(const QString &repoUrl, const QString &sourceDir);
 QStringList buildFactoryResetVerifyCommand(); // debsums + apt --reinstall
+
+// One run of apt from /var/log/apt/history.log
+struct AptHistoryEntry {
+    QDateTime when;
+    QStringList upgraded; // "firefox-esr 128.5.0"
+    QStringList installed;
+    QStringList removed;
+    bool failed = false;
+};
+QList<AptHistoryEntry> parseAptHistory(const QString &log); // newest first
+
 QByteArray exportCloudSettingsBundleJson(const QMap<QString, QString> &settingsMap);
 QMap<QString, QString> importCloudSettingsBundleJson(const QByteArray &json);
 

@@ -84,6 +84,9 @@ export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
 # Proxy chosen in Settings -> Netwerk
 # shellcheck disable=SC1091
 [ -f "$HOME/.config/arento/proxy.env" ] && . "$HOME/.config/arento/proxy.env"
+# Mouse pointer size chosen in Settings -> Toegankelijkheid
+# shellcheck disable=SC1091
+[ -f "$HOME/.config/arento/cursor.env" ] && . "$HOME/.config/arento/cursor.env"
 
 dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
     XDG_CONFIG_DIRS QT_QPA_PLATFORMTHEME XCURSOR_THEME XCURSOR_SIZE LANG LC_ALL 2>/dev/null || true

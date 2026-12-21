@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QUuid>
+#include <algorithm>
 
 namespace RecoveryNetwork {
 
@@ -43,6 +44,46 @@ bool isWithinActiveHours(int currentHour, int startHour, int endHour)
     if (startHour <= endHour)
         return currentHour >= startHour && currentHour < endHour;
     return currentHour >= startHour || currentHour < endHour;
+}
+
+// "firefox-esr:amd64 (128.4.0, 128.5.0), libfoo1:amd64 (1.2, automatic)"
+static QStringList aptPackages(const QString &value, bool upgrade)
+{
+    static const QRegularExpression package(QStringLiteral("([^\\s,()]+) \\(([^)]*)\\)"));
+    QStringList out;
+    for (auto it = package.globalMatch(value); it.hasNext();) {
+        const QRegularExpressionMatch m = it.next();
+        // An upgrade lists the old and the new version, everything else the version first
+        const QString version = m.captured(2).section(',', upgrade ? 1 : 0, upgrade ? 1 : 0).trimmed();
+        out << (m.captured(1).section(':', 0, 0) + ' ' + version).trimmed();
+    }
+    return out;
+}
+
+QList<AptHistoryEntry> parseAptHistory(const QString &log)
+{
+    QList<AptHistoryEntry> out;
+    for (const QString &line : log.split('\n')) {
+        const QString key = line.section(':', 0, 0);
+        const QString value = line.section(':', 1).trimmed();
+        if (key == QLatin1String("Start-Date")) {
+            AptHistoryEntry e;
+            e.when = QDateTime::fromString(value.simplified(), QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+            out << e;
+        } else if (out.isEmpty()) {
+            continue; // the log was cut off in the middle of a run
+        } else if (key == QLatin1String("Upgrade")) {
+            out.last().upgraded += aptPackages(value, true);
+        } else if (key == QLatin1String("Install") || key == QLatin1String("Reinstall")) {
+            out.last().installed += aptPackages(value, false);
+        } else if (key == QLatin1String("Remove") || key == QLatin1String("Purge")) {
+            out.last().removed += aptPackages(value, false);
+        } else if (key == QLatin1String("Error")) {
+            out.last().failed = true;
+        }
+    }
+    std::stable_sort(out.begin(), out.end(), [](const AptHistoryEntry &a, const AptHistoryEntry &b) { return a.when > b.when; });
+    return out;
 }
 
 QStringList buildResticBackupCommand(const QString &repoUrl, const QString &sourceDir)

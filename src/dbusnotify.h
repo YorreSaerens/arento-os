@@ -30,6 +30,9 @@ public:
     void clearAll();
     static void setAppMuted(const QString &appName, bool muted);
     static bool isAppMuted(const QString &appName);
+    // Apps that sent a notification before, newest last (Instellingen > Meldingen)
+    static QStringList seenApps();
+    // Own quiet hours; the same start and end hour means the whole day
     static bool isDndScheduleActive(const QTime &now = QTime::currentTime());
 
 public slots:
@@ -47,6 +50,8 @@ signals:
     void ActionInvoked(uint id, const QString &actionKey);
 
 private:
+    static void rememberApp(const QString &appName);
+
     uint m_nextId = 1;
     quint64 m_nextGen = 1;
     QMap<uint, ActiveNotification> m_active;

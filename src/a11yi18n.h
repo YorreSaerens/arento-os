@@ -25,7 +25,8 @@ QString generateColorFilterGlslMatrix(const QString &filterType); // deuteranopi
 QStringList magnifierModes(); // Fullscreen, Lens, Docked
 void setMousePointerLocatorEnabled(bool enabled);
 bool isMousePointerLocatorEnabled();
-void setCursorSizeAndColor(int sizePx, const QColor &color);
+// Mouse pointer size for the next login; the session scripts read ~/.config/arento/cursor.env
+bool setCursorSize(int sizePx);
 int cursorSizePx();
 QStringList buildXkbAccessibilityArgs(bool stickyKeys, bool filterKeys, bool mouseKeys);
 void setVisualSoundFlashEnabled(bool enabled);

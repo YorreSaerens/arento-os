@@ -443,6 +443,11 @@ int main(int argc, char *argv[])
         DbusNotificationServer::setAppMuted("SpamApp", true);
         ARENTO_ASSERT(DbusNotificationServer::isAppMuted("SpamApp"), "DbusNotificationServer persists per-app mute");
         DbusNotificationServer::setAppMuted("SpamApp", false);
+        const uint longName = ns.Notify(QString(200, 'x') + "\nregel", 0, "", "Lang", "", {}, {}, 5000);
+        ns.CloseNotification(longName);
+        ARENTO_ASSERT(DbusNotificationServer::seenApps().count("Discord") == 1
+                          && DbusNotificationServer::seenApps().contains(QString(64, 'x')),
+                      "Meldingen: elke app komt een keer in de lijst, met een korte naam");
 
         // 10. Phase 8-10 Built-in Apps, Store Fuzzy Search & Gaming Hub unit tests
         const QString sampleJournal =
@@ -720,6 +725,16 @@ int main(int argc, char *argv[])
                       DbusNotificationServer::isDndScheduleActive(QTime(3, 15)) &&
                       !DbusNotificationServer::isDndScheduleActive(QTime(14, 0)),
                       "DbusNotificationServer::isDndScheduleActive enforces quiet hours 23:00-07:00");
+        QSettings("Arento", "ArentoOS").setValue("notifications/dndStartHour", 13);
+        QSettings("Arento", "ArentoOS").setValue("notifications/dndEndHour", 15);
+        ARENTO_ASSERT(DbusNotificationServer::isDndScheduleActive(QTime(14, 0)) &&
+                      !DbusNotificationServer::isDndScheduleActive(QTime(15, 0)) &&
+                      !DbusNotificationServer::isDndScheduleActive(QTime(23, 30)),
+                      "Niet storen volgt de eigen uren");
+        QSettings("Arento", "ArentoOS").setValue("notifications/dndEndHour", 13);
+        ARENTO_ASSERT(DbusNotificationServer::isDndScheduleActive(QTime(3, 0)), "Niet storen: gelijke tijden zijn de hele dag");
+        QSettings("Arento", "ArentoOS").remove("notifications/dndStartHour");
+        QSettings("Arento", "ArentoOS").remove("notifications/dndEndHour");
         QSettings("Arento", "ArentoOS").setValue("notifications/dndSchedule", false);
         (void)SysBackends::isMeteredConnection();
 
@@ -5792,6 +5807,34 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(pinSm.isPinned("notepad") && StartMenu().isPinned("notepad"), "Start: vastmaken blijft bewaard");
         pinCfg.remove("startmenu/pinnedIds");
         pinCfg.remove("startmenu/folders");
+    }
+
+    // ---- Instellingen: updategeschiedenis, bekende netwerken, muisaanwijzer ----
+    {
+        const auto history = RecoveryNetwork::parseAptHistory(
+            "Upgrade: afgekapt:amd64 (1, 2)\n\n"
+            "Start-Date: 2026-12-19  09:00:00\nCommandline: apt-get install -y gimp\n"
+            "Install: gimp:amd64 (3.0.4-1), libbabl-0.1-0:amd64 (1:0.1, automatic)\nEnd-Date: 2026-12-19  09:00:09\n\n"
+            "Start-Date: 2026-12-20  10:11:12\nUpgrade: firefox-esr:amd64 (128.4.0, 128.5.0)\nRemove: oud:all (1.0)\n"
+            "Error: Sub-process /usr/bin/dpkg returned an error code (1)\nEnd-Date: 2026-12-20  10:12:00\n");
+        ARENTO_ASSERT(history.size() == 2 && history.first().when == QDateTime(QDate(2026, 12, 20), QTime(10, 11, 12))
+                          && history.first().upgraded == QStringList{"firefox-esr 128.5.0"} && history.first().failed
+                          && history.first().removed == QStringList{"oud 1.0"},
+                      "Updategeschiedenis: nieuwste eerst, met de nieuwe versie en een mislukte update");
+        ARENTO_ASSERT(history.last().installed == QStringList({"gimp 3.0.4-1", "libbabl-0.1-0 1:0.1"}) && !history.last().failed,
+                      "Updategeschiedenis: installaties met hun versie");
+
+        const auto saved = Network::parseSavedWifi("Thuis\\:5G:1111:802-11-wireless:yes\nBekabeld:2222:802-3-ethernet:yes\n"
+                                                   "Trein:3333:802-11-wireless:no\n");
+        ARENTO_ASSERT(saved.size() == 2 && saved.first().name == "Thuis:5G" && saved.first().uuid == "1111"
+                          && saved.first().autoConnect && !saved.last().autoConnect,
+                      "Bekende netwerken: alleen Wi-Fi, ook met een dubbele punt in de naam");
+
+        ARENTO_ASSERT(A11yI18n::setCursorSize(48) && A11yI18n::cursorSizePx() == 48, "Muisaanwijzer: grootte wordt bewaard");
+        QFile cursorEnv(QDir::homePath() + "/.config/arento/cursor.env");
+        ARENTO_ASSERT(cursorEnv.open(QIODevice::ReadOnly) && cursorEnv.readAll() == "export XCURSOR_SIZE=48\n",
+                      "Muisaanwijzer: de sessie leest de grootte bij het aanmelden");
+        A11yI18n::setCursorSize(24);
     }
 
     // ---- Verkenner: tabbladen met het toetsenbord ----
