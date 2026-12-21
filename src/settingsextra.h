@@ -58,6 +58,8 @@ QStringList ufwAddArgs(bool allow, const QString &port, const QString &protocol)
 bool isDarkAt(const QTime &now, const QTime &from, const QTime &to);
 QString nextPicture(const QStringList &pictures, const QString &current);
 QString localeEnv(const QString &locale);      // empty for a name that is not a locale
+// 1 = switch energy saving on, 0 = off again, -1 = leave it
+int autoSaverStep(bool onBattery, int percent, int limit, bool saverOn, bool startedByUs);
 bool sleepIsDue(qint64 idleMs, int minutes, bool inhibited);
 // Second line(s) for the tooltip of the clock: "Tokio 21:05"
 QStringList extraClockLines(const QDateTime &now, const QStringList &zones);
@@ -82,6 +84,7 @@ private:
     void checkTheme();
     void checkSlideshow();
     void checkPhone();
+    void checkBattery();
 
     QTimer *m_timer = nullptr;
     SystemDepth::DynamicLockMonitor *m_phoneLock = nullptr;
@@ -89,4 +92,5 @@ private:
     bool m_phoneSeen = false;
     bool m_askingPhone = false;
     bool m_listing = false;
+    bool m_savingPower = false; // switched on by checkBattery, so it may also switch it off
 };

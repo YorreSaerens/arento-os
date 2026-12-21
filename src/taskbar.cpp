@@ -22,6 +22,7 @@
 #include <QPainter>
 #include <QDir>
 #include <QFile>
+#include "powersecurity.h"
 #include <QProcess>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -612,15 +613,28 @@ Taskbar::Taskbar(QWidget *parent)
                 const auto m = re.match(out);
                 if (m.hasMatch()) appName = m.captured(1);
             }
+            static bool micBefore = false; // one log for the taskbars of all screens
+            if (mic && !micBefore)
+                PowerSecurity::PrivacyAuditLog::record(appName, "microphone");
+            micBefore = mic;
             setMicCallActive(mic, appName);
         });
         const auto devs = QDir("/dev").entryList({"video*"}, QDir::System);
         if (!devs.isEmpty()) {
             QStringList args;
             for (const QString &d : devs) args << ("/dev/" + d);
-            AsyncProc::run("fuser", args, this, [this](int code, const QString &, const QString &) {
+            AsyncProc::run("fuser", args, this, [this](int code, const QString &pids, const QString &) {
                 const bool cam = (code == 0);
-                m_activeCamApp = cam ? QStringLiteral("Camera-app") : QString();
+                QString app;
+                if (cam) {
+                    QFile comm("/proc/" + pids.simplified().section(' ', 0, 0) + "/comm");
+                    app = comm.open(QIODevice::ReadOnly) ? QString::fromUtf8(comm.readAll()).trimmed() : QStringLiteral("Onbekende app");
+                }
+                static bool camBefore = false;
+                if (cam && !camBefore)
+                    PowerSecurity::PrivacyAuditLog::record(app, "camera");
+                camBefore = cam;
+                m_activeCamApp = app;
                 if (m_camDot->isVisible() != cam) {
                     m_camDot->setVisible(cam);
                     layoutItems();

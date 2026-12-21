@@ -9,6 +9,7 @@
 #include <QLockFile>
 #include <QSaveFile>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QUuid>
 #include <QtMath>
 
@@ -403,15 +404,47 @@ QString generateArentoAppArmorProfile(const QString &binaryPath)
         .arg(binaryPath);
 }
 
-static QList<PrivacyAuditEvent> &auditLogStore()
+// One line for each event: time, resource and app, separated by tabs. The shell writes it and
+// Settings, another process, reads it.
+static QString auditLogPath()
 {
-    static QList<PrivacyAuditEvent> log;
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/arento/privacy.log";
+}
+
+static QList<PrivacyAuditEvent> auditLogStore()
+{
+    QList<PrivacyAuditEvent> log;
+    QFile f(auditLogPath());
+    if (!f.open(QIODevice::ReadOnly))
+        return log;
+    for (const QString &line : QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts)) {
+        const QDateTime when = QDateTime::fromString(line.section('\t', 0, 0), Qt::ISODate);
+        if (when.isValid())
+            log.append({when, line.section('\t', 2), line.section('\t', 1, 1)});
+    }
     return log;
 }
 
 void PrivacyAuditLog::record(const QString &appName, const QString &resource)
 {
-    auditLogStore().append({QDateTime::currentDateTime(), appName, resource});
+    const QString path = auditLogPath();
+    QDir().mkpath(QFileInfo(path).path());
+    if (QFileInfo(path).size() > 200000) { // keep the newer half
+        QFile old(path);
+        if (old.open(QIODevice::ReadWrite)) {
+            const QByteArray all = old.readAll();
+            const QByteArray rest = all.mid(all.indexOf('\n', all.size() / 2) + 1);
+            old.resize(0);
+            old.seek(0);
+            old.write(rest);
+        }
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Append))
+        return;
+    f.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+    const QString name = appName.simplified(); // no tabs or line ends
+    f.write((QDateTime::currentDateTime().toString(Qt::ISODate) + '\t' + resource + '\t' + name + '\n').toUtf8());
 }
 
 QList<PrivacyAuditEvent> PrivacyAuditLog::eventsForDate(const QDate &date)
@@ -423,6 +456,6 @@ QList<PrivacyAuditEvent> PrivacyAuditLog::eventsForDate(const QDate &date)
     return out;
 }
 
-void PrivacyAuditLog::clearForTests() { auditLogStore().clear(); }
+void PrivacyAuditLog::clearForTests() { QFile::remove(auditLogPath()); }
 
 } // namespace PowerSecurity

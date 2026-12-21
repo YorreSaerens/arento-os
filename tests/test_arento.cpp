@@ -63,6 +63,7 @@
 #include "settings.h"
 #include "settingsextra.h"
 #include "appextras.h"
+#include "systemtools.h"
 #include <QTimeZone>
 #include "systemdepth.h"
 #include "settingspro.h"
@@ -5933,6 +5934,62 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(viewEx.viewMode() == 5, "Verkenner: groter dan extra groot bestaat niet");
         for (int i = 0; i < 20; ++i) viewEx.stepViewMode(-1);
         ARENTO_ASSERT(viewEx.viewMode() == 7 && Explorer::viewModes().size() == 8, "Verkenner: Ctrl+muiswiel loopt langs alle weergaven");
+    }
+
+    // ---- Systeembeheer ----
+    {
+        using namespace SystemTools;
+        const auto points = parseTimeshiftList("Num     Name                 Tags  Description\n------\n0    >  2026-12-01_10-00-01  O     Voor Arento Update\n1    >  2026-12-02_10-00-01  D  \n");
+        ARENTO_ASSERT(points.size() == 2 && points.first().name == "2026-12-02_10-00-01" && points.first().comment.isEmpty()
+                          && points.last().comment == "Voor Arento Update", "Herstelpunten lezen");
+
+        ARENTO_ASSERT(taskId(QStringLiteral("Één back-up / dag!")) == "een-back-up-dag" && taskId("../..").isEmpty(), "Taakplanner: veilige bestandsnaam");
+        ScheduledTask task{"dag-100-2", "100%2 dag\nExecStart=x", "true", "Mon", QTime(7, 5)};
+        const QString timer = taskTimerUnit(task);
+        const ScheduledTask back = parseTaskTimer(task.id, timer);
+        ARENTO_ASSERT(timer.contains("OnCalendar=Mon *-*-* 07:05:00\n") && back.repeat == "Mon" && back.time == QTime(7, 5)
+                          && back.name == "100%2 dag ExecStart=x", "Taakplanner: wekelijkse taak");
+        ARENTO_ASSERT(taskServiceUnit(task).count("\nExecStart=") == 1 && taskServiceUnit(task).contains("taken/dag-100-2.sh\"")
+                          && taskServiceUnit(task).contains("Description=100%%2 dag"), "Taakplanner: een naam voegt geen opdracht toe");
+        task.repeat = "login";
+        ARENTO_ASSERT(parseTaskTimer(task.id, taskTimerUnit(task)).repeat == "login", "Taakplanner: bij aanmelden");
+
+        const auto updates = parseUpgradable("Listing...\nfirefox-esr/stable-security 128.5.0esr-1 amd64 [upgradable from: 128.4.0esr-1]\n");
+        ARENTO_ASSERT(updates.size() == 1 && updates.first().package == "firefox-esr" && updates.first().oldVersion == "128.4.0esr-1", "Updates apart kiezen");
+        ARENTO_ASSERT(isPortableSetting("theme/dark") && !isPortableSetting("security/pinHash") && !isPortableSetting("desktop/wallpaper")
+                          && !isPortableSetting("history/folder"), "Instellingen meenemen: zonder pincode en paden");
+
+        QTemporaryDir drive;
+        const QString root = drive.path() + "/geschiedenis";
+        const QString docs = QDir::homePath() + "/HistorieTest";
+        QDir().mkpath(docs);
+        QDir().mkpath(root + "/huidig/HistorieTest");
+        QDir().mkpath(root + "/versies/2026-01-02_03-04-05/HistorieTest");
+        const auto put = [](const QString &path, const QByteArray &text) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(text) == text.size();
+        };
+        put(docs + "/a.txt", "nieuwste tekst");
+        put(root + "/huidig/HistorieTest/a.txt", "oude tekst");
+        put(root + "/versies/2026-01-02_03-04-05/HistorieTest/a.txt", "oud");
+        ARENTO_ASSERT(historyVersions(docs + "/a.txt", root).size() == 2 && historyVersions("/etc/hosts", root).isEmpty()
+                          && historyVersions(docs + "/a.txt", QString()).isEmpty(), "Bestandsgeschiedenis: versies vinden");
+        const QStringList rsync = historyRsyncArgs(docs, root, "2026-01-02_03-04-05");
+        ARENTO_ASSERT(rsync.contains("--backup-dir=" + root + "/versies/2026-01-02_03-04-05/HistorieTest") && rsync.last() == root + "/huidig/HistorieTest/",
+                      "Bestandsgeschiedenis: gewijzigde bestanden worden bewaard");
+        const QDateTime later(QDate(2026, 12, 22), QTime(12, 0));
+        ARENTO_ASSERT(expiredVersions({"2026-01-02_03-04-05", "2026-12-20_00-00-00", "iets anders"}, later, 30) == QStringList{"2026-01-02_03-04-05"}
+                          && expiredVersions({"2026-01-02_03-04-05"}, later, 0).isEmpty(), "Bestandsgeschiedenis: alleen oude versies weg");
+
+        ARENTO_ASSERT(SystemGuard::isFinishedDownload("setup.exe") && !SystemGuard::isFinishedDownload("film.mkv.part")
+                          && !SystemGuard::isFinishedDownload("x.crdownload"), "Downloads: wachten tot het bestand klaar is");
+        ARENTO_ASSERT(SettingsExtra::autoSaverStep(true, 19, 20, false, false) == 1 && SettingsExtra::autoSaverStep(false, 19, 20, true, true) == 0
+                          && SettingsExtra::autoSaverStep(false, 19, 20, true, false) == -1 && SettingsExtra::autoSaverStep(true, 50, 20, false, false) == -1,
+                      "Energiebesparing gaat vanzelf aan en uit");
+        for (QWidget *w : {cleanupPage(), taskSchedulerPage(), optionalPartsPage(), restorePointsPage(), usbDevicesPage(), privacyLogPage()}) {
+            ARENTO_ASSERT(!w->findChildren<QLabel *>().isEmpty(), "Systeembeheer: pagina opent");
+            delete w;
+        }
     }
 
     // ---- Instellingen: extra kaarten ----

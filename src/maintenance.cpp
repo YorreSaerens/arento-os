@@ -60,7 +60,9 @@ void BackgroundMaintenance::checkStorageSense()
 void BackgroundMaintenance::checkStoreUpdates()
 {
     const QSettings cfg("Arento", "ArentoOS");
+    const QDate pausedUntil = cfg.value("update/pausedUntil").toDate();
     if (m_updating || !cfg.value("store/autoUpdate", true).toBool()
+        || (pausedUntil.isValid() && pausedUntil > QDate::currentDate())
         || !isDue(cfg.value("store/lastAutoUpdate").toDateTime(), QDateTime::currentDateTime(), 1)
         || QStandardPaths::findExecutable("flatpak").isEmpty())
         return;

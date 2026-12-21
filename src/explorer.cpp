@@ -3,6 +3,7 @@
 #include "contextmenu.h"
 #include "explorerextras.h"
 #include "appextras.h"
+#include "systemtools.h"
 #include "proapps3.h"
 #include "settingspro.h"
 #include "hardwarepro.h"
@@ -959,7 +960,11 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         const QString date = QLocale().toString(info.lastModified(), QLocale::ShortFormat);
         if (m_viewMode == 7)
             return {info.isDir() ? type : type + "  -  " + formatSize(info.size()), "Gewijzigd op: " + date};
-        return info.isDir() ? QStringList{type} : QStringList{type, formatSize(info.size())};
+        QStringList lines;
+        lines << type;
+        if (!info.isDir())
+            lines << formatSize(info.size());
+        return lines;
     };
 
     // Real Windows 11 Details view (QTreeView with sortable columns)
@@ -4772,7 +4777,7 @@ void Explorer::showProperties()
     // Tab 4: Vorige versies (Timeshift snapshots)
     auto *tVer = new QWidget(tabs);
     auto *vvl = new QVBoxLayout(tVer);
-    vvl->addWidget(new QLabel("<b>Vorige versies uit Timeshift-herstelpunten</b>", tVer));
+    vvl->addWidget(new QLabel("<b>Vorige versies uit Bestandsgeschiedenis en herstelpunten</b>", tVer));
     auto *verList = new QListWidget(tVer);
     verList->setAccessibleName("Vorige versies");
     auto *verStatus = new QLabel("Vorige versies zoeken...", tVer);
@@ -4783,15 +4788,19 @@ void Explorer::showProperties()
     vvl->addWidget(verStatus);
     vvl->addWidget(verBtn, 0, Qt::AlignLeft);
     auto versions = std::make_shared<QList<ExplorerExtras::FileVersion>>();
-    AsyncTask::run(tVer, [path] { return ExplorerExtras::previousVersions(path); },
+    AsyncTask::run(tVer, [path, history = SystemTools::historyFolder()] {
+                       auto found = SystemTools::historyVersions(path, history) + ExplorerExtras::previousVersions(path);
+                       std::stable_sort(found.begin(), found.end(), [](const auto &a, const auto &b) { return a.modified > b.modified; });
+                       return found;
+                   },
                    [versions, verList, verStatus](const QList<ExplorerExtras::FileVersion> &found) {
         *versions = found;
         for (const auto &v : found)
             verList->addItem(QString("%1   (%2, herstelpunt %3)")
                 .arg(v.modified.toString("dd-MM-yyyy HH:mm"), formatSize(v.size), v.snapshot));
         verStatus->setText(found.isEmpty()
-            ? QStringLiteral("Geen vorige versies gevonden. Timeshift slaat persoonlijke mappen standaard niet op; "
-                             "dat kun je in Timeshift zelf aanzetten.")
+            ? QStringLiteral("Geen vorige versies gevonden. Zet Bestandsgeschiedenis aan bij Instellingen, "
+                             "Systeemherstel & Back-up om ze voortaan te bewaren.")
             : QStringLiteral("Een teruggezette kopie komt naast het huidige bestand te staan."));
     });
     connect(verList, &QListWidget::currentRowChanged, verBtn, [verBtn](int row) { verBtn->setEnabled(row >= 0); });

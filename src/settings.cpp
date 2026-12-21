@@ -20,6 +20,7 @@
 #include "appindex.h"
 #include "autostart.h"
 #include "settingsextra.h"
+#include "systemtools.h"
 #include "taskbar.h"
 #include "displaybackend.h"
 #include "soundeffects.h"
@@ -1678,6 +1679,7 @@ QWidget *SettingsApp::createSystemPage()
             idleLabels, idleMins.indexOf(cfg.value("security/lockAfterMinutes", 15).toInt()), m_dark, sub,
             [minsOf](const QString &v) { QSettings("Arento", "ArentoOS").setValue("security/lockAfterMinutes", minsOf(v)); }));
         vl->addWidget(SettingsExtra::powerCards(sub));
+        vl->addWidget(SystemTools::batteryCards(sub));
         vl->addWidget(makeToggleRow("power", "Energiebesparingsmodus (animaties & achtergrondsync beperken)",
             "Schakelt UI-animaties uit en activeert het energiebesparingsprofiel voor langere accuduur",
             cfg.value("power/saverMode", false).toBool(), m_dark, sub, [](bool on) {
@@ -1718,6 +1720,9 @@ QWidget *SettingsApp::createSystemPage()
     }));
     layout->addWidget(makeNavRow("check", "Systeemherstel & Back-up", "Timeshift-snapshots, bestandsgeschiedenis (USB/NAS) & fabrieksinstellingen", page, [this] {
         pushSubpage("Systeemherstel & Back-up", new RecoveryCenterWidget(m_dark));
+    }));
+    layout->addWidget(makeNavRow("gear", "Systeembeheer", "Schijfopruiming, taakplanner, probleemoplossers en optionele onderdelen", page, [this] {
+        pushSubpage("Systeembeheer", SystemTools::toolsPage([this](const QString &title, QWidget *tool) { pushSubpage(title, tool); }));
     }));
     layout->addWidget(makeNavRow("storage", "Opslag", "Opslagruimte, stations, configuratieregels", page,
         [this] { pushSubpage("Opslag", createStorageSubpage()); }));
@@ -3996,6 +4001,10 @@ QWidget *SettingsApp::createPrivacyPage()
             QSettings("Arento", "ArentoOS").setValue("privacy/mic", on);
             QProcess::startDetached("pactl", {"set-source-mute", "@DEFAULT_SOURCE@", on ? "0" : "1"});
         }));
+    vl->addWidget(SystemTools::cameraBlockCard(page));
+    vl->addWidget(makeNavRow("clock", "Recent gebruik", "Welke apps de camera of microfoon hebben gebruikt", page,
+        [this] { pushSubpage("Recent gebruik", SystemTools::privacyLogPage()); }));
+    vl->addWidget(SystemTools::virusCards(page));
 
     // Granular Per-App Permissions (24H2/25H2: xdg-desktop-portal + flatpak override)
     vl->addWidget(makeNavRow("shield", "Granulaire App-machtigingen per app (24H2/25H2)",
@@ -4152,11 +4161,19 @@ QWidget *SettingsApp::createUpdatePage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(10);
     vl->addWidget(new UpdateCenterWidget(m_dark, page));
+    vl->addWidget(SystemTools::updatePauseCard(page));
+    vl->addWidget(makeNavRow("check", "Updates apart kiezen", "Zelf bepalen welke systeemonderdelen je bijwerkt", page,
+        [this] { pushSubpage("Updates apart kiezen", SystemTools::optionalUpdatesPage()); }));
     vl->addWidget(makeNavRow("clock", "Updategeschiedenis", "Welke systeemonderdelen wanneer zijn bijgewerkt", page,
         [this] { pushSubpage("Updategeschiedenis", makeUpdateHistoryPage()); }));
     vl->addWidget(makeNavRow("check", "Systeemherstel, Snapshots & Back-up", "Timeshift-herstelpunten, USB/NAS-back-up en deze pc opnieuw instellen", page, [this] {
         pushSubpage("Systeemherstel & Back-up", new RecoveryCenterWidget(m_dark));
     }));
+    vl->addWidget(makeNavRow("clock", "Herstelpunten", "Terug naar een eerdere toestand van het systeem", page,
+        [this] { pushSubpage("Herstelpunten", SystemTools::restorePointsPage()); }));
+    vl->addWidget(SystemTools::fileHistoryCard(page));
+    vl->addWidget(SystemTools::transferCard(page));
+    vl->addWidget(SystemTools::advancedStartCard(page));
     vl->addStretch();
     return page;
 }
@@ -4213,6 +4230,14 @@ void SettingsApp::showSearchResults(const QString &query)
         {"Tekstgrootte", "tekstgrootte text size schaal lettergrootte toegankelijkheid accessibility", "font", [this] { showSection(9); pushSubpage("Tekstgrootte", createTextSizeSubpage()); }},
         {"Contrastthema's", "contrast thema water woestijn nachthemel kleurenblind", "contrast", [this] { showSection(9); pushSubpage("Contrastthema's", createContrastThemesSubpage()); }},
         {"Firewall & Privacy", "firewall ufw privacy microfoon camera machtigingen permissions beveiliging security", "lock", [this] { showSection(10); }},
+        {"Schijfopruiming", "opruimen schoonmaken ruimte cache logboek schijf", "storage", [this] { showSection(1); pushSubpage("Schijfopruiming", SystemTools::cleanupPage()); }},
+        {"Taakplanner", "taak planner scheduler automatisch timer opdracht", "clock", [this] { showSection(1); pushSubpage("Taakplanner", SystemTools::taskSchedulerPage()); }},
+        {"Probleemoplossers", "probleem oplossen herstellen troubleshoot netwerk geluid printer", "check", [this] { showSection(1); pushSubpage("Probleemoplossers", SystemTools::troubleshootPage()); }},
+        {"Optionele onderdelen", "optioneel onderdeel functie installeren features", "apps", [this] { showSection(1); pushSubpage("Optionele onderdelen", SystemTools::optionalPartsPage()); }},
+        {"Configuratie-editor", "register regedit dconf gsettings configuratie", "gear", [this] { showSection(1); pushSubpage("Configuratie-editor", SystemTools::configEditorPage()); }},
+        {"Herstelpunten", "herstel herstelpunt timeshift snapshot terugzetten", "clock", [this] { showSection(11); pushSubpage("Herstelpunten", SystemTools::restorePointsPage()); }},
+        {"Bestandsgeschiedenis", "back-up backup versies geschiedenis bestand", "clock", [this] { showSection(11); }},
+        {"Recent gebruik van camera en microfoon", "privacy logboek camera microfoon gebruik", "camera", [this] { showSection(10); pushSubpage("Recent gebruik", SystemTools::privacyLogPage()); }},
         {"Arento Update", "update bijwerken apt firmware flatpak versie", "gear", [this] { showSection(11); }},
     };
 
@@ -4391,6 +4416,8 @@ QWidget *SettingsApp::createUsbSubpage()
     vl->setContentsMargins(0, 4, 0, 0);
     vl->setSpacing(6);
 
+    vl->addWidget(makeNavRow("usb", "Apparaten in- of uitschakelen", "Een aangesloten apparaat tijdelijk blokkeren", page,
+        [this] { pushSubpage("USB-apparaten", SystemTools::usbDevicesPage()); }));
     vl->addWidget(makeAsyncRows(page, "lsusb", {}, [page](QVBoxLayout *rows, const QString &out) {
         if (out.isEmpty()) {
             rows->addWidget(makeInfoCard("USB-apparaten", "Geen USB-apparaten gedetecteerd (of lsusb niet geïnstalleerd)", page));

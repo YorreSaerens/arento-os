@@ -42,6 +42,7 @@
 #include "shellipc.h"
 #include "asyncproc.h"
 #include "maintenance.h"
+#include "systemtools.h"
 #include "idlelock.h"
 #include "displaybackend.h"
 #include "fluentchrome.h"
@@ -855,6 +856,7 @@ Desktop::Desktop(QWidget *parent)
     // Opslaggevoel schedule and automatic Store updates
     auto *maintenance = new BackgroundMaintenance(this);
     connect(maintenance, &BackgroundMaintenance::toastRequested, this, &Desktop::showToast);
+    connect(new SystemGuard(this), &SystemGuard::toastRequested, this, &Desktop::showToast);
     auto *schedule = new PersonalSchedule(this);
     connect(schedule, &PersonalSchedule::wallpaperWanted, this, &Desktop::setWallpaper);
     connect(schedule, &PersonalSchedule::lockWanted, this, &Desktop::lockScreen);

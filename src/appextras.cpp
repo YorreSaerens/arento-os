@@ -454,8 +454,8 @@ protected:
         if (!(e->buttons() & Qt::LeftButton) || m_edges == 0) {
             const int at = edgesAt(e->position());
             setCursor(at == 0 ? Qt::ArrowCursor : at == kMove ? Qt::SizeAllCursor
-                      : (at == (Qt::LeftEdge | Qt::TopEdge) || at == (Qt::RightEdge | Qt::BottomEdge)) ? Qt::SizeFDiagCursor
-                      : (at == (Qt::RightEdge | Qt::TopEdge) || at == (Qt::LeftEdge | Qt::BottomEdge)) ? Qt::SizeBDiagCursor
+                      : (at == int(Qt::LeftEdge | Qt::TopEdge) || at == int(Qt::RightEdge | Qt::BottomEdge)) ? Qt::SizeFDiagCursor
+                      : (at == int(Qt::RightEdge | Qt::TopEdge) || at == int(Qt::LeftEdge | Qt::BottomEdge)) ? Qt::SizeBDiagCursor
                       : (at & (Qt::LeftEdge | Qt::RightEdge)) ? Qt::SizeHorCursor : Qt::SizeVerCursor);
             return;
         }

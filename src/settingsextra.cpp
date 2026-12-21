@@ -1,4 +1,5 @@
 #include "settingsextra.h"
+#include "settingsui.h"
 #include "aienterprise.h"
 #include "asyncproc.h"
 #include "asynctask.h"
@@ -159,100 +160,14 @@ QStringList extraClockLines(const QDateTime &now, const QStringList &zones)
     return out;
 }
 
-// ---------------------------------------------------------------------------
-// Building blocks
-// ---------------------------------------------------------------------------
-static QSettings settings() { return QSettings(QStringLiteral("Arento"), QStringLiteral("ArentoOS")); }
-
-static QVBoxLayout *stack(QWidget *box)
+int autoSaverStep(bool onBattery, int percent, int limit, bool saverOn, bool startedByUs)
 {
-    auto *vl = new QVBoxLayout(box);
-    vl->setContentsMargins(0, 4, 0, 0);
-    vl->setSpacing(8);
-    return vl;
+    if (startedByUs && saverOn && (!onBattery || limit <= 0))
+        return 0;
+    return onBattery && limit > 0 && percent <= limit && !saverOn && !startedByUs ? 1 : -1;
 }
 
-// Card with a title, a line of text and room for controls on the right
-static QHBoxLayout *addCard(QWidget *box, const QString &title, const QString &sub, QLabel **subLabel = nullptr)
-{
-    auto *card = new QWidget(box);
-    card->setObjectName("card");
-    card->setMinimumHeight(68);
-    auto *hl = new QHBoxLayout(card);
-    hl->setContentsMargins(16, 12, 16, 12);
-    hl->setSpacing(10);
-    auto *text = new QVBoxLayout;
-    text->setSpacing(1);
-    auto *t = new QLabel(card);
-    t->setObjectName("cardTitle");
-    t->setTextFormat(Qt::PlainText); // names of networks and devices come from outside
-    t->setText(title);
-    auto *s = new QLabel(card);
-    s->setObjectName("cardMuted");
-    s->setTextFormat(Qt::PlainText);
-    s->setText(sub);
-    s->setWordWrap(true);
-    text->addWidget(t);
-    text->addWidget(s);
-    hl->addLayout(text, 1);
-    static_cast<QVBoxLayout *>(box->layout())->addWidget(card);
-    if (subLabel)
-        *subLabel = s;
-    return hl;
-}
-
-static QPushButton *addButton(QHBoxLayout *row, const QString &text, const QString &style = QStringLiteral("secondaryBtn"))
-{
-    auto *btn = new QPushButton(text, row->parentWidget());
-    btn->setObjectName(style);
-    row->addWidget(btn);
-    return btn;
-}
-
-static QComboBox *addCombo(QHBoxLayout *row, const QStringList &items, int current, const QString &name)
-{
-    auto *cb = new QComboBox(row->parentWidget());
-    cb->addItems(items);
-    cb->setCurrentIndex(qBound(0, current, int(items.size()) - 1));
-    cb->setMinimumWidth(170);
-    cb->setFixedHeight(32);
-    cb->setAccessibleName(name);
-    row->addWidget(cb);
-    return cb;
-}
-
-static void clearLayout(QLayout *layout)
-{
-    while (QLayoutItem *item = layout->takeAt(0)) {
-        if (item->widget()) {
-            item->widget()->hide();
-            item->widget()->deleteLater();
-        }
-        delete item;
-    }
-}
-
-static void warn(QWidget *parent, const QString &title, const QString &text)
-{
-    QMessageBox box(QMessageBox::Warning, title, text, QMessageBox::Ok, parent);
-    box.setTextFormat(Qt::PlainText);
-    box.exec();
-}
-
-static QString firstLine(const QString &text, const QString &fallback)
-{
-    const QString line = text.trimmed().section('\n', -1).left(300);
-    return line.isEmpty() ? fallback : line;
-}
-
-// Writes a file of the system as administrator and then runs a command (a constant of ours)
-static void writeSystemFile(QWidget *context, const QString &path, const QString &content, const QString &after,
-                            const std::function<void(bool, const QString &)> &done)
-{
-    const QString script = QStringLiteral("umask 022; mkdir -p \"$(dirname \"$1\")\" && cat > \"$1\" && ") + after;
-    AsyncProc::run(QStringLiteral("pkexec"), {QStringLiteral("sh"), QStringLiteral("-c"), script, QStringLiteral("sh"), path}, context,
-                   [done](int code, const QString &, const QString &err) { done(code == 0, err); }, 120000, content.toUtf8());
-}
+using namespace SettingsUi;
 
 // ---------------------------------------------------------------------------
 // Aan/uit
@@ -1136,6 +1051,25 @@ void PersonalSchedule::check()
     checkTheme();
     checkSlideshow();
     checkPhone();
+    checkBattery();
+}
+
+void PersonalSchedule::checkBattery()
+{
+    const int limit = QSettings("Arento", "ArentoOS").value("power/autoSaverPercent", 0).toInt();
+    if (limit <= 0 && !m_savingPower)
+        return;
+    const QDir supplies("/sys/class/power_supply");
+    const QString battery = supplies.entryList({"BAT*"}, QDir::Dirs | QDir::NoDotAndDotDot).value(0);
+    QFile capacity(supplies.filePath(battery + "/capacity")), status(supplies.filePath(battery + "/status"));
+    if (battery.isEmpty() || !capacity.open(QIODevice::ReadOnly) || !status.open(QIODevice::ReadOnly))
+        return;
+    const int step = SettingsExtra::autoSaverStep(status.readAll().trimmed() == "Discharging", capacity.readAll().trimmed().toInt(), limit,
+                                                  SysBackends::powerSaverEnabled(), m_savingPower);
+    if (step >= 0) {
+        SysBackends::setPowerSaver(step == 1);
+        m_savingPower = step == 1;
+    }
 }
 
 void PersonalSchedule::checkTheme()
