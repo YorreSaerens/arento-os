@@ -25,6 +25,11 @@ public:
     void copySelection();
     const VtScreen &screen() const { return m_screen; }
 
+    // Colour scheme of every terminal; kept in the settings
+    static QStringList colorSchemes();
+    static QString colorScheme();
+    static void setColorScheme(const QString &name);
+
     // Bytes xterm sends for a key press; empty when the key produces nothing
     static QByteArray keySequence(int key, Qt::KeyboardModifiers mods, const QString &text, bool appCursor);
 

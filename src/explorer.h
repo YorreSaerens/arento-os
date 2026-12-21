@@ -31,6 +31,8 @@ class QHBoxLayout;
 class QAbstractItemView;
 class QPlainTextEdit;
 class FileOpProgressDialog;
+class FileTileDelegate;
+class QAbstractItemDelegate;
 
 class Explorer : public QWidget
 {
@@ -52,6 +54,11 @@ public:
     bool isSplitView() const { return m_splitViewVisible; }
     void setGroupByMode(GroupByMode mode);
     GroupByMode groupByMode() const { return m_groupByMode; }
+    // Name and number of every view, from the largest icons to the smallest
+    static QList<QPair<QString, int>> viewModes();
+    void setViewMode(int mode);
+    int viewMode() const { return m_viewMode; }
+    void stepViewMode(int step); // Ctrl+wheel: +1 is larger
     void setItemCheckboxesEnabled(bool enabled);
     bool itemCheckboxesEnabled() const { return m_itemCheckboxes; }
     void setSearchSizeFilterMb(int minMb);
@@ -208,8 +215,12 @@ private:
     void rebuildTagView(const QString &tag);
     void emptyTrash();
     void restoreFromTrash();
-    void setViewMode(int mode);
     void toggleDetailsPane();
+    void showFolderOptions();
+    void applyFolderOptions();
+    // Erases a removable drive, after a warning
+    void formatDrive(const QString &mountPoint);
+    void showDriveMenu(const QString &mountPoint, const QPoint &globalPos);
     void applyNameFilters();
     bool searchNeedsScan() const;
     bool searchActive() const;
@@ -292,7 +303,9 @@ private:
     QString m_searchQuery;
     QStringList m_typeFilters;
     bool m_contentSearchMode = false;
-    int m_viewMode = 1; // 0=Large, 1=Medium, 2=List, 3=Details, 4=Compact
+    int m_viewMode = 1; // 0=Large, 1=Medium, 2=List, 3=Details, 4=Compact, 5=Extra large, 6=Tiles, 7=Content
+    QAbstractItemDelegate *m_plainDelegate = nullptr;
+    FileTileDelegate *m_tileDelegate = nullptr;
     bool m_dark = false;
     QStringList m_clipPaths;
     bool m_clipCut = false;

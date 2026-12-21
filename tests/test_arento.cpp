@@ -62,6 +62,7 @@
 #include "explorerextras.h"
 #include "settings.h"
 #include "settingsextra.h"
+#include "appextras.h"
 #include <QTimeZone>
 #include "systemdepth.h"
 #include "settingspro.h"
@@ -2798,10 +2799,10 @@ int main(int argc, char *argv[])
 
         // 40. Sections 20, 21 & 22: UI Interaction (key/mouse events), Visual Regression Diff, Perf/RAM Budget, Crash Recovery, Parser Fuzzing & SPDX SBOM
         const bool splitBefore = ex.isSplitView();
-        QKeyEvent f3Press(QEvent::KeyPress, Qt::Key_F3, Qt::NoModifier);
-        QCoreApplication::sendEvent(&ex, &f3Press);
+        QKeyEvent splitPress(QEvent::KeyPress, Qt::Key_D, Qt::ControlModifier | Qt::ShiftModifier);
+        QCoreApplication::sendEvent(&ex, &splitPress);
         ARENTO_ASSERT(ex.isSplitView() != splitBefore,
-                      "UI keyboard interaction test (Key_F3) toggles Explorer Split-View live");
+                      "UI keyboard interaction test (Ctrl+Shift+D) toggles Explorer Split-View live");
 
         const QImage snap1 = liveLangWin.grab().toImage();
         const QImage snap2 = snap1.copy();
@@ -5867,6 +5868,73 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(Taskbar::labelsFit(5, 900) && !Taskbar::labelsFit(6, 900), "Taakbalk: namen tonen zolang er plaats is");
     }
 
+    // ---- Apps: Rekenmachine, Foto's, Kaarten, Kladblok, Terminal en weergaven van Verkenner ----
+    {
+        using namespace AppExtras;
+        auto unit = [](const QString &category, const QString &name) {
+            for (const UnitCategory &c : unitCategories()) {
+                for (const Unit &u : c.units) {
+                    if (c.name == category && u.name == name) return u;
+                }
+            }
+            return Unit{};
+        };
+        ARENTO_ASSERT(std::abs(convertUnit(unit("Temperatuur", "Celsius"), unit("Temperatuur", "Fahrenheit"), 100) - 212) < 1e-6
+                          && std::abs(convertUnit(unit("Lengte", "Mijl"), unit("Lengte", "Kilometer"), 1) - 1.609344) < 1e-9
+                          && std::abs(convertUnit(unit("Gegevens", "Gibibyte (1024)"), unit("Gegevens", "Mebibyte (1024)"), 2) - 2048) < 1e-9,
+                      "Rekenmachine: eenheden omrekenen");
+        QWidget *graph = graphCalculator(nullptr);
+        auto *formula = graph->findChild<QLineEdit *>("graphFormula1");
+        auto *graphInfo = graph->findChild<QLabel *>("graphInfo");
+        ARENTO_ASSERT(formula && graphInfo && graphInfo->text().isEmpty(), "Rekenmachine: grafiek begint met een geldige formule");
+        formula->setText("x + + )");
+        ARENTO_ASSERT(graphInfo->text().contains("y1"), "Rekenmachine: een foute formule wordt gemeld");
+        formula->setText("ln(x)");
+        ARENTO_ASSERT(graphInfo->text().isEmpty(), "Rekenmachine: ln(x) is geldig, ook zonder waarde bij 0");
+        graph->findChild<QLineEdit *>("graphFormula2")->setText("1");
+        ARENTO_ASSERT(graphInfo->text().contains("Snijpunten"), "Rekenmachine: snijpunten van twee grafieken");
+        delete graph;
+
+        QImage photo(200, 100, QImage::Format_RGB32);
+        photo.fill(Qt::blue);
+        const QImage straight = straighten(photo, 5);
+        ARENTO_ASSERT(straight.width() < 200 && straight.width() > 120 && std::abs(straight.width() / double(straight.height()) - 2.0) < 0.1
+                          && QColor(straight.pixel(0, 0)).blue() > 200 && straighten(photo, 0).size() == photo.size(),
+                      "Foto's: rechtzetten snijdt de lege hoeken weg");
+
+        const QPointF px = worldPixel(50.85, 4.35, 12);
+        const QPointF back = latLonAt(px, 12);
+        ARENTO_ASSERT(std::abs(back.x() - 4.35) < 1e-6 && std::abs(back.y() - 50.85) < 1e-6, "Kaarten: van plaats naar pixel en terug");
+        const Route route = parseOsrmRoute(R"({"routes":[{"distance":1200.5,"duration":90,"geometry":{"coordinates":[[4.1,50.1],[4.2,50.2]]}}]})");
+        ARENTO_ASSERT(route.points.size() == 2 && route.points.at(1) == QPointF(4.2, 50.2) && route.meters > 1200
+                          && parseOsrmRoute("geen json").points.isEmpty(), "Kaarten: route lezen");
+
+        ARENTO_ASSERT(thumbnailCommand("/a/b.MP4", "/t.png", 256).value(0) == "ffmpeg" && thumbnailCommand("/a/b.txt", "/t.png", 256).isEmpty()
+                          && ExplorerExtras::hasThumbnail("x.heic") && ExplorerExtras::hasThumbnail("x.PNG") && !ExplorerExtras::hasThumbnail("x.pdf"),
+                      "Verkenner: miniaturen van foto's en video's");
+
+        QString encoding;
+        const QString word = QStringLiteral("één");
+        for (const QString &name : QStringList{"UTF-8", "UTF-8 met BOM", "UTF-16 LE", "UTF-16 BE", "ISO-8859-1"}) {
+            ARENTO_ASSERT(NotepadAppV2::decodeText(NotepadAppV2::encodeText(word, name), &encoding) == word && encoding == name,
+                          ("Kladblok: codering " + name).toUtf8().constData());
+        }
+
+        const QString schemeBefore = TerminalView::colorScheme();
+        TerminalView::setColorScheme("Nord");
+        TerminalView::setColorScheme("bestaat niet");
+        ARENTO_ASSERT(TerminalView::colorScheme() == "Nord" && TerminalView::colorSchemes().size() >= 5, "Terminal: kleurenschema kiezen");
+        TerminalView::setColorScheme(schemeBefore);
+
+        QTemporaryDir viewDir;
+        Explorer viewEx(viewDir.path());
+        viewEx.setViewMode(5);
+        viewEx.stepViewMode(1);
+        ARENTO_ASSERT(viewEx.viewMode() == 5, "Verkenner: groter dan extra groot bestaat niet");
+        for (int i = 0; i < 20; ++i) viewEx.stepViewMode(-1);
+        ARENTO_ASSERT(viewEx.viewMode() == 7 && Explorer::viewModes().size() == 8, "Verkenner: Ctrl+muiswiel loopt langs alle weergaven");
+    }
+
     // ---- Instellingen: extra kaarten ----
     {
         using namespace SettingsExtra;
@@ -5885,7 +5953,7 @@ int main(int argc, char *argv[])
                       "Netwerk: een waarde kan dubbele punten bevatten");
         const auto rules = parseUfwRules("Status: active\n\n     To    Action   From\n[ 1] 22/tcp   ALLOW IN    Anywhere\n[12] 80   DENY IN   Anywhere (v6)\n");
         ARENTO_ASSERT(rules.size() == 2 && rules.last().number == 12 && rules.first().text.startsWith("[ 1] 22/tcp"), "Firewall: regels lezen");
-        ARENTO_ASSERT(ufwAddArgs(true, "8080", "tcp") == QStringList({"ufw", "allow", "8080/tcp"}) && ufwAddArgs(false, "53", "TCP en UDP").last() == "53"
+        ARENTO_ASSERT(ufwAddArgs(true, "8080", "tcp") == QStringList({"/usr/sbin/ufw", "allow", "8080/tcp"}) && ufwAddArgs(false, "53", "TCP en UDP").last() == "53"
                           && ufwAddArgs(true, "70000", "tcp").isEmpty() && ufwAddArgs(true, "--reset", "tcp").isEmpty(), "Firewall: alleen geldige poorten");
         ARENTO_ASSERT(isDarkAt(QTime(23, 0), QTime(20, 0), QTime(7, 0)) && isDarkAt(QTime(6, 59), QTime(20, 0), QTime(7, 0))
                           && !isDarkAt(QTime(7, 0), QTime(20, 0), QTime(7, 0)) && !isDarkAt(QTime(9, 0), QTime(8, 0), QTime(8, 0)), "Donker op vaste tijden");

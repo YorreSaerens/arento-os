@@ -111,7 +111,7 @@ QStringList ufwAddArgs(bool allow, const QString &port, const QString &protocol)
     QString target = QString::number(number);
     if (protocol == QLatin1String("tcp") || protocol == QLatin1String("udp"))
         target += '/' + protocol;
-    return {QStringLiteral("ufw"), allow ? QStringLiteral("allow") : QStringLiteral("deny"), target};
+    return {QStringLiteral("/usr/sbin/ufw"), allow ? QStringLiteral("allow") : QStringLiteral("deny"), target};
 }
 
 bool isDarkAt(const QTime &now, const QTime &from, const QTime &to)
@@ -148,6 +148,8 @@ QStringList extraClockLines(const QDateTime &now, const QStringList &zones)
 {
     QStringList out;
     for (const QString &id : zones) {
+        if (id.isEmpty()) // Qt takes this as the time zone of the system
+            continue;
         const QTimeZone zone(id.toUtf8());
         if (!zone.isValid())
             continue;
@@ -898,7 +900,7 @@ QWidget *driveHealthPage()
             auto *check = addButton(row, "Controleren");
             QObject::connect(check, &QPushButton::clicked, drives, [drives, check, status, device = "/dev/" + c.at(0)] {
                 check->setEnabled(false);
-                AsyncProc::run("pkexec", {"smartctl", "-H", "-A", device}, drives,
+                AsyncProc::run("pkexec", {"/usr/sbin/smartctl", "-H", "-A", device}, drives,
                                [check, status](int, const QString &report, const QString &err) { // the exit code is a set of flags
                     check->setEnabled(true);
                     if (!report.contains("health", Qt::CaseInsensitive)) {
@@ -921,7 +923,7 @@ QWidget *driveHealthPage()
     QObject::connect(trim, &QPushButton::clicked, page, [=] {
         trim->setEnabled(false);
         trimStatus->setText("Bezig...");
-        AsyncProc::run("pkexec", {"fstrim", "--all"}, page, [=](int code, const QString &, const QString &err) {
+        AsyncProc::run("pkexec", {"/usr/sbin/fstrim", "--all"}, page, [=](int code, const QString &, const QString &err) {
             trim->setEnabled(true);
             trimStatus->setText(code == 0 ? "Geoptimaliseerd om " + QTime::currentTime().toString("HH:mm") : firstLine(err, "Niet gelukt"));
         }, 600000);

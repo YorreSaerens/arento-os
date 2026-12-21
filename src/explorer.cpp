@@ -2,6 +2,8 @@
 #include "appprocess.h"
 #include "contextmenu.h"
 #include "explorerextras.h"
+#include "appextras.h"
+#include "proapps3.h"
 #include "settingspro.h"
 #include "hardwarepro.h"
 #include "sysbackends.h"
@@ -175,16 +177,14 @@ public:
     {
         if (!qApp || QThread::currentThread() != qApp->thread())
             return {};
-        if (type == Folder || type == Drive || type == Desktop)
-            return WinIcons::folder(52);
-        return WinIcons::fileDoc(52);
+        return type == Folder || type == Drive || type == Desktop ? folderIcon() : documentIcon();
     }
 
     QIcon icon(const QFileInfo &info) const override
     {
         const bool onGui = qApp && (QThread::currentThread() == qApp->thread());
         if (info.isDir())
-            return onGui ? WinIcons::folder(52) : QIcon();
+            return onGui ? folderIcon() : QIcon();
 
         const QString ext = info.suffix().toLower();
         static const QStringList imgExts = {"png", "jpg", "jpeg", "webp", "bmp", "gif"};
@@ -241,10 +241,28 @@ public:
             if (!onGui)
                 return {};
         }
-        return onGui ? WinIcons::fileDoc(52) : QIcon();
+        return onGui ? documentIcon() : QIcon();
     }
 
 private:
+    // Also in the size of "Extra grote pictogrammen". Never freed: pixmaps must not outlive the app object.
+    static QIcon withLargeSize(const QIcon &small, const QIcon &large)
+    {
+        QIcon icon = small;
+        icon.addPixmap(large.pixmap(128, 128));
+        return icon;
+    }
+    static QIcon folderIcon()
+    {
+        static const QIcon *icon = new QIcon(withLargeSize(WinIcons::folder(52), WinIcons::folder(128)));
+        return *icon;
+    }
+    static QIcon documentIcon()
+    {
+        static const QIcon *icon = new QIcon(withLargeSize(WinIcons::fileDoc(52), WinIcons::fileDoc(128)));
+        return *icon;
+    }
+
     mutable QMutex m_mutex;
     mutable QCache<QString, QImage> m_imgCache{160};
 };
@@ -868,11 +886,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     });
     connect(btnView, &QPushButton::clicked, this, [this, btnView] {
         QMenu m(this);
-        const QList<QPair<QString, int>> modes = {{QStringLiteral("Grote pictogrammen"), 0},
-                                                  {QStringLiteral("Normale pictogrammen"), 1},
-                                                  {QStringLiteral("Lijst"), 2},
-                                                  {QStringLiteral("Details"), 3},
-                                                  {QStringLiteral("Compacte weergave"), 4}};
+        const auto modes = viewModes();
         for (const auto &md : modes) {
             QAction *a = m.addAction(md.first, this, [this, mode = md.second] { setViewMode(mode); });
             a->setCheckable(true);
@@ -887,7 +901,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         chkAct->setCheckable(true);
         chkAct->setChecked(m_itemCheckboxes);
         connect(chkAct, &QAction::triggered, this, &Explorer::setItemCheckboxesEnabled);
-        auto *splAct = showMenu->addAction("Gesplitste weergave\tF3");
+        auto *splAct = showMenu->addAction("Gesplitste weergave\tCtrl+Shift+D");
         splAct->setCheckable(true);
         splAct->setChecked(m_splitViewVisible);
         connect(splAct, &QAction::triggered, this, &Explorer::toggleSplitView);
@@ -898,6 +912,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
             auto f = m_model->filter() | QDir::AllDirs | QDir::Files | QDir::Drives | QDir::NoDotAndDotDot;
             if (on) f |= QDir::Hidden;
             else f &= ~QDir::Hidden;
+            QSettings("Arento", "ArentoOS").setValue("explorer/showHidden", on);
             m_model->setFilter(f);
             m_splitModel->setFilter(f);
             if (searchActive() || m_groupByMode != GroupByMode::None)
@@ -935,6 +950,17 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_view->setEditTriggers(QAbstractItemView::EditKeyPressed);
     m_view->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_view->setContextMenuPolicy(Qt::CustomContextMenu);
+
+    m_plainDelegate = m_view->itemDelegate();
+    m_tileDelegate = new FileTileDelegate(this);
+    m_tileDelegate->details = [this](const QModelIndex &index) -> QStringList {
+        const QFileInfo info = m_model->fileInfo(index);
+        const QString type = index.siblingAtColumn(2).data().toString();
+        const QString date = QLocale().toString(info.lastModified(), QLocale::ShortFormat);
+        if (m_viewMode == 7)
+            return {info.isDir() ? type : type + "  -  " + formatSize(info.size()), "Gewijzigd op: " + date};
+        return info.isDir() ? QStringList{type} : QStringList{type, formatSize(info.size())};
+    };
 
     // Real Windows 11 Details view (QTreeView with sortable columns)
     m_treeView->setModel(m_model);
@@ -1054,6 +1080,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         if (p.startsWith("/media/") || p.startsWith("/mnt/") || p.startsWith("/run/media/")) {
             m.addSeparator();
             m.addAction("Veilig verwijderen (uitwerpen)", this, [this, p] { ejectExternalDrive(p); });
+            m.addAction("Formatteren...", this, [this, p] { formatDrive(p); });
         }
         if (!m.isEmpty())
             m.exec(m_places->viewport()->mapToGlobal(pos));
@@ -1418,7 +1445,10 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     });
 
     setDarkTheme(false);
-    addTab(startPath.isEmpty() ? QDir::homePath() : startPath);
+    applyFolderOptions();
+    const QString startPage = QSettings("Arento", "ArentoOS").value("explorer/startPage").toString();
+    addTab(!startPath.isEmpty() ? startPath : startPage == QLatin1String("pc") ? kThisPcUri
+           : startPage == QLatin1String("downloads") ? QStandardPaths::writableLocation(QStandardPaths::DownloadLocation) : QDir::homePath());
 }
 
 Explorer::~Explorer()
@@ -1750,10 +1780,11 @@ void Explorer::populateMoreMenu(QMenu *m)
     chkAct->setCheckable(true);
     chkAct->setChecked(m_itemCheckboxes);
     connect(chkAct, &QAction::triggered, this, &Explorer::setItemCheckboxesEnabled);
-    QAction *splitAct = withIcon(m->addAction("Gesplitste weergave\tF3"), QStringLiteral("details"));
+    QAction *splitAct = withIcon(m->addAction("Gesplitste weergave\tCtrl+Shift+D"), QStringLiteral("details"));
     splitAct->setCheckable(true);
     splitAct->setChecked(m_splitViewVisible);
     connect(splitAct, &QAction::triggered, this, [this] { toggleSplitView(); });
+    withIcon(m->addAction("Opties", this, &Explorer::showFolderOptions), QStringLiteral("settings"));
     QAction *contentAct = withIcon(m->addAction("Zoeken in bestandsinhoud"), QStringLiteral("search"));
     contentAct->setCheckable(true);
     contentAct->setChecked(m_contentSearchMode);
@@ -1965,6 +1996,13 @@ bool Explorer::eventFilter(QObject *watched, QEvent *event)
             }
         }
     }
+    if (event->type() == QEvent::Wheel && (watched == m_view->viewport() || watched == m_treeView->viewport())) {
+        auto *we = static_cast<QWheelEvent *>(event);
+        if ((we->modifiers() & Qt::ControlModifier) && we->angleDelta().y() != 0) {
+            stepViewMode(we->angleDelta().y() > 0 ? 1 : -1);
+            return true;
+        }
+    }
     if (event->type() == QEvent::MouseButtonRelease) {
         auto *me = static_cast<QMouseEvent *>(event);
         if (me->button() == Qt::MiddleButton) {
@@ -2025,8 +2063,9 @@ void Explorer::keyPressEvent(QKeyEvent *event)
         toggleDetailsPane();
         return;
     }
-    if (event->key() == Qt::Key_F3) {
-        toggleSplitView();
+    if (event->key() == Qt::Key_F3) { // as in Windows
+        m_searchEdit->setFocus(Qt::ShortcutFocusReason);
+        m_searchEdit->selectAll();
         return;
     }
     if (event->key() == Qt::Key_Delete) {
@@ -2039,13 +2078,15 @@ void Explorer::keyPressEvent(QKeyEvent *event)
     }
     if (event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier)) {
         if (event->key() == Qt::Key_T) { reopenClosedTab(); return; }
+        if (event->key() == Qt::Key_D) { toggleSplitView(); return; }
+        if (event->key() == Qt::Key_K) { duplicateTab(); return; }
         if (event->key() == Qt::Key_Z) { redoLastAction(); return; }
         if (event->key() == Qt::Key_C) { shareSelected(); return; } // Als pad kopiëren
         if (event->key() == Qt::Key_N) { newFolder(); return; }
     }
     if (event->modifiers() == Qt::ControlModifier) {
         if (event->key() == Qt::Key_T) { addTab(currentDirPath()); return; }
-        if (event->key() == Qt::Key_D) { duplicateTab(); return; }
+        if (event->key() == Qt::Key_D) { deleteSelected(); return; }
         if (event->key() == Qt::Key_W) { closeTab(m_tabs->currentIndex()); return; }
         if (event->key() == Qt::Key_Z) { undoLastAction(); return; }
         if (event->key() == Qt::Key_Y) { redoLastAction(); return; }
@@ -2403,6 +2444,10 @@ void Explorer::rebuildThisPcPage()
         hl->addLayout(infoCol, 1);
 
         connect(card, &QPushButton::clicked, this, [this, root] { navigate(root); });
+        card->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(card, &QWidget::customContextMenuRequested, this, [this, card, root](const QPoint &pos) {
+            showDriveMenu(root, card->mapToGlobal(pos));
+        });
         dGrid->addWidget(card, dIdx / 2, dIdx % 2);
         ++dIdx;
     }
@@ -3212,6 +3257,167 @@ void Explorer::updateButtons()
     m_up->setEnabled(m_currentPath != kThisPcUri);
 }
 
+QList<QPair<QString, int>> Explorer::viewModes()
+{
+    return {{"Extra grote pictogrammen", 5}, {"Grote pictogrammen", 0}, {"Normale pictogrammen", 1}, {"Lijst", 2},
+            {"Compact", 4}, {"Details", 3}, {"Tegels", 6}, {"Inhoud", 7}};
+}
+
+void Explorer::stepViewMode(int step)
+{
+    const auto modes = viewModes();
+    for (int i = 0; i < modes.size(); ++i) {
+        if (modes.at(i).second == m_viewMode) {
+            const int next = qBound(0, i - step, int(modes.size()) - 1);
+            if (next != i)
+                setViewMode(modes.at(next).second);
+            return;
+        }
+    }
+}
+
+void Explorer::applyFolderOptions()
+{
+    const QSettings cfg("Arento", "ArentoOS");
+    auto filter = m_model->filter() | QDir::AllDirs | QDir::Files | QDir::Drives | QDir::NoDotAndDotDot;
+    filter.setFlag(QDir::Hidden, cfg.value("explorer/showHidden", false).toBool());
+    for (ExplorerFsModel *model : {m_model, m_splitModel}) {
+        if (model->filter() != filter)
+            model->setFilter(filter);
+        model->setExtensionsHidden(cfg.value("explorer/hideExtensions", false).toBool());
+    }
+    const bool boxes = cfg.value("explorer/itemCheckboxes", m_itemCheckboxes).toBool();
+    if (boxes != m_itemCheckboxes)
+        setItemCheckboxesEnabled(boxes);
+}
+
+void Explorer::showFolderOptions()
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle("Mapopties");
+    auto *form = new QFormLayout(&dlg);
+    QSettings cfg("Arento", "ArentoOS");
+    auto *start = new QComboBox(&dlg);
+    start->addItem("Startpagina", QString());
+    start->addItem("Deze pc", "pc");
+    start->addItem("Downloads", "downloads");
+    start->setCurrentIndex(qMax(0, start->findData(cfg.value("explorer/startPage").toString())));
+    form->addRow("Verkenner openen in", start);
+    auto box = [&](const QString &text, bool on) {
+        auto *b = new QCheckBox(text, &dlg);
+        b->setChecked(on);
+        form->addRow(b);
+        return b;
+    };
+    auto *hidden = box("Verborgen bestanden en mappen weergeven", m_model->filter().testFlag(QDir::Hidden));
+    auto *extensions = box("Extensies van bestandsnamen verbergen", cfg.value("explorer/hideExtensions", false).toBool());
+    auto *checks = box("Selectievakjes voor items gebruiken", m_itemCheckboxes);
+    auto *forget = new QPushButton("Kolombreedtes van alle mappen herstellen", &dlg);
+    form->addRow(forget);
+    connect(forget, &QPushButton::clicked, &dlg, [forget] {
+        QSettings("Arento", "ArentoOS").remove("explorer/folderColumnWidths");
+        forget->setEnabled(false);
+    });
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    buttons->button(QDialogButtonBox::Cancel)->setText("Annuleren");
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    cfg.setValue("explorer/startPage", start->currentData());
+    cfg.setValue("explorer/showHidden", hidden->isChecked());
+    cfg.setValue("explorer/hideExtensions", extensions->isChecked());
+    cfg.setValue("explorer/itemCheckboxes", checks->isChecked());
+    cfg.sync();
+    applyFolderOptions();
+}
+
+void Explorer::showDriveMenu(const QString &mountPoint, const QPoint &globalPos)
+{
+    QMenu m(this);
+    m.addAction("Openen", this, [this, mountPoint] { navigate(mountPoint); });
+    m.addAction("Openen in nieuw tabblad", this, [this, mountPoint] { addTab(mountPoint); });
+    m.addSeparator();
+    m.addAction("Grootste mappen", this, [this, mountPoint] { openDiskTreemap(mountPoint); });
+    m.addAction("Schijfopruiming en controle", this, [] { AppProcess::launch("settings", {"storage"}); });
+    if (mountPoint.startsWith("/media/") || mountPoint.startsWith("/run/media/") || mountPoint.startsWith("/mnt/")) {
+        m.addSeparator();
+        m.addAction("Uitwerpen", this, [this, mountPoint] { ejectExternalDrive(mountPoint); });
+        m.addAction("Formatteren...", this, [this, mountPoint] { formatDrive(mountPoint); });
+    }
+    m.exec(globalPos);
+}
+
+void Explorer::formatDrive(const QString &mountPoint)
+{
+    const QPointer<Explorer> self(this);
+    // Only a partition of a removable drive: HOTPLUG is 1 for USB sticks, SD cards and USB disks
+    AsyncProc::run("findmnt", {"-n", "-r", "-o", "SOURCE", "--mountpoint", mountPoint}, this, [self, mountPoint](int, const QString &src, const QString &) {
+        const QString device = src.trimmed();
+        if (!self || !device.startsWith("/dev/"))
+            return;
+        AsyncProc::run("lsblk", {"-dnro", "HOTPLUG,SIZE", device}, self, [self, mountPoint, device](int, const QString &out, const QString &) {
+            if (out.section(' ', 0, 0).trimmed() != QLatin1String("1")) {
+                QMessageBox::information(self, "Formatteren", "Alleen een usb-stick, geheugenkaart of externe schijf kan hier worden geformatteerd.");
+                return;
+            }
+            QDialog dlg(self);
+            dlg.setWindowTitle("Formatteren");
+            auto *form = new QFormLayout(&dlg);
+            auto *what = new QLabel(&dlg);
+            what->setTextFormat(Qt::PlainText);
+            what->setText(QString("%1 (%2, %3)").arg(QFileInfo(mountPoint).fileName(), device, out.section(' ', 1).trimmed()));
+            auto *type = new QComboBox(&dlg);
+            type->addItem("exFAT (Windows, Mac en Linux)", "exfat");
+            type->addItem("FAT32 (oude apparaten, bestanden tot 4 GB)", "fat32");
+            type->addItem("NTFS (Windows)", "ntfs");
+            auto *label = new QLineEdit(&dlg);
+            label->setMaxLength(11);
+            label->setText("USB");
+            auto *warning = new QLabel("Alles op dit station wordt gewist. Dat kan niet ongedaan worden gemaakt.", &dlg);
+            warning->setStyleSheet("color: #c42b1c; font-weight: 600;");
+            warning->setWordWrap(true);
+            form->addRow("Station", what);
+            form->addRow("Bestandssysteem", type);
+            form->addRow("Naam", label);
+            form->addRow(warning);
+            auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dlg);
+            buttons->button(QDialogButtonBox::Cancel)->setText("Annuleren");
+            QPushButton *go = buttons->addButton("Alles wissen en formatteren", QDialogButtonBox::DestructiveRole);
+            go->setAutoDefault(false);
+            buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
+            connect(go, &QPushButton::clicked, &dlg, &QDialog::accept);
+            connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+            form->addRow(buttons);
+            if (dlg.exec() != QDialog::Accepted || !self)
+                return;
+            static const QRegularExpression unsafe("[^A-Za-z0-9 _-]");
+            QStringList make = ProApps3::buildFormatFilesystemCommand(device, type->currentData().toString(), label->text().remove(unsafe));
+            if (make.isEmpty())
+                return;
+            make[0] = "/usr/sbin/" + make.at(0);
+            if (self->m_currentPath == mountPoint || self->m_currentPath.startsWith(mountPoint + '/'))
+                self->navigate(kThisPcUri);
+            self->m_status->setText("Formatteren van " + device + "...");
+            runKeepAlive("udisksctl", {"unmount", "-b", device}, [self, device, make](int code, const QString &, const QString &) {
+                if (code != 0) {
+                    if (self) self->m_status->setText("Het station is nog in gebruik. Sluit de bestanden en probeer opnieuw.");
+                    return;
+                }
+                runKeepAlive("pkexec", make, [self, device](int made, const QString &, const QString &) {
+                    // Also after a failure: the drive comes back when nothing was changed
+                    runKeepAlive("udisksctl", {"mount", "-b", device}, [self, made](int, const QString &, const QString &) {
+                        if (!self) return;
+                        self->rebuildPlaces();
+                        self->m_status->setText(made == 0 ? "Formatteren voltooid" : "Formatteren is niet gelukt of geannuleerd");
+                    }, 60000);
+                }, 600000);
+            }, 60000);
+        }, 5000);
+    }, 5000);
+}
+
 void Explorer::setViewMode(int mode)
 {
     // The grouped tree has no view modes of its own: picking one ends the grouping
@@ -3228,7 +3434,20 @@ void Explorer::setViewMode(int mode)
     }
     if (!isVirtualUri(m_currentPath))
         m_viewStack->setCurrentIndex(0);
-    if (mode == 0) {
+    const bool tiles = mode == 6 || mode == 7;
+    m_tileDelegate->tileSize = mode == 7 ? QSize(320, 68) : QSize(244, 68);
+    m_view->setItemDelegate(tiles ? m_tileDelegate : m_plainDelegate);
+    if (mode == 5) {
+        m_view->setViewMode(QListView::IconMode);
+        m_view->setGridSize(QSize(190, 176));
+        m_view->setIconSize(QSize(128, 128));
+        m_view->setSpacing(6);
+    } else if (tiles) {
+        m_view->setViewMode(mode == 6 ? QListView::IconMode : QListView::ListMode);
+        m_view->setGridSize(mode == 6 ? QSize(252, 74) : QSize());
+        m_view->setIconSize(QSize(48, 48));
+        m_view->setSpacing(mode == 6 ? 2 : 0);
+    } else if (mode == 0) {
         m_view->setViewMode(QListView::IconMode);
         m_view->setGridSize(QSize(150, 120));
         m_view->setIconSize(QSize(64, 64));
@@ -3639,8 +3858,7 @@ void Explorer::buildBackgroundContextMenu(QMenu *menu)
     // Windows 11: Weergave >, Sorteren op >, Groeperen op > | Ongedaan maken | Nieuw > |
     // Eigenschappen | Openen in Terminal | Meer opties weergeven; Plakken in the icon row
     QMenu *view = ContextMenu::addSubmenu(menu, "view", "Weergave");
-    const QList<QPair<QString, int>> modes = {
-        {"Grote pictogrammen", 0}, {"Normale pictogrammen", 1}, {"Lijst", 2}, {"Details", 3}, {"Compact", 4}};
+    const auto modes = viewModes();
     for (const auto &m : modes)
         ContextMenu::addChoice(view, m.first, m_viewMode == m.second, [this, mode = m.second] { setViewMode(mode); });
 

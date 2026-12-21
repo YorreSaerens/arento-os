@@ -34,6 +34,7 @@ add_library(arento_core STATIC
     src/winwindow.h
     src/settings.cpp
     src/settingsextra.cpp
+    src/appextras.cpp
     src/settings.h
     src/systemdepth.cpp
     src/systemdepth.h

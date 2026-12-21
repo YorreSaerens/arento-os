@@ -1,5 +1,10 @@
 #include "winapps.h"
 #include "terminalview.h"
+#include "appextras.h"
+#include "proapps3.h"
+#include <QStringConverter>
+#include <QCheckBox>
+#include <QDesktopServices>
 #include <QTemporaryDir>
 #include <csignal>
 #include "icons.h"
@@ -1260,6 +1265,14 @@ NotepadAppV2::NotepadAppV2(QWidget *parent)
     fl->addWidget(btnPrev);
     fl->addWidget(btnNext);
     fl->addWidget(btnRep);
+    m_findCase = new QCheckBox("Aa", m_findBar);
+    m_findCase->setToolTip("Hoofdlettergevoelig");
+    m_findCase->setAccessibleName("Hoofdlettergevoelig");
+    m_findRegex = new QCheckBox(".*", m_findBar);
+    m_findRegex->setToolTip("Reguliere expressies gebruiken");
+    m_findRegex->setAccessibleName("Reguliere expressies gebruiken");
+    fl->addWidget(m_findCase);
+    fl->addWidget(m_findRegex);
     fl->addWidget(btnCloseFind);
     m_findBar->hide();
 
@@ -1315,7 +1328,12 @@ NotepadAppV2::NotepadAppV2(QWidget *parent)
         if (QPlainTextEdit *ed = currentEditor()) {
             const QString before = ed->toPlainText();
             QString txt = before;
-            txt.replace(needle, m_replaceEdit->text());
+            const QRegularExpression expr = findExpression();
+            if (!expr.isValid()) return;
+            QString with = m_replaceEdit->text();
+            if (!m_findRegex->isChecked())
+                with.replace('\\', "\\\\"); // a backslash is only special with regular expressions
+            txt.replace(expr, with);
             if (txt == before) return;
             // Through a cursor, as one edit: setPlainText() would wipe the undo history
             QTextCursor cur(ed->document());
@@ -1377,6 +1395,7 @@ void NotepadAppV2::buildMenuBar()
     });
     connect(mk(file, "Opslaan", QKeySequence(Qt::CTRL | Qt::Key_S)), &QAction::triggered, this, [this] { saveCurrentTab(false); });
     connect(mk(file, "Opslaan als…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S)), &QAction::triggered, this, [this] { saveCurrentTab(true); });
+    connect(mk(file, "Codering…", QKeySequence()), &QAction::triggered, this, [this] { chooseEncoding(); });
     connect(mk(file, "Alles opslaan", QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_S)), &QAction::triggered, this, [this] { saveAllTabs(); });
     file->addSeparator();
     QAction *pageSetup = mk(file, "Pagina-instelling", QKeySequence());
@@ -1515,7 +1534,7 @@ int NotepadAppV2::indexOfEditor(const QPlainTextEdit *ed) const
     return -1;
 }
 
-void NotepadAppV2::addNewTab(const QString &title, const QString &content, const QString &filePath, bool crlf)
+void NotepadAppV2::addNewTab(const QString &title, const QString &content, const QString &filePath, bool crlf, const QString &encoding)
 {
     if (!m_tabBar)
         return; // tab strip already destroyed together with a title bar: nothing to show it in
@@ -1531,6 +1550,7 @@ void NotepadAppV2::addNewTab(const QString &title, const QString &content, const
     ed->document()->setModified(false);
     ed->setProperty("filePath", filePath);
     ed->setProperty("crlf", crlf);
+    ed->setProperty("encoding", encoding);
     auto *preview = new QTextBrowser(split);
     preview->setObjectName("npPreview");
     preview->setFrameShape(QFrame::NoFrame);
@@ -1753,10 +1773,11 @@ void NotepadAppV2::openFile(const QString &path)
 {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return;
-    QString txt = QString::fromUtf8(f.readAll());
+    QString encoding;
+    QString txt = decodeText(f.readAll(), &encoding);
     const bool crlf = txt.contains(QLatin1String("\r\n"));
     txt.replace(QLatin1String("\r\n"), QLatin1String("\n"));
-    addNewTab(QFileInfo(path).fileName(), txt, path, crlf);
+    addNewTab(QFileInfo(path).fileName(), txt, path, crlf, encoding);
 }
 
 bool NotepadAppV2::saveTab(int index, bool saveAs)
@@ -1777,7 +1798,14 @@ bool NotepadAppV2::saveTab(int index, bool saveAs)
     QString txt = ed->toPlainText();
     txt.replace("\r\n", "\n");
     if (ed->property("crlf").toBool()) txt.replace("\n", "\r\n");
-    const QByteArray data = txt.toUtf8();
+    QString encoding = ed->property("encoding").toString();
+    if (encoding == QLatin1String("ISO-8859-1") && QString::fromLatin1(txt.toLatin1()) != txt) {
+        // This encoding has no place for some of the characters: do not turn them into "?"
+        encoding = QStringLiteral("UTF-8");
+        ed->setProperty("encoding", encoding);
+        updateStatusBar();
+    }
+    const QByteArray data = encodeText(txt, encoding);
     // QSaveFile only replaces the file once everything is written: no half-written documents
     QSaveFile f(path);
     bool ok = f.open(QIODevice::WriteOnly);
@@ -1946,7 +1974,8 @@ void NotepadAppV2::updateStatusBar()
     else
         m_countLabel->setText(QString::number(chars) + QStringLiteral(" tekens"));
     m_eolLabel->setText(ed->property("crlf").toBool() ? QStringLiteral("Windows (CRLF)") : QStringLiteral("Unix (LF)"));
-    m_encLabel->setText(QStringLiteral("UTF-8"));
+    const QString encoding = ed->property("encoding").toString();
+    m_encLabel->setText(encoding.isEmpty() ? QStringLiteral("UTF-8") : encoding);
     const int idx = m_tabBar ? m_tabBar->currentIndex() : -1;
     if (idx >= 0)
         setWindowTitle(m_tabBar->tabText(idx) + QStringLiteral(" - Kladblok"));
@@ -1979,13 +2008,80 @@ void NotepadAppV2::findInCurrent(bool backward)
     QTextDocument::FindFlags flags;
     if (backward)
         flags |= QTextDocument::FindBackward;
-    if (ed->find(needle, flags))
+    if (m_findCase->isChecked()) // Qt lets this flag win over the option in the expression
+        flags |= QTextDocument::FindCaseSensitively;
+    const QRegularExpression expr = findExpression();
+    m_findEdit->setToolTip(expr.isValid() ? QString() : "Ongeldige expressie: " + expr.errorString());
+    if (!expr.isValid())
+        return;
+    if (ed->find(expr, flags))
         return;
     // Wrap around like Windows Notepad
     QTextCursor c = ed->textCursor();
     c.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
     ed->setTextCursor(c);
-    ed->find(needle, flags);
+    ed->find(expr, flags);
+}
+
+QRegularExpression NotepadAppV2::findExpression() const
+{
+    const QString text = m_findEdit->text();
+    QRegularExpression::PatternOptions options = QRegularExpression::MultilineOption;
+    if (!m_findCase->isChecked())
+        options |= QRegularExpression::CaseInsensitiveOption;
+    return QRegularExpression(m_findRegex->isChecked() ? text : QRegularExpression::escape(text), options);
+}
+
+QString NotepadAppV2::decodeText(const QByteArray &bytes, QString *encoding)
+{
+    QString name = QStringLiteral("UTF-8");
+    QString text;
+    if (bytes.startsWith("\xFF\xFE")) {
+        name = QStringLiteral("UTF-16 LE");
+        text = QStringDecoder(QStringDecoder::Utf16LE).decode(bytes);
+    } else if (bytes.startsWith("\xFE\xFF")) {
+        name = QStringLiteral("UTF-16 BE");
+        text = QStringDecoder(QStringDecoder::Utf16BE).decode(bytes);
+    } else {
+        if (bytes.startsWith("\xEF\xBB\xBF"))
+            name = QStringLiteral("UTF-8 met BOM");
+        QStringDecoder utf8(QStringDecoder::Utf8);
+        text = utf8.decode(bytes);
+        if (utf8.hasError()) {
+            name = QStringLiteral("ISO-8859-1");
+            text = QString::fromLatin1(bytes);
+        }
+    }
+    if (encoding)
+        *encoding = name;
+    return text;
+}
+
+QByteArray NotepadAppV2::encodeText(const QString &text, const QString &encoding)
+{
+    if (encoding == QLatin1String("UTF-16 LE"))
+        return QByteArray("\xFF\xFE", 2) + QByteArray(QStringEncoder(QStringEncoder::Utf16LE).encode(text));
+    if (encoding == QLatin1String("UTF-16 BE"))
+        return QByteArray("\xFE\xFF", 2) + QByteArray(QStringEncoder(QStringEncoder::Utf16BE).encode(text));
+    if (encoding == QLatin1String("UTF-8 met BOM"))
+        return "\xEF\xBB\xBF" + text.toUtf8();
+    if (encoding == QLatin1String("ISO-8859-1"))
+        return text.toLatin1();
+    return text.toUtf8();
+}
+
+void NotepadAppV2::chooseEncoding()
+{
+    QPointer<QPlainTextEdit> ed = currentEditor();
+    if (!ed) return;
+    const QStringList names{"UTF-8", "UTF-8 met BOM", "UTF-16 LE", "UTF-16 BE", "ISO-8859-1"};
+    bool ok = false;
+    const QString chosen = QInputDialog::getItem(this, "Codering", "Opslaan als:", names,
+                                                 qMax(0, int(names.indexOf(ed->property("encoding").toString()))), false, &ok);
+    if (!ok || !ed || chosen == ed->property("encoding").toString()) return;
+    ed->setProperty("encoding", chosen);
+    ed->document()->setModified(true); // the file on disk still has the old one
+    updateStatusBar();
 }
 
 void NotepadAppV2::goToLine()
@@ -2297,60 +2393,7 @@ void CalculatorAppV2::setMode(int page, const QString &title)
 
 QWidget *CalculatorAppV2::buildGraphPage()
 {
-    class PlotWidget : public QWidget {
-    public:
-        int fnIdx = 0;
-        explicit PlotWidget(QWidget *p = nullptr) : QWidget(p) { setMinimumHeight(260); }
-    protected:
-        void paintEvent(QPaintEvent *) override {
-            QPainter p(this);
-            p.setRenderHint(QPainter::Antialiasing);
-            p.fillRect(rect(), QColor("#18181b"));
-            const int w = width(), h = height();
-            const int cx = w / 2, cy = h / 2;
-            p.setPen(QPen(QColor("#27272a"), 1));
-            for (int x = cx % 30; x < w; x += 30) p.drawLine(x, 0, x, h);
-            for (int y = cy % 30; y < h; y += 30) p.drawLine(0, y, w, y);
-            p.setPen(QPen(QColor("#71717a"), 1));
-            p.drawLine(0, cy, w, cy);
-            p.drawLine(cx, 0, cx, h);
-
-            p.setPen(QPen(QColor("#60cdff"), 2));
-            QPointF prev;
-            bool hasPrev = false;
-            const double scale = 30.0;
-            for (int px = 0; px < w; px += 2) {
-                const double x = (px - cx) / scale;
-                double y = 0.0;
-                if (fnIdx == 0) y = std::sin(x);
-                else if (fnIdx == 1) y = std::cos(x);
-                else if (fnIdx == 2) y = x * x * 0.25;
-                else if (fnIdx == 3) y = x * x * x * 0.08;
-                else y = std::sqrt(std::abs(x));
-                const double py = cy - y * scale;
-                if (py >= -20 && py <= h + 20) {
-                    QPointF cur(px, py);
-                    if (hasPrev) p.drawLine(prev, cur);
-                    prev = cur;
-                    hasPrev = true;
-                } else {
-                    hasPrev = false;
-                }
-            }
-        }
-    };
-    auto *w = new QWidget(this);
-    auto *vl = new QVBoxLayout(w);
-    auto *fnBox = new QComboBox(w);
-    fnBox->addItems({"y = sin(x)", "y = cos(x)", "y = 0.25 * x\u00B2", "y = 0.08 * x\u00B3", "y = \u221A|x|"});
-    auto *plot = new PlotWidget(w);
-    connect(fnBox, QOverload<int>::of(&QComboBox::currentIndexChanged), plot, [plot](int i) {
-        plot->fnIdx = i;
-        plot->update();
-    });
-    vl->addWidget(fnBox);
-    vl->addWidget(plot, 1);
-    return w;
+    return AppExtras::graphCalculator(this);
 }
 
 QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
@@ -2673,29 +2716,7 @@ QWidget *CalculatorAppV2::buildConverterPage()
     vl->setSpacing(10);
 
     vl->addWidget(new QLabel("<b>Eenheden omrekenen</b>", w));
-    auto *cat = new QComboBox(w);
-    cat->addItems({"Kilometer \u2192 Mijl", "Celsius \u2192 Fahrenheit", "Kilogram \u2192 Pond (lbs)", "Megabyte \u2192 Gigabyte", "EUR \u2192 USD (indicatief)"});
-    auto *val = new QDoubleSpinBox(w);
-    val->setRange(-1e9, 1e9);
-    val->setValue(100.0);
-    auto *resLbl = new QLabel("= 62,14 mijl", w);
-    resLbl->setStyleSheet("font-size: 18px; font-weight: bold; color: #0067c0;");
-
-    auto recalc = [cat, val, resLbl] {
-        const double v = val->value();
-        switch (cat->currentIndex()) {
-        case 0: resLbl->setText(QString("= %1 mijl").arg(v * 0.621371, 0, 'f', 2)); break;
-        case 1: resLbl->setText(QString("= %1 °F").arg(v * 9.0 / 5.0 + 32.0, 0, 'f', 1)); break;
-        case 2: resLbl->setText(QString("= %1 lbs").arg(v * 2.20462, 0, 'f', 2)); break;
-        case 3: resLbl->setText(QString("= %1 GB").arg(v / 1024.0, 0, 'f', 3)); break;
-        default: resLbl->setText(QString("= %1 USD").arg(v * 1.09, 0, 'f', 2)); break;
-        }
-    };
-    connect(cat, QOverload<int>::of(&QComboBox::currentIndexChanged), w, recalc);
-    connect(val, QOverload<double>::of(&QDoubleSpinBox::valueChanged), w, recalc);
-    vl->addWidget(cat);
-    vl->addWidget(val);
-    vl->addWidget(resLbl);
+    vl->addWidget(AppExtras::unitConverter(w));
 
     vl->addSpacing(12);
     vl->addWidget(new QLabel("<b>Datumberekening (dagen tussen datums)</b>", w));
@@ -3586,6 +3607,7 @@ void DiskManagerApp::setDarkTheme(bool dark)
 namespace {
 const char kRootProfile[] = "Root shell (sudo)";
 const char kDistroProfile[] = "Distrobox (container)";
+const char kSshProfile[] = "SSH: ";
 
 // Windows Terminal draws its tabs in the title bar; the selected tab takes the
 // terminal background in dark mode.
@@ -3668,6 +3690,30 @@ ArentoTerminalApp::ArentoTerminalApp(const QString &startDir, QWidget *parent)
     QAction *aRoot = profiles->addAction(termIcon, QString::fromLatin1(kRootProfile));
     profiles->addSeparator();
     QAction *aDistro = profiles->addAction(termIcon, QString::fromLatin1(kDistroProfile));
+    for (const QString &name : {QStringLiteral("Zsh"), QStringLiteral("Fish")}) {
+        if (!QStandardPaths::findExecutable(name.toLower()).isEmpty())
+            connect(profiles->addAction(termIcon, name), &QAction::triggered, this, [this, name] { addProfileTab(name); });
+    }
+    connect(profiles->addAction(termIcon, "SSH-verbinding…"), &QAction::triggered, this, [this] {
+        const QString host = QInputDialog::getText(this, "SSH-verbinding", "gebruiker@server").trimmed();
+        static const QRegularExpression valid("^[A-Za-z0-9_.@:-]+$");
+        if (valid.match(host).hasMatch() && !host.startsWith('-'))
+            addProfileTab(QLatin1String(kSshProfile) + host);
+    });
+    profiles->addSeparator();
+    // Same keys as Windows Terminal
+    auto splitAction = [this, profiles](const QString &text, const QList<QKeySequence> &keys, Qt::Orientation o) {
+        connect(profiles->addAction(text + '\t' + keys.first().toString(QKeySequence::NativeText)), &QAction::triggered, this,
+                [this, o] { splitActivePane(o); });
+        for (const QKeySequence &key : keys) {
+            auto *sc = new QShortcut(key, this);
+            sc->setContext(Qt::WidgetWithChildrenShortcut);
+            connect(sc, &QShortcut::activated, this, [this, o] { splitActivePane(o); });
+        }
+    };
+    splitAction("Venster naast elkaar splitsen", {QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_Plus), QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_Equal)}, Qt::Horizontal);
+    splitAction("Venster onder elkaar splitsen", {QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_Minus), QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_Underscore)}, Qt::Vertical);
+    connect(profiles->addAction("Kleurenschema…"), &QAction::triggered, this, [this] { showColorSchemes(); });
     profileBtn->setMenu(profiles);
     tl->addWidget(m_tabBar.data(), 0, Qt::AlignBottom);
     tl->addWidget(newTabBtn, 0, Qt::AlignVCenter);
@@ -3726,38 +3772,13 @@ void ArentoTerminalApp::addTerminalTab(const QString &profile, const QString &di
     vl->setContentsMargins(0, 0, 0, 0);
     vl->setSpacing(0);
 
-    auto *view = new TerminalView(w);
-    view->setObjectName("wtTerminal");
-    view->setAccessibleName(profile);
+    auto *split = new QSplitter(Qt::Horizontal, w);
+    split->setChildrenCollapsible(false);
+    vl->addWidget(split, 1);
+    TerminalView *view = createTerminal(profile, dir, split);
+    split->addWidget(view);
     w->setFocusProxy(view);
-    vl->addWidget(view, 1);
 
-    const QString shell = QStringLiteral("/bin/bash");
-    QStringList command{shell};
-    if (root) // sudo asks for the password inside the terminal; the shell never handles it
-        command = QStringList{QStringLiteral("sudo"), QStringLiteral("-s")};
-    else if (profile == QLatin1String(kDistroProfile))
-        // Never fall back to a host shell under the container label
-        command = QStringList{shell, QStringLiteral("-c"),
-                              QStringLiteral("if command -v distrobox >/dev/null 2>&1; then exec distrobox enter; fi; "
-                                             "echo 'Distrobox is niet geinstalleerd.'; exit 127")};
-    if (!view->start(command, dir))
-        view->setToolTip("De shell kon niet worden gestart.");
-
-    // Like Windows Terminal: a clean exit closes the tab, anything else stays readable
-    connect(view, &TerminalView::finished, this, [this, w](int code) {
-        if (!m_tabBar || code != 0)
-            return;
-        for (int i = 0; i < m_tabBar->count(); ++i) {
-            if (m_tabBar->tabData(i).value<QWidget *>() == w) {
-                if (m_tabBar->count() > 1)
-                    closeTerminalTab(i);
-                else // later: closing the window destroys the view that is still emitting
-                    QTimer::singleShot(0, this, &ArentoTerminalApp::closeHostWindow);
-                return;
-            }
-        }
-    });
     connect(view, &TerminalView::titleChanged, this, [this, w](const QString &title) {
         for (int i = 0; m_tabBar && i < m_tabBar->count(); ++i) {
             if (m_tabBar->tabData(i).value<QWidget *>() == w)
@@ -3790,6 +3811,104 @@ void ArentoTerminalApp::addTerminalTab(const QString &profile, const QString &di
     m_tabBar->setCurrentIndex(idx);
     m_pages->setCurrentWidget(w);
     view->setFocus();
+}
+
+TerminalView *ArentoTerminalApp::createTerminal(const QString &profile, const QString &dir, QWidget *parent)
+{
+    auto *view = new TerminalView(parent);
+    view->setObjectName("wtTerminal");
+    view->setAccessibleName(profile);
+    view->setProperty("profile", profile);
+    const QString shell = QStringLiteral("/bin/bash");
+    QStringList command{shell};
+    if (profile == QLatin1String(kRootProfile)) // sudo asks for the password inside the terminal; the shell never handles it
+        command = QStringList{QStringLiteral("sudo"), QStringLiteral("-s")};
+    else if (profile == QLatin1String(kDistroProfile))
+        // Never fall back to a host shell under the container label
+        command = QStringList{shell, QStringLiteral("-c"),
+                              QStringLiteral("if command -v distrobox >/dev/null 2>&1; then exec distrobox enter; fi; "
+                                             "echo 'Distrobox is niet geinstalleerd.'; exit 127")};
+    else if (profile.startsWith(QLatin1String(kSshProfile)))
+        command = QStringList{QStringLiteral("ssh"), QStringLiteral("--"), profile.mid(int(qstrlen(kSshProfile)))};
+    else if (profile != QLatin1String("Bash") && !QStandardPaths::findExecutable(profile.toLower()).isEmpty())
+        command = QStringList{QStandardPaths::findExecutable(profile.toLower())}; // Zsh, Fish
+    if (!view->start(command, dir))
+        view->setToolTip("De shell kon niet worden gestart.");
+    connect(view, &TerminalView::finished, this, [this, view](int code) { paneFinished(view, code); });
+    return view;
+}
+
+// Like Windows Terminal: a clean exit closes the pane or tab, anything else stays readable
+void ArentoTerminalApp::paneFinished(TerminalView *view, int exitCode)
+{
+    if (!m_tabBar || exitCode != 0)
+        return;
+    for (int i = 0; i < m_tabBar->count(); ++i) {
+        auto *page = m_tabBar->tabData(i).value<QWidget *>();
+        if (!page || !page->isAncestorOf(view))
+            continue;
+        const auto panes = page->findChildren<TerminalView *>();
+        if (panes.size() > 1) {
+            TerminalView *other = panes.first() == view ? panes.at(1) : panes.first();
+            page->setFocusProxy(other);
+            other->setFocus();
+            view->hide();
+            view->setParent(nullptr); // out of the splitter now; deleted once its signal is handled
+            view->deleteLater();
+        } else if (m_tabBar->count() > 1) {
+            closeTerminalTab(i);
+        } else { // later: closing the window destroys the view that is still emitting
+            QTimer::singleShot(0, this, &ArentoTerminalApp::closeHostWindow);
+        }
+        return;
+    }
+}
+
+void ArentoTerminalApp::splitActivePane(Qt::Orientation orientation)
+{
+    QWidget *page = m_pages->currentWidget();
+    const auto panes = page ? page->findChildren<TerminalView *>() : QList<TerminalView *>();
+    if (panes.isEmpty() || panes.size() >= 8)
+        return;
+    TerminalView *active = panes.first();
+    for (TerminalView *p : panes) {
+        if (p->hasFocus())
+            active = p;
+    }
+    auto *outer = qobject_cast<QSplitter *>(active->parentWidget());
+    if (!outer)
+        return;
+    QSplitter *target = outer;
+    if (outer->count() == 1) {
+        outer->setOrientation(orientation);
+    } else if (outer->orientation() != orientation) {
+        // The pane itself is divided: a splitter of the other direction takes its place
+        const int at = outer->indexOf(active);
+        const QList<int> sizes = outer->sizes();
+        target = new QSplitter(orientation);
+        target->setChildrenCollapsible(false);
+        outer->insertWidget(at, target);
+        target->addWidget(active);
+        outer->setSizes(sizes);
+    }
+    TerminalView *fresh = createTerminal(active->property("profile").toString(), m_startDir, target);
+    target->insertWidget(target->indexOf(active) + 1, fresh);
+    target->setSizes(QList<int>(target->count(), 1000));
+    fresh->show();
+    fresh->setFocus();
+}
+
+void ArentoTerminalApp::showColorSchemes()
+{
+    const QStringList names = TerminalView::colorSchemes();
+    bool ok = false;
+    const QString name = QInputDialog::getItem(this, "Kleurenschema", "Kleuren van de terminal:", names,
+                                               qMax(0, int(names.indexOf(TerminalView::colorScheme()))), false, &ok);
+    if (!ok)
+        return;
+    TerminalView::setColorScheme(name);
+    for (TerminalView *view : findChildren<TerminalView *>())
+        view->viewport()->update();
 }
 
 void ArentoTerminalApp::closeHostWindow()
@@ -4054,6 +4173,26 @@ void CameraApp::capturePhoto()
         if (code == 0 && !pm.isNull() && QFile::rename(tmp, out)) {
             m_preview->setPixmap(pm.scaled(m_preview->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
             m_status->setText("Foto opgeslagen: " + out);
+            // A QR code or barcode in the photo (zbar-tools)
+            QStringList scan = ProApps3::buildQrScanCommand(out);
+            const QString scanner = scan.takeFirst();
+            AsyncProc::run(scanner, scan, this, [this](int found, const QString &code, const QString &) {
+                const QString text = code.trimmed().section('\n', 0, 0).left(1000);
+                if (found != 0 || text.isEmpty())
+                    return;
+                m_status->setText("Code gevonden: " + text);
+                const QUrl url(text, QUrl::StrictMode);
+                const bool web = url.isValid() && (url.scheme() == "https" || url.scheme() == "http");
+                QMessageBox box(QMessageBox::Question, "Code gevonden", text, QMessageBox::Close, this);
+                box.setTextFormat(Qt::PlainText); // the code comes from outside
+                QPushButton *copy = box.addButton("Kopiëren", QMessageBox::ActionRole);
+                QPushButton *open = web ? box.addButton("Website openen", QMessageBox::ActionRole) : nullptr;
+                box.exec();
+                if (box.clickedButton() == copy)
+                    QApplication::clipboard()->setText(text);
+                else if (open && box.clickedButton() == open)
+                    QDesktopServices::openUrl(url);
+            }, 8000);
         } else {
             m_status->setText("Opname mislukt (controleer ffmpeg & webcam-rechten).");
         }

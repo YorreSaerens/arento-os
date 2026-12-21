@@ -1,6 +1,9 @@
 #include "explorerextras.h"
 #include "asyncproc.h"
 #include "asynctask.h"
+#include "appextras.h"
+#include <QSaveFile>
+#include <QTemporaryDir>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QTimer>
@@ -481,6 +484,66 @@ QList<FolderUsage> scanLargestFolders(const QString &rootDir, int maxFolders, co
     return list;
 }
 
+bool hasThumbnail(const QString &path)
+{
+    static const QStringList pictures{"png", "jpg", "jpeg", "webp", "bmp", "gif"};
+    return pictures.contains(QFileInfo(path).suffix().toLower()) || !AppExtras::thumbnailCommand(path, QStringLiteral("x"), 256).isEmpty();
+}
+
+QImage loadThumbnail(const QString &path)
+{
+    constexpr int kSize = 256; // "large" in the freedesktop thumbnail specification
+    const QFileInfo info(path);
+    if (!info.isFile() || info.size() == 0)
+        return {};
+    const QString canonical = info.canonicalFilePath();
+    const QByteArray uri = QUrl::fromLocalFile(canonical).toEncoded();
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/thumbnails/large";
+    const QString cached = dir + '/' + QString::fromLatin1(QCryptographicHash::hash(uri, QCryptographicHash::Md5).toHex()) + ".png";
+    const QString modified = QString::number(info.lastModified().toSecsSinceEpoch());
+    QImage img(cached);
+    if (!img.isNull() && img.text("Thumb::MTime") == modified)
+        return img;
+    img = QImage();
+    const QStringList command = AppExtras::thumbnailCommand(canonical, QStringLiteral("x"), kSize);
+    if (command.isEmpty()) {
+        QImageReader reader(canonical);
+        reader.setAutoTransform(true);
+        const QSize size = reader.size();
+        if (size.isValid() && (size.width() > kSize || size.height() > kSize))
+            reader.setScaledSize(size.scaled(kSize, kSize, Qt::KeepAspectRatio).expandedTo(QSize(1, 1)));
+        img = reader.read();
+    } else {
+        QTemporaryDir work;
+        const QString out = work.filePath("thumb.png");
+        QStringList args = AppExtras::thumbnailCommand(canonical, out, kSize);
+        const QString program = args.takeFirst();
+        if (!work.isValid() || QStandardPaths::findExecutable(program).isEmpty())
+            return {};
+        QProcess maker;
+        maker.setStandardInputFile(QProcess::nullDevice());
+        maker.start(program, args);
+        if (!maker.waitForFinished(10000)) {
+            maker.kill();
+            maker.waitForFinished(1000);
+            return {};
+        }
+        img = QImage(out);
+    }
+    if (img.isNull())
+        return {};
+    img.setText("Thumb::URI", QString::fromLatin1(uri));
+    img.setText("Thumb::MTime", modified);
+    QDir().mkpath(dir);
+    QSaveFile file(cached);
+    if (!canonical.startsWith(QFileInfo(dir).path()) && file.open(QIODevice::WriteOnly)) {
+        file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+        if (img.save(&file, "PNG"))
+            file.commit();
+    }
+    return img;
+}
+
 bool isContextExtensionEnabled(const QString &extId)
 {
     return QSettings("Arento", "ArentoOS").value("explorer/ctxExt/" + extId, true).toBool();
@@ -530,6 +593,16 @@ int ExplorerFsModel::columnCount(const QModelIndex &parent) const
 
 QVariant ExplorerFsModel::data(const QModelIndex &index, int role) const
 {
+    if (index.isValid() && index.column() == 0 && role == Qt::DecorationRole) {
+        const QIcon small = thumbnail(fileInfo(index));
+        if (!small.isNull())
+            return small;
+    }
+    if (index.isValid() && index.column() == 0 && role == Qt::DisplayRole && m_hideExtensions && !isDir(index)) {
+        const QFileInfo info(fileName(index));
+        if (!info.completeBaseName().isEmpty() && !info.suffix().isEmpty())
+            return info.completeBaseName();
+    }
     if (!index.isValid() || index.column() < kFirstExtraColumn)
         return QFileSystemModel::data(index, role);
     if (role != Qt::DisplayRole)
@@ -611,6 +684,51 @@ QString ExplorerFsModel::extraText(const QFileInfo &info, int column, std::funct
         startProbes();
     }
     return QString();
+}
+
+void ExplorerFsModel::setExtensionsHidden(bool hidden)
+{
+    if (hidden == m_hideExtensions)
+        return;
+    m_hideExtensions = hidden;
+    emit layoutChanged();
+}
+
+QIcon ExplorerFsModel::thumbnail(const QFileInfo &info) const
+{
+    if (!ExplorerExtras::hasThumbnail(info.filePath()) || !info.isFile())
+        return {};
+    const QString key = info.absoluteFilePath() + QChar(0x1f) + QString::number(info.lastModified().toSecsSinceEpoch());
+    if (const QIcon *known = m_thumbs.object(key))
+        return *known;
+    const auto same = [&key](const QPair<QString, QString> &q) { return q.first == key; };
+    if (std::none_of(m_thumbQueue.cbegin(), m_thumbQueue.cend(), same)) {
+        m_thumbQueue.append({key, info.absoluteFilePath()});
+        if (m_thumbQueue.size() > 150) // scrolled far away meanwhile
+            m_thumbQueue.removeFirst();
+        startThumbnails();
+    }
+    return {};
+}
+
+void ExplorerFsModel::startThumbnails() const
+{
+    while (m_thumbsRunning < 2 && !m_thumbQueue.isEmpty()) {
+        const auto job = m_thumbQueue.takeLast(); // what was asked last is on screen now
+        ++m_thumbsRunning;
+        m_thumbs.insert(job.first, new QIcon); // not asked again while it is being made
+        auto *self = const_cast<ExplorerFsModel *>(this);
+        AsyncTask::run(self, [path = job.second] { return ExplorerExtras::loadThumbnail(path); }, [self, job](const QImage &img) {
+            --self->m_thumbsRunning;
+            if (!img.isNull()) {
+                self->m_thumbs.insert(job.first, new QIcon(QPixmap::fromImage(img)));
+                const QModelIndex idx = self->index(job.second);
+                if (idx.isValid())
+                    emit self->dataChanged(idx, idx, {Qt::DecorationRole});
+            }
+            self->startThumbnails();
+        });
+    }
 }
 
 void ExplorerFsModel::startProbes() const

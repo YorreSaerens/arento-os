@@ -24,7 +24,10 @@
 | `Win + Shift + S` | Knipprogramma Pro |
 | `Win + Shift + T` | Tekst-extractor: selecteer een gebied, de tekst komt op het klembord (OCR) |
 | `Win + Alt + A` | Arento AI openen |
-| `F3` (in Verkenner) | Split-view aan/uit |
+| `Ctrl + Shift + D` (in Verkenner) | Split-view aan/uit |
+| `F3` of `Ctrl + E` (in Verkenner) | Zoeken |
+| `Ctrl + D` (in Verkenner) | Verwijderen |
+| `Ctrl + muiswiel` (in Verkenner) | Grootte van pictogrammen |
 | `Ctrl + Z` / `Ctrl + Y` | Ongedaan maken / Opnieuw |
 | `Ctrl + Tab`, `Ctrl + 1` t/m `9` (in Verkenner) | Van tabblad wisselen (`Ctrl + 9` is het laatste) |
 | `Backspace`, `Alt + D` / `F4`, `F6`, `F11` (in Verkenner) | Vorige map, adresbalk, volgend deelvenster, volledig scherm |

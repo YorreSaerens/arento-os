@@ -9,6 +9,7 @@
 #include "startmenu.h"
 #include "useraccount.h"
 #include "asyncproc.h"
+#include "appextras.h"
 #include <QShortcut>
 #include <QKeySequence>
 #include <QVBoxLayout>
@@ -85,6 +86,9 @@
 #include <QImageWriter>
 #include "fileops.h"
 #include <QtMath>
+#include <cmath>
+#include <QMimeData>
+#include <QPolygonF>
 #include <functional>
 #include <memory>
 
@@ -380,6 +384,8 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     btnEdit->setObjectName("photoEdit");
     btnEdit->setPopupMode(QToolButton::InstantPopup);
     auto *editMenu = new QMenu(btnEdit);
+    QAction *actAdjust = editMenu->addAction("Bijsnijden, licht en kleur…\tCtrl+E");
+    editMenu->addSeparator();
     QAction *actCrop169 = editMenu->addAction("Bijsnijden naar 16:9");
     QAction *actCrop11 = editMenu->addAction("Bijsnijden naar vierkant (1:1)");
     QAction *actFlip = editMenu->addAction("Horizontaal spiegelen");
@@ -523,6 +529,22 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     connect(btnZoomIn, &QToolButton::clicked, this, [this] { m_zoom = qMin(5.0, m_zoom * 1.25); renderImage(); });
     connect(btnRot, &QToolButton::clicked, this, rotate);
     connect(actFlip, &QAction::triggered, this, [this] { m_flipH = !m_flipH; renderImage(); });
+    const auto adjust = [this] {
+        // What is on screen goes into the editor, so rotation, mirror and filter are part of the result
+        const QImage edited = AppExtras::editPhoto(buildProcessedPixmap().toImage(), this);
+        if (edited.isNull()) return;
+        m_origPixmap = QPixmap::fromImage(edited);
+        m_rotation = 0;
+        m_flipH = false;
+        m_filterIdx = 0;
+        if (auto *grp = findChild<QActionGroup *>("photoFilterGroup"))
+            grp->actions().constFirst()->setChecked(true);
+        renderImage();
+        updateInfoPanel();
+        m_infoLabel->setText("Bewerkt. Kies 'Opslaan als' in het menu om de foto te bewaren.");
+    };
+    connect(actAdjust, &QAction::triggered, this, adjust);
+    addShortcut(this, QKeySequence(Qt::CTRL | Qt::Key_E), adjust);
     connect(actCrop169, &QAction::triggered, this, [this] {
         if (m_origPixmap.isNull()) return;
         // The crop is made on the original: a photo shown rotated 90/270 degrees needs the inverse ratio
@@ -989,7 +1011,8 @@ void PhotoViewer::stepImage(int delta)
 class PaintCanvas : public QWidget
 {
 public:
-    enum Tool { Brush, Eraser, Line, Rect, Ellipse, Text, Pencil, Fill, Picker, Magnifier };
+    enum Tool { Brush, Eraser, Line, Rect, Ellipse, Text, Pencil, Fill, Picker, Magnifier,
+                Select, RoundRect, Triangle, Arrow, Diamond, Star };
     static constexpr int kMargin = 14; // workspace gap that holds the page shadow
 
     std::function<void(const QPoint &)> onCursorMoved;
@@ -1010,11 +1033,16 @@ public:
         updateCanvasSize();
     }
 
-    void setTool(Tool t) { m_tool = t; }
+    void setTool(Tool t)
+    {
+        commitSelection();
+        m_tool = t;
+        setCursor(Qt::CrossCursor);
+    }
     void setColor(const QColor &c) { m_color = c; }
     void setSecondaryColor(const QColor &c) { m_color2 = c; }
     void setBrushSize(int s) { m_brushSize = s; }
-    void setActiveLayer(int idx) { m_activeLayer = qBound(0, idx, 1); }
+    void setActiveLayer(int idx) { commitSelection(); m_activeLayer = qBound(0, idx, 1); }
     void setForegroundVisible(bool vis) { m_fgVisible = vis; update(); }
     QColor color() const { return m_color; }
     QColor secondaryColor() const { return m_color2; }
@@ -1051,8 +1079,65 @@ public:
         update();
     }
 
+    // ---- Selection: a rectangle, and the pixels once they are moved or pasted ----
+    bool hasSelection() const { return !m_selection.isEmpty(); }
+    // Puts moved pixels down on the layer and ends the selection
+    void commitSelection()
+    {
+        if (!m_floating.isNull()) {
+            QPainter p(&activeImage());
+            p.drawImage(m_selection.topLeft(), m_floating);
+        }
+        m_floating = QImage();
+        m_selection = QRect();
+        m_movingSelection = false;
+        update();
+    }
+    void selectAll()
+    {
+        commitSelection();
+        m_selection = m_bgLayer.rect();
+        update();
+    }
+    QImage selectedImage() const { return m_floating.isNull() ? flattened().copy(m_selection) : m_floating; }
+    void deleteSelection()
+    {
+        if (m_selection.isEmpty())
+            return;
+        if (m_floating.isNull()) {
+            const QRect area = m_selection;
+            pushUndo(); // ends the selection
+            clearArea(area);
+        }
+        m_floating = QImage();
+        m_selection = QRect();
+        update();
+    }
+    void pasteImage(const QImage &img)
+    {
+        if (img.isNull())
+            return;
+        pushUndo();
+        m_floating = img.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        m_selection = QRect(QPoint(0, 0), m_floating.size());
+        update();
+    }
+    bool cropToSelection()
+    {
+        const QRect area = m_selection.intersected(m_bgLayer.rect());
+        if (area.isEmpty())
+            return false;
+        pushUndo();
+        m_bgLayer = m_bgLayer.copy(area);
+        m_fgLayer = m_fgLayer.copy(area);
+        updateCanvasSize();
+        update();
+        return true;
+    }
+
     void pushUndo()
     {
+        commitSelection();
         m_undo.append({m_bgLayer, m_fgLayer, m_doc});
         if (m_undo.size() > 20)
             m_undo.removeFirst();
@@ -1061,6 +1146,7 @@ public:
 
     void undo()
     {
+        commitSelection();
         if (m_undo.isEmpty())
             return;
         m_drawing = false; // an interrupted drag must not finish on the restored layers
@@ -1070,6 +1156,7 @@ public:
 
     void redo()
     {
+        commitSelection();
         if (m_redo.isEmpty())
             return;
         m_drawing = false;
@@ -1149,6 +1236,10 @@ public:
             QPainter p(&flat);
             p.drawImage(0, 0, m_fgLayer);
         }
+        if (!m_floating.isNull()) {
+            QPainter p(&flat);
+            p.drawImage(m_selection.topLeft(), m_floating);
+        }
         return flat;
     }
 
@@ -1195,6 +1286,18 @@ protected:
             p.setPen(QPen(m_strokeColor, m_brushSize, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             drawShape(p, m_startPt, m_curPt);
         }
+        if (!m_floating.isNull())
+            p.drawImage(m_selection.topLeft(), m_floating);
+        if (!m_selection.isEmpty()) {
+            p.setRenderHint(QPainter::Antialiasing, false);
+            for (const auto &line : {qMakePair(QColor(Qt::white), Qt::SolidLine), qMakePair(QColor(Qt::black), Qt::DashLine)}) {
+                QPen pen(line.first, 1, line.second);
+                pen.setCosmetic(true);
+                p.setPen(pen);
+                p.setBrush(Qt::NoBrush);
+                p.drawRect(m_selection);
+            }
+        }
         p.restore();
     }
 
@@ -1215,6 +1318,18 @@ protected:
                 if (left) m_color = flat.pixelColor(pt);
                 else m_color2 = flat.pixelColor(pt);
                 if (onColorPicked) onColorPicked();
+            }
+            return;
+        }
+        if (m_tool == Select) {
+            if (!left) return;
+            m_drawing = true;
+            m_strokeButton = e->button();
+            m_startPt = m_lastPt = m_curPt = pt;
+            if (m_selection.contains(pt)) {
+                m_movingSelection = true;
+            } else {
+                commitSelection();
             }
             return;
         }
@@ -1268,6 +1383,25 @@ protected:
             onCursorMoved(m_bgLayer.rect().contains(pt) ? pt : QPoint(-1, -1));
         if (!m_drawing) return;
         m_curPt = pt;
+        if (m_tool == Select) {
+            if (!m_movingSelection) {
+                m_selection = QRect(m_startPt, m_curPt).normalized().intersected(m_bgLayer.rect());
+            } else if (m_curPt != m_lastPt) {
+                if (m_floating.isNull()) {
+                    // The first movement lifts the pixels off the layer
+                    const QRect area = m_selection;
+                    pushUndo(); // ends the selection
+                    m_floating = activeImage().copy(area);
+                    clearArea(area);
+                    m_selection = area;
+                    m_movingSelection = true;
+                }
+                m_selection.translate(m_curPt - m_lastPt);
+                m_lastPt = m_curPt;
+            }
+            update();
+            return;
+        }
         if (isFreehand()) {
             QPainter p(&activeImage());
             preparePen(p);
@@ -1289,6 +1423,7 @@ protected:
             drawShape(p, m_startPt, m_curPt);
         }
         m_drawing = false;
+        m_movingSelection = false;
         update();
     }
 
@@ -1300,7 +1435,14 @@ protected:
     }
 
 private:
-    bool isShapeTool() const { return m_tool == Line || m_tool == Rect || m_tool == Ellipse; }
+    bool isShapeTool() const { return m_tool == Line || m_tool == Rect || m_tool == Ellipse || m_tool >= RoundRect; }
+    // The background becomes colour 2, the layer above it transparent
+    void clearArea(const QRect &area)
+    {
+        QPainter p(&activeImage());
+        p.setCompositionMode(QPainter::CompositionMode_Source);
+        p.fillRect(area, m_activeLayer == 1 ? QColor(Qt::transparent) : m_color2);
+    }
     bool isFreehand() const { return m_tool == Brush || m_tool == Eraser || m_tool == Pencil; }
 
     QPoint toImage(const QPointF &pos) const
@@ -1331,6 +1473,38 @@ private:
         if (m_tool == Line) p.drawLine(a, b);
         else if (m_tool == Rect) p.drawRect(QRect(a, b).normalized());
         else if (m_tool == Ellipse) p.drawEllipse(QRect(a, b).normalized());
+        else if (m_tool >= RoundRect) {
+            const QRectF r = QRectF(QRect(a, b).normalized());
+            if (m_tool == RoundRect) {
+                const double radius = qMin(r.width(), r.height()) / 5;
+                p.drawRoundedRect(r, radius, radius);
+                return;
+            }
+            QPolygonF shape;
+            if (m_tool == Triangle) {
+                shape << QPointF(r.center().x(), r.top()) << r.bottomRight() << r.bottomLeft();
+            } else if (m_tool == Diamond) {
+                shape << QPointF(r.center().x(), r.top()) << QPointF(r.right(), r.center().y())
+                      << QPointF(r.center().x(), r.bottom()) << QPointF(r.left(), r.center().y());
+            } else if (m_tool == Arrow) {
+                const QLineF line(a, b);
+                p.drawLine(line);
+                const double head = qMax(10.0, m_brushSize * 3.0);
+                QLineF side(b, a);
+                side.setLength(qMin(head, line.length()));
+                side.setAngle(QLineF(b, a).angle() + 28);
+                p.drawLine(side);
+                side.setAngle(QLineF(b, a).angle() - 28);
+                p.drawLine(side);
+                return;
+            } else {
+                for (int i = 0; i < 10; ++i) {
+                    const double angle = -M_PI / 2 + i * M_PI / 5, size = i % 2 ? 0.4 : 1.0;
+                    shape << r.center() + QPointF(std::cos(angle) * size * r.width() / 2, std::sin(angle) * size * r.height() / 2);
+                }
+            }
+            p.drawPolygon(shape);
+        }
     }
 
     // Scanline flood fill (Opvulling). Returns a null image when no pixel changes or memory runs out.
@@ -1396,6 +1570,9 @@ private:
 
     QImage m_bgLayer;
     QImage m_fgLayer;
+    QRect m_selection;
+    QImage m_floating;
+    bool m_movingSelection = false;
     QList<Snapshot> m_undo;
     QList<Snapshot> m_redo;
     int m_doc = 0;
@@ -1544,6 +1721,35 @@ PaintApp::PaintApp(QWidget *parent)
     bind(editMenu, "Ongedaan maken", QKeySequence::Undo, doUndo);
     bind(editMenu, "Opnieuw", QKeySequence(Qt::CTRL | Qt::Key_Y), doRedo);
     editMenu->addSeparator();
+    bind(editMenu, "Knippen", QKeySequence::Cut, [this] {
+        if (!m_canvas->hasSelection()) return;
+        QApplication::clipboard()->setImage(m_canvas->selectedImage());
+        m_canvas->deleteSelection();
+    });
+    bind(editMenu, "Kopiëren", QKeySequence::Copy, [this] {
+        if (m_canvas->hasSelection())
+            QApplication::clipboard()->setImage(m_canvas->selectedImage());
+    });
+    bind(editMenu, "Plakken", QKeySequence::Paste, [this] {
+        const QImage img = QApplication::clipboard()->image();
+        if (img.isNull()) {
+            m_status->setText("Er staat geen afbeelding op het klembord.");
+            return;
+        }
+        if (auto *select = findChild<QToolButton *>("paintSelect"))
+            select->click();
+        m_canvas->pasteImage(img);
+    });
+    bind(editMenu, "Alles selecteren", QKeySequence::SelectAll, [this] {
+        if (auto *select = findChild<QToolButton *>("paintSelect"))
+            select->click();
+        m_canvas->selectAll();
+    });
+    bind(editMenu, "Selectie wissen", QKeySequence(Qt::Key_Delete), [this] { m_canvas->deleteSelection(); });
+    bind(editMenu, "Bijsnijden", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_X), [this] {
+        m_status->setText(m_canvas->cropToSelection() ? "Afbeelding bijgesneden." : "Selecteer eerst een deel van de afbeelding.");
+    });
+    editMenu->addSeparator();
     bind(editMenu, "Draaien (90° rechtsom)", QKeySequence(), doRotate);
     bind(editMenu, "Formaat wijzigen…", QKeySequence(Qt::CTRL | Qt::Key_W), doResize);
     editMenu->addSeparator();
@@ -1593,7 +1799,7 @@ PaintApp::PaintApp(QWidget *parent)
     };
     connect(toolGroup, &QButtonGroup::idClicked, this, [this](int id) { selectTool(id); });
 
-    // Afbeelding (selecting/cropping is not supported and therefore hidden)
+    // Afbeelding
     {
         auto *lay = new QVBoxLayout;
         lay->setSpacing(2);
@@ -1607,6 +1813,9 @@ PaintApp::PaintApp(QWidget *parent)
         connect(rsz, &QToolButton::clicked, this, doResize);
         lay->addWidget(rot);
         lay->addWidget(rsz);
+        auto *select = toolBtn("select_all", "Selecteren", PaintCanvas::Select);
+        select->setObjectName("paintSelect");
+        lay->insertWidget(0, select);
         addGroup("Afbeelding", lay);
     }
     // Hulpmiddelen
@@ -1644,6 +1853,23 @@ PaintApp::PaintApp(QWidget *parent)
         lay->addWidget(toolBtn("line", "Lijn", PaintCanvas::Line), 0, 0);
         lay->addWidget(toolBtn("rect", "Rechthoek", PaintCanvas::Rect), 0, 1);
         lay->addWidget(toolBtn("ellipse", "Ovaal", PaintCanvas::Ellipse), 0, 2);
+        auto *moreShapes = iconButton(ribbon, "more", "Meer vormen", 18);
+        moreShapes->setFixedSize(32, 32);
+        moreShapes->setPopupMode(QToolButton::InstantPopup);
+        auto *shapeMenu = new QMenu(moreShapes);
+        const QList<QPair<QString, int>> shapes{{"Afgeronde rechthoek", PaintCanvas::RoundRect}, {"Driehoek", PaintCanvas::Triangle},
+                                                {"Pijl", PaintCanvas::Arrow}, {"Ruit", PaintCanvas::Diamond}, {"Ster", PaintCanvas::Star}};
+        for (const auto &shape : shapes) {
+            connect(shapeMenu->addAction(shape.first), &QAction::triggered, this, [this, toolGroup, tool = shape.second] {
+                // No tool button is pressed for these
+                toolGroup->setExclusive(false);
+                if (toolGroup->checkedButton()) toolGroup->checkedButton()->setChecked(false);
+                toolGroup->setExclusive(true);
+                selectTool(tool);
+            });
+        }
+        moreShapes->setMenu(shapeMenu);
+        lay->addWidget(moreShapes, 1, 0);
         addGroup("Vormen", lay);
     }
     // Grootte
@@ -1881,6 +2107,12 @@ void PaintApp::selectTool(int tool)
     case PaintCanvas::Line: name = "Lijn"; break;
     case PaintCanvas::Rect: name = "Rechthoek"; break;
     case PaintCanvas::Ellipse: name = "Ovaal"; break;
+    case PaintCanvas::Select: name = "Selecteren (sleep binnen het kader om te verplaatsen)"; break;
+    case PaintCanvas::RoundRect: name = "Afgeronde rechthoek"; break;
+    case PaintCanvas::Triangle: name = "Driehoek"; break;
+    case PaintCanvas::Arrow: name = "Pijl"; break;
+    case PaintCanvas::Diamond: name = "Ruit"; break;
+    case PaintCanvas::Star: name = "Ster"; break;
     default: name = "Penseel"; tool = PaintCanvas::Brush; break;
     }
     m_canvas->setTool(static_cast<PaintCanvas::Tool>(tool));

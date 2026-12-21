@@ -1,4 +1,7 @@
 #include "builtinapps.h"
+#include "appextras.h"
+#include "asynctask.h"
+#include "proapps3.h"
 #include "asyncproc.h"
 #include "network.h"
 #include "security.h"
@@ -88,6 +91,32 @@ MediaPlayerApp::MediaPlayerApp(const QString &initialFile, QWidget *parent)
     top->addWidget(addFileBtn);
     top->addWidget(addDirBtn);
     top->addWidget(subBtn);
+    auto *libBtn = new QPushButton("Bibliotheek", this);
+    libBtn->setToolTip("Alles uit de mappen Muziek en Video's");
+    auto *eqBtn = new QPushButton("Equalizer", this);
+    top->addWidget(libBtn);
+    top->addWidget(eqBtn);
+    connect(eqBtn, &QPushButton::clicked, this, [this] {
+        AppExtras::showEqualizer(this, [this](const QString &filter) {
+            const QJsonObject message{{"command", QJsonArray{"af", "set", filter}}};
+            sendMpvIpc(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
+        });
+    });
+    connect(libBtn, &QPushButton::clicked, this, [this] {
+        const QStringList dirs{QStandardPaths::writableLocation(QStandardPaths::MusicLocation),
+                               QStandardPaths::writableLocation(QStandardPaths::MoviesLocation)};
+        AsyncTask::run(this, [dirs] { return ProApps3::scanMediaLibrary(dirs); }, [this](const QList<ProApps3::MediaLibraryItem> &items) {
+            int added = 0;
+            for (const auto &item : items) {
+                if (m_files.contains(item.filePath))
+                    continue;
+                m_files << item.filePath;
+                m_playlist->addItem(item.title);
+                ++added;
+            }
+            m_nowPlaying->setText(QString("%1 nummers en video's toegevoegd").arg(added));
+        });
+    });
     vl->addLayout(top);
 
     // Main split: Video Surface + Playlist
@@ -356,6 +385,8 @@ void MediaPlayerApp::playIndex(int idx)
         };
         if (!m_subFile.isEmpty())
             args << ("--sub-file=" + m_subFile);
+        if (const QString eq = AppExtras::savedEqualizerFilter(); !eq.isEmpty())
+            args << "--af=" + eq;
         args << "--" << file;
         m_playerProc->start("mpv", args);
     } else if (hasFfplay) {

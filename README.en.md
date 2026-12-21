@@ -4,7 +4,7 @@
 
 - **Zero telemetry, zero ads, 100% local control**
 - **Native Wayland (`zwlr_layer_shell_v1` / `LayerShellQt6`) & X11** with real GPU shader Mica/Acrylic, Snap Layouts, Snap Assist, Virtual Desktops, 10-bit HDR, and Direct Scanout
-- **Deep File Explorer** with tabs, split-view (`F3`), collapsible Group-By, GVFS/Keyring (`smb://`, `sftp://`, `mtp://`, `davs://`), 7z/TAR compression, tags, and Treemap disk analyzer
+- **Deep File Explorer** with tabs, split-view (`Ctrl+Shift+D`), collapsible Group-By, GVFS/Keyring (`smb://`, `sftp://`, `mtp://`, `davs://`), 7z/TAR compression, tags, and Treemap disk analyzer
 - **Comprehensive System Settings & 25+ Built-in Pro Apps** (Terminal, Mail/Calendar, Maps, Weather, Photos Pro, Video Editor, Paint Pro, Notepad Pro, Snipping Tool Pro, Calculator Pro, Clock Pro, Task Manager Pro, Disk Manager Pro, and Arento AI with local Ollama)
 - **Gaming & Hardware Ready**: Gamescope overlay, GE-Proton downloader, Controller Hub, NVIDIA MOK signing wizard, Hybrid GPU offload, `fwupd` firmware updates, and Touchpad/Stylus support
 - **Accessible & Global**: 12 languages with live `QEvent::LanguageChange`, RTL mirroring, WCAG 2.1 AA / EN 301 549 alignment, AT-SPI, Braille, and Voice Access
