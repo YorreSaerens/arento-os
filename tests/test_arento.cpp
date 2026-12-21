@@ -65,6 +65,7 @@
 #include "appextras.h"
 #include "systemtools.h"
 #include "assist.h"
+#include "shellextras.h"
 #include <QTimeZone>
 #include "systemdepth.h"
 #include "settingspro.h"
@@ -6025,6 +6026,31 @@ int main(int argc, char *argv[])
                       "Spelprofiel: gamescope");
         GamingPro::removeGameLaunchProfile("proef-spel");
         ARENTO_ASSERT(!GamingPro::hasGameLaunchProfile("proef-spel"), "Spelprofiel verwijderen");
+    }
+
+    // ---- Snap Assist, Start, vergrendelscherm en schermbeveiliging ----
+    {
+        using W = WinWindow;
+        ARENTO_ASSERT(WindowSnap::remaining(W::SnapLeft) == QList<W::SnapZone>{W::SnapRight}
+                          && (WindowSnap::remaining(W::SnapBottomRight) == QList<W::SnapZone>{W::SnapBottomLeft, W::SnapTopLeft, W::SnapTopRight})
+                          && WindowSnap::remaining(W::SnapCenterThird).size() == 2 && WindowSnap::remaining(W::SnapNone).isEmpty(),
+                      "Snap Assist vult alle plaatsen");
+        ARENTO_ASSERT(ShellExtras::appCategory("Network;Game;") == "Games" && ShellExtras::appCategory("Network;WebBrowser;") == "Internet"
+                          && ShellExtras::appCategory("") == "Overige", "Start: apps per categorie");
+        const QString titles = "Filename Type Size Used Priority\n";
+        ARENTO_ASSERT(ShellExtras::canHibernate("freeze mem disk", titles + "/dev/sda3 partition 1 0 -2\n")
+                          && !ShellExtras::canHibernate("freeze mem disk", titles + "/dev/zram0 partition 1 0 100\n")
+                          && !ShellExtras::canHibernate("freeze mem", titles + "/dev/sda3 partition 1 0 -2\n"), "Sluimerstand alleen als het kan");
+        ARENTO_ASSERT(ScreenSaverWindow::isDue(300000, 5, false, false) && !ScreenSaverWindow::isDue(300000, 5, true, false)
+                          && !ScreenSaverWindow::isDue(300000, 0, false, false) && !ScreenSaverWindow::isDue(300000, 5, false, true),
+                      "Schermbeveiliging: niet bij video of een vergrendeld scherm");
+        ARENTO_ASSERT(LockInfoPanel::notificationText({"Mail", "Chat", "Mail"}) == "Chat (1)   Mail (2)", "Vergrendelscherm: alleen de app en het aantal");
+        const QString folderPin = "path:" + QDir::homePath();
+        ARENTO_ASSERT(AppIndex::nameForPinId(folderPin) == QFileInfo(QDir::homePath()).fileName() && !AppIndex::iconForPinId(folderPin, 32).isNull(),
+                      "Start: map vastmaken");
+        for (const auto &f : ShellExtras::footerFolders())
+            ARENTO_ASSERT(f.id == "settings" || !ShellExtras::footerFolderPath(f.id).isEmpty(), "Start: map naast de aan/uit-knop");
+        ARENTO_ASSERT(ShellIpc::isKnownSetting("shortcut") && ShellIpc::isKnownSetting("pinStart"), "Wayland: sneltoetsen via D-Bus");
     }
 
     // ---- Instellingen: extra kaarten ----

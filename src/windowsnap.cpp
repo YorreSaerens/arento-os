@@ -65,6 +65,23 @@ Step next(WinWindow::SnapZone zone, bool maximized, Direction direction)
     return Step{};
 }
 
+QList<WinWindow::SnapZone> remaining(WinWindow::SnapZone zone)
+{
+    using W = WinWindow;
+    static const QList<QList<W::SnapZone>> layouts{
+        {W::SnapLeft, W::SnapRight},
+        {W::SnapLeftTwoThirds, W::SnapRightOneThird},
+        {W::SnapLeftThird, W::SnapCenterThird, W::SnapRightThird},
+        {W::SnapTopLeft, W::SnapTopRight, W::SnapBottomRight, W::SnapBottomLeft}, // clockwise
+    };
+    for (const auto &layout : layouts) {
+        const qsizetype at = layout.indexOf(zone);
+        if (at >= 0)
+            return layout.mid(at + 1) + layout.mid(0, at);
+    }
+    return {};
+}
+
 QRect zoneRect(const QRect &workArea, WinWindow::SnapZone zone)
 {
     const int x = workArea.x();

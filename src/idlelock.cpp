@@ -582,6 +582,7 @@ void IdleWatcher::tick()
     const qint64 idle = idleMs();
     if (idle < 0)
         return;
+    emit idleTick(idle, isInhibited());
     const Decision d = evaluate(idle, m_screenOffMin, m_lockMin, !m_locked && isInhibited(), m_locked);
 
     if (d.screenOff && !m_screenIsOff)

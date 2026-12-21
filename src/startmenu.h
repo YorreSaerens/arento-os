@@ -36,6 +36,7 @@ public:
     };
 
     explicit StartMenu(QWidget *parent = nullptr);
+    void pinPath(const QString &path) { pinApp("path:" + path); } // a file or folder
     void focusSearch();
     void setDarkTheme(bool dark);
 
@@ -145,6 +146,9 @@ private:
     bool m_allAppsBuilt = false;
     QAction *m_searchIcon = nullptr;
     QPushButton *m_powerBtn = nullptr;
+    void rebuildFooterFolders();
+    QWidget *m_footerFolders = nullptr;
+    QPushButton *m_sortAppsBtn = nullptr;
     QWidget *m_searchPage = nullptr;
     QListWidget *m_resultsList = nullptr;
     QLabel *m_prevIcon = nullptr;

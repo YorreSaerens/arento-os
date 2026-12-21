@@ -4,6 +4,7 @@
 #include "explorerextras.h"
 #include "appextras.h"
 #include "systemtools.h"
+#include "shellipc.h"
 #include "proapps3.h"
 #include "settingspro.h"
 #include "hardwarepro.h"
@@ -3814,6 +3815,7 @@ void Explorer::buildItemContextMenu(QMenu *menu, const QPersistentModelIndex &id
         ContextMenu::addItem(menu, "storage", "Koppelen", [this, path] { mountIsoFile(path); });
     if (ExplorerExtras::isContextExtensionEnabled(QStringLiteral("compress")))
         ContextMenu::addItem(menu, "zip", "Comprimeren naar ZIP-bestand", [this] { compressSelected(); });
+    ContextMenu::addItem(menu, "pin", "Aan Start vastmaken", [path] { ShellIpc::sendSetting("pinStart", {path}); });
     ContextMenu::addItem(menu, "link", "Als pad kopiëren", [this] { shareSelected(); }, "Ctrl+Shift+C");
     ContextMenu::addItem(menu, "properties", "Eigenschappen", [this] { showProperties(); }, "Alt+Enter");
     if (fi.isDir() && ExplorerExtras::isContextExtensionEnabled(QStringLiteral("terminal"))) {

@@ -79,6 +79,8 @@ public:
     ~GameBarOverlay() override;
     void setDarkTheme(bool dark);
     void toggleVisible(const QSize &desktopSize);
+    void toggleRecording();
+    void saveReplayClip();
 
 signals:
     void screenshotRequested();
@@ -92,9 +94,7 @@ protected:
 
 private:
     void refreshLiveStats();
-    void toggleRecording();
     void toggleReplayBuffer();
-    void saveReplayClip();
 
     QLabel *m_cpuLbl = nullptr;
     QLabel *m_ramLbl = nullptr;

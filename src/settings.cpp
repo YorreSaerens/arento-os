@@ -22,6 +22,8 @@
 #include "settingsextra.h"
 #include "systemtools.h"
 #include "assist.h"
+#include "shellextras.h"
+#include "settingspro.h"
 #include "taskbar.h"
 #include "displaybackend.h"
 #include "soundeffects.h"
@@ -1594,6 +1596,17 @@ static QWidget *makeNotificationsPage(bool dark)
     vl->addWidget(makeComboRow("", "Eindtijd", "", hours, cfg.value("notifications/dndEndHour", 7).toInt(), dark, page,
         [save](const QString &v) { save("notifications/dndEndHour", v.left(2).toInt()); }));
 
+    const auto rules = SettingsPro::loadDndAutoRules();
+    vl->addWidget(makeToggleRow("display", "Bij een app op volledig scherm", "Een film, game of presentatie", rules.onFullscreenVideo, dark, page, [](bool on) {
+        auto r = SettingsPro::loadDndAutoRules();
+        r.onFullscreenVideo = r.onGaming = r.onPresentation = on;
+        SettingsPro::saveDndAutoRules(r);
+    }));
+    vl->addWidget(makeToggleRow("project", "Als je je scherm deelt", "", rules.onScreenShare, dark, page, [](bool on) {
+        auto r = SettingsPro::loadDndAutoRules();
+        r.onScreenShare = on;
+        SettingsPro::saveDndAutoRules(r);
+    }));
     vl->addWidget(makeSectionLabel("Meldingen van apps", page));
     QStringList apps = DbusNotificationServer::seenApps();
     apps.sort(Qt::CaseInsensitive);
@@ -2950,6 +2963,8 @@ QWidget *SettingsApp::createPersonalizationPage()
             cfg.value("startmenu/showPhoneLink", false).toBool(), m_dark, sub, [](bool on) {
             QSettings("Arento", "ArentoOS").setValue("startmenu/showPhoneLink", on);
         }));
+        sl->addWidget(makeSectionLabel("Mappen naast de aan/uit-knop", sub));
+        sl->addWidget(ShellExtras::startFolderCards(sub));
         sl->addStretch();
         pushSubpage("Start", sub);
     }));
@@ -4817,6 +4832,8 @@ QWidget *SettingsApp::createLockScreenSubpage()
     backgroundRow->addWidget(sameBtn);
     backgroundRow->addStretch();
     vl->addLayout(backgroundRow);
+    vl->addWidget(ShellExtras::lockScreenCards(page));
+    vl->addWidget(ShellExtras::screenSaverCard(page));
     auto *btnRow = new QHBoxLayout();
     auto *lockBtn = new QPushButton("Nu vergrendelen (Win + L)", page);
     lockBtn->setObjectName("actionBtn");

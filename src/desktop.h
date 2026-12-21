@@ -342,6 +342,13 @@ private:
     OsdPopup *m_osd = nullptr;
     MagnifierOverlay *m_magnifier = nullptr;
     VoiceTypingBar *m_voiceTyping = nullptr;
+    // Snap Assist goes on until every place of the layout has a window
+    void startSnapAssist(WinWindow::SnapZone zone, int winId, unsigned long xid);
+    void offerNextSnapZone();
+    QList<WinWindow::SnapZone> m_assistZones;
+    QSet<int> m_assistUsed;
+    QSet<unsigned long> m_assistUsedExt;
+    void peekDesktop(); // Win + comma, as long as the Windows key is down
     OnScreenKeyboard *m_osk = nullptr;
     LiveCaptionsBar *m_captions = nullptr;
     GlobalHotkeyManager *m_globalHotkeys = nullptr;

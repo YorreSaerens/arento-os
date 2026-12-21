@@ -1,4 +1,5 @@
 #include "appindex.h"
+#include <QFileIconProvider>
 #include <cmath>
 #include "icons.h"
 #include "pluginapi.h"
@@ -268,11 +269,15 @@ QString nameForPinId(const QString &pinId)
         if (b.id == pinId)
             return b.name;
     }
+    if (pinId.startsWith(QLatin1String("path:"))) // a file or folder on Start
+        return QFileInfo(pinId.mid(5)).fileName();
     return pinId;
 }
 
 QIcon iconForPinId(const QString &pinId, int size)
 {
+    if (pinId.startsWith(QLatin1String("path:")))
+        return QFileIconProvider().icon(QFileInfo(pinId.mid(5)));
     return isInstalledAppId(pinId) ? iconForApp(appForPinId(pinId), size) : WinIcons::forAppId(pinId, size);
 }
 

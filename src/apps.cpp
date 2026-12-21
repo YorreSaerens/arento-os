@@ -1,4 +1,5 @@
 #include "apps.h"
+#include "shellextras.h"
 #include "displaybackend.h"
 #include "hardware.h"
 #include "icons.h"
@@ -3446,7 +3447,10 @@ LockScreen::LockScreen(QWidget *parent)
 
     cl->addWidget(m_bigTime);
     cl->addWidget(m_bigDate);
-    cl->addStretch(5);
+    cl->addStretch(4);
+    m_info = new LockInfoPanel(m_clockLayer);
+    cl->addWidget(m_info);
+    cl->addStretch(1);
 
     // Small status icons bottom-right (network; battery only when present)
     auto *statusRow = new QHBoxLayout();
@@ -3711,8 +3715,15 @@ void LockScreen::resetToClock()
     setFocus();
 }
 
+void LockScreen::setNotifications(const QStringList &apps)
+{
+    m_info->setNotifications(apps);
+}
+
 void LockScreen::refreshStatusIcons()
 {
+    if (m_engaged)
+        m_info->refresh();
     const QString kind = lockNetworkKind();
     const QString netGlyph = kind.isEmpty() ? QStringLiteral("globe") : kind;
     const QString netTip = kind.isEmpty() ? QStringLiteral("Niet verbonden")

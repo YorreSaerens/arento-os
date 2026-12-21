@@ -26,5 +26,44 @@
     <keybind key="A-F4"><action name="Close" /></keybind>
     <keybind key="W-e"><action name="Execute" command="/usr/local/bin/arento --app=explorer" /></keybind>
     <keybind key="W-i"><action name="Execute" command="/usr/local/bin/arento --app=settings" /></keybind>
+    <!-- The same keys as in the X11 session: the shell carries them out -->
+    <keybind key="Super_L" onRelease="yes"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+F24" /></keybind>
+    <keybind key="W-a"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+A" /></keybind>
+    <keybind key="W-n"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+N" /></keybind>
+    <keybind key="W-w"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+W" /></keybind>
+    <keybind key="W-v"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+V" /></keybind>
+    <keybind key="W-r"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+R" /></keybind>
+    <keybind key="W-d"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+D" /></keybind>
+    <keybind key="W-l"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+L" /></keybind>
+    <keybind key="W-x"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+X" /></keybind>
+    <keybind key="W-s"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+S" /></keybind>
+    <keybind key="W-q"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+Q" /></keybind>
+    <keybind key="W-p"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+P" /></keybind>
+    <keybind key="W-g"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+G" /></keybind>
+    <keybind key="W-h"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+H" /></keybind>
+    <keybind key="W-u"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+U" /></keybind>
+    <keybind key="W-m"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+M" /></keybind>
+    <keybind key="W-Tab"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+Tab" /></keybind>
+    <keybind key="W-period"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+." /></keybind>
+    <keybind key="W-Print"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+Print" /></keybind>
+    <keybind key="W-S-s"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+Shift+S" /></keybind>
+    <keybind key="W-S-c"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+Shift+C" /></keybind>
+    <keybind key="W-S-t"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+Shift+T" /></keybind>
+    <keybind key="W-C-o"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Ctrl+Meta+O" /></keybind>
+    <keybind key="W-C-l"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Ctrl+Meta+L" /></keybind>
+    <keybind key="W-C-Return"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Ctrl+Meta+Return" /></keybind>
+    <keybind key="W-equal"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+=" /></keybind>
+    <keybind key="W-minus"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+-" /></keybind>
+    <keybind key="C-S-Escape"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Ctrl+Shift+Esc" /></keybind>
+    <keybind key="W-0"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+0" /></keybind>
+    <keybind key="W-1"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+1" /></keybind>
+    <keybind key="W-2"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+2" /></keybind>
+    <keybind key="W-3"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+3" /></keybind>
+    <keybind key="W-4"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+4" /></keybind>
+    <keybind key="W-5"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+5" /></keybind>
+    <keybind key="W-6"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+6" /></keybind>
+    <keybind key="W-7"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+7" /></keybind>
+    <keybind key="W-8"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+8" /></keybind>
+    <keybind key="W-9"><action name="Execute" command="busctl --user call org.arento.Shell /org/arento/Shell org.arento.Shell ApplySetting sas shortcut 1 Meta+9" /></keybind>
   </keyboard>
 </labwc_config>

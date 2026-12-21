@@ -29,6 +29,13 @@ public:
     bool registerService();
 
     int activeCount() const { return m_active.size(); }
+    QStringList activeApps() const // one name for each notification
+    {
+        QStringList out;
+        for (const ActiveNotification &n : m_active)
+            out << n.appName;
+        return out;
+    }
     // Empty (id 0) when the notification is gone
     ActiveNotification notification(uint id) const { return m_active.value(id); }
     // The buttons of a notification: key and label, without the "default" action (a click on the text)
