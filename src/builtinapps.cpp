@@ -1,4 +1,14 @@
 #include "builtinapps.h"
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#include <QDateTime>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include "appextras.h"
+#include "asynctask.h"
+#include "proapps3.h"
 #include "asyncproc.h"
 #include "network.h"
 #include "security.h"
@@ -88,6 +98,32 @@ MediaPlayerApp::MediaPlayerApp(const QString &initialFile, QWidget *parent)
     top->addWidget(addFileBtn);
     top->addWidget(addDirBtn);
     top->addWidget(subBtn);
+    auto *libBtn = new QPushButton("Bibliotheek", this);
+    libBtn->setToolTip("Alles uit de mappen Muziek en Video's");
+    auto *eqBtn = new QPushButton("Equalizer", this);
+    top->addWidget(libBtn);
+    top->addWidget(eqBtn);
+    connect(eqBtn, &QPushButton::clicked, this, [this] {
+        AppExtras::showEqualizer(this, [this](const QString &filter) {
+            const QJsonObject message{{"command", QJsonArray{"af", "set", filter}}};
+            sendMpvIpc(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
+        });
+    });
+    connect(libBtn, &QPushButton::clicked, this, [this] {
+        const QStringList dirs{QStandardPaths::writableLocation(QStandardPaths::MusicLocation),
+                               QStandardPaths::writableLocation(QStandardPaths::MoviesLocation)};
+        AsyncTask::run(this, [dirs] { return ProApps3::scanMediaLibrary(dirs); }, [this](const QList<ProApps3::MediaLibraryItem> &items) {
+            int added = 0;
+            for (const auto &item : items) {
+                if (m_files.contains(item.filePath))
+                    continue;
+                m_files << item.filePath;
+                m_playlist->addItem(item.title);
+                ++added;
+            }
+            m_nowPlaying->setText(QString("%1 nummers en video's toegevoegd").arg(added));
+        });
+    });
     vl->addLayout(top);
 
     // Main split: Video Surface + Playlist
@@ -356,6 +392,8 @@ void MediaPlayerApp::playIndex(int idx)
         };
         if (!m_subFile.isEmpty())
             args << ("--sub-file=" + m_subFile);
+        if (const QString eq = AppExtras::savedEqualizerFilter(); !eq.isEmpty())
+            args << "--af=" + eq;
         args << "--" << file;
         m_playerProc->start("mpv", args);
     } else if (hasFfplay) {
@@ -809,10 +847,63 @@ PhoneLinkApp::PhoneLinkApp(QWidget *parent)
     sl->addLayout(smsRow);
     vl->addWidget(smsCard);
 
+    auto *more = new QHBoxLayout();
+    auto *noteBtn = new QPushButton("Meldingen ophalen", this);
+    auto *clearBtn = new QPushButton("Melding wissen", this);
+    auto *filesBtn = new QPushButton("Bestanden bekijken", this);
+    auto *photoBtn = new QPushButton("Foto maken", this);
+    auto *screenBtn = new QPushButton("Telefoonscherm", this);
+    for (QPushButton *b : {noteBtn, clearBtn, filesBtn, photoBtn, screenBtn})
+        more->addWidget(b);
+    more->addStretch();
+    vl->addLayout(more);
+    m_notifications = new QListWidget(this);
+    m_notifications->setAccessibleName("Meldingen van je telefoon");
+    m_notifications->setWordWrap(true);
+    vl->addWidget(m_notifications, 1);
+    connect(noteBtn, &QPushButton::clicked, this, &PhoneLinkApp::loadNotifications);
+    connect(clearBtn, &QPushButton::clicked, this, [this] {
+        auto *item = m_notifications->currentItem();
+        if (!item) {
+            m_status->setText("Kies eerst een melding.");
+            return;
+        }
+        QDBusConnection::sessionBus().asyncCall(QDBusMessage::createMethodCall("org.kde.kdeconnect", item->data(Qt::UserRole).toString(),
+            "org.kde.kdeconnect.device.notifications.notification", "dismiss"));
+        delete item;
+    });
+    connect(filesBtn, &QPushButton::clicked, this, [this] {
+        m_status->setText("Verbinden met de bestanden van je telefoon...");
+        askPhone("sftp", "mountAndWait", {}, [this](const QVariant &ok) {
+            if (!ok.toBool()) {
+                m_status->setText("De telefoon geeft geen toegang. Sta bestanden toe in de app KDE Connect op je telefoon.");
+                return;
+            }
+            askPhone("sftp", "mountPoint", {}, [this](const QVariant &place) {
+                m_status->setText("Bestanden geopend in Verkenner.");
+                QProcess::startDetached("xdg-open", {place.toString()});
+            });
+        });
+    });
+    connect(photoBtn, &QPushButton::clicked, this, [this] {
+        const QString id = selectedDeviceId();
+        if (id.isEmpty()) { m_status->setText("Selecteer eerst een telefoon."); return; }
+        const QString file = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/Telefoon_"
+                             + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".jpg";
+        QProcess::startDetached("kdeconnect-cli", {"-d", id, "--photo", file});
+        m_status->setText("Maak de foto op je telefoon. Ze komt in Afbeeldingen.");
+    });
+    connect(screenBtn, &QPushButton::clicked, this, [this] {
+        const bool there = !QStandardPaths::findExecutable("scrcpy").isEmpty();
+        if (there)
+            QProcess::startDetached("scrcpy", {"--window-title", "Telefoonscherm"});
+        m_status->setText(there ? "Sluit een Android-telefoon aan met USB en sta USB-foutopsporing toe."
+                                : "Hiervoor is scrcpy nodig: Instellingen, Systeembeheer, Optionele onderdelen.");
+    });
+
     m_status = new QLabel("Zoeken naar gekoppelde telefoons via KDE Connect...", this);
     m_status->setStyleSheet("font-size: 11px; color: #71717a;");
     vl->addWidget(m_status);
-    vl->addStretch();
 
     connect(refBtn, &QPushButton::clicked, this, &PhoneLinkApp::refreshDevices);
     connect(pingBtn, &QPushButton::clicked, this, [this] {
@@ -888,6 +979,55 @@ QList<PhoneLinkApp::PhoneDevice> PhoneLinkApp::parseKdeConnectDevices(const QStr
             out.append(d);
     }
     return out;
+}
+
+void PhoneLinkApp::askPhone(const QString &plugin, const QString &method, const QVariantList &args, std::function<void(const QVariant &)> answer)
+{
+    const QString id = selectedDeviceId();
+    static const QRegularExpression safe(QStringLiteral("^[A-Za-z0-9_]+$")); // it becomes part of an object path
+    if (!safe.match(id).hasMatch()) {
+        m_status->setText("Selecteer eerst een telefoon.");
+        return;
+    }
+    QDBusMessage msg = QDBusMessage::createMethodCall("org.kde.kdeconnect", "/modules/kdeconnect/devices/" + id + '/' + plugin,
+                                                      "org.kde.kdeconnect.device." + plugin, method);
+    msg.setArguments(args);
+    auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(msg, 30000), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, answer](QDBusPendingCallWatcher *w) {
+        w->deleteLater();
+        if (w->isError())
+            m_status->setText("De telefoon antwoordt niet. Staat deze functie aan in KDE Connect?");
+        else
+            answer(w->reply().arguments().value(0));
+    });
+}
+
+void PhoneLinkApp::loadNotifications()
+{
+    m_notifications->clear();
+    askPhone("notifications", "activeNotifications", {}, [this, device = selectedDeviceId()](const QVariant &ids) {
+        const QStringList list = ids.toStringList();
+        m_status->setText(list.isEmpty() ? QString("Geen meldingen op je telefoon.") : QString("%1 melding(en)").arg(list.size()));
+        for (const QString &id : list)
+            addNotification(device, id);
+    });
+}
+
+void PhoneLinkApp::addNotification(const QString &device, const QString &id)
+{
+    const QString path = "/modules/kdeconnect/devices/" + device + "/notifications/" + id;
+    QDBusMessage msg = QDBusMessage::createMethodCall("org.kde.kdeconnect", path, "org.freedesktop.DBus.Properties", "GetAll");
+    msg << "org.kde.kdeconnect.device.notifications.notification";
+    auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(msg, 5000), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, path](QDBusPendingCallWatcher *w) {
+        w->deleteLater();
+        const QDBusPendingReply<QVariantMap> reply = *w;
+        if (reply.isError())
+            return;
+        const QVariantMap map = reply.value();
+        auto *item = new QListWidgetItem(QString("%1: %2\n%3").arg(map.value("appName").toString(), map.value("title").toString(), map.value("text").toString()), m_notifications);
+        item->setData(Qt::UserRole, path);
+    });
 }
 
 QString PhoneLinkApp::selectedDeviceId() const

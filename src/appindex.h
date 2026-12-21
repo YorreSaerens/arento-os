@@ -15,6 +15,8 @@ struct DesktopAppEntry {
     QString workingDir;    // Path=
     bool terminal = false; // Terminal=true
     QString startupWmClass; // StartupWMClass=
+    QStringList mimeTypes;  // MimeType=
+    QString rawExec;        // Exec= with its field codes (%f, %U)
 };
 
 struct SystemActionEntry {
@@ -61,6 +63,11 @@ QIcon iconForApp(const DesktopAppEntry &app, int size = 24);
 void launchApp(const DesktopAppEntry &app);
 // Program + arguments that launchApp() starts (Terminal=true entries run inside a terminal)
 QStringList launchCommand(const DesktopAppEntry &app);
+// The same with files: %f %F %u %U become the path, or the paths come last without such a code
+QStringList launchCommand(const DesktopAppEntry &app, const QStringList &files);
+void launchApp(const DesktopAppEntry &app, const QStringList &files);
+// Apps that say they open this type (also through its parent types), best match first
+QList<DesktopAppEntry> appsForMimeType(const QString &mimeType, const QList<DesktopAppEntry> &apps);
 
 // Pins on Start and the taskbar: built-in apps by their id ("notepad"), installed apps by
 // "desktop:<file name>" ("desktop:firefox-esr.desktop")

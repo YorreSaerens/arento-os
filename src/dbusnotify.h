@@ -3,6 +3,7 @@
 #include <QStringList>
 #include <QVariantMap>
 #include <QMap>
+#include <QPair>
 #include <QTime>
 
 struct ActiveNotification {
@@ -11,7 +12,10 @@ struct ActiveNotification {
     QString appName;
     QString summary;
     QString body;
-    QStringList actions;
+    QStringList actions;      // key, label, key, label, ...
+    QString icon;             // icon name or path
+    QString desktopEntry;     // "firefox-esr" (without .desktop)
+    bool resident = false;    // stays after one of its buttons was used
 };
 
 // Full Freedesktop org.freedesktop.Notifications 1.2 Server
@@ -25,6 +29,17 @@ public:
     bool registerService();
 
     int activeCount() const { return m_active.size(); }
+    QStringList activeApps() const // one name for each notification
+    {
+        QStringList out;
+        for (const ActiveNotification &n : m_active)
+            out << n.appName;
+        return out;
+    }
+    // Empty (id 0) when the notification is gone
+    ActiveNotification notification(uint id) const { return m_active.value(id); }
+    // The buttons of a notification: key and label, without the "default" action (a click on the text)
+    static QList<QPair<QString, QString>> buttons(const ActiveNotification &n);
     void invokeAction(uint id, const QString &actionKey);
     void dismissNotification(uint id);
     void clearAll();

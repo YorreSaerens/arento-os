@@ -1,4 +1,6 @@
 #pragma once
+#include <QVariant>
+#include <functional>
 #include <QWidget>
 #include <QString>
 #include <QStringList>
@@ -148,8 +150,13 @@ public:
 private:
     void refreshDevices();
     QString selectedDeviceId() const;
+    // Asks the KDE Connect service about the selected phone; answer is not called after an error
+    void askPhone(const QString &plugin, const QString &method, const QVariantList &args, std::function<void(const QVariant &)> answer);
+    void loadNotifications();
+    void addNotification(const QString &device, const QString &id);
 
     QListWidget *m_devList = nullptr;
+    QListWidget *m_notifications = nullptr;
     QLineEdit *m_smsNumber = nullptr;
     QLineEdit *m_smsBody = nullptr;
     QLabel *m_status = nullptr;

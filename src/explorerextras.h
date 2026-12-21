@@ -3,7 +3,10 @@
 #include <QDialog>
 #include <QFileInfoList>
 #include <QFileSystemModel>
+#include <QCache>
 #include <QHash>
+#include <QIcon>
+#include <QImage>
 #include <QList>
 #include <QMap>
 #include <QPair>
@@ -114,6 +117,11 @@ QList<FileVersion> previousVersions(const QString &path, const QString &snapshot
 // overwritten. Returns the new path, empty on failure. Blocks while copying.
 QString restoreVersionCopy(const FileVersion &version, const QString &originalPath);
 
+// Small picture of a photo or video through the shared cache in ~/.cache/thumbnails; null when there
+// is none. Blocks while decoding: use a worker thread.
+QImage loadThumbnail(const QString &path);
+bool hasThumbnail(const QString &path); // by extension
+
 // 5. 24H2 Customizable Context Menu Extensions
 bool isContextExtensionEnabled(const QString &extId);
 void setContextExtensionEnabled(const QString &extId, bool enabled);
@@ -137,6 +145,8 @@ public:
     static QStringList extraColumnKeys() { return {"rechten", "auteur", "afmetingen", "duur", "bitrate"}; }
 
     using QFileSystemModel::QFileSystemModel;
+    // "foto" instead of "foto.jpg"; renaming still shows the whole name
+    void setExtensionsHidden(bool hidden);
     int columnCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
     QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override;
@@ -148,12 +158,18 @@ public:
 
 private:
     void startProbes() const;
+    QIcon thumbnail(const QFileInfo &info) const;
+    void startThumbnails() const;
 
     mutable QHash<QString, ExplorerExtras::MediaInfo> m_media;
     mutable QHash<QString, QList<std::function<void()>>> m_waiting; // queued or running paths
     mutable QHash<QString, qint64> m_failed; // time of the last failed probe (ms since epoch)
+    bool m_hideExtensions = false;
     mutable QStringList m_queue;
     mutable int m_running = 0;
+    mutable QCache<QString, QIcon> m_thumbs{200}; // a null icon: tried, no picture
+    mutable QList<QPair<QString, QString>> m_thumbQueue; // key, path
+    mutable int m_thumbsRunning = 0;
 };
 
 // Interactive Squarified Treemap Dialog launched from Deze pc

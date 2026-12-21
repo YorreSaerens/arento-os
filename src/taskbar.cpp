@@ -1,4 +1,5 @@
 #include "taskbar.h"
+#include "settingsextra.h"
 #include "contextmenu.h"
 #include <algorithm>
 #include "icons.h"
@@ -21,6 +22,7 @@
 #include <QPainter>
 #include <QDir>
 #include <QFile>
+#include "powersecurity.h"
 #include <QProcess>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -611,15 +613,28 @@ Taskbar::Taskbar(QWidget *parent)
                 const auto m = re.match(out);
                 if (m.hasMatch()) appName = m.captured(1);
             }
+            static bool micBefore = false; // one log for the taskbars of all screens
+            if (mic && !micBefore)
+                PowerSecurity::PrivacyAuditLog::record(appName, "microphone");
+            micBefore = mic;
             setMicCallActive(mic, appName);
         });
         const auto devs = QDir("/dev").entryList({"video*"}, QDir::System);
         if (!devs.isEmpty()) {
             QStringList args;
             for (const QString &d : devs) args << ("/dev/" + d);
-            AsyncProc::run("fuser", args, this, [this](int code, const QString &, const QString &) {
+            AsyncProc::run("fuser", args, this, [this](int code, const QString &pids, const QString &) {
                 const bool cam = (code == 0);
-                m_activeCamApp = cam ? QStringLiteral("Camera-app") : QString();
+                QString app;
+                if (cam) {
+                    QFile comm("/proc/" + pids.simplified().section(' ', 0, 0) + "/comm");
+                    app = comm.open(QIODevice::ReadOnly) ? QString::fromUtf8(comm.readAll()).trimmed() : QStringLiteral("Onbekende app");
+                }
+                static bool camBefore = false;
+                if (cam && !camBefore)
+                    PowerSecurity::PrivacyAuditLog::record(app, "camera");
+                camBefore = cam;
+                m_activeCamApp = app;
                 if (m_camDot->isVisible() != cam) {
                     m_camDot->setVisible(cam);
                     layoutItems();
@@ -656,7 +671,7 @@ Taskbar::Taskbar(QWidget *parent)
     if (!tbCfg.value("tray/showVolume", true).toBool()) m_volIcon->hide();
     m_overflowSniServices = tbCfg.value("tray/overflowServices").toStringList();
     if (m_compact) setFixedHeight(40);
-    if (m_combineMode == 1) setCombineMode(1);
+    if (m_combineMode != 0) setCombineMode(m_combineMode);
     applyBehaviourSettings();
 
     // Subscribe to Unity LauncherEntry D-Bus updates (Firefox, Steam, Telegram, qBittorrent)
@@ -739,7 +754,7 @@ void Taskbar::reloadPinnedApps()
         if (!btn) {
             btn = createPinnedButton(id);
             btn->setDark(m_dark);
-            btn->setLabelMode(m_combineMode == 1, btn->toolTip());
+            btn->setLabelMode(m_showLabels, btn->toolTip());
         } else {
             m_centerLayout->removeWidget(btn);
         }
@@ -976,7 +991,7 @@ void Taskbar::ensureInternalAppButton(const QString &appId, const QString &title
         return;
     auto *btn = new TaskbarAppButton(appId, iconForInternalApp(appId, title), title, m_centerBox);
     btn->setDark(m_dark);
-    btn->setLabelMode(m_combineMode == 1, title);
+    btn->setLabelMode(m_showLabels, title);
     connect(btn, &QPushButton::clicked, this, [this, appId] {
         const int wid = pickWindowForApp(appId);
         if (wid != -1)
@@ -1033,7 +1048,7 @@ void Taskbar::updateWindowTitle(int id, const QString &title)
     m_windowTitles.insert(id, title);
     if (auto *btn = m_internalAppButtons.value(m_windowAppId.value(id), nullptr)) {
         btn->setToolTip(title);
-        if (m_combineMode == 1)
+        if (m_showLabels)
             btn->setLabelMode(true, title);
     }
 }
@@ -1178,6 +1193,89 @@ QIcon taskbarIconForWindow(const QString &mappedAppId, const QString &wmClass, c
     return mappedAppId.isEmpty() ? resolveExternalAppIcon(wmClass) : iconForInternalApp(mappedAppId, title);
 }
 
+QList<QList<unsigned long>> Taskbar::groupWindows(const QList<ExternalWindow> &windows, bool combine)
+{
+    QList<QList<unsigned long>> groups;
+    QHash<QString, int> groupOf;
+    for (const ExternalWindow &w : windows) {
+        const QString key = !w.mappedAppId.isEmpty() ? w.mappedAppId : w.wmClass.toLower();
+        const int existing = combine && !key.isEmpty() ? groupOf.value(key, -1) : -1;
+        if (existing >= 0) {
+            groups[existing] << w.xid;
+        } else {
+            groupOf.insert(key, int(groups.size()));
+            groups << QList<unsigned long>{w.xid};
+        }
+    }
+    return groups;
+}
+
+TaskbarAppButton *Taskbar::createWindowButton(const ExternalWindow &ew)
+{
+    const unsigned long key = ew.xid;
+    const QString extId = QString("ext:%1").arg(key);
+    const QIcon icon = ew.mappedAppId.isEmpty() ? resolveExternalAppIcon(ew.wmClass)
+                                                : iconForInternalApp(ew.mappedAppId, ew.title);
+    auto *btn = new TaskbarAppButton(extId, icon, ew.title, m_centerBox);
+    btn->setDark(m_dark);
+    btn->setLabelMode(m_showLabels, ew.title);
+    connect(btn, &QPushButton::clicked, this, [this, key] {
+        const QList<unsigned long> group = m_extGroups.value(key, {key});
+        const int active = int(group.indexOf(m_activeExternalXid));
+        // Several windows: a click on the active one moves on to the next
+        emit externalWindowClicked(group.at(active < 0 ? 0 : (active + 1) % group.size()));
+    });
+    connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, key](const QPoint &pos) {
+        QMenu m(this);
+        const QList<unsigned long> group = m_extGroups.value(key, {key});
+        QString appId;
+        for (const auto &w : std::as_const(m_externalWindows)) {
+            if (!group.contains(w.xid))
+                continue;
+            m.addAction(btn->icon(), QString(w.title).replace('&', "&&"), this,
+                        [this, xid = w.xid] { emit externalWindowClicked(xid); });
+            if (appId.isEmpty())
+                appId = w.mappedAppId.isEmpty() ? AppIndex::pinIdForApp(AppIndex::appForWmClass(w.wmClass)) : w.mappedAppId;
+        }
+        m.addSeparator();
+        if (QSettings("Arento", "ArentoOS").value("taskbar/endTask", false).toBool())
+            ContextMenu::addItem(&m, "close", "Taak beëindigen", [this, key] { emit endExternalTaskRequested(key); });
+        ContextMenu::addItem(&m, "close", group.size() > 1 ? QStringLiteral("Alle vensters sluiten") : QStringLiteral("Venster sluiten"),
+                             [this, group] {
+                                 for (unsigned long xid : group) emit closeExternalWindowRequested(xid);
+                             });
+        execAppMenu(m, btn->mapToGlobal(pos), appId, true);
+    });
+    btn->onEnter = [this, btn, extId] { emit appHovered(extId, btn->mapToGlobal(QPoint(btn->width() / 2, 0))); };
+    btn->onLeave = [this] { emit appHoverLeft(); };
+    const int ovIdx = m_overflowBtn ? m_centerLayout->indexOf(m_overflowBtn) : -1;
+    if (ovIdx >= 0)
+        m_centerLayout->insertWidget(ovIdx, btn);
+    else
+        m_centerLayout->addWidget(btn);
+    return btn;
+}
+
+void Taskbar::updateLabels()
+{
+    bool show = m_combineMode == 1;
+    if (m_combineMode == 2) {
+        int buttons = int(m_pinnedButtons.size() + m_internalAppButtons.size());
+        for (const auto &ew : std::as_const(m_externalWindows)) {
+            if (ew.mappedAppId.isEmpty() || !m_pinnedButtons.contains(ew.mappedAppId))
+                ++buttons;
+        }
+        // Start, search, the widgets and the tray take the rest
+        show = labelsFit(buttons, width() - m_trayBox->sizeHint().width() - 520);
+    }
+    if (show == m_showLabels)
+        return;
+    m_showLabels = show;
+    for (auto *b : std::as_const(m_pinnedButtons)) b->setLabelMode(show, b->toolTip());
+    for (auto *b : std::as_const(m_dynamicExtButtons)) b->setLabelMode(show, b->toolTip());
+    for (auto *b : std::as_const(m_internalAppButtons)) b->setLabelMode(show, b->toolTip());
+}
+
 void Taskbar::setExternalWindows(const QList<ExternalWindow> &windows, unsigned long activeXid)
 {
     m_allExternalWindows = windows;
@@ -1194,59 +1292,48 @@ void Taskbar::setExternalWindows(const QList<ExternalWindow> &windows, unsigned 
     }
     m_activeExternalXid = activeIsClient ? activeXid : 0;
 
-    QList<unsigned long> aliveUnmapped;
+    updateLabels();
+    // Windows of a pinned app light up that pinned button; every other window
+    // (also a built-in app in its own process that is not pinned) gets a button here.
+    QList<ExternalWindow> unmapped;
+    QHash<unsigned long, ExternalWindow> byXid;
     for (const auto &ew : m_externalWindows) {
-        // Windows of a pinned app light up that pinned button; every other window
-        // (also a built-in app in its own process that is not pinned) gets its own button.
         if (!ew.mappedAppId.isEmpty() && m_pinnedButtons.contains(ew.mappedAppId))
             continue;
-        aliveUnmapped << ew.xid;
-        if (!m_dynamicExtButtons.contains(ew.xid)) {
-            const QIcon icon = ew.mappedAppId.isEmpty() ? resolveExternalAppIcon(ew.wmClass)
-                                                        : iconForInternalApp(ew.mappedAppId, ew.title);
-            auto *btn = new TaskbarAppButton(QString("ext:%1").arg(ew.xid), icon, ew.title, m_centerBox);
-            btn->setDark(m_dark);
-            btn->setAttention(ew.demandsAttention);
-            btn->setLabelMode(m_combineMode == 1, ew.title);
-            const unsigned long xid = ew.xid;
-            connect(btn, &QPushButton::clicked, this, [this, xid] { emit externalWindowClicked(xid); });
-            connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, xid](const QPoint &pos) {
-                QMenu m(this);
-                m.addAction(btn->icon(), btn->toolTip(), this, [this, xid] { emit externalWindowClicked(xid); });
-                m.addSeparator();
-                ContextMenu::addItem(&m, "close", "Venster sluiten", [this, xid] { emit closeExternalWindowRequested(xid); });
-                QString appId;
-                for (const auto &w : std::as_const(m_externalWindows)) {
-                    if (w.xid == xid)
-                        appId = w.mappedAppId.isEmpty() ? AppIndex::pinIdForApp(AppIndex::appForWmClass(w.wmClass)) : w.mappedAppId;
-                }
-                execAppMenu(m, btn->mapToGlobal(pos), appId, true);
-            });
-            const QString extId = QString("ext:%1").arg(ew.xid);
-            btn->onEnter = [this, btn, extId] {
-                emit appHovered(extId, btn->mapToGlobal(QPoint(btn->width() / 2, 0)));
-            };
-            btn->onLeave = [this] { emit appHoverLeft(); };
-            m_dynamicExtButtons.insert(ew.xid, btn);
-            const int ovIdx = m_overflowBtn ? m_centerLayout->indexOf(m_overflowBtn) : -1;
-            if (ovIdx >= 0) m_centerLayout->insertWidget(ovIdx, btn);
-            else m_centerLayout->addWidget(btn);
-        } else {
-            m_dynamicExtButtons[ew.xid]->setToolTip(ew.title);
-            m_dynamicExtButtons[ew.xid]->setAttention(ew.demandsAttention);
-            if (m_combineMode == 1)
-                m_dynamicExtButtons[ew.xid]->setLabelMode(true, ew.title);
-        }
+        unmapped << ew;
+        byXid.insert(ew.xid, ew);
     }
+    const auto groups = groupWindows(unmapped, !m_showLabels);
+    m_extGroups.clear();
+    for (const auto &group : groups)
+        m_extGroups.insert(group.first(), group);
 
     for (auto it = m_dynamicExtButtons.begin(); it != m_dynamicExtButtons.end(); ) {
-        if (!aliveUnmapped.contains(it.key())) {
+        if (!m_extGroups.contains(it.key())) {
             m_centerLayout->removeWidget(it.value());
+            it.value()->hide();
             it.value()->deleteLater();
             it = m_dynamicExtButtons.erase(it);
         } else {
             ++it;
         }
+    }
+    for (const auto &group : groups) {
+        const unsigned long key = group.first();
+        const ExternalWindow ew = byXid.value(key);
+        const bool attention = std::any_of(group.cbegin(), group.cend(),
+                                           [&byXid](unsigned long x) { return byXid.value(x).demandsAttention; });
+        const QString title = group.size() > 1 ? QString("%1 (%2 vensters)").arg(ew.title).arg(group.size()) : ew.title;
+        TaskbarAppButton *btn = m_dynamicExtButtons.value(key, nullptr);
+        if (!btn) {
+            btn = createWindowButton(ew);
+            m_dynamicExtButtons.insert(key, btn);
+        }
+        btn->setToolTip(title);
+        btn->setAccessibleName(title);
+        btn->setAttention(attention);
+        if (m_showLabels)
+            btn->setLabelMode(true, ew.title);
     }
 
     refreshAppIndicators();
@@ -1291,9 +1378,10 @@ void Taskbar::refreshAppIndicators()
     }
 
     for (auto it = m_dynamicExtButtons.cbegin(); it != m_dynamicExtButtons.cend(); ++it) {
-        bool isActive = (it.key() == m_activeExternalXid);
+        const QList<unsigned long> group = m_extGroups.value(it.key(), {it.key()});
+        bool isActive = group.contains(m_activeExternalXid);
         for (const auto &ew : m_externalWindows) {
-            if (ew.xid == it.key() && ew.minimized)
+            if (ew.xid == m_activeExternalXid && ew.minimized)
                 isActive = false;
         }
         it.value()->setAppState(true, isActive);
@@ -1307,6 +1395,7 @@ bool Taskbar::appRowClearOfTray() const
 
 void Taskbar::layoutItems()
 {
+    updateLabels();
     m_trayBox->adjustSize();
     const int tw = m_trayBox->sizeHint().width();
     m_trayBox->setGeometry(width() - tw, 0, tw, height());
@@ -1624,14 +1713,9 @@ void Taskbar::setAppBadgeCount(const QString &appId, int count, const QColor &ba
 
 void Taskbar::setCombineMode(int mode)
 {
-    m_combineMode = (mode == 1) ? 1 : 0;
-    const bool showLabels = (m_combineMode == 1);
-    for (auto it = m_pinnedButtons.cbegin(); it != m_pinnedButtons.cend(); ++it)
-        it.value()->setLabelMode(showLabels, it.value()->toolTip());
-    for (auto it = m_dynamicExtButtons.cbegin(); it != m_dynamicExtButtons.cend(); ++it)
-        it.value()->setLabelMode(showLabels, it.value()->toolTip());
-    for (auto it = m_internalAppButtons.cbegin(); it != m_internalAppButtons.cend(); ++it)
-        it.value()->setLabelMode(showLabels, it.value()->toolTip());
+    m_combineMode = qBound(0, mode, 2);
+    updateLabels();
+    setExternalWindows(m_allExternalWindows, m_activeExternalXid); // the groups depend on the mode
     layoutItems();
 }
 
@@ -1812,7 +1896,11 @@ QString Taskbar::clockText(const QDateTime &now, bool showSeconds)
 
 void Taskbar::updateClock()
 {
-    m_clockLabel->setText(clockText(QDateTime::currentDateTime(), m_showSeconds));
+    const QDateTime now = QDateTime::currentDateTime();
+    m_clockLabel->setText(clockText(now, m_showSeconds));
+    QStringList tip{QLocale().toString(now, "dddd d MMMM yyyy")};
+    tip += SettingsExtra::extraClockLines(now, QSettings("Arento", "ArentoOS").value("time/extraClocks").toStringList());
+    m_clockPill->setToolTip(tip.join('\n'));
     // The pill follows the text (seconds, long date formats) instead of a fixed width
     const QFontMetrics fm(m_clockLabel->font());
     int textW = 0;

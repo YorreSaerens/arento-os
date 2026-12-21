@@ -98,6 +98,32 @@ GameLaunchProfile loadGameLaunchProfile(const QString &gameId)
     return p;
 }
 
+bool hasGameLaunchProfile(const QString &gameId)
+{
+    return QSettings("Arento", "ArentoOS").value("gaming/launchProfilesMap").toMap().contains(gameId);
+}
+
+void removeGameLaunchProfile(const QString &gameId)
+{
+    QSettings s("Arento", "ArentoOS");
+    QVariantMap all = s.value("gaming/launchProfilesMap").toMap();
+    all.remove(gameId);
+    s.setValue("gaming/launchProfilesMap", all);
+}
+
+QStringList gamescopeArgs(const GameLaunchProfile &prof, const QSize &screen)
+{
+    QStringList args{"-w", QString::number(prof.gamescopeWidth), "-h", QString::number(prof.gamescopeHeight),
+                     "-W", QString::number(screen.width()), "-H", QString::number(screen.height()), "-f"};
+    if (prof.upscaler == QLatin1String("fsr") || prof.upscaler == QLatin1String("nis"))
+        args << "-F" << prof.upscaler;
+    if (prof.fpsLimit > 0)
+        args << "-r" << QString::number(prof.fpsLimit);
+    if (prof.hdrEnabled)
+        args << "--hdr-enabled";
+    return args << "--";
+}
+
 QStringList buildGameLaunchEnv(const GameLaunchProfile &prof)
 {
     QStringList env;

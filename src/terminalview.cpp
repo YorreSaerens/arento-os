@@ -7,6 +7,7 @@
 #include <QPainter>
 #include <QProcessEnvironment>
 #include <QScrollBar>
+#include <QSettings>
 #include <QSocketNotifier>
 #include <QStandardPaths>
 #include <QTimer>
@@ -24,17 +25,48 @@
 
 namespace {
 constexpr int kPadding = 8;
-const QColor kBackground(0x0c, 0x0c, 0x0c);
-const QColor kForeground(0xcc, 0xcc, 0xcc);
+struct Scheme {
+    const char *name;
+    QRgb background;
+    QRgb foreground;
+    QRgb base[16];
+};
+// Colours of the schemes with these names in Windows Terminal; Campbell is its default
+const Scheme kSchemes[] = {
+    {"Campbell", 0x0c0c0c, 0xcccccc,
+     {0x0c0c0c, 0xc50f1f, 0x13a10e, 0xc19c00, 0x0037da, 0x881798, 0x3a96dd, 0xcccccc,
+      0x767676, 0xe74856, 0x16c60c, 0xf9f1a5, 0x3b78ff, 0xb4009e, 0x61d6d6, 0xf2f2f2}},
+    {"One Half Dark", 0x282c34, 0xdcdfe4,
+     {0x282c34, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xdcdfe4,
+      0x5a6374, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xdcdfe4}},
+    {"One Half Light", 0xfafafa, 0x383a42,
+     {0x383a42, 0xe45649, 0x50a14f, 0xc18301, 0x0184bc, 0xa626a4, 0x0997b3, 0xfafafa,
+      0x4f525d, 0xdf6c75, 0x98c379, 0xe4c07a, 0x61afef, 0xc577dd, 0x56b5c1, 0xffffff}},
+    {"Solarized Dark", 0x002b36, 0x839496,
+     {0x002b36, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
+      0x073642, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3}},
+    {"Nord", 0x2e3440, 0xd8dee9,
+     {0x3b4252, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x88c0d0, 0xe5e9f0,
+      0x4c566a, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x8fbcbb, 0xeceff4}},
+};
 
-// Windows Terminal "Campbell" colours, then the standard xterm 6x6x6 cube and grey ramp
+const Scheme *&activeScheme()
+{
+    static const Scheme *active = [] {
+        const QString saved = QSettings("Arento", "ArentoOS").value("terminal/colorScheme").toString();
+        for (const Scheme &s : kSchemes) {
+            if (saved == QLatin1String(s.name))
+                return &s;
+        }
+        return &kSchemes[0];
+    }();
+    return active;
+}
+
 QColor paletteColor(int n)
 {
-    static const QRgb base[16] = {
-        0x0c0c0c, 0xc50f1f, 0x13a10e, 0xc19c00, 0x0037da, 0x881798, 0x3a96dd, 0xcccccc,
-        0x767676, 0xe74856, 0x16c60c, 0xf9f1a5, 0x3b78ff, 0xb4009e, 0x61d6d6, 0xf2f2f2};
     if (n < 16)
-        return QColor(base[n]);
+        return QColor(activeScheme()->base[n]);
     if (n < 232) {
         n -= 16;
         auto level = [](int v) { return v ? 55 + v * 40 : 0; };
@@ -67,6 +99,26 @@ void reapLater(pid_t pid, int delayMs = 1500)
     });
 }
 } // namespace
+
+QStringList TerminalView::colorSchemes()
+{
+    QStringList names;
+    for (const Scheme &s : kSchemes)
+        names << QLatin1String(s.name);
+    return names;
+}
+
+QString TerminalView::colorScheme() { return QLatin1String(activeScheme()->name); }
+
+void TerminalView::setColorScheme(const QString &name)
+{
+    for (const Scheme &s : kSchemes) {
+        if (name == QLatin1String(s.name)) {
+            activeScheme() = &s;
+            QSettings("Arento", "ArentoOS").setValue("terminal/colorScheme", name);
+        }
+    }
+}
 
 TerminalView::TerminalView(QWidget *parent)
     : QAbstractScrollArea(parent)
@@ -528,6 +580,8 @@ void TerminalView::scrollContentsBy(int, int)
 void TerminalView::paintEvent(QPaintEvent *)
 {
     QPainter p(viewport());
+    const QColor kBackground(activeScheme()->background);
+    const QColor kForeground(activeScheme()->foreground);
     p.fillRect(viewport()->rect(), kBackground);
     const int first = m_screen.alternateScreen() ? m_screen.scrollbackSize() : verticalScrollBar()->value();
     QFont normal = font();

@@ -61,6 +61,12 @@
 #include "explorer.h"
 #include "explorerextras.h"
 #include "settings.h"
+#include "settingsextra.h"
+#include "appextras.h"
+#include "systemtools.h"
+#include "assist.h"
+#include "shellextras.h"
+#include <QTimeZone>
 #include "systemdepth.h"
 #include "settingspro.h"
 #include "proapps2.h"
@@ -2796,10 +2802,10 @@ int main(int argc, char *argv[])
 
         // 40. Sections 20, 21 & 22: UI Interaction (key/mouse events), Visual Regression Diff, Perf/RAM Budget, Crash Recovery, Parser Fuzzing & SPDX SBOM
         const bool splitBefore = ex.isSplitView();
-        QKeyEvent f3Press(QEvent::KeyPress, Qt::Key_F3, Qt::NoModifier);
-        QCoreApplication::sendEvent(&ex, &f3Press);
+        QKeyEvent splitPress(QEvent::KeyPress, Qt::Key_D, Qt::ControlModifier | Qt::ShiftModifier);
+        QCoreApplication::sendEvent(&ex, &splitPress);
         ARENTO_ASSERT(ex.isSplitView() != splitBefore,
-                      "UI keyboard interaction test (Key_F3) toggles Explorer Split-View live");
+                      "UI keyboard interaction test (Ctrl+Shift+D) toggles Explorer Split-View live");
 
         const QImage snap1 = liveLangWin.grab().toImage();
         const QImage snap2 = snap1.copy();
@@ -5807,6 +5813,282 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(pinSm.isPinned("notepad") && StartMenu().isPinned("notepad"), "Start: vastmaken blijft bewaard");
         pinCfg.remove("startmenu/pinnedIds");
         pinCfg.remove("startmenu/folders");
+    }
+
+    // ---- Meldingen met knoppen, openen met en vensters groeperen ----
+    {
+        DbusNotificationServer server;
+        QStringList used;
+        QObject::connect(&server, &DbusNotificationServer::ActionInvoked, &server,
+                         [&used](uint, const QString &key) { used << key; });
+        const uint id = server.Notify("Chat", 0, "", "Bericht", "Hoi", {"default", "Openen", "reply", "Antwoorden"},
+                                      {{"desktop-entry", "chat"}}, 5000);
+        const auto buttons = DbusNotificationServer::buttons(server.notification(id));
+        ARENTO_ASSERT(buttons.size() == 1 && buttons.first().first == "reply" && buttons.first().second == "Antwoorden"
+                          && server.notification(id).desktopEntry == "chat" && server.GetCapabilities().contains("actions"),
+                      "Meldingen: knoppen zonder de standaardactie");
+        server.invokeAction(id, "reply");
+        server.invokeAction(id, "reply");
+        ARENTO_ASSERT(used == QStringList{"reply"} && server.activeCount() == 0, "Meldingen: een knop werkt een keer en sluit de melding");
+
+        NotificationCalendarPopup centre;
+        centre.addNotification("Chat", "Een", "", 11, {{"reply", "Antwoorden"}});
+        centre.addNotification("Mail", "Twee", "", 12);
+        centre.addNotification("chat", "Drie", "", 13);
+        centre.addNotification("Chat", "Een, bijgewerkt", "", 11);
+        ARENTO_ASSERT(centre.unreadCount() == 3 && centre.findChildren<QWidget *>("notifItem").size() == 3,
+                      "Meldingencentrum: een nieuwe versie vervangt de oude");
+        centre.removeNotification(11);
+        centre.removeNotification(99);
+        centre.removeNotification(13);
+        ARENTO_ASSERT(centre.unreadCount() == 1, "Meldingencentrum: gesloten meldingen verdwijnen");
+
+        DesktopAppEntry editor;
+        editor.desktopFile = "/a/editor.desktop";
+        editor.rawExec = "editor --new %U --naam=100%%";
+        editor.execCmd = "editor --new --naam=100%";
+        editor.mimeTypes = QStringList{"text/plain"};
+        DesktopAppEntry viewer;
+        viewer.desktopFile = "/a/viewer.desktop";
+        viewer.execCmd = "viewer";
+        viewer.mimeTypes = QStringList{"image/png"};
+        ARENTO_ASSERT(AppIndex::launchCommand(editor, {"/tmp/a b.txt"}) == QStringList({"editor", "--new", "/tmp/a b.txt", "--naam=100%"})
+                          && AppIndex::launchCommand(viewer, {"/tmp/x.png"}) == QStringList({"viewer", "/tmp/x.png"}),
+                      "Openen met: het bestand komt op de plaats van de veldcode");
+        const auto forCode = AppIndex::appsForMimeType("text/x-c++src", {viewer, editor});
+        ARENTO_ASSERT(forCode.size() == 1 && forCode.first().desktopFile == editor.desktopFile,
+                      "Openen met: een app voor tekst past ook bij broncode");
+
+        QList<ExternalWindow> open(4);
+        for (int i = 0; i < open.size(); ++i)
+            open[i].xid = 300 + static_cast<unsigned long>(i);
+        open[0].wmClass = "Gimp";
+        open[2].wmClass = "gimp";
+        const auto grouped = Taskbar::groupWindows(open, true);
+        ARENTO_ASSERT(grouped.size() == 3 && grouped.first() == QList<unsigned long>({300, 302})
+                          && Taskbar::groupWindows(open, false).size() == 4,
+                      "Taakbalk: vensters van dezelfde app delen een knop, vensters zonder naam niet");
+        ARENTO_ASSERT(Taskbar::labelsFit(5, 900) && !Taskbar::labelsFit(6, 900), "Taakbalk: namen tonen zolang er plaats is");
+    }
+
+    // ---- Apps: Rekenmachine, Foto's, Kaarten, Kladblok, Terminal en weergaven van Verkenner ----
+    {
+        using namespace AppExtras;
+        auto unit = [](const QString &category, const QString &name) {
+            for (const UnitCategory &c : unitCategories()) {
+                for (const Unit &u : c.units) {
+                    if (c.name == category && u.name == name) return u;
+                }
+            }
+            return Unit{};
+        };
+        ARENTO_ASSERT(std::abs(convertUnit(unit("Temperatuur", "Celsius"), unit("Temperatuur", "Fahrenheit"), 100) - 212) < 1e-6
+                          && std::abs(convertUnit(unit("Lengte", "Mijl"), unit("Lengte", "Kilometer"), 1) - 1.609344) < 1e-9
+                          && std::abs(convertUnit(unit("Gegevens", "Gibibyte (1024)"), unit("Gegevens", "Mebibyte (1024)"), 2) - 2048) < 1e-9,
+                      "Rekenmachine: eenheden omrekenen");
+        QWidget *graph = graphCalculator(nullptr);
+        auto *formula = graph->findChild<QLineEdit *>("graphFormula1");
+        auto *graphInfo = graph->findChild<QLabel *>("graphInfo");
+        ARENTO_ASSERT(formula && graphInfo && graphInfo->text().isEmpty(), "Rekenmachine: grafiek begint met een geldige formule");
+        formula->setText("x + + )");
+        ARENTO_ASSERT(graphInfo->text().contains("y1"), "Rekenmachine: een foute formule wordt gemeld");
+        formula->setText("ln(x)");
+        ARENTO_ASSERT(graphInfo->text().isEmpty(), "Rekenmachine: ln(x) is geldig, ook zonder waarde bij 0");
+        graph->findChild<QLineEdit *>("graphFormula2")->setText("1");
+        ARENTO_ASSERT(graphInfo->text().contains("Snijpunten"), "Rekenmachine: snijpunten van twee grafieken");
+        delete graph;
+
+        QImage photo(200, 100, QImage::Format_RGB32);
+        photo.fill(Qt::blue);
+        const QImage straight = straighten(photo, 5);
+        ARENTO_ASSERT(straight.width() < 200 && straight.width() > 120 && std::abs(straight.width() / double(straight.height()) - 2.0) < 0.1
+                          && QColor(straight.pixel(0, 0)).blue() > 200 && straighten(photo, 0).size() == photo.size(),
+                      "Foto's: rechtzetten snijdt de lege hoeken weg");
+
+        const QPointF px = worldPixel(50.85, 4.35, 12);
+        const QPointF back = latLonAt(px, 12);
+        ARENTO_ASSERT(std::abs(back.x() - 4.35) < 1e-6 && std::abs(back.y() - 50.85) < 1e-6, "Kaarten: van plaats naar pixel en terug");
+        const Route route = parseOsrmRoute(R"({"routes":[{"distance":1200.5,"duration":90,"geometry":{"coordinates":[[4.1,50.1],[4.2,50.2]]}}]})");
+        ARENTO_ASSERT(route.points.size() == 2 && route.points.at(1) == QPointF(4.2, 50.2) && route.meters > 1200
+                          && parseOsrmRoute("geen json").points.isEmpty(), "Kaarten: route lezen");
+
+        ARENTO_ASSERT(thumbnailCommand("/a/b.MP4", "/t.png", 256).value(0) == "ffmpeg" && thumbnailCommand("/a/b.txt", "/t.png", 256).isEmpty()
+                          && ExplorerExtras::hasThumbnail("x.heic") && ExplorerExtras::hasThumbnail("x.PNG") && !ExplorerExtras::hasThumbnail("x.pdf"),
+                      "Verkenner: miniaturen van foto's en video's");
+
+        QString encoding;
+        const QString word = QStringLiteral("één");
+        for (const QString &name : QStringList{"UTF-8", "UTF-8 met BOM", "UTF-16 LE", "UTF-16 BE", "ISO-8859-1"}) {
+            ARENTO_ASSERT(NotepadAppV2::decodeText(NotepadAppV2::encodeText(word, name), &encoding) == word && encoding == name,
+                          ("Kladblok: codering " + name).toUtf8().constData());
+        }
+
+        const QString schemeBefore = TerminalView::colorScheme();
+        TerminalView::setColorScheme("Nord");
+        TerminalView::setColorScheme("bestaat niet");
+        ARENTO_ASSERT(TerminalView::colorScheme() == "Nord" && TerminalView::colorSchemes().size() >= 5, "Terminal: kleurenschema kiezen");
+        TerminalView::setColorScheme(schemeBefore);
+
+        QTemporaryDir viewDir;
+        Explorer viewEx(viewDir.path());
+        viewEx.setViewMode(5);
+        viewEx.stepViewMode(1);
+        ARENTO_ASSERT(viewEx.viewMode() == 5, "Verkenner: groter dan extra groot bestaat niet");
+        for (int i = 0; i < 20; ++i) viewEx.stepViewMode(-1);
+        ARENTO_ASSERT(viewEx.viewMode() == 7 && Explorer::viewModes().size() == 8, "Verkenner: Ctrl+muiswiel loopt langs alle weergaven");
+    }
+
+    // ---- Systeembeheer ----
+    {
+        using namespace SystemTools;
+        const auto points = parseTimeshiftList("Num     Name                 Tags  Description\n------\n0    >  2026-12-01_10-00-01  O     Voor Arento Update\n1    >  2026-12-02_10-00-01  D  \n");
+        ARENTO_ASSERT(points.size() == 2 && points.first().name == "2026-12-02_10-00-01" && points.first().comment.isEmpty()
+                          && points.last().comment == "Voor Arento Update", "Herstelpunten lezen");
+
+        ARENTO_ASSERT(taskId(QStringLiteral("Één back-up / dag!")) == "een-back-up-dag" && taskId("../..").isEmpty(), "Taakplanner: veilige bestandsnaam");
+        ScheduledTask task{"dag-100-2", "100%2 dag\nExecStart=x", "true", "Mon", QTime(7, 5)};
+        const QString timer = taskTimerUnit(task);
+        const ScheduledTask back = parseTaskTimer(task.id, timer);
+        ARENTO_ASSERT(timer.contains("OnCalendar=Mon *-*-* 07:05:00\n") && back.repeat == "Mon" && back.time == QTime(7, 5)
+                          && back.name == "100%2 dag ExecStart=x", "Taakplanner: wekelijkse taak");
+        ARENTO_ASSERT(taskServiceUnit(task).count("\nExecStart=") == 1 && taskServiceUnit(task).contains("taken/dag-100-2.sh\"")
+                          && taskServiceUnit(task).contains("Description=100%%2 dag"), "Taakplanner: een naam voegt geen opdracht toe");
+        task.repeat = "login";
+        ARENTO_ASSERT(parseTaskTimer(task.id, taskTimerUnit(task)).repeat == "login", "Taakplanner: bij aanmelden");
+
+        const auto updates = parseUpgradable("Listing...\nfirefox-esr/stable-security 128.5.0esr-1 amd64 [upgradable from: 128.4.0esr-1]\n");
+        ARENTO_ASSERT(updates.size() == 1 && updates.first().package == "firefox-esr" && updates.first().oldVersion == "128.4.0esr-1", "Updates apart kiezen");
+        ARENTO_ASSERT(isPortableSetting("theme/dark") && !isPortableSetting("security/pinHash") && !isPortableSetting("desktop/wallpaper")
+                          && !isPortableSetting("history/folder"), "Instellingen meenemen: zonder pincode en paden");
+
+        QTemporaryDir drive;
+        const QString root = drive.path() + "/geschiedenis";
+        const QString docs = QDir::homePath() + "/HistorieTest";
+        QDir().mkpath(docs);
+        QDir().mkpath(root + "/huidig/HistorieTest");
+        QDir().mkpath(root + "/versies/2026-01-02_03-04-05/HistorieTest");
+        const auto put = [](const QString &path, const QByteArray &text) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(text) == text.size();
+        };
+        put(docs + "/a.txt", "nieuwste tekst");
+        put(root + "/huidig/HistorieTest/a.txt", "oude tekst");
+        put(root + "/versies/2026-01-02_03-04-05/HistorieTest/a.txt", "oud");
+        ARENTO_ASSERT(historyVersions(docs + "/a.txt", root).size() == 2 && historyVersions("/etc/hosts", root).isEmpty()
+                          && historyVersions(docs + "/a.txt", QString()).isEmpty(), "Bestandsgeschiedenis: versies vinden");
+        const QStringList rsync = historyRsyncArgs(docs, root, "2026-01-02_03-04-05");
+        ARENTO_ASSERT(rsync.contains("--backup-dir=" + root + "/versies/2026-01-02_03-04-05/HistorieTest") && rsync.last() == root + "/huidig/HistorieTest/",
+                      "Bestandsgeschiedenis: gewijzigde bestanden worden bewaard");
+        const QDateTime later(QDate(2026, 12, 22), QTime(12, 0));
+        ARENTO_ASSERT(expiredVersions({"2026-01-02_03-04-05", "2026-12-20_00-00-00", "iets anders"}, later, 30) == QStringList{"2026-01-02_03-04-05"}
+                          && expiredVersions({"2026-01-02_03-04-05"}, later, 0).isEmpty(), "Bestandsgeschiedenis: alleen oude versies weg");
+
+        ARENTO_ASSERT(SystemGuard::isFinishedDownload("setup.exe") && !SystemGuard::isFinishedDownload("film.mkv.part")
+                          && !SystemGuard::isFinishedDownload("x.crdownload"), "Downloads: wachten tot het bestand klaar is");
+        ARENTO_ASSERT(SettingsExtra::autoSaverStep(true, 19, 20, false, false) == 1 && SettingsExtra::autoSaverStep(false, 19, 20, true, true) == 0
+                          && SettingsExtra::autoSaverStep(false, 19, 20, true, false) == -1 && SettingsExtra::autoSaverStep(true, 50, 20, false, false) == -1,
+                      "Energiebesparing gaat vanzelf aan en uit");
+        for (QWidget *w : {cleanupPage(), taskSchedulerPage(), optionalPartsPage(), restorePointsPage(), usbDevicesPage(), privacyLogPage()}) {
+            ARENTO_ASSERT(!w->findChildren<QLabel *>().isEmpty(), "Systeembeheer: pagina opent");
+            delete w;
+        }
+    }
+
+    // ---- Toegankelijkheid, gaming en AI ----
+    {
+        const Assist::SpeechEngine whisper{"whisper-cli", "/m/ggml-base.bin"};
+        ARENTO_ASSERT(whisper.ready() && !(Assist::SpeechEngine{"whisper-cli", ""}).ready() && !Assist::SpeechEngine().ready()
+                          && Assist::transcribeArgs(whisper, "/t/a.wav", "nl").join(' ') == "-m /m/ggml-base.bin -l nl -nt -f /t/a.wav",
+                      "Spraak: alleen klaar met een taalmodel");
+        QTemporaryDir icons;
+        QDir().mkpath(icons.path() + "/Groot Zwart/cursors");
+        QDir().mkpath(icons.path() + "/Papirus/apps");
+        QDir().mkpath(icons.path() + "/fout'$(x)/cursors");
+        ARENTO_ASSERT(Assist::cursorThemes({icons.path()}) == QStringList{"Groot Zwart"}, "Muisaanwijzer: alleen echte en veilige stijlen");
+        ARENTO_ASSERT(!A11yI18n::setCursorTheme("a'; rm x") && A11yI18n::setCursorTheme("Groot Zwart") && A11yI18n::setCursorSize(48), "Muisaanwijzer: stijl opslaan");
+        QFile env(QDir::homePath() + "/.config/arento/cursor.env");
+        ARENTO_ASSERT(env.open(QIODevice::ReadOnly) && env.readAll() == "export XCURSOR_SIZE=48\nexport XCURSOR_THEME='Groot Zwart'\n",
+                      "Muisaanwijzer: grootte en stijl samen");
+        A11yI18n::setCursorTheme(QString());
+
+        Gaming::CaptureOptions capture;
+        capture.microphone = true;
+        ARENTO_ASSERT(Gaming::captureArgs(capture, "1920x1080", ":0+0,0").contains("[geluid]")
+                          && !Gaming::captureArgs({30, 23, false, false, 30}, "1x1", ":0").contains("pulse"), "Opname: geluid en microfoon");
+        GamingPro::GameLaunchProfile prof;
+        prof.gameId = "proef-spel";
+        prof.gamescopeWidth = 1280;
+        prof.gamescopeHeight = 720;
+        prof.fpsLimit = 60;
+        GamingPro::saveGameLaunchProfile(prof);
+        ARENTO_ASSERT(GamingPro::hasGameLaunchProfile("proef-spel")
+                          && GamingPro::gamescopeArgs(prof, QSize(1920, 1080)).join(' ') == "-w 1280 -h 720 -W 1920 -H 1080 -f -F fsr -r 60 --",
+                      "Spelprofiel: gamescope");
+        GamingPro::removeGameLaunchProfile("proef-spel");
+        ARENTO_ASSERT(!GamingPro::hasGameLaunchProfile("proef-spel"), "Spelprofiel verwijderen");
+    }
+
+    // ---- Snap Assist, Start, vergrendelscherm en schermbeveiliging ----
+    {
+        using W = WinWindow;
+        ARENTO_ASSERT(WindowSnap::remaining(W::SnapLeft) == QList<W::SnapZone>{W::SnapRight}
+                          && (WindowSnap::remaining(W::SnapBottomRight) == QList<W::SnapZone>{W::SnapBottomLeft, W::SnapTopLeft, W::SnapTopRight})
+                          && WindowSnap::remaining(W::SnapCenterThird).size() == 2 && WindowSnap::remaining(W::SnapNone).isEmpty(),
+                      "Snap Assist vult alle plaatsen");
+        ARENTO_ASSERT(ShellExtras::appCategory("Network;Game;") == "Games" && ShellExtras::appCategory("Network;WebBrowser;") == "Internet"
+                          && ShellExtras::appCategory("") == "Overige", "Start: apps per categorie");
+        const QString titles = "Filename Type Size Used Priority\n";
+        ARENTO_ASSERT(ShellExtras::canHibernate("freeze mem disk", titles + "/dev/sda3 partition 1 0 -2\n")
+                          && !ShellExtras::canHibernate("freeze mem disk", titles + "/dev/zram0 partition 1 0 100\n")
+                          && !ShellExtras::canHibernate("freeze mem", titles + "/dev/sda3 partition 1 0 -2\n"), "Sluimerstand alleen als het kan");
+        ARENTO_ASSERT(ScreenSaverWindow::isDue(300000, 5, false, false) && !ScreenSaverWindow::isDue(300000, 5, true, false)
+                          && !ScreenSaverWindow::isDue(300000, 0, false, false) && !ScreenSaverWindow::isDue(300000, 5, false, true),
+                      "Schermbeveiliging: niet bij video of een vergrendeld scherm");
+        ARENTO_ASSERT(LockInfoPanel::notificationText({"Mail", "Chat", "Mail"}) == "Chat (1)   Mail (2)", "Vergrendelscherm: alleen de app en het aantal");
+        const QString folderPin = "path:" + QDir::homePath();
+        ARENTO_ASSERT(AppIndex::nameForPinId(folderPin) == QFileInfo(QDir::homePath()).fileName() && !AppIndex::iconForPinId(folderPin, 32).isNull(),
+                      "Start: map vastmaken");
+        for (const auto &f : ShellExtras::footerFolders())
+            ARENTO_ASSERT(f.id == "settings" || !ShellExtras::footerFolderPath(f.id).isEmpty(), "Start: map naast de aan/uit-knop");
+        ARENTO_ASSERT((ShellExtras::keyRepeatArgs(250, 35) == QStringList{"r", "rate", "250", "35"})
+                          && (ShellExtras::keyRepeatArgs(1, 999) == QStringList{"r", "rate", "150", "60"}), "Toetsenbord: herhaling binnen grenzen");
+        ARENTO_ASSERT(ShellExtras::osdPosition("", QSize(1000, 800), QSize(200, 50)) == QPoint(400, 678)
+                          && ShellExtras::osdPosition("top", QSize(1000, 800), QSize(200, 50)) == QPoint(400, 24)
+                          && ShellExtras::osdPosition("topleft", QSize(1000, 800), QSize(200, 50)) == QPoint(24, 24), "Volumemelding: plaats kiezen");
+        const QStringList alarm = ClockApp::buildSystemdAlarmArgs("07:30", "Sport");
+        ARENTO_ASSERT(alarm.contains("sh") && alarm.last() == "Sport" && alarm.at(alarm.size() - 3).contains("9 minuten uitstellen"),
+                      "Klok: een alarm kan worden uitgesteld");
+        ARENTO_ASSERT(ShellIpc::isKnownSetting("shortcut") && ShellIpc::isKnownSetting("pinStart"), "Wayland: sneltoetsen via D-Bus");
+    }
+
+    // ---- Instellingen: extra kaarten ----
+    {
+        using namespace SettingsExtra;
+        ARENTO_ASSERT(isIpv4("192.168.1.1") && !isIpv4("192.168.1") && !isIpv4("192.168.1.256") && !isIpv4("192.168.01.1")
+                          && isIpv4WithPrefix("10.0.0.2/8") && !isIpv4WithPrefix("10.0.0.2") && !isIpv4WithPrefix("10.0.0.2/33"),
+                      "Netwerk: controle van IPv4-adressen");
+        QString error;
+        const QStringList manual = ipv4ModifyArgs({true, "192.168.1.20/24", "192.168.1.1", "1.1.1.1, 9.9.9.9"}, &error);
+        ARENTO_ASSERT(error.isEmpty() && manual.value(1) == "manual" && manual.contains("1.1.1.1,9.9.9.9") && manual.last() == "yes",
+                      "Netwerk: vast adres met eigen DNS");
+        const QStringList automatic = ipv4ModifyArgs({false, "onzin", "", ""}, &error);
+        ARENTO_ASSERT(automatic.value(1) == "auto" && !automatic.contains("onzin") && automatic.last() == "no", "Netwerk: automatisch wist het vaste adres");
+        ARENTO_ASSERT(ipv4ModifyArgs({true, "192.168.1.20", "", ""}, &error).isEmpty() && !error.isEmpty()
+                          && ipv4ModifyArgs({false, "", "", "dns.example"}, &error).isEmpty(), "Netwerk: foute invoer wordt geweigerd");
+        ARENTO_ASSERT(parseNmcliFields("ipv4.method:auto\n802-11-wireless.cloned-mac-address:AA:BB\n").value("802-11-wireless.cloned-mac-address") == "AA:BB",
+                      "Netwerk: een waarde kan dubbele punten bevatten");
+        const auto rules = parseUfwRules("Status: active\n\n     To    Action   From\n[ 1] 22/tcp   ALLOW IN    Anywhere\n[12] 80   DENY IN   Anywhere (v6)\n");
+        ARENTO_ASSERT(rules.size() == 2 && rules.last().number == 12 && rules.first().text.startsWith("[ 1] 22/tcp"), "Firewall: regels lezen");
+        ARENTO_ASSERT(ufwAddArgs(true, "8080", "tcp") == QStringList({"/usr/sbin/ufw", "allow", "8080/tcp"}) && ufwAddArgs(false, "53", "TCP en UDP").last() == "53"
+                          && ufwAddArgs(true, "70000", "tcp").isEmpty() && ufwAddArgs(true, "--reset", "tcp").isEmpty(), "Firewall: alleen geldige poorten");
+        ARENTO_ASSERT(isDarkAt(QTime(23, 0), QTime(20, 0), QTime(7, 0)) && isDarkAt(QTime(6, 59), QTime(20, 0), QTime(7, 0))
+                          && !isDarkAt(QTime(7, 0), QTime(20, 0), QTime(7, 0)) && !isDarkAt(QTime(9, 0), QTime(8, 0), QTime(8, 0)), "Donker op vaste tijden");
+        ARENTO_ASSERT(nextPicture({"a", "b"}, "b") == "a" && nextPicture({"a", "b"}, "x") == "a" && nextPicture({}, "a").isEmpty(), "Diavoorstelling: volgorde");
+        ARENTO_ASSERT(localeEnv("nl_BE.utf8").contains("LC_TIME=nl_BE.utf8\n") && localeEnv("nl_BE; rm x").isEmpty(), "Regionale notatie");
+        ARENTO_ASSERT(sleepIsDue(600000, 10, false) && !sleepIsDue(600000, 10, true) && !sleepIsDue(600000, 0, false), "Slaapstand na inactiviteit");
+        const QDateTime noon(QDate(2026, 12, 22), QTime(12, 0), QTimeZone::utc());
+        ARENTO_ASSERT(extraClockLines(noon, {"Asia/Tokyo", "", "Nergens/Niets"}).size() == 1
+                          && extraClockLines(noon, {"Asia/Tokyo"}).first().endsWith("21:00"), "Extra klokken");
     }
 
     // ---- Instellingen: updategeschiedenis, bekende netwerken, muisaanwijzer ----

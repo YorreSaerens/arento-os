@@ -1,4 +1,5 @@
 #include "accessibility.h"
+#include "assist.h"
 #include <QTemporaryDir>
 #include <memory>
 #include "theme.h"
@@ -98,7 +99,17 @@ void MagnifierOverlay::toggleOpen()
         m_timer->stop();
         hide();
     } else {
-        move(440, 40);
+        const QSettings cfg("Arento", "ArentoOS");
+        m_docked = cfg.value("a11y/magnifierDocked", 0).toInt() == 1;
+        m_invert = cfg.value("a11y/magnifierInvert", 0).toInt() == 1;
+        QScreen *scr = QGuiApplication::primaryScreen();
+        const QRect sg = scr ? scr->geometry() : QRect(0, 0, 1280, 800);
+        if (m_docked)
+            setFixedSize(sg.width(), qMax(200, sg.height() / 3));
+        else
+            setFixedSize(400, 260);
+        m_canvas->setFixedSize(width() - 16, height() - 48);
+        move(m_docked ? sg.topLeft() : QPoint(440, 40));
         show();
         raise();
         m_timer->start();
@@ -132,8 +143,15 @@ void MagnifierOverlay::captureFrame()
     const int srcW = qMin(sg.width(), qMax(32, qRound(m_canvas->width() / m_zoom)));
     const int srcH = qMin(sg.height(), qMax(24, qRound(m_canvas->height() / m_zoom)));
     const int sx = qBound(sg.left(), cur.x() - srcW / 2, qMax(sg.left(), sg.right() - srcW));
-    const int sy = qBound(sg.top(), cur.y() - srcH / 2, qMax(sg.top(), sg.bottom() - srcH));
-    const QPixmap shot = scr->grabWindow(0, sx - sg.x(), sy - sg.y(), srcW, srcH);
+    // The docked view starts below itself, or it would show its own picture
+    const int top = m_docked && geometry().intersects(sg) ? qMin(geometry().bottom() + 1, sg.bottom() - srcH) : sg.top();
+    const int sy = qBound(top, cur.y() - srcH / 2, qMax(top, sg.bottom() - srcH));
+    QPixmap shot = scr->grabWindow(0, sx - sg.x(), sy - sg.y(), srcW, srcH);
+    if (m_invert && !shot.isNull()) {
+        QImage image = shot.toImage();
+        image.invertPixels();
+        shot = QPixmap::fromImage(image);
+    }
     if (!shot.isNull())
         m_canvas->setPixmap(shot.scaled(m_canvas->size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
 }
@@ -146,7 +164,7 @@ void MagnifierOverlay::mousePressEvent(QMouseEvent *e)
 
 void MagnifierOverlay::mouseMoveEvent(QMouseEvent *e)
 {
-    if (e->buttons() & Qt::LeftButton)
+    if ((e->buttons() & Qt::LeftButton) && !m_docked)
         move(e->globalPosition().toPoint() - m_dragOffset);
 }
 
@@ -368,29 +386,13 @@ QString LiveCaptionsBar::cleanTranscriptLine(const QString &raw)
 
 void LiveCaptionsBar::startCaptureLoop()
 {
-    // Detect local whisper.cpp or Vosk CLI
-    const QString whisperBin = !QStandardPaths::findExecutable("whisper-cli").isEmpty()
-        ? "whisper-cli" : QStandardPaths::findExecutable("whisper-cpp");
-    const QString voskBin = QStandardPaths::findExecutable("vosk-transcriber");
-
-    if (!whisperBin.isEmpty()) {
-        m_engine = whisperBin;
-        const QStringList candidates = {
-            QDir::homePath() + "/.local/share/arento/models/ggml-base.bin",
-            QDir::homePath() + "/.local/share/arento/models/ggml-tiny.bin",
-            "/usr/share/whisper/ggml-base.bin"
-        };
-        for (const QString &c : candidates) {
-            if (QFile::exists(c)) { m_modelPath = c; break; }
-        }
-    } else if (!voskBin.isEmpty()) {
-        m_engine = voskBin;
-    } else {
-        m_engine.clear();
-    }
-
+    const Assist::SpeechEngine found = Assist::speechEngine();
+    m_engine = found.ready() ? found.program : QString();
+    m_modelPath = found.model;
     if (m_engine.isEmpty()) {
-        m_text->setText(tr("Liveondertiteling (PipeWire): installeer 'whisper-cli' of 'vosk-transcriber' + model in ~/.local/share/arento/models/ voor 100% lokale spraakherkenning."));
+        m_text->setText(found.program.isEmpty()
+            ? tr("Voor liveondertitels is 'whisper-cli' of 'vosk-transcriber' nodig. Er is nog geen van beide geïnstalleerd.")
+            : tr("Download eerst een taalmodel bij Instellingen, Toegankelijkheid."));
         return;
     }
     m_text->setText(tr("Luistert live naar PipeWire-systeemaudio (%1)...").arg(QFileInfo(m_engine).fileName()));
@@ -416,25 +418,21 @@ void LiveCaptionsBar::captureAndTranscribeChunk()
     // Capture 4s of PipeWire/PulseAudio monitor source (16kHz mono PCM); pass wav via $1 (no shell interpolation)
     const QString recScript = QStringLiteral(
         "MON=$(pactl get-default-sink 2>/dev/null).monitor; "
-        "if command -v ffmpeg >/dev/null 2>&1; then "
+        "if [ \"$2\" = 1 ] && command -v ffmpeg >/dev/null 2>&1; then "
+        "  ffmpeg -y -f pulse -i \"$MON\" -f pulse -i default -filter_complex amix=inputs=2:duration=first -t 4 -ar 16000 -ac 1 -- \"$1\" >/dev/null 2>&1; "
+        "elif command -v ffmpeg >/dev/null 2>&1; then "
         "  ffmpeg -y -f pulse -i \"$MON\" -t 4 -ar 16000 -ac 1 -- \"$1\" >/dev/null 2>&1; "
         "elif command -v arecord >/dev/null 2>&1; then "
         "  arecord -d 4 -r 16000 -c 1 -f S16_LE -q -- \"$1\"; "
         "fi");
 
-    AsyncProc::run("sh", {"-c", recScript, "arento-captions", wav}, this, [self, tmpDir, wav](int code, const QString &, const QString &) {
+    AsyncProc::run("sh", {"-c", recScript, "arento-captions", wav, QSettings("Arento", "ArentoOS").value("a11y/captionMic", 0).toInt() == 1 ? "1" : "0"}, this, [self, tmpDir, wav](int code, const QString &, const QString &) {
         if (!self || !self->isVisible()) return;
         if (code != 0 || !QFile::exists(wav)) {
             self->m_busy = false;
             return;
         }
-        QStringList args;
-        if (self->m_engine.contains("whisper")) {
-            if (!self->m_modelPath.isEmpty()) args << "-m" << self->m_modelPath;
-            args << "-l" << "auto" << "-nt" << "-f" << wav;
-        } else {
-            args << "-i" << wav;
-        }
+        const QStringList args = Assist::transcribeArgs({self->m_engine, self->m_modelPath}, wav, QString());
         AsyncProc::run(self->m_engine, args, self, [self, tmpDir](int, const QString &out, const QString &) {
             if (!self) return;
             self->m_busy = false;
@@ -451,7 +449,15 @@ void LiveCaptionsBar::toggleOpen(const QSize &desktopSize)
         stopCaptureLoop();
         hide();
     } else {
-        move((desktopSize.width() - width()) / 2, 18);
+        const QSettings cfg("Arento", "ArentoOS");
+        const int px = cfg.value("a11y/captionSize", 16).toInt();
+        const QString style = cfg.value("a11y/captionStyle").toString();
+        setFixedSize(qMin(desktopSize.width() - 40, 560 + px * 12), 44 + px * 3);
+        setStyleSheet(QString("LiveCaptionsBar { background: %1; border: 1px solid #334155; border-radius: 12px; }")
+                          .arg(style == QLatin1String("Zwart op wit") ? "#ffffff" : "rgba(18, 20, 26, 235)"));
+        m_text->setStyleSheet(Assist::captionStyleSheet(style, px));
+        const bool bottom = cfg.value("a11y/captionBottom", 0).toInt() == 1;
+        move((desktopSize.width() - width()) / 2, bottom ? desktopSize.height() - height() - 70 : 18);
         show();
         raise();
         startCaptureLoop();
@@ -829,6 +835,43 @@ void setStickyKeys(bool on)
         return;
     XkbChangeEnabledControls(dpy, XkbUseCoreKbd, XkbStickyKeysMask, on ? XkbStickyKeysMask : 0);
     XFlush(dpy);
+    XCloseDisplay(dpy);
+}
+
+void applyKeyControls()
+{
+    const QSettings cfg("Arento", "ArentoOS");
+    const int slow = qBound(0, cfg.value("accessibility/slowKeysMs", 0).toInt(), 5000);
+    const int bounce = qBound(0, cfg.value("accessibility/bounceKeysMs", 0).toInt(), 5000);
+    Display *dpy = XOpenDisplay(nullptr);
+    if (!dpy)
+        return;
+    if (XkbDescPtr desc = XkbGetMap(dpy, 0, XkbUseCoreKbd)) {
+        if (XkbGetControls(dpy, XkbAllControlsMask, desc) == Success && desc->ctrls) {
+            const auto set = [desc](unsigned int mask, bool on) {
+                if (on)
+                    desc->ctrls->enabled_ctrls |= mask;
+                else
+                    desc->ctrls->enabled_ctrls &= ~mask;
+            };
+            set(XkbStickyKeysMask, cfg.value("accessibility/stickyKeys", false).toBool());
+            set(XkbSlowKeysMask, slow > 0);
+            set(XkbBounceKeysMask, bounce > 0);
+            set(XkbMouseKeysMask | XkbMouseKeysAccelMask, cfg.value("accessibility/mouseKeys", false).toBool());
+            unsigned long changed = XkbControlsEnabledMask;
+            if (slow > 0) {
+                desc->ctrls->slow_keys_delay = static_cast<unsigned short>(slow);
+                changed |= XkbSlowKeysMask;
+            }
+            if (bounce > 0) {
+                desc->ctrls->debounce_delay = static_cast<unsigned short>(bounce);
+                changed |= XkbBounceKeysMask;
+            }
+            XkbSetControls(dpy, changed, desc);
+        }
+        XkbFreeKeyboard(desc, 0, True);
+    }
+    XSync(dpy, False);
     XCloseDisplay(dpy);
 }
 

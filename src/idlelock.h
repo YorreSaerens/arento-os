@@ -79,6 +79,7 @@ public:
     qint64 lockedSeconds() const;
     void simulateActivity();
     bool isInhibited() const;
+    bool activeWindowFullscreen() const;
     int screenOffMinutes() const { return m_screenOffMin; }
     int lockAfterMinutes() const { return m_lockMin; }
 
@@ -86,6 +87,7 @@ signals:
     void lockRequested();
     void unlockRequested();
     void lockedChanged(bool locked);
+    void idleTick(qint64 idleMs, bool inhibited); // every few seconds
 
 private slots:
     void onPrepareForSleep(bool start);
@@ -105,7 +107,6 @@ private:
     void pollWaylandIdle();
     void pollXprintidle();
     qint64 serverIdleMs() const;
-    bool activeWindowFullscreen() const;
 
     struct X11State;
     X11State *x = nullptr;
@@ -118,6 +119,8 @@ private:
     qint64 m_lockedSinceMs = 0;
     int m_screenOffMin = 10;
     int m_lockMin = 15;
+    int m_sleepMin = 0;
+    bool m_sleepFired = false; // once per idle period: waking up does not reset the idle time
     bool m_locked = false;
     bool m_screenIsOff = false;
     bool m_lockFired = false;

@@ -1,4 +1,5 @@
 #include "appindex.h"
+#include <QFileIconProvider>
 #include <cmath>
 #include "icons.h"
 #include "pluginapi.h"
@@ -10,6 +11,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QMimeDatabase>
 #include <QReadWriteLock>
 #include <QStandardPaths>
 #include <QRegularExpression>
@@ -117,11 +119,12 @@ QList<DesktopAppEntry> scanApplicationDirs(const QStringList &dirs)
                 }
                 if (ln.startsWith("Name=") && e.name.isEmpty()) e.name = ln.mid(5).trimmed();
                 else if (ln.startsWith("Comment=") && e.comment.isEmpty()) e.comment = ln.mid(8).trimmed();
-                else if (ln.startsWith("Exec=") && e.execCmd.isEmpty()) e.execCmd = cleanExec(ln.mid(5));
+                else if (ln.startsWith("Exec=") && e.execCmd.isEmpty()) { e.rawExec = ln.mid(5).trimmed(); e.execCmd = cleanExec(e.rawExec); }
                 else if (ln.startsWith("Icon=") && e.iconName.isEmpty()) e.iconName = ln.mid(5).trimmed();
                 else if (ln.startsWith("Categories=")) e.categories = ln.mid(11).trimmed();
                 else if (ln.startsWith("Path=") && e.workingDir.isEmpty()) e.workingDir = decodeDesktopString(ln.mid(5).trimmed());
                 else if (ln == "Terminal=true") e.terminal = true;
+                else if (ln.startsWith("MimeType=")) e.mimeTypes = ln.mid(9).trimmed().split(';', Qt::SkipEmptyParts);
                 else if (ln.startsWith("StartupWMClass=")) e.startupWmClass = ln.mid(15).trimmed();
             }
             if (!hidden && !e.name.isEmpty() && !e.execCmd.isEmpty() && !seenNames.contains(e.name.toLower() + '\n' + e.execCmd)) {
@@ -182,6 +185,57 @@ void launchApp(const DesktopAppEntry &app)
     QProcess::startDetached(prog, parts, dir);
 }
 
+QStringList launchCommand(const DesktopAppEntry &app, const QStringList &files)
+{
+    QStringList out;
+    bool placed = false;
+    for (const QString &part : QProcess::splitCommand(app.rawExec.isEmpty() ? app.execCmd : app.rawExec)) {
+        if (part == "%f" || part == "%F" || part == "%u" || part == "%U") {
+            out << files;
+            placed = true;
+        } else if (part == "@@" || part == "@@u") {
+            // Markers of Flatpak around the file: they only work together with "%f" between them
+            out << part;
+        } else {
+            const QString plain = cleanExec(part);
+            if (!plain.isEmpty() || part.isEmpty())
+                out << plain;
+        }
+    }
+    if (!placed)
+        out << files;
+    if (app.terminal && !out.isEmpty())
+        out = QStringList{"x-terminal-emulator", "-e"} + out;
+    return out;
+}
+
+void launchApp(const DesktopAppEntry &app, const QStringList &files)
+{
+    QStringList parts = launchCommand(app, files);
+    if (parts.isEmpty())
+        return;
+    const QString prog = parts.takeFirst();
+    QProcess::startDetached(prog, parts, QDir(app.workingDir).exists() ? app.workingDir : QString());
+}
+
+QList<DesktopAppEntry> appsForMimeType(const QString &mimeType, const QList<DesktopAppEntry> &apps)
+{
+    QStringList wanted{mimeType};
+    wanted += QMimeDatabase().mimeTypeForName(mimeType).allAncestors(); // C++ source is also plain text
+    wanted.removeAll(QStringLiteral("application/octet-stream")); // every file is one
+    QList<DesktopAppEntry> out;
+    QSet<QString> seen;
+    for (const QString &type : std::as_const(wanted)) {
+        for (const DesktopAppEntry &app : apps) {
+            if (app.mimeTypes.contains(type, Qt::CaseInsensitive) && !seen.contains(app.desktopFile)) {
+                seen.insert(app.desktopFile);
+                out << app;
+            }
+        }
+    }
+    return out;
+}
+
 static const QLatin1String kInstalledAppPrefix("desktop:");
 
 QString pinIdForApp(const DesktopAppEntry &app)
@@ -215,11 +269,15 @@ QString nameForPinId(const QString &pinId)
         if (b.id == pinId)
             return b.name;
     }
+    if (pinId.startsWith(QLatin1String("path:"))) // a file or folder on Start
+        return QFileInfo(pinId.mid(5)).fileName();
     return pinId;
 }
 
 QIcon iconForPinId(const QString &pinId, int size)
 {
+    if (pinId.startsWith(QLatin1String("path:")))
+        return QFileIconProvider().icon(QFileInfo(pinId.mid(5)));
     return isInstalledAppId(pinId) ? iconForApp(appForPinId(pinId), size) : WinIcons::forAppId(pinId, size);
 }
 

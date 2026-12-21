@@ -2514,45 +2514,157 @@ void NotificationCalendarPopup::refreshAgendaAndClocks()
     }
 }
 
-void NotificationCalendarPopup::addNotification(const QString &appName, const QString &title, const QString &body, uint dbusId)
+QWidget *NotificationCalendarPopup::notificationGroup(const QString &appName, const QIcon &icon)
 {
-    if (!m_notifListBox) return;
-    auto *vl = qobject_cast<QVBoxLayout *>(m_notifListBox->layout());
-    if (!vl) return;
+    auto *vl = static_cast<QVBoxLayout *>(m_notifListBox->layout());
+    for (int i = 0; i < vl->count(); ++i) {
+        QWidget *group = vl->itemAt(i)->widget();
+        if (group && group->property("notifApp").toString().compare(appName, Qt::CaseInsensitive) == 0) {
+            vl->removeWidget(group);
+            vl->insertWidget(0, group); // the app with the newest notification comes first
+            return group;
+        }
+    }
+    auto *group = new QWidget(m_notifListBox);
+    group->setProperty("notifApp", appName);
+    auto *gl = new QVBoxLayout(group);
+    gl->setContentsMargins(0, 0, 0, 4);
+    gl->setSpacing(4);
+    auto *header = new QHBoxLayout;
+    header->setSpacing(6);
+    auto *iconLbl = new QLabel(group);
+    iconLbl->setPixmap((icon.isNull() ? WinIcons::fluentGlyph("app", 16) : icon).pixmap(16, 16));
+    auto *nameLbl = new QLabel(group);
+    nameLbl->setTextFormat(Qt::PlainText);
+    nameLbl->setText(appName);
+    nameLbl->setStyleSheet("font-size: 11px; font-weight: 600; color: #71717a; background: transparent;");
+    auto *clearBtn = new QPushButton("\u2715", group);
+    clearBtn->setFixedSize(20, 20);
+    clearBtn->setToolTip("Meldingen van deze app wissen");
+    clearBtn->setAccessibleName("Meldingen van " + appName + " wissen");
+    clearBtn->setStyleSheet("QPushButton { border: none; background: transparent; font-size: 10px; padding: 0; color: #71717a; }");
+    connect(clearBtn, &QPushButton::clicked, this, [this, group] {
+        const auto items = group->findChildren<QWidget *>("notifItem", Qt::FindDirectChildrenOnly);
+        for (QWidget *item : items) {
+            const uint id = item->property("dbusId").toUInt();
+            dropNotificationItem(item);
+            if (id > 0)
+                emit notificationDismissed(id);
+        }
+    });
+    header->addWidget(iconLbl);
+    header->addWidget(nameLbl, 1);
+    header->addWidget(clearBtn);
+    gl->addLayout(header);
+    vl->insertWidget(0, group);
+    return group;
+}
 
-    auto *item = new QWidget(m_notifListBox);
-    item->setStyleSheet("QWidget { background: rgba(128,128,128,22); border-radius: 8px; }");
+void NotificationCalendarPopup::dropNotificationItem(QWidget *item)
+{
+    QWidget *group = item->parentWidget();
+    item->setObjectName(QString()); // deleteLater() keeps it a child for now
+    item->hide();
+    item->deleteLater();
+    m_notifCount = qMax(0, m_notifCount - 1);
+    if (group && group->findChildren<QWidget *>("notifItem", Qt::FindDirectChildrenOnly).isEmpty()) {
+        m_notifListBox->layout()->removeWidget(group);
+        group->hide();
+        group->deleteLater();
+    }
+    rebuildNotifEmptyState();
+}
+
+void NotificationCalendarPopup::removeNotification(uint dbusId)
+{
+    if (dbusId == 0 || !m_notifListBox)
+        return;
+    for (QWidget *item : m_notifListBox->findChildren<QWidget *>("notifItem")) {
+        if (item->property("dbusId").toUInt() == dbusId) {
+            dropNotificationItem(item);
+            return;
+        }
+    }
+}
+
+bool NotificationCalendarPopup::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::MouseButtonRelease && watched->objectName() == QLatin1String("notifItem")
+        && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+        emit notificationActivated(watched->property("dbusId").toUInt(), watched->property("notifApp").toString());
+        return true;
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void NotificationCalendarPopup::addNotification(const QString &appName, const QString &title, const QString &body, uint dbusId,
+                                                const NotificationButtons &buttons, const QIcon &icon)
+{
+    if (!m_notifListBox || !qobject_cast<QVBoxLayout *>(m_notifListBox->layout()))
+        return;
+    removeNotification(dbusId); // a new version replaces the old one
+
+    QWidget *group = notificationGroup(appName, icon);
+    auto *item = new QWidget(group);
+    item->setObjectName("notifItem");
+    item->setAttribute(Qt::WA_StyledBackground, true);
+    item->setProperty("dbusId", dbusId);
+    item->setProperty("notifApp", appName);
+    item->setCursor(Qt::PointingHandCursor);
+    item->installEventFilter(this);
+    item->setStyleSheet("QWidget#notifItem { background: rgba(128,128,128,22); border-radius: 8px; }"
+                        "QWidget#notifItem:hover { background: rgba(128,128,128,40); }");
     auto *il = new QVBoxLayout(item);
     il->setContentsMargins(10, 6, 10, 6);
     il->setSpacing(2);
 
     auto *top = new QHBoxLayout();
-    auto *appLbl = new QLabel(QString("<b>%1</b>  •  %2").arg(appName.toHtmlEscaped(), QTime::currentTime().toString("HH:mm")), item);
-    appLbl->setStyleSheet("font-size: 10px; color: #71717a; background: transparent;");
+    auto *tLbl = new QLabel(item);
+    tLbl->setTextFormat(Qt::PlainText);
+    tLbl->setText(title);
+    tLbl->setWordWrap(true);
+    tLbl->setStyleSheet("font-size: 12px; font-weight: 600; background: transparent;");
+    auto *timeLbl = new QLabel(QTime::currentTime().toString("HH:mm"), item);
+    timeLbl->setStyleSheet("font-size: 10px; color: #71717a; background: transparent;");
     auto *xBtn = new QPushButton("\u2715", item);
     xBtn->setFixedSize(18, 18);
+    xBtn->setAccessibleName("Melding wissen");
     xBtn->setStyleSheet("QPushButton { border: none; background: transparent; font-size: 10px; padding: 0; }");
     connect(xBtn, &QPushButton::clicked, this, [this, item, dbusId] {
-        item->deleteLater();
-        m_notifCount = qMax(0, m_notifCount - 1);
-        rebuildNotifEmptyState();
+        dropNotificationItem(item);
         if (dbusId > 0)
             emit notificationDismissed(dbusId);
     });
-    top->addWidget(appLbl, 1);
-    top->addWidget(xBtn);
-
-    auto *tLbl = new QLabel(QString("<b>%1</b>").arg(title.toHtmlEscaped()), item);
-    tLbl->setStyleSheet("font-size: 12px; background: transparent;");
-    auto *bLbl = new QLabel(body, item);
-    bLbl->setTextFormat(Qt::PlainText);
-    bLbl->setWordWrap(true);
-    bLbl->setStyleSheet("font-size: 11px; color: #71717a; background: transparent;");
+    top->addWidget(tLbl, 1);
+    top->addWidget(timeLbl, 0, Qt::AlignTop);
+    top->addWidget(xBtn, 0, Qt::AlignTop);
     il->addLayout(top);
-    il->addWidget(tLbl);
-    if (!body.isEmpty()) il->addWidget(bLbl);
+    if (!body.isEmpty()) {
+        auto *bLbl = new QLabel(item);
+        bLbl->setTextFormat(Qt::PlainText);
+        bLbl->setText(body);
+        bLbl->setWordWrap(true);
+        bLbl->setStyleSheet("font-size: 11px; color: #71717a; background: transparent;");
+        il->addWidget(bLbl);
+    }
+    if (!buttons.isEmpty()) {
+        auto *row = new QHBoxLayout;
+        row->setSpacing(6);
+        for (const auto &button : buttons) {
+            auto *btn = new QPushButton(QString(button.second).replace('&', "&&"), item);
+            btn->setObjectName("notifAction");
+            btn->setStyleSheet("QPushButton { border: 1px solid rgba(128,128,128,70); border-radius: 4px; padding: 4px 8px;"
+                               " font-size: 11px; background: rgba(128,128,128,24); }"
+                               "QPushButton:hover { background: rgba(128,128,128,48); }");
+            connect(btn, &QPushButton::clicked, this, [this, dbusId, key = button.first] {
+                emit notificationActionInvoked(dbusId, key);
+            });
+            row->addWidget(btn, 1);
+        }
+        il->addLayout(row);
+    }
 
-    vl->insertWidget(0, item);
+    static_cast<QVBoxLayout *>(group->layout())->insertWidget(1, item); // below the app name
     ++m_notifCount;
 
     // Persist recent notifications across restarts (up to 20 entries)

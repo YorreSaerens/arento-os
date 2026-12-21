@@ -1,4 +1,5 @@
 #include "startmenu.h"
+#include "shellextras.h"
 #include "useraccount.h"
 #include "icons.h"
 #include "acrylic.h"
@@ -420,6 +421,15 @@ StartMenu::StartMenu(QWidget *parent)
     connect(backBtn, &QPushButton::clicked, this, [this] { showAllApps(false); });
     allHeader->addWidget(allLbl);
     allHeader->addStretch();
+    m_sortAppsBtn = new QPushButton(m_allAppsPage);
+    m_sortAppsBtn->setObjectName("startBackBtn");
+    m_sortAppsBtn->setFocusPolicy(Qt::NoFocus);
+    connect(m_sortAppsBtn, &QPushButton::clicked, this, [this] {
+        QSettings cfg("Arento", "ArentoOS");
+        cfg.setValue("startmenu/appsByCategory", !cfg.value("startmenu/appsByCategory", false).toBool());
+        rebuildAllAppsList();
+    });
+    allHeader->addWidget(m_sortAppsBtn);
     allHeader->addWidget(backBtn);
     allLayout->addLayout(allHeader);
     m_allAppsList = new QListWidget(m_allAppsPage);
@@ -535,6 +545,7 @@ StartMenu::StartMenu(QWidget *parent)
     m_accountPicture = avatar;
     auto *userBtn = new QPushButton(userName, footer);
     userBtn->setObjectName("footerBtn");
+    m_accountName = userBtn;
     userBtn->setFocusPolicy(Qt::NoFocus);
     userBtn->setToolTip(userName);
     connect(userBtn, &QPushButton::clicked, this, [this, userBtn] {
@@ -571,6 +582,12 @@ StartMenu::StartMenu(QWidget *parent)
             hide();
             QProcess::startDetached("systemctl", {"suspend"});
         });
+        if (ShellExtras::canHibernate()) {
+            m.addAction("Sluimerstand", this, [this] {
+                hide();
+                QProcess::startDetached("systemctl", {"hibernate"});
+            });
+        }
         m.addAction("Opnieuw opstarten", this, [this] {
             hide();
             QProcess::startDetached("systemctl", {"reboot"});
@@ -587,6 +604,11 @@ StartMenu::StartMenu(QWidget *parent)
     fl->addSpacing(4);
     fl->addWidget(userBtn);
     fl->addStretch();
+    m_footerFolders = new QWidget(footer);
+    auto *foldersRow = new QHBoxLayout(m_footerFolders);
+    foldersRow->setContentsMargins(0, 0, 0, 0);
+    foldersRow->setSpacing(2);
+    fl->addWidget(m_footerFolders);
     fl->addWidget(power);
 
     outer->addWidget(body, 1);
@@ -1226,23 +1248,27 @@ void StartMenu::rebuildAllAppsList()
 
     // Deduplicate by app identity, not display name: a built-in id once, and an installed entry
     // only when it launches that same built-in app. Separate apps with the same name both stay.
-    struct Row { QString name; QString builtinId; int installedIdx; };
+    const bool byCategory = QSettings("Arento", "ArentoOS").value("startmenu/appsByCategory", false).toBool();
+    m_sortAppsBtn->setText(byCategory ? "Weergave: Categorie" : "Weergave: Naam");
+    struct Row { QString name; QString builtinId; int installedIdx; QString category; };
     QList<Row> rows;
     QSet<QString> builtinIds;
     for (const BuiltinAppEntry &b : AppIndex::builtinApps()) {
         if (b.name.isEmpty() || builtinIds.contains(b.id)) continue;
         builtinIds.insert(b.id);
-        rows.append(Row{b.name, b.id, -1});
+        rows.append(Row{b.name, b.id, -1, QStringLiteral("Arento")});
     }
     for (int i = 0; i < m_installedApps.size(); ++i) {
         const DesktopAppEntry &app = m_installedApps.at(i);
         if (app.name.isEmpty()) continue;
         const QString sameBuiltin = builtinIdForDesktopEntry(app);
         if (!sameBuiltin.isEmpty() && builtinIds.contains(sameBuiltin)) continue;
-        rows.append(Row{app.name, QString(), i});
+        rows.append(Row{app.name, QString(), i, ShellExtras::appCategory(app.categories)});
     }
     // Stable: with equal names the built-in app stays first
-    std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
+    std::stable_sort(rows.begin(), rows.end(), [byCategory](const Row &a, const Row &b) {
+        if (byCategory && a.category != b.category)
+            return QString::localeAwareCompare(a.category, b.category) < 0;
         return QString::localeAwareCompare(a.name.toLower(), b.name.toLower()) < 0;
     });
 
@@ -1250,7 +1276,7 @@ void StartMenu::rebuildAllAppsList()
     QString currentGroup;
     for (const Row &r : rows) {
         const QChar first = r.name.at(0).toUpper();
-        const QString group = first.isLetter() ? QString(first) : QStringLiteral("#");
+        const QString group = byCategory ? r.category : first.isLetter() ? QString(first) : QStringLiteral("#");
         if (group != currentGroup) {
             currentGroup = group;
             auto *hdr = new QListWidgetItem(group, m_allAppsList);
@@ -1291,8 +1317,42 @@ void StartMenu::setPinnedPage(int page)
     rebuildPinnedGrid();
 }
 
+void StartMenu::rebuildFooterFolders()
+{
+    const QStringList wanted = QSettings("Arento", "ArentoOS").value("startmenu/footerFolders").toStringList();
+    const QString state = wanted.join(',') + (m_dark ? "d" : "l");
+    if (!m_footerFolders || m_footerFolders->property("state").toString() == state)
+        return;
+    m_footerFolders->setProperty("state", state);
+    qDeleteAll(m_footerFolders->findChildren<QPushButton *>(Qt::FindDirectChildrenOnly));
+    for (const auto &f : ShellExtras::footerFolders()) {
+        if (!wanted.contains(f.id))
+            continue;
+        auto *b = new QPushButton(m_footerFolders);
+        b->setObjectName("startPowerBtn");
+        b->setFixedSize(40, 40);
+        b->setIconSize(QSize(16, 16));
+        b->setIcon(WinIcons::fluentGlyph(f.glyph, 16, m_dark ? QColor("#ffffff") : QColor("#1a1a1a")));
+        b->setToolTip(f.name);
+        b->setAccessibleName(f.name);
+        b->setFocusPolicy(Qt::NoFocus);
+        connect(b, &QPushButton::clicked, this, [this, id = f.id] {
+            hide();
+            if (id == "settings")
+                emit openAppRequested("settings");
+            else
+                emit openPathRequested(ShellExtras::footerFolderPath(id));
+        });
+        m_footerFolders->layout()->addWidget(b);
+    }
+}
+
 void StartMenu::applySettings()
 {
+    rebuildFooterFolders();
+    // Without the name the button stays: it opens the account menu
+    if (m_accountName)
+        m_accountName->setText(QSettings("Arento", "ArentoOS").value("startmenu/showAccountName", true).toBool() ? UserAccount::displayName() : QStringLiteral("\u2026"));
     if (!m_phonePanel || !m_mainPanel)
         return;
     const bool phoneLink = isPhoneLinkPanelEnabled();

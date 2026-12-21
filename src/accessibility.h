@@ -34,6 +34,8 @@ private:
     QLabel *m_canvas = nullptr;
     QTimer *m_timer = nullptr;
     QPoint m_dragOffset;
+    bool m_docked = false;
+    bool m_invert = false;
 };
 
 // Floating Windows 11-style Touch / On-Screen Keyboard
@@ -117,6 +119,8 @@ void selectOutputSink(const QString &sink); // default output; keeps mono audio 
 // Sticky keys through the XKB extension
 void setStickyKeys(bool on);
 bool stickyKeysEnabled();
+// Puts the saved sticky, slow, bounce and mouse keys on the X server; it forgets them at sign-out
+void applyKeyControls();
 void applyHighContrast(const QString &themeName);
 void setSystemLanguage(const QString &langLabel);
 QString currentSystemLanguage();

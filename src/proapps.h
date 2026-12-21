@@ -71,6 +71,8 @@ private:
 };
 
 // 3. Maps App (OpenStreetMap / Nominatim geocoding search)
+class SlippyMap;
+class QComboBox;
 class MapsApp : public QWidget
 {
     Q_OBJECT
@@ -90,6 +92,10 @@ private:
 
     QLineEdit *m_query = nullptr;
     QListWidget *m_results = nullptr;
+    SlippyMap *m_map = nullptr;
+    QComboBox *m_travel = nullptr;
+    GeoResult m_from; // start of a route
+    void planRoute();
     QLabel *m_status = nullptr;
     QList<GeoResult> m_geo;
     bool m_dark = false;

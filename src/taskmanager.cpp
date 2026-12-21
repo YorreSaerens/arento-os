@@ -24,6 +24,11 @@
 #include <QComboBox>
 #include <QFrame>
 #include <QMenu>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QListWidget>
+#include <QThread>
+#include <sched.h>
 #include <QAction>
 #include <QStyledItemDelegate>
 #include <QSignalBlocker>
@@ -1776,6 +1781,8 @@ QWidget *TaskManager::buildDetailsPage()
 
     m_detailsTable = makeTable(page, 0, {"Naam", "PID", "Status", "CPU", QStringLiteral("Werkset (geheugen)")});
     addBody(vl, m_detailsTable);
+    m_detailsTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_detailsTable, &QWidget::customContextMenuRequested, this, &TaskManager::showDetailsMenu);
     connect(btnRun, &QToolButton::clicked, this, &TaskManager::runNewTask);
     connect(btnEnd, &QToolButton::clicked, this, [this] { endSelectedTask(m_detailsTable); });
     connect(btnEco, &QToolButton::clicked, this, [this] {
@@ -2555,6 +2562,79 @@ void TaskManager::endSelectedProcess()
                 QString::fromUtf8("Dit proces kan niet meer worden bevestigd. Mogelijk is het al afgesloten."));
         QTimer::singleShot(400, this, &TaskManager::refresh);
     }
+}
+
+void TaskManager::showDetailsMenu(const QPoint &pos)
+{
+    const int row = m_detailsTable->indexAt(pos).row();
+    const QTableWidgetItem *pidItem = row >= 0 ? m_detailsTable->item(row, 1) : nullptr;
+    if (!pidItem)
+        return;
+    m_detailsTable->selectRow(row);
+    const int pid = pidItem->text().toInt();
+    const quint64 start = pidItem->data(kStartRole).toULongLong();
+    const QString name = m_detailsTable->item(row, 0) ? m_detailsTable->item(row, 0)->text() : QString();
+    QMenu menu(this);
+    menu.addAction(QString::fromUtf8("Taak beëindigen"), this, [this] { endSelectedTask(m_detailsTable); });
+    menu.addSeparator();
+    QMenu *priority = menu.addMenu("Prioriteit instellen");
+    const QList<QPair<QString, int>> levels{{"Hoog", -10}, {"Hoger dan normaal", -5}, {"Normaal", 0}, {"Lager dan normaal", 5}, {"Laag", 15}};
+    for (const auto &level : levels)
+        priority->addAction(level.first, this, [this, pid, start, value = level.second] { setProcessPriority(pid, start, value); });
+    menu.addAction("Affiniteit instellen...", this, [this, pid, start, name] { chooseAffinity(pid, start, name); });
+    menu.exec(m_detailsTable->viewport()->mapToGlobal(pos));
+}
+
+void TaskManager::setProcessPriority(int pid, quint64 startTime, int niceValue)
+{
+    const QString title = "Prioriteit instellen";
+    if (pid <= 0 || startTime == 0 || readProcStartTime(pid) != startTime)
+        QMessageBox::information(this, title, "Dit proces wordt niet meer uitgevoerd.");
+    else if (setpriority(PRIO_PROCESS, id_t(pid), niceValue) != 0)
+        QMessageBox::warning(this, title, "De prioriteit is niet gewijzigd. Een hogere prioriteit vraagt beheerdersrechten.");
+    refresh();
+}
+
+void TaskManager::chooseAffinity(int pid, quint64 startTime, const QString &name)
+{
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    if (pid <= 0 || startTime == 0 || readProcStartTime(pid) != startTime || sched_getaffinity(pid, sizeof(allowed), &allowed) != 0) {
+        QMessageBox::information(this, "Affiniteit instellen", "Dit proces wordt niet meer uitgevoerd.");
+        return;
+    }
+    QDialog dlg(this);
+    dlg.setWindowTitle("Affiniteit instellen");
+    auto *box = new QVBoxLayout(&dlg);
+    box->addWidget(new QLabel(QString("Welke processors mogen %1 uitvoeren?").arg(name), &dlg));
+    auto *list = new QListWidget(&dlg);
+    const int cpus = qBound(1, QThread::idealThreadCount(), int(CPU_SETSIZE));
+    for (int i = 0; i < cpus; ++i) {
+        auto *item = new QListWidgetItem(QString("CPU %1").arg(i), list);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(CPU_ISSET(size_t(i), &allowed) ? Qt::Checked : Qt::Unchecked);
+    }
+    box->addWidget(list);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    box->addWidget(buttons);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    QStringList chosen;
+    for (int i = 0; i < cpus; ++i) {
+        if (list->item(i)->checkState() == Qt::Checked)
+            chosen << QString::number(i);
+    }
+    if (chosen.isEmpty() || readProcStartTime(pid) != startTime) {
+        QMessageBox::information(this, "Affiniteit instellen", chosen.isEmpty() ? QString("Kies minstens één processor.") : QString("Dit proces wordt niet meer uitgevoerd."));
+        return;
+    }
+    // -a: every thread of the process
+    AsyncProc::run("taskset", {"-a", "-cp", chosen.join(','), QString::number(pid)}, this, [this](int code, const QString &, const QString &) {
+        if (code != 0)
+            QMessageBox::warning(this, "Affiniteit instellen", "De affiniteit is niet gewijzigd. Voor dit proces zijn beheerdersrechten nodig.");
+    });
 }
 
 void TaskManager::toggleEfficiencyMode(int pid, quint64 startTime)

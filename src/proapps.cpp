@@ -1,5 +1,10 @@
 #include "proapps.h"
 #include "asyncproc.h"
+#include "appextras.h"
+#include "proapps2.h"
+#include <QComboBox>
+#include <QLocale>
+#include <QSplitter>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
@@ -297,12 +302,46 @@ MapsApp::MapsApp(QWidget *parent) : QWidget(parent)
     top->addWidget(searchBtn);
     vl->addLayout(top);
 
-    m_results = new QListWidget(this);
-    vl->addWidget(m_results, 1);
+    auto *split = new QSplitter(Qt::Horizontal, this);
+    m_results = new QListWidget(split);
+    m_results->setWordWrap(true);
+    m_results->setAccessibleName("Gevonden plaatsen");
+    m_map = new SlippyMap(split);
+    split->addWidget(m_results);
+    split->addWidget(m_map);
+    split->setStretchFactor(1, 1);
+    split->setSizes({240, 600});
+    vl->addWidget(split, 1);
 
-    auto *openBtn = new QPushButton("Open geselecteerde locatie op OpenStreetMap", this);
-    openBtn->setObjectName("primaryBtn");
-    vl->addWidget(openBtn, 0, Qt::AlignLeft);
+    auto *tools = new QHBoxLayout();
+    auto *fromBtn = new QPushButton("Vertrek vanaf hier", this);
+    auto *routeBtn = new QPushButton("Route hierheen", this);
+    m_travel = new QComboBox(this);
+    m_travel->setAccessibleName("Vervoer");
+    m_travel->addItem("Met de auto", "driving");
+    m_travel->addItem("Met de fiets", "cycling");
+    m_travel->addItem("Te voet", "foot");
+    auto *openBtn = new QPushButton("Openen in browser", this);
+    tools->addWidget(fromBtn);
+    tools->addWidget(routeBtn);
+    tools->addWidget(m_travel);
+    tools->addStretch();
+    tools->addWidget(openBtn);
+    vl->addLayout(tools);
+    connect(m_results, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (row < 0 || row >= m_geo.size()) return;
+        const double lat = m_geo.at(row).lat.toDouble(), lon = m_geo.at(row).lon.toDouble();
+        m_map->setRoute({});
+        m_map->setMarkers({QPointF(lon, lat)});
+        m_map->setCenter(lat, lon, 14);
+    });
+    connect(fromBtn, &QPushButton::clicked, this, [this] {
+        const int row = m_results->currentRow();
+        if (row < 0 || row >= m_geo.size()) return;
+        m_from = m_geo.at(row);
+        m_status->setText("Vertrek: " + m_from.displayName + ". Zoek nu waar je heen wilt.");
+    });
+    connect(routeBtn, &QPushButton::clicked, this, &MapsApp::planRoute);
 
     m_status = new QLabel("Zoek een locatie met OpenStreetMap Nominatim (100% open-source kaartdata).", this);
     m_status->setStyleSheet("font-size: 11px; color: #71717a;");
@@ -330,6 +369,33 @@ QList<MapsApp::GeoResult> MapsApp::parseNominatimJson(const QByteArray &json)
     return out;
 }
 
+void MapsApp::planRoute()
+{
+    const int row = m_results->currentRow();
+    if (row < 0 || row >= m_geo.size() || m_from.lat.isEmpty()) {
+        m_status->setText("Kies eerst een plaats en 'Vertrek vanaf hier', en daarna een bestemming.");
+        return;
+    }
+    const GeoResult to = m_geo.at(row);
+    const ProApps2::GeoPoint a{m_from.lat.toDouble(), m_from.lon.toDouble(), m_from.displayName};
+    const ProApps2::GeoPoint b{to.lat.toDouble(), to.lon.toDouble(), to.displayName};
+    m_status->setText("Route berekenen...");
+    AsyncProc::run("curl", {"-fsSL", "--max-time", "15", "-A", "ArentoOS-Maps/1.0",
+                            ProApps2::buildOsrmRouteUrl(a, b, m_travel->currentData().toString())}, this,
+                   [this, a, b](int code, const QString &out, const QString &) {
+        const AppExtras::Route route = AppExtras::parseOsrmRoute(out.toUtf8());
+        if (code != 0 || route.points.size() < 2) {
+            m_status->setText("Er is geen route gevonden.");
+            return;
+        }
+        m_map->setMarkers({QPointF(a.lon, a.lat), QPointF(b.lon, b.lat)});
+        m_map->setRoute(route.points);
+        const int minutes = qRound(route.seconds / 60);
+        m_status->setText(QString("%1 km, %2 (zonder verkeer)").arg(QLocale().toString(route.meters / 1000, 'f', 1),
+                          minutes >= 60 ? QString("%1 u %2 min").arg(minutes / 60).arg(minutes % 60) : QString("%1 min").arg(minutes)));
+    }, 20000);
+}
+
 void MapsApp::searchLocation()
 {
     const QString q = m_query->text().trimmed();
@@ -348,6 +414,8 @@ void MapsApp::searchLocation()
         for (const auto &g : self->m_geo)
             self->m_results->addItem(QString("%1  [%2, %3]").arg(g.displayName, g.lat, g.lon));
         self->m_status->setText(QString("%1 locatie(s) gevonden.").arg(self->m_geo.size()));
+        if (!self->m_geo.isEmpty())
+            self->m_results->setCurrentRow(0);
     });
 }
 

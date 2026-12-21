@@ -17,6 +17,8 @@ struct Step {
 // a quarter and Down = the half again, and so on.
 Step next(WinWindow::SnapZone zone, bool maximized, Direction direction);
 
+// The zones that are still free after a window went to `zone`, in the order Snap Assist fills them
+QList<WinWindow::SnapZone> remaining(WinWindow::SnapZone zone);
 QRect zoneRect(const QRect &workArea, WinWindow::SnapZone zone);
 // The half or quarter that rect fills, give or take `tolerance` pixels per edge (title bars, borders)
 WinWindow::SnapZone zoneOf(const QRect &rect, const QRect &workArea, int tolerance);

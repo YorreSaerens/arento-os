@@ -94,6 +94,9 @@ private:
     void endSelectedTask(QTableWidget *table);
     void endSelectedProcess();
     void toggleEfficiencyMode(int pid, quint64 startTime);
+    void showDetailsMenu(const QPoint &pos);
+    void chooseAffinity(int pid, quint64 startTime, const QString &name);
+    void setProcessPriority(int pid, quint64 startTime, int niceValue);
     const QTreeWidgetItem *selectedProcessItem() const;
     void updateCommandState();
     void trackExpansion(QTreeWidgetItem *item, bool expanded);

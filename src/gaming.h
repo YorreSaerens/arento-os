@@ -18,6 +18,18 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent = nullptr);
 
 // Detect connected game controllers (/dev/input/js* + sysfs names) & wireless battery %
 QStringList detectControllers();
+// ffmpeg input and quality for a recording, from the choices in Instellingen, Gaming
+struct CaptureOptions {
+    int fps = 60;
+    int crf = 23;          // lower is better and larger
+    bool systemSound = true;
+    bool microphone = false;
+    int replaySeconds = 30;
+};
+CaptureOptions captureOptions();
+QStringList captureArgs(const CaptureOptions &options, const QString &size, const QString &display);
+QWidget *captureCards(QWidget *parent);
+void editGameProfile(const QString &gameId, const QString &name, QWidget *parent);
 QMap<QString, int> readControllerBatteries();
 bool launchWithHybridGpu(const QString &program, const QStringList &args);
 
@@ -67,6 +79,8 @@ public:
     ~GameBarOverlay() override;
     void setDarkTheme(bool dark);
     void toggleVisible(const QSize &desktopSize);
+    void toggleRecording();
+    void saveReplayClip();
 
 signals:
     void screenshotRequested();
@@ -80,9 +94,7 @@ protected:
 
 private:
     void refreshLiveStats();
-    void toggleRecording();
     void toggleReplayBuffer();
-    void saveReplayClip();
 
     QLabel *m_cpuLbl = nullptr;
     QLabel *m_ramLbl = nullptr;

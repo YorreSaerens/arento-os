@@ -25,6 +25,7 @@
 #include "acrylic.h"
 #include "snapoverlays.h"
 #include "dbusnotify.h"
+#include "settingsextra.h"
 #include "winapps.h"
 #include "sysapps.h"
 #include "aiassistant.h"
@@ -41,6 +42,11 @@
 #include "shellipc.h"
 #include "asyncproc.h"
 #include "maintenance.h"
+#include "systemtools.h"
+#include "assist.h"
+#include "shellextras.h"
+#include "settingspro.h"
+#include "a11yi18n.h"
 #include "idlelock.h"
 #include "displaybackend.h"
 #include "fluentchrome.h"
@@ -144,14 +150,53 @@ public:
     }
 
     std::function<void()> onActivate;
+    QString path; // file or folder in ~/Desktop, empty for a system icon
+
+    bool isSelected() const { return m_selected; }
+    void setSelected(bool on)
+    {
+        if (m_selected == on)
+            return;
+        m_selected = on;
+        update();
+    }
 
 protected:
+    void paintEvent(QPaintEvent *e) override
+    {
+        if (m_selected) {
+            QPainter p(this);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(QColor(153, 209, 255, 190));
+            p.setBrush(QColor(0, 120, 215, 90));
+            p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+        }
+        QToolButton::paintEvent(e);
+    }
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        if (e->button() == Qt::LeftButton) {
+            const bool add = e->modifiers() & Qt::ControlModifier;
+            if (add) {
+                setSelected(!m_selected);
+            } else {
+                for (auto *other : parentWidget()->findChildren<QToolButton *>(Qt::FindDirectChildrenOnly)) {
+                    if (auto *icon = dynamic_cast<DesktopIconButton *>(other))
+                        icon->setSelected(icon == this);
+                }
+            }
+        }
+        QToolButton::mousePressEvent(e);
+    }
     void mouseDoubleClickEvent(QMouseEvent *e) override
     {
         if (e->button() == Qt::LeftButton && onActivate)
             onActivate();
         QToolButton::mouseDoubleClickEvent(e);
     }
+
+private:
+    bool m_selected = false;
 };
 } // namespace
 
@@ -238,6 +283,12 @@ Desktop::Desktop(QWidget *parent)
     m_toastBody->setStyleSheet("font-size: 12px; color: #52525b;");
     tl->addWidget(m_toastTitle);
     tl->addWidget(m_toastBody);
+    m_toastButtons = new QWidget(m_toast);
+    auto *toastRow = new QHBoxLayout(m_toastButtons);
+    toastRow->setContentsMargins(0, 6, 0, 0);
+    toastRow->setSpacing(6);
+    m_toastButtons->hide();
+    tl->addWidget(m_toastButtons);
     m_toast->hide();
 
     m_toastTimer->setSingleShot(true);
@@ -391,6 +442,9 @@ Desktop::Desktop(QWidget *parent)
             m_x11->toggleWindow(m_extSnapGroups.value(xid));
         m_x11->toggleWindow(xid);
     });
+    connect(m_taskbar, &Taskbar::endExternalTaskRequested, this, [this](unsigned long xid) {
+        if (m_x11) m_x11->killWindow(xid);
+    });
     connect(m_taskbar, &Taskbar::closeExternalWindowRequested, this, [this](unsigned long xid) {
         if (m_x11) m_x11->closeWindow(xid);
     });
@@ -412,6 +466,8 @@ Desktop::Desktop(QWidget *parent)
     // (lock before suspend, loginctl lock-session/unlock-session).
     m_idle = new IdleWatcher(this);
     connect(m_idle, &IdleWatcher::lockRequested, this, &Desktop::lockScreen);
+    auto *saver = new ScreenSaverWindow(this);
+    connect(m_idle, &IdleWatcher::idleTick, saver, [this, saver](qint64 idle, bool inhibited) { saver->update(idle, inhibited, m_idle->isLocked()); });
     connect(m_idle, &IdleWatcher::unlockRequested, m_lockScreen, &LockScreen::unlockFromSession);
     // The shell was restarted (crash, kill, watchdog) while the session was
     // locked: lock again before anything else can be used.
@@ -470,6 +526,11 @@ Desktop::Desktop(QWidget *parent)
     m_magnifier = new MagnifierOverlay(this);
     m_osk = new OnScreenKeyboard(this);
     m_captions = new LiveCaptionsBar(this);
+    m_voiceTyping = new VoiceTypingBar(this);
+    connect(m_voiceTyping, &VoiceTypingBar::toastRequested, this, &Desktop::showToast);
+    if (DisplayBackend::isX11())
+        Accessibility::applyKeyControls();
+    ShellExtras::applyInputSettings(DisplayBackend::isX11());
     connect(m_gameBar, &GameBarOverlay::screenshotRequested, this, &Desktop::takeScreenshot);
     connect(m_gameBar, &GameBarOverlay::toastRequested, this, &Desktop::showToast);
     connect(m_gameBar, &GameBarOverlay::openStoreGamingRequested, this, &Desktop::openArentoStore);
@@ -585,6 +646,8 @@ Desktop::Desktop(QWidget *parent)
             }
         }
         activateWindow(winId);
+        m_assistUsed.insert(winId);
+        QTimer::singleShot(0, this, &Desktop::offerNextSnapZone);
     });
     connect(m_snapAssist, &SnapAssistOverlay::externalCandidateChosen, this, [this](unsigned long xid, WinWindow::SnapZone zone) {
         if (!m_x11 || xid == 0) return;
@@ -607,20 +670,33 @@ Desktop::Desktop(QWidget *parent)
             }
             m_snapPair.ratio = initRatio;
             attachSnapDivider(workArea);
+        } else {
+            m_x11->snapWindow(xid, WindowSnap::zoneRect(workArea, zone).translated(mapToGlobal(QPoint(0, 0))));
         }
+        m_assistUsedExt.insert(xid);
+        QTimer::singleShot(0, this, &Desktop::offerNextSnapZone);
     });
 
     m_dbusNotify = new DbusNotificationServer(this);
     m_dbusNotify->registerService();
     connect(m_dbusNotify, &DbusNotificationServer::notificationPresented, this,
             [this](uint id, const QString &app, const QString &summary, const QString &body, int) {
-        if (m_calendarPopup)
-            m_calendarPopup->addNotification(app, summary, body, id);
-        showToast(summary, body.isEmpty() ? app : body);
-        if (m_toast)
-            m_toast->setProperty("dbusNotifId", id);
+        const ActiveNotification n = m_dbusNotify->notification(id);
+        if (m_calendarPopup) {
+            // Only an existing absolute path is a file, everything else an icon name
+            QString file = n.icon;
+            if (file.startsWith("file://"))
+                file = QUrl(file).toLocalFile();
+            QIcon icon = QDir::isAbsolutePath(file) ? QIcon(file) : QIcon::fromTheme(file);
+            if (icon.isNull())
+                icon = QIcon::fromTheme(n.desktopEntry);
+            m_calendarPopup->addNotification(app, summary, body, id, DbusNotificationServer::buttons(n), icon);
+        }
+        showNotificationToast(summary, body.isEmpty() ? app : body, id);
     });
-    connect(m_dbusNotify, &DbusNotificationServer::NotificationClosed, this, [this](uint id, uint) {
+    connect(m_dbusNotify, &DbusNotificationServer::NotificationClosed, this, [this](uint id, uint reason) {
+        if (reason != 1 && m_calendarPopup) // 1: only its time on screen is over
+            m_calendarPopup->removeNotification(id);
         if (m_toast && m_toast->isVisible() && m_toast->property("dbusNotifId").toUInt() == id) {
             m_toast->setProperty("dbusNotifId", 0u);
             m_toast->hide();
@@ -629,6 +705,9 @@ Desktop::Desktop(QWidget *parent)
     if (m_calendarPopup) {
         connect(m_calendarPopup, &NotificationCalendarPopup::notificationDismissed,
                 m_dbusNotify, &DbusNotificationServer::dismissNotification);
+        connect(m_calendarPopup, &NotificationCalendarPopup::notificationActivated, this, &Desktop::activateNotification);
+        connect(m_calendarPopup, &NotificationCalendarPopup::notificationActionInvoked,
+                m_dbusNotify, &DbusNotificationServer::invokeAction);
         connect(m_calendarPopup, &NotificationCalendarPopup::allNotificationsCleared,
                 m_dbusNotify, &DbusNotificationServer::clearAll);
     }
@@ -662,6 +741,27 @@ Desktop::Desktop(QWidget *parent)
         if (key == QLatin1String("systemAction")) {
             if (!runSystemAction(values.value(0)))
                 shellIpc->refuseSetting();
+            return;
+        }
+        if (key == QLatin1String("pinStart")) {
+            if (QFileInfo(values.value(0)).isAbsolute() && QFileInfo::exists(values.value(0)))
+                m_startMenu->pinPath(values.value(0));
+            else
+                shellIpc->refuseSetting();
+            return;
+        }
+        if (key == QLatin1String("shortcut")) { // the Wayland compositor passes the keys on, see labwc-rc.xml
+            const QKeySequence keys = QKeySequence::fromString(values.value(0), QKeySequence::PortableText);
+            if (keys.count() != 1 || (m_lockScreen && m_lockScreen->isEngaged())) {
+                shellIpc->refuseSetting();
+                return;
+            }
+            if (values.value(0) == QLatin1String("Meta+F24")) { // the Windows key alone
+                toggleStartMenu();
+                return;
+            }
+            QKeyEvent ev(QEvent::KeyPress, keys[0].key(), keys[0].keyboardModifiers());
+            keyPressEvent(&ev);
             return;
         }
         applySettingFromApp(key, values);
@@ -794,6 +894,14 @@ Desktop::Desktop(QWidget *parent)
     // Opslaggevoel schedule and automatic Store updates
     auto *maintenance = new BackgroundMaintenance(this);
     connect(maintenance, &BackgroundMaintenance::toastRequested, this, &Desktop::showToast);
+    connect(new SystemGuard(this), &SystemGuard::toastRequested, this, &Desktop::showToast);
+    auto *schedule = new PersonalSchedule(this);
+    connect(schedule, &PersonalSchedule::wallpaperWanted, this, &Desktop::setWallpaper);
+    connect(schedule, &PersonalSchedule::lockWanted, this, &Desktop::lockScreen);
+    connect(schedule, &PersonalSchedule::darkThemeWanted, this, [this](bool dark) {
+        QSettings("Arento", "ArentoOS").setValue("theme/dark", dark);
+        applyGlobalTheme(dark);
+    });
     // The mono-audio sink lives in the audio server only: re-create it after sign-in
     SettingsApp::restoreMonoAudio();
 
@@ -875,7 +983,7 @@ void Desktop::rebuildDesktopIcons()
             if (shown >= 300) break; // more than fits on any screen
             const QString p = fi.absoluteFilePath();
             const QIcon ic = fi.isDir() ? WinIcons::folder(iconPx) : WinIcons::fileDoc(iconPx);
-            addIcon(fi.fileName(), ic, [this, p, isDir = fi.isDir()] {
+            const auto open = [this, p, isDir = fi.isDir()] {
                 if (isDir) {
                     openExplorerAt(p);
                 } else if (p.endsWith(".exe", Qt::CaseInsensitive)) {
@@ -883,7 +991,9 @@ void Desktop::rebuildDesktopIcons()
                 } else {
                     QDesktopServices::openUrl(QUrl::fromLocalFile(p));
                 }
-            });
+            };
+            addIcon(fi.fileName(), ic, open);
+            static_cast<DesktopIconButton *>(m_desktopIcons.last())->path = p;
             ++shown;
         }
     } else {
@@ -891,6 +1001,16 @@ void Desktop::rebuildDesktopIcons()
     }
     m_moreDesktopIcons = makeIcon(QString(), WinIcons::folder(iconPx), [this, deskPath] { openExplorerAt(deskPath); });
     layoutDesktopIcons();
+}
+
+QList<QToolButton *> Desktop::selectedDesktopIcons() const
+{
+    QList<QToolButton *> out;
+    for (QToolButton *btn : m_desktopIcons) {
+        if (!btn->isHidden() && static_cast<DesktopIconButton *>(btn)->isSelected())
+            out << btn;
+    }
+    return out;
 }
 
 void Desktop::layoutDesktopIcons()
@@ -1305,6 +1425,7 @@ void Desktop::lockScreen()
     QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen();
     const QPixmap ownWallpaper = ownLockWallpaper(scr ? scr->size() * scr->devicePixelRatio() : size());
     m_lockScreen->setWallpaper(ownWallpaper.isNull() ? m_wallpaper : ownWallpaper, m_bgColor);
+    m_lockScreen->setNotifications(m_dbusNotify ? m_dbusNotify->activeApps() : QStringList());
     m_lockScreen->engage(scr ? scr->virtualGeometry() : geometry());
     if (m_idle)
         m_idle->setLocked(true);
@@ -1770,15 +1891,94 @@ void Desktop::openSnippingTool(const QPixmap &initialSnip, const QString &snipFi
 
 void Desktop::showToast(const QString &title, const QString &message)
 {
+    showNotificationToast(title, message, 0);
+}
+
+void Desktop::activateNotification(uint dbusId, const QString &appName)
+{
+    hidePopups();
+    if (m_toast)
+        m_toast->hide();
+    const ActiveNotification n = m_dbusNotify ? m_dbusNotify->notification(dbusId) : ActiveNotification();
+    for (int i = 0; i + 1 < n.actions.size(); i += 2) {
+        if (n.actions.at(i) == QLatin1String("default")) {
+            m_dbusNotify->invokeAction(dbusId, n.actions.at(i)); // the app opens what it is about
+            return;
+        }
+    }
+    if (m_calendarPopup)
+        m_calendarPopup->removeNotification(dbusId);
+    if (m_dbusNotify)
+        m_dbusNotify->dismissNotification(dbusId);
+    // Without such an action: bring the app itself to the front, or start it
+    DesktopAppEntry entry;
+    for (const DesktopAppEntry &app : AppIndex::allApps()) {
+        const QString base = QFileInfo(app.desktopFile).completeBaseName();
+        if ((!n.desktopEntry.isEmpty() && base.compare(n.desktopEntry, Qt::CaseInsensitive) == 0)
+            || app.name.compare(appName, Qt::CaseInsensitive) == 0) {
+            entry = app;
+            break;
+        }
+    }
+    if (entry.desktopFile.isEmpty())
+        return;
+    if (m_x11) {
+        for (const ExternalWindow &w : m_x11->windows()) {
+            if (AppIndex::matchesWmClass(entry, w.wmClass)) {
+                m_x11->activateWindow(w.xid);
+                return;
+            }
+        }
+    }
+    AppIndex::launchApp(entry);
+}
+
+void Desktop::showNotificationToast(const QString &title, const QString &message, uint dbusId)
+{
     if (!m_toast) return;
     // Notification contents must never appear on top of the lock screen
-    if (m_lockScreen && m_lockScreen->isEngaged()) return;
+    if (m_lockScreen && m_lockScreen->isEngaged()) {
+        if (m_dbusNotify)
+            m_lockScreen->setNotifications(m_dbusNotify->activeApps());
+        return;
+    }
+    // Quiet during a film, game or presentation: the notification is kept in the list
+    if (dbusId > 0 && m_idle
+        && SettingsPro::shouldAutoEnableDnd(SettingsPro::loadDndAutoRules(), {m_shareOverlay && m_shareOverlay->isVisible(), false, m_idle->activeWindowFullscreen(), false}))
+        return;
     QSettings cfg("Arento", "ArentoOS");
     if (!cfg.value("notifications/enabled", true).toBool() || cfg.value("notifications/dnd", false).toBool()
         || DbusNotificationServer::isDndScheduleActive())
         return;
+    if (A11yI18n::isVisualSoundFlashEnabled())
+        Assist::flashScreen();
+    m_toast->setProperty("dbusNotifId", dbusId);
+    // Apps choose these texts: never read them as HTML
+    m_toastTitle->setTextFormat(dbusId > 0 ? Qt::PlainText : Qt::AutoText);
+    m_toastBody->setTextFormat(dbusId > 0 ? Qt::PlainText : Qt::AutoText);
     m_toastTitle->setText(title);
     m_toastBody->setText(message);
+    while (QLayoutItem *old = m_toastButtons->layout()->takeAt(0)) {
+        if (old->widget()) {
+            old->widget()->hide();
+            old->widget()->deleteLater();
+        }
+        delete old;
+    }
+    const auto buttons = m_dbusNotify && dbusId > 0 ? DbusNotificationServer::buttons(m_dbusNotify->notification(dbusId))
+                                                    : QList<QPair<QString, QString>>();
+    for (const auto &button : buttons) {
+        auto *btn = new QPushButton(QString(button.second).replace('&', "&&"), m_toastButtons);
+        btn->setStyleSheet(QString("QPushButton { border: 1px solid rgba(128,128,128,70); border-radius: 4px; padding: 5px 8px;"
+                                   " font-size: 12px; background: rgba(128,128,128,28); color: %1; }"
+                                   "QPushButton:hover { background: rgba(128,128,128,56); }").arg(m_dark ? "#ffffff" : "#1a1a1a"));
+        connect(btn, &QPushButton::clicked, this, [this, dbusId, key = button.first] {
+            m_toast->hide();
+            m_dbusNotify->invokeAction(dbusId, key);
+        });
+        m_toastButtons->layout()->addWidget(btn);
+    }
+    m_toastButtons->setVisible(!buttons.isEmpty());
     m_toast->adjustSize();
     const QPoint toastLocal(width() - m_toast->width() - 16, height() - m_taskbar->height() - m_toast->height() - 14);
     m_toast->move(m_toast->isWindow() ? mapToGlobal(toastLocal) : toastLocal);
@@ -2117,6 +2317,16 @@ void Desktop::openTerminal(const QString &dir)
 void Desktop::launchPinnedApp(const QString &appId)
 {
     hidePopups();
+    if (appId.startsWith(QLatin1String("path:"))) {
+        const QFileInfo target(appId.mid(5));
+        if (!target.exists())
+            showToast(target.fileName(), "Dit bestand of deze map bestaat niet meer.");
+        else if (target.isDir())
+            openExplorerAt(target.filePath());
+        else
+            QProcess::startDetached("xdg-open", {target.filePath()});
+        return;
+    }
     if (AppIndex::isInstalledAppId(appId)) {
         const DesktopAppEntry app = AppIndex::appForPinId(appId);
         if (app.desktopFile.isEmpty())
@@ -2263,6 +2473,9 @@ void Desktop::connectSecondaryTaskbarSignals(Taskbar *tb)
         if (m_extSnapGroups.contains(xid))
             m_x11->toggleWindow(m_extSnapGroups.value(xid));
         m_x11->toggleWindow(xid);
+    });
+    connect(tb, &Taskbar::endExternalTaskRequested, this, [this](unsigned long xid) {
+        if (m_x11) m_x11->killWindow(xid);
     });
     connect(tb, &Taskbar::closeExternalWindowRequested, this, [this](unsigned long xid) {
         if (m_x11) m_x11->closeWindow(xid);
@@ -4687,45 +4900,72 @@ void Desktop::onWindowDragFinished(int id, const QPoint &desktopPos, bool *handl
 
 void Desktop::onWindowSnapped(int id, int zoneInt)
 {
-    const auto zone = static_cast<WinWindow::SnapZone>(zoneInt);
-    auto *snappedWin = m_windows.value(id, nullptr);
-    if (!snappedWin || !m_snapAssist)
-        return;
+    if (m_windows.value(id, nullptr))
+        startSnapAssist(static_cast<WinWindow::SnapZone>(zoneInt), id, 0);
+}
 
-    // Determine opposite Snap Assist zone
-    WinWindow::SnapZone opposite = WinWindow::SnapNone;
-    switch (zone) {
-    case WinWindow::SnapLeft:          opposite = WinWindow::SnapRight; break;
-    case WinWindow::SnapRight:         opposite = WinWindow::SnapLeft; break;
-    case WinWindow::SnapLeftTwoThirds: opposite = WinWindow::SnapRightOneThird; break;
-    case WinWindow::SnapRightOneThird: opposite = WinWindow::SnapLeftTwoThirds; break;
-    case WinWindow::SnapTopLeft:       opposite = WinWindow::SnapTopRight; break;
-    case WinWindow::SnapTopRight:      opposite = WinWindow::SnapTopLeft; break;
-    case WinWindow::SnapBottomLeft:    opposite = WinWindow::SnapBottomRight; break;
-    case WinWindow::SnapBottomRight:   opposite = WinWindow::SnapBottomLeft; break;
-    default: break;
-    }
-    if (opposite == WinWindow::SnapNone)
-        return;
+void Desktop::startSnapAssist(WinWindow::SnapZone zone, int winId, unsigned long xid)
+{
+    m_assistUsed.clear();
+    m_assistUsedExt.clear();
+    if (winId >= 0)
+        m_assistUsed.insert(winId);
+    if (xid != 0)
+        m_assistUsedExt.insert(xid);
+    m_assistZones = WindowSnap::remaining(zone);
+    offerNextSnapZone();
+}
 
+void Desktop::offerNextSnapZone()
+{
+    if (!m_snapAssist || m_assistZones.isEmpty())
+        return;
+    const QRect workArea(0, 0, width(), height() - m_taskbar->height());
     QList<SnapAssistCandidate> candidates;
+    QSet<int> taken; // zones that another window already fills
     for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
-        if (it.key() == id) continue;
-        if (m_windowDesktop.value(it.key(), 0) != m_currentDesktop) continue;
+        if (m_assistUsed.contains(it.key()) || m_windowDesktop.value(it.key(), 0) != m_currentDesktop)
+            continue;
         auto *w = it.value();
+        if (w->isVisible() && w->snapZone() != WinWindow::SnapNone)
+            taken.insert(int(w->snapZone()));
         candidates.append({it.key(), w->title(), w->grab(), 0});
     }
     if (m_x11) {
+        const QPoint origin = mapToGlobal(QPoint(0, 0));
         for (const auto &ew : m_x11->windows()) {
-            if (ew.minimized) continue;
+            if (ew.minimized || m_assistUsedExt.contains(ew.xid))
+                continue;
+            const auto zone = WindowSnap::zoneOf(ew.geometry.translated(-origin), workArea, 48);
+            if (zone != WinWindow::SnapNone)
+                taken.insert(int(zone));
             candidates.append({-1, ew.title, m_x11->captureWindowThumbnail(ew.xid, QSize(190, 106)), ew.xid});
         }
     }
-    if (candidates.isEmpty())
+    while (!m_assistZones.isEmpty() && taken.contains(int(m_assistZones.first())))
+        m_assistZones.removeFirst();
+    if (candidates.isEmpty() || m_assistZones.isEmpty())
         return;
-
-    m_snapAssist->present(snappedWin->snapRectFor(opposite), opposite, candidates);
+    const WinWindow::SnapZone zone = m_assistZones.takeFirst();
+    m_snapAssist->present(WindowSnap::zoneRect(workArea, zone), zone, candidates);
     raiseOverlays();
+}
+
+void Desktop::peekDesktop()
+{
+    if (m_showDesktopActive)
+        return;
+    toggleShowDesktop();
+    auto *wait = new QTimer(this);
+    connect(wait, &QTimer::timeout, this, [this, wait] {
+        if (QGuiApplication::queryKeyboardModifiers() & Qt::MetaModifier)
+            return;
+        wait->deleteLater();
+        wait->stop();
+        if (m_showDesktopActive)
+            toggleShowDesktop();
+    });
+    wait->start(120);
 }
 
 void Desktop::onExternalWindowSnapped(unsigned long xid, int zoneInt)
@@ -4734,55 +4974,11 @@ void Desktop::onExternalWindowSnapped(unsigned long xid, int zoneInt)
         return;
     const auto zone = static_cast<WinWindow::SnapZone>(zoneInt);
     const QRect workArea(0, 0, width(), height() - m_taskbar->height());
-    auto zoneRect = [&](WinWindow::SnapZone z) -> QRect {
-        const int w = workArea.width(), h = workArea.height();
-        switch (z) {
-        case WinWindow::SnapLeft:          return QRect(0, 0, w / 2, h);
-        case WinWindow::SnapRight:         return QRect(w / 2, 0, w - w / 2, h);
-        case WinWindow::SnapLeftTwoThirds: return QRect(0, 0, (w * 2) / 3, h);
-        case WinWindow::SnapRightOneThird: return QRect((w * 2) / 3, 0, w - (w * 2) / 3, h);
-        case WinWindow::SnapLeftThird:     return QRect(0, 0, w / 3, h);
-        case WinWindow::SnapCenterThird:   return QRect(w / 3, 0, w / 3, h);
-        case WinWindow::SnapRightThird:    return QRect((w * 2) / 3, 0, w - (w * 2) / 3, h);
-        case WinWindow::SnapTopLeft:       return QRect(0, 0, w / 2, h / 2);
-        case WinWindow::SnapTopRight:      return QRect(w / 2, 0, w - w / 2, h / 2);
-        case WinWindow::SnapBottomLeft:    return QRect(0, h / 2, w / 2, h - h / 2);
-        case WinWindow::SnapBottomRight:   return QRect(w / 2, h / 2, w - w / 2, h - h / 2);
-        default:                           return workArea;
-        }
-    };
 
-    m_x11->snapWindow(xid, zoneRect(zone).translated(mapToGlobal(QPoint(0, 0))));
+    m_x11->snapWindow(xid, WindowSnap::zoneRect(workArea, zone).translated(mapToGlobal(QPoint(0, 0))));
     m_lastSnappedExtXid = xid;
 
-    WinWindow::SnapZone opposite = WinWindow::SnapNone;
-    switch (zone) {
-    case WinWindow::SnapLeft:          opposite = WinWindow::SnapRight; break;
-    case WinWindow::SnapRight:         opposite = WinWindow::SnapLeft; break;
-    case WinWindow::SnapLeftTwoThirds: opposite = WinWindow::SnapRightOneThird; break;
-    case WinWindow::SnapRightOneThird: opposite = WinWindow::SnapLeftTwoThirds; break;
-    case WinWindow::SnapTopLeft:       opposite = WinWindow::SnapTopRight; break;
-    case WinWindow::SnapTopRight:      opposite = WinWindow::SnapTopLeft; break;
-    case WinWindow::SnapBottomLeft:    opposite = WinWindow::SnapBottomRight; break;
-    case WinWindow::SnapBottomRight:   opposite = WinWindow::SnapBottomLeft; break;
-    default: break;
-    }
-    if (opposite == WinWindow::SnapNone || !m_snapAssist)
-        return;
-
-    QList<SnapAssistCandidate> candidates;
-    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
-        if (m_windowDesktop.value(it.key(), 0) != m_currentDesktop) continue;
-        candidates.append({it.key(), it.value()->title(), it.value()->grab(), 0});
-    }
-    for (const auto &ew : m_x11->windows()) {
-        if (ew.xid == xid || ew.minimized) continue;
-        candidates.append({-1, ew.title, m_x11->captureWindowThumbnail(ew.xid, QSize(190, 106)), ew.xid});
-    }
-    if (!candidates.isEmpty()) {
-        m_snapAssist->present(zoneRect(opposite), opposite, candidates);
-        raiseOverlays();
-    }
+    startSnapAssist(zone, -1, xid);
 }
 
 void Desktop::pollExternalMaximizeHover()
@@ -4968,6 +5164,10 @@ void Desktop::mousePressEvent(QMouseEvent *e)
         m_selecting = true;
         m_selOrigin = e->pos();
         m_selRect = QRect(m_selOrigin, QSize());
+        if (!(e->modifiers() & Qt::ControlModifier)) {
+            for (QToolButton *btn : std::as_const(m_desktopIcons))
+                static_cast<DesktopIconButton *>(btn)->setSelected(false);
+        }
     }
     QWidget::mousePressEvent(e);
 }
@@ -4976,6 +5176,14 @@ void Desktop::mouseMoveEvent(QMouseEvent *e)
 {
     if (m_selecting) {
         m_selRect = QRect(m_selOrigin, e->pos()).normalized();
+        const bool add = e->modifiers() & Qt::ControlModifier;
+        for (QToolButton *btn : std::as_const(m_desktopIcons)) {
+            if (btn->isHidden())
+                continue;
+            const bool hit = m_selRect.intersects(QRect(btn->mapTo(this, QPoint(0, 0)), btn->size()));
+            if (hit || !add)
+                static_cast<DesktopIconButton *>(btn)->setSelected(hit);
+        }
         update();
     }
     QWidget::mouseMoveEvent(e);
@@ -5115,6 +5323,16 @@ bool Desktop::eventFilter(QObject *watched, QEvent *event)
 {
     // While the screen is locked the shell must not react to any shortcut, Win-tap or
     // gesture: swallow them so Win+X / Win+R / Alt+Tab / swipes cannot bypass the lock.
+    // (this filter sees every event of the application, so also a click on the toast)
+    if (watched == m_toast && m_toast && event->type() == QEvent::MouseButtonRelease
+        && !(m_lockScreen && m_lockScreen->isEngaged())) {
+        const uint id = m_toast->property("dbusNotifId").toUInt();
+        if (id > 0)
+            activateNotification(id, m_dbusNotify ? m_dbusNotify->notification(id).appName : QString());
+        else
+            m_toast->hide();
+        return true;
+    }
     if (m_lockScreen && m_lockScreen->isEngaged()) {
         switch (event->type()) {
         case QEvent::TouchBegin:
@@ -5224,6 +5442,14 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         extractTextFromScreen();
     } else if ((mods & Qt::MetaModifier) && (mods & Qt::AltModifier) && e->key() == Qt::Key_A) {
         openAiAssistant();
+    } else if ((mods & Qt::MetaModifier) && (mods & Qt::AltModifier) && e->key() == Qt::Key_R && m_gameBar) {
+        m_gameBar->toggleRecording();
+    } else if ((mods & Qt::MetaModifier) && (mods & Qt::AltModifier) && e->key() == Qt::Key_G && m_gameBar) {
+        m_gameBar->saveReplayClip();
+    } else if ((mods & Qt::MetaModifier) && (mods & Qt::AltModifier) && e->key() == Qt::Key_K) {
+        QProcess::startDetached("pactl", {"set-source-mute", "@DEFAULT_SOURCE@", "toggle"});
+        if (m_osd)
+            m_osd->showState("\U0001F3A4", "Microfoon gedempt / hersteld", size());
     } else if ((mods & Qt::MetaModifier) && (mods & Qt::ShiftModifier) && e->key() == Qt::Key_C) {
         openColorPicker();
     } else if ((mods & Qt::MetaModifier) && (mods & Qt::ShiftModifier) && e->key() == Qt::Key_M) {
@@ -5236,6 +5462,9 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         else if (e->key() == Qt::Key_T) toggleAlwaysOnTop();
         else if (e->key() == Qt::Key_D) addVirtualDesktop();
         else if (e->key() == Qt::Key_F4) closeCurrentVirtualDesktop();
+        else if (e->key() == Qt::Key_C) Accessibility::setColorFilterEnabled(!Accessibility::colorFilterEnabled());
+        else if (e->key() == Qt::Key_V) openSettingsPage("sound");
+        else if (e->key() == Qt::Key_N || e->key() == Qt::Key_M) openSettingsPage("accessibility");
         else if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) toggleScreenReader();
     } else if ((mods & Qt::MetaModifier) && (mods & Qt::ShiftModifier) && e->key() == Qt::Key_Left) {
         moveActiveWindowToScreen(-1);
@@ -5247,6 +5476,7 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         else if (e->key() == Qt::Key_M) minimizeAllWindows();
         else if (e->key() == Qt::Key_Home) minimizeOtherWindows();
         else if (e->key() >= Qt::Key_1 && e->key() <= Qt::Key_9) m_taskbar->activateAppButton(e->key() - Qt::Key_1);
+        else if (e->key() == Qt::Key_0) m_taskbar->activateAppButton(9);
         else if (e->key() == Qt::Key_U) openSettingsPage("accessibility");
         else if (e->key() == Qt::Key_Pause) openSettingsPage("about");
         else if (e->key() == Qt::Key_I) openSettings();
@@ -5267,6 +5497,11 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         else if (e->key() == Qt::Key_Tab) showTaskView();
         else if (e->key() == Qt::Key_S || e->key() == Qt::Key_Q) toggleSearchPopup();
         else if (e->key() == Qt::Key_P) showProjectMenu();
+        else if (e->key() == Qt::Key_Comma) peekDesktop();
+        else if (e->key() == Qt::Key_F) openFeedbackHub();
+        else if (e->key() == Qt::Key_C) openAiAssistant();
+        else if (e->key() == Qt::Key_Escape && m_magnifier && m_magnifier->isVisible()) m_magnifier->toggleOpen();
+        else if (e->key() == Qt::Key_H && m_voiceTyping) m_voiceTyping->toggle();
         else if (e->key() == Qt::Key_Space) nextKeyboardLayout();
         else if (e->key() == Qt::Key_Print) saveScreenshot();
         else if (e->key() == Qt::Key_Left) snapActiveWindow(WindowSnap::Direction::Left);
@@ -5302,5 +5537,20 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         m_osd->showState("\u21EA", "Caps Lock geschakeld", size());
     } else if (e->key() == Qt::Key_Escape) {
         hidePopups();
+    } else if (m_activeWindowId != -1 || (QApplication::focusWidget() && QApplication::focusWidget() != this)) {
+        // The keys below belong to the desktop itself, not to a window on it
+        QWidget::keyPressEvent(e);
+    } else if (e->key() == Qt::Key_F5) {
+        rebuildDesktopIcons();
+    } else if (mods == Qt::ControlModifier && e->key() == Qt::Key_A) {
+        for (QToolButton *btn : std::as_const(m_desktopIcons))
+            static_cast<DesktopIconButton *>(btn)->setSelected(!btn->isHidden());
+    } else if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) {
+        const auto selected = selectedDesktopIcons();
+        for (QToolButton *btn : selected.mid(0, 15)) {
+            // A copy: opening an item can rebuild the icons
+            if (const auto open = static_cast<DesktopIconButton *>(btn)->onActivate)
+                QTimer::singleShot(0, this, open);
+        }
     }
 }

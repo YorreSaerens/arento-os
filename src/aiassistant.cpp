@@ -11,6 +11,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
+#include <QClipboard>
+#include <QGuiApplication>
+#include "aienterprise.h"
 
 ArentoAiApp::ArentoAiApp(QWidget *parent)
     : QWidget(parent)
@@ -52,6 +55,31 @@ ArentoAiApp::ArentoAiApp(QWidget *parent)
     chips->addStretch();
     vl->addLayout(chips);
 
+    // Something with the text that was copied
+    auto *actions = new QHBoxLayout();
+    actions->addWidget(new QLabel("Gekopieerde tekst:", this));
+    for (const auto &action : QList<QPair<QString, QString>>{{"summarize", "Samenvatten"}, {"translate", "Vertalen"}, {"rewrite", "Herschrijven"}}) {
+        auto *b = new QPushButton(action.second, this);
+        connect(b, &QPushButton::clicked, this, [this, action] {
+            const QString text = QGuiApplication::clipboard()->text().trimmed().left(20000);
+            if (text.isEmpty()) {
+                m_status->setText("Kopieer eerst een stuk tekst.");
+                return;
+            }
+            appendBubble("Jij", action.second + ": " + text.left(300) + (text.size() > 300 ? "..." : ""), true);
+            ask(AiEnterprise::buildContextActionPrompt(action.first, text));
+        });
+        actions->addWidget(b);
+    }
+    actions->addStretch();
+    auto *fresh = new QPushButton("Nieuw gesprek", this);
+    connect(fresh, &QPushButton::clicked, this, [this] {
+        m_history = {};
+        m_chat->clear();
+    });
+    actions->addWidget(fresh);
+    vl->addLayout(actions);
+
     m_chat = new QTextBrowser(this);
     m_chat->setOpenExternalLinks(false);
     m_chat->setAccessibleName("Gespreksgeschiedenis Arento AI");
@@ -65,6 +93,15 @@ ArentoAiApp::ArentoAiApp(QWidget *parent)
     sendBtn->setAccessibleName("Bericht versturen");
     inRow->addWidget(m_input, 1);
     inRow->addWidget(sendBtn);
+    m_stop = new QPushButton("Stoppen", this);
+    m_stop->setEnabled(false);
+    connect(m_stop, &QPushButton::clicked, this, [this] {
+        if (m_request) {
+            m_request->setProperty("stopped", true);
+            m_request->kill();
+        }
+    });
+    inRow->addWidget(m_stop);
     vl->addLayout(inRow);
 
     m_status = new QLabel("Klaar — lokale systeemacties werken altijd; installeer Ollama voor volledig lokaal taalmodel.", this);
@@ -75,6 +112,7 @@ ArentoAiApp::ArentoAiApp(QWidget *parent)
     connect(m_input, &QLineEdit::returnPressed, this, &ArentoAiApp::sendPrompt);
 
     setDarkTheme(false);
+    loadModels();
     appendBubble("Arento AI", "Hallo! Ik draai 100% lokaal op jouw pc zonder telemetrie. Vraag mij om een systeemactie (zoals donkere modus, logboeken, apparaatbeheer of vergrendelen) of stel een vraag via Ollama.", false);
 }
 
@@ -138,7 +176,7 @@ void ArentoAiApp::appendBubble(const QString &who, const QString &text, bool isU
     m_chat->append(QString(
         "<div style='background:%1; color:%2; padding:8px 10px; border-radius:8px; margin:4px 0;'>"
         "<b>%3:</b> %4</div>")
-        .arg(bg, fg, who.toHtmlEscaped(), text.toHtmlEscaped().replace('\n', "<br>")));
+        .arg(bg, fg, who.toHtmlEscaped(), isUser ? text.toHtmlEscaped().replace('\n', "<br>") : AiEnterprise::renderAiMarkdownToHtml(text)));
 }
 
 void ArentoAiApp::sendPrompt()
@@ -157,42 +195,79 @@ void ArentoAiApp::sendPrompt()
         return;
     }
 
-    // 2. Query local Ollama server (http://127.0.0.1:11434/api/generate) asynchronously
-    m_status->setText("Lokaal taalmodel (Ollama) raadplegen op 127.0.0.1:11434...");
-    QJsonObject body;
-    body["model"] = m_modelCombo->currentText().trimmed();
-    body["prompt"] = prompt;
-    body["stream"] = false;
+    ask(prompt);
+}
+
+void ArentoAiApp::loadModels()
+{
+    AsyncProc::run("curl", {"-sS", "--max-time", "5", "http://127.0.0.1:11434/api/tags"}, this, [this](int code, const QString &out, const QString &) {
+        QStringList names;
+        for (const auto &m : QJsonDocument::fromJson(out.toUtf8()).object().value("models").toArray())
+            names << m.toObject().value("name").toString();
+        if (code != 0 || names.isEmpty())
+            return;
+        m_modelCombo->clear(); // only what is really there
+        m_modelCombo->addItems(names);
+    });
+}
+
+void ArentoAiApp::ask(const QString &prompt)
+{
+    if (m_request) {
+        m_status->setText("Wacht op het vorige antwoord, of stop het.");
+        return;
+    }
+    // Query local Ollama server asynchronously, with the conversation so far
+    m_status->setText("Bezig met nadenken...");
+    QJsonArray messages = m_history;
+    messages.append(QJsonObject{{"role", "user"}, {"content", prompt}});
+    const QJsonObject body{{"model", m_modelCombo->currentText().trimmed()}, {"messages", messages}, {"stream", false}};
     const QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
 
     // Send prompt JSON via stdin (--data-binary @-) so private prompts never appear in /proc/<pid>/cmdline
-    QPointer<ArentoAiApp> self(this);
     auto *proc = new QProcess(this);
-    connect(proc, &QProcess::errorOccurred, this, [self, proc](QProcess::ProcessError err) {
+    m_request = proc;
+    m_stop->setEnabled(true);
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
         if (err != QProcess::FailedToStart) return;
         proc->deleteLater();
-        if (!self) return;
-        self->m_status->setText("curl niet gevonden (kan Ollama niet bereiken).");
+        m_request = nullptr;
+        m_stop->setEnabled(false);
+        m_status->setText("curl niet gevonden (kan Ollama niet bereiken).");
     });
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [self, proc](int code, QProcess::ExitStatus) {
-        const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+            [this, proc, messages](int code, QProcess::ExitStatus st) {
+        const QJsonObject obj = QJsonDocument::fromJson(proc->readAllStandardOutput()).object();
+        const bool stopped = proc->property("stopped").toBool();
         proc->deleteLater();
-        if (!self) return;
-        if (code != 0 || out.isEmpty()) {
-            self->appendBubble("Arento AI",
-                "Ollama draait momenteel niet op 127.0.0.1:11434. Installeer Ollama (https://ollama.com) en start 'ollama serve' voor volledige lokale AI-antwoorden, of gebruik directe systeemcommando's.",
-                false);
-            self->m_status->setText("Ollama niet bereikbaar (alleen lokale acties actief).");
+        m_request = nullptr;
+        m_stop->setEnabled(false);
+        if (stopped) {
+            m_status->setText("Gestopt.");
             return;
         }
-        const QJsonObject obj = QJsonDocument::fromJson(out.toUtf8()).object();
-        const QString resp = obj.value("response").toString().trimmed();
-        self->appendBubble("Arento AI", resp.isEmpty() ? out : resp, false);
-        self->m_status->setText("Antwoord ontvangen van lokaal Ollama-model.");
+        if (st != QProcess::NormalExit || code != 0) {
+            appendBubble("Arento AI",
+                "Ollama draait momenteel niet op 127.0.0.1:11434. Installeer Ollama (https://ollama.com) en start 'ollama serve' voor volledige lokale AI-antwoorden, of gebruik directe systeemcommando's.",
+                false);
+            m_status->setText("Ollama niet bereikbaar (alleen lokale acties actief).");
+            return;
+        }
+        const QString answer = obj.value("message").toObject().value("content").toString().trimmed();
+        if (answer.isEmpty()) {
+            appendBubble("Arento AI", "Geen antwoord: " + obj.value("error").toString("onbekende fout"), false);
+            m_status->setText("Het model gaf geen antwoord.");
+            return;
+        }
+        m_history = messages;
+        m_history.append(QJsonObject{{"role", "assistant"}, {"content", answer}});
+        while (m_history.size() > 20) // a small model has a short memory
+            m_history.removeFirst();
+        appendBubble("Arento AI", answer, false);
+        m_status->setText("Antwoord ontvangen van lokaal Ollama-model.");
     });
-    proc->start("curl", {"-sS", "--max-time", "20", "-X", "POST",
-                         "http://127.0.0.1:11434/api/generate",
+    proc->start("curl", {"-sS", "--max-time", "600", "-X", "POST",
+                         "http://127.0.0.1:11434/api/chat",
                          "-H", "Content-Type: application/json",
                          "--data-binary", "@-"});
     proc->write(payload);

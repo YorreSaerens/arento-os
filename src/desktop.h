@@ -42,6 +42,7 @@ class DbusNotificationServer;
 class GameBarOverlay;
 class OsdPopup;
 class MagnifierOverlay;
+class VoiceTypingBar;
 class OnScreenKeyboard;
 class LiveCaptionsBar;
 class SnippingToolApp;
@@ -215,6 +216,10 @@ private:
     // A requester gave up waiting: closes the selection and ignores the running capture
     void cancelSnipFlow();
     void showToast(const QString &title, const QString &message);
+    // dbusId 0: a message of Arento itself, without buttons
+    void showNotificationToast(const QString &title, const QString &message, uint dbusId);
+    void activateNotification(uint dbusId, const QString &appName);
+    QList<QToolButton *> selectedDesktopIcons() const;
     void launchPinnedApp(const QString &appId);
     void openWindow(const QString &appId, const QString &title, QWidget *content, const QSize &initialSize);
     void activateWindow(int id);
@@ -336,6 +341,14 @@ private:
     GameBarOverlay *m_gameBar = nullptr;
     OsdPopup *m_osd = nullptr;
     MagnifierOverlay *m_magnifier = nullptr;
+    VoiceTypingBar *m_voiceTyping = nullptr;
+    // Snap Assist goes on until every place of the layout has a window
+    void startSnapAssist(WinWindow::SnapZone zone, int winId, unsigned long xid);
+    void offerNextSnapZone();
+    QList<WinWindow::SnapZone> m_assistZones;
+    QSet<int> m_assistUsed;
+    QSet<unsigned long> m_assistUsedExt;
+    void peekDesktop(); // Win + comma, as long as the Windows key is down
     OnScreenKeyboard *m_osk = nullptr;
     LiveCaptionsBar *m_captions = nullptr;
     GlobalHotkeyManager *m_globalHotkeys = nullptr;
@@ -366,6 +379,7 @@ private:
     QWidget *m_toast = nullptr;
     QLabel *m_toastTitle = nullptr;
     QLabel *m_toastBody = nullptr;
+    QWidget *m_toastButtons = nullptr;
     QTimer *m_toastTimer = nullptr;
     // Knipprogramma windows in the shell that are hidden while their capture runs
     QList<QPointer<SnippingToolApp>> m_snipRequesters;

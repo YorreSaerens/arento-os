@@ -1,4 +1,7 @@
 #pragma once
+class QCheckBox;
+class TerminalView;
+#include <QRegularExpression>
 #include <QWidget>
 #include <QImage>
 #include <QPixmap>
@@ -131,6 +134,10 @@ public:
     int tabCount() const;
     int zoomPercent() const { return m_zoom; }
 
+    // Text of a file by its byte order mark, else UTF-8, else Windows-1252 as ISO-8859-1
+    static QString decodeText(const QByteArray &bytes, QString *encoding);
+    static QByteArray encodeText(const QString &text, const QString &encoding);
+
     // Test hook: anything but Ask answers the "save changes?" prompt without a dialog and
     // suppresses all modal dialogs (error boxes, the save-as file dialog counts as cancelled).
     enum class UnsavedAnswer { Ask, Save, Discard, Cancel };
@@ -144,7 +151,8 @@ protected:
 private:
     void buildMenuBar();
     void addNewTab(const QString &title = "Naamloos", const QString &content = QString(),
-                   const QString &filePath = QString(), bool crlf = false);
+                   const QString &filePath = QString(), bool crlf = false,
+                   const QString &encoding = QStringLiteral("UTF-8"));
     void closeTab(int index);
     bool maybeSaveTab(int index);
     void syncPageOrder();
@@ -164,6 +172,9 @@ private:
     void findInCurrent(bool backward);
     void goToLine();
     void insertTimeDate();
+    void chooseEncoding();
+    // Needle of the find bar; invalid when the regular expression is wrong
+    QRegularExpression findExpression() const;
     void chooseFont();
     void setZoom(int percent);
     void applyEditorFont();
@@ -181,6 +192,8 @@ private:
     QWidget *m_findBar = nullptr;
     QLineEdit *m_findEdit = nullptr;
     QLineEdit *m_replaceEdit = nullptr;
+    QCheckBox *m_findRegex = nullptr;
+    QCheckBox *m_findCase = nullptr;
     QWidget *m_statusBar = nullptr;
     QLabel *m_posLabel = nullptr;
     QLabel *m_countLabel = nullptr;
@@ -302,6 +315,10 @@ protected:
 private:
     void addTerminalTab(const QString &profile, const QString &dir);
     void closeTerminalTab(int index);
+    TerminalView *createTerminal(const QString &profile, const QString &dir, QWidget *parent);
+    void splitActivePane(Qt::Orientation orientation);
+    void paneFinished(TerminalView *view, int exitCode);
+    void showColorSchemes();
     void closeHostWindow();
     void embedTabStripInTitleBar();
     void restoreTabStrip();

@@ -23,6 +23,11 @@ fi
 if [ -f "$HOME/.config/arento/scale.env" ]; then
     . "$HOME/.config/arento/scale.env"
 fi
+# Date, number and currency format chosen in Settings -> Tijd en taal
+if [ -f "$HOME/.config/arento/locale.env" ]; then
+    # shellcheck disable=SC1091
+    . "$HOME/.config/arento/locale.env"
+fi
 # Mouse pointer size chosen in Settings -> Toegankelijkheid
 if [ -f "$HOME/.config/arento/cursor.env" ]; then
     . "$HOME/.config/arento/cursor.env"

@@ -37,6 +37,8 @@ public:
     void activateWindow(unsigned long xid);
     void minimizeWindow(unsigned long xid);
     void closeWindow(unsigned long xid) const;
+    // Ends the connection of the program with X11, like "Taak beëindigen": unsaved work is lost
+    void killWindow(unsigned long xid) const;
     void minimizeAll();
     void setShowingDesktop(bool show);
     // snapped: fills a part of the screen (square corners); false for a free position

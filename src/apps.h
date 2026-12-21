@@ -170,6 +170,7 @@ private:
     QList<QPair<QLabel *, QByteArray>> m_worldClocks;
 };
 
+class LockInfoPanel;
 class LockScreen : public QWidget
 {
     Q_OBJECT
@@ -187,6 +188,7 @@ public:
     // window, with keyboard and mouse grabbed, and a marker file in
     // $XDG_RUNTIME_DIR so a restarted shell comes back locked.
     void engage(const QRect &geometry);
+    void setNotifications(const QStringList &apps);
     bool isEngaged() const { return m_engaged; }
     // logind Session.Unlock (loginctl unlock-session, polkit-authorised).
     void unlockFromSession();
@@ -228,6 +230,7 @@ private:
     QWidget *m_loginLayer = nullptr;
     QLabel *m_bigTime = nullptr;
     QLabel *m_bigDate = nullptr;
+    LockInfoPanel *m_info = nullptr;
     QLabel *m_lockNetIcon = nullptr;
     QLabel *m_lockBatIcon = nullptr;
     QLineEdit *m_passEdit = nullptr;
