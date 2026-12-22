@@ -1,6 +1,8 @@
 #include "winapps.h"
 #include "terminalview.h"
+#include "appconnect.h"
 #include "appextras.h"
+#include "proapps2.h"
 #include "proapps3.h"
 #include <QStringConverter>
 #include <QCheckBox>
@@ -657,6 +659,17 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
         QAction *aCopy = moreMenu->addAction("Kopiëren");
         moreMenu->addSeparator();
         QAction *aOcr = moreMenu->addAction("Tekstacties (OCR)");
+        connect(moreMenu->addAction("Gevoelige tekst afdekken"), &QAction::triggered, this, &SnippingToolApp::coverSensitiveText);
+        moreMenu->addSeparator();
+        connect(moreMenu->addAction("Schermopname inkorten…"), &QAction::triggered, this, [this] {
+            const QString start = m_recPath.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) : m_recPath;
+            const QString path = QFileDialog::getOpenFileName(this, "Schermopname inkorten", start, "Video's (*.mp4 *.mkv *.webm *.mov)");
+            if (!path.isEmpty())
+                AppConnect::trimVideo(path, this, [status = QPointer<QLabel>(m_status)](const QString &text) {
+                    if (status)
+                        status->setText(text);
+                });
+        });
         connect(aSave, &QAction::triggered, this, [this] {
             if (QToolButton *b = m_editBar->findChild<QToolButton *>("snipSave")) b->click();
         });
@@ -794,6 +807,31 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
     if (!initialSnip.isNull())
         setSnip(initialSnip);
     setDarkTheme(false);
+}
+
+void SnippingToolApp::coverSensitiveText()
+{
+    const QImage image = m_canvas->image();
+    if (image.isNull())
+        return;
+    auto tmpDir = std::make_shared<QTemporaryDir>();
+    const QString file = tmpDir->filePath("ocr.png");
+    if (QStandardPaths::findExecutable("tesseract").isEmpty() || !tmpDir->isValid() || !image.save(file)) {
+        m_status->setText("Installeer 'tesseract-ocr' voor automatische tekstherkenning.");
+        return;
+    }
+    m_status->setText("Zoeken naar e-mailadressen, telefoon- en rekeningnummers...");
+    AsyncProc::run("tesseract", {file, "stdout", "tsv"}, this, [this, tmpDir, size = image.size()](int code, const QString &tsv, const QString &) {
+        if (code != 0 || m_canvas->image().size() != size) { // another snip meanwhile
+            m_status->setText("Er is niets afgedekt: tekstherkenning is mislukt.");
+            return;
+        }
+        const QList<QRect> found = AppConnect::sensitiveRects(tsv);
+        if (!found.isEmpty())
+            m_canvas->setImage(QPixmap::fromImage(ProApps2::applyRedactionBars(m_canvas->image(), found)));
+        m_status->setText(found.isEmpty() ? QString("Geen gevoelige tekst gevonden. Kijk het zelf ook na.")
+                                          : QString("%1 stukken tekst afgedekt. Kijk zelf na of er niets is gemist.").arg(found.size()));
+    }, 15000);
 }
 
 void SnippingToolApp::recognizeText(const QImage &image, QObject *context,
@@ -2836,6 +2874,13 @@ int stickyColorIndex(const QString &hex)
 }
 } // namespace
 
+// The copy in the folder that the user shares between computers; empty when not used
+static QString stickySyncFile()
+{
+    const QString dir = QSettings("Arento", "ArentoOS").value("stickyNotes/folder").toString();
+    return dir.isEmpty() ? QString() : dir + "/plaknotities.json";
+}
+
 StickyNotesApp::StickyNotesApp(QWidget *parent)
     : QWidget(parent)
 {
@@ -2855,7 +2900,36 @@ StickyNotesApp::StickyNotesApp(QWidget *parent)
     hdr->addStretch();
     hdr->addWidget(ttl);
     hdr->addStretch();
-    hdr->addSpacing(36);
+    auto *syncBtn = makeIconButton(this, "stickySync", "more", "…", "Synchroniseren", 16);
+    syncBtn->setFixedSize(36, 32);
+    syncBtn->setPopupMode(QToolButton::InstantPopup);
+    auto *syncMenu = new QMenu(syncBtn);
+    QAction *syncOn = syncMenu->addAction("Synchroniseren via een cloudmap…");
+    QAction *syncOff = syncMenu->addAction("Niet meer synchroniseren");
+    connect(syncMenu, &QMenu::aboutToShow, this, [syncOff] { syncOff->setEnabled(!stickySyncFile().isEmpty()); });
+    connect(syncOff, &QAction::triggered, this, [] { QSettings("Arento", "ArentoOS").remove("stickyNotes/folder"); });
+    connect(syncOn, &QAction::triggered, this, [this] {
+        const QString dir = QFileDialog::getExistingDirectory(this, "Kies een map die tussen je computers wordt gedeeld", QDir::homePath());
+        if (dir.isEmpty())
+            return;
+        QSettings("Arento", "ArentoOS").setValue("stickyNotes/folder", dir);
+        // Notes of the other computer join the ones here
+        QStringList known;
+        for (const QTextEdit *ed : m_notesBox->findChildren<QTextEdit *>())
+            known << ed->toPlainText();
+        QFile f(stickySyncFile());
+        if (f.open(QIODevice::ReadOnly)) {
+            for (const auto &v : QJsonDocument::fromJson(f.readAll()).array()) {
+                const auto o = v.toObject();
+                if (!known.contains(o["text"].toString()))
+                    addNoteCard(o["html"].toString(), o["color"].toString(kStickyColors[0].body), false, true);
+            }
+            f.close();
+        }
+        saveAllNotes();
+    });
+    syncBtn->setMenu(syncMenu);
+    hdr->addWidget(syncBtn);
     vl->addLayout(hdr);
 
     auto *scroll = new QScrollArea(this);
@@ -2876,7 +2950,14 @@ StickyNotesApp::StickyNotesApp(QWidget *parent)
     newSc->setContext(Qt::WidgetWithChildrenShortcut); // two windows must not make Ctrl+N ambiguous
     connect(newSc, &QShortcut::activated, addBtn, &QToolButton::click);
 
-    const QByteArray raw = QSettings("Arento", "ArentoOS").value("stickyNotes/json").toByteArray();
+    QByteArray raw = QSettings("Arento", "ArentoOS").value("stickyNotes/json").toByteArray();
+    QFile shared(stickySyncFile());
+    if (!shared.fileName().isEmpty() && shared.open(QIODevice::ReadOnly)
+        && QFileInfo(shared).lastModified().toMSecsSinceEpoch() > QSettings("Arento", "ArentoOS").value("stickyNotes/changed").toLongLong()) {
+        const QByteArray newer = shared.readAll(); // changed on another computer
+        if (QJsonDocument::fromJson(newer).isArray())
+            raw = newer;
+    }
     const auto arr = QJsonDocument::fromJson(raw).array();
     if (arr.isEmpty()) {
         addNoteCard("Welkom bij Plaknotities!\nAl je notities worden automatisch bewaard.", kStickyColors[0].body, false);
@@ -3114,7 +3195,14 @@ void StickyNotesApp::saveAllNotes()
             arr.append(o);
         }
     }
-    QSettings("Arento", "ArentoOS").setValue("stickyNotes/json", QJsonDocument(arr).toJson(QJsonDocument::Compact));
+    const QByteArray json = QJsonDocument(arr).toJson(QJsonDocument::Compact);
+    QSettings("Arento", "ArentoOS").setValue("stickyNotes/json", json);
+    if (const QString file = stickySyncFile(); !file.isEmpty()) {
+        QSaveFile out(file);
+        if (out.open(QIODevice::WriteOnly) && out.write(json) == json.size())
+            out.commit();
+        QSettings("Arento", "ArentoOS").setValue("stickyNotes/changed", QDateTime::currentMSecsSinceEpoch());
+    }
 }
 
 void StickyNotesApp::setDarkTheme(bool dark)
@@ -3197,10 +3285,30 @@ SoundRecorderApp::SoundRecorderApp(QWidget *parent)
     m_list = new QListWidget(left);
     m_list->setObjectName("recList");
     m_list->setFrameShape(QFrame::NoFrame);
-    m_list->setToolTip("Dubbelklik om af te spelen");
+    m_list->setToolTip("Dubbelklik om af te spelen, klik rechts voor meer");
     connect(m_list, &QListWidget::itemDoubleClicked, this, [](QListWidgetItem *it) {
         const QString p = it->data(Qt::UserRole).toString();
         if (!p.isEmpty()) QProcess::startDetached("xdg-open", {p});
+    });
+    m_list->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_list, &QListWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        const QListWidgetItem *it = m_list->itemAt(pos);
+        const QString path = it ? it->data(Qt::UserRole).toString() : QString();
+        if (path.isEmpty())
+            return;
+        const auto report = [self = QPointer<SoundRecorderApp>(this)](const QString &text) {
+            if (!self)
+                return;
+            self->m_statusLbl->setText(text);
+            self->refreshRecordings();
+        };
+        QMenu menu(this);
+        connect(menu.addAction("Afspelen"), &QAction::triggered, this, [path] { QProcess::startDetached("xdg-open", {path}); });
+        connect(menu.addAction("Uitschrijven als tekst"), &QAction::triggered, this, [this, path, report] { AppConnect::transcribeRecording(path, this, report); });
+        QMenu *formats = menu.addMenu("Opslaan in een ander formaat");
+        for (const QString &format : {QString("mp3"), QString("flac"), QString("ogg")})
+            connect(formats->addAction(format.toUpper()), &QAction::triggered, this, [this, path, format, report] { AppConnect::exportRecording(path, format, this, report); });
+        menu.exec(m_list->viewport()->mapToGlobal(pos));
     });
     auto *micRow = new QHBoxLayout();
     micRow->setSpacing(6);
@@ -3396,7 +3504,7 @@ void SoundRecorderApp::refreshRecordings()
 {
     m_list->clear();
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/Opnames";
-    for (const QFileInfo &fi : QDir(dir).entryInfoList({"*.wav", "*.mp3", "*.flac"}, QDir::Files, QDir::Time)) {
+    for (const QFileInfo &fi : QDir(dir).entryInfoList({"*.wav", "*.mp3", "*.flac", "*.ogg"}, QDir::Files, QDir::Time)) {
         const QString path = fi.absoluteFilePath();
         if (m_proc && path == m_currentFile)
             continue; // being recorded: cannot be played yet
@@ -4007,6 +4115,34 @@ void ArentoTerminalApp::setDarkTheme(bool dark)
 // ============================================================================
 // 9. CameraApp (Windows 11 Camera: right control strip with round shutter; V4L2 + ffmpeg)
 // ============================================================================
+namespace {
+// Rule-of-thirds lines over the picture
+class CameraGrid : public QWidget
+{
+public:
+    explicit CameraGrid(QWidget *parent) : QWidget(parent)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        parent->installEventFilter(this);
+        resize(parent->size());
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *e) override
+    {
+        if (watched == parentWidget() && e->type() == QEvent::Resize)
+            resize(parentWidget()->size());
+        return QWidget::eventFilter(watched, e);
+    }
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setPen(QPen(QColor(255, 255, 255, 140), 1));
+        p.drawLines(ProApps3::computeRuleOfThirdsGrid(rect()));
+    }
+};
+} // namespace
+
 CameraApp::CameraApp(QWidget *parent)
     : QWidget(parent)
 {
@@ -4032,6 +4168,8 @@ CameraApp::CameraApp(QWidget *parent)
     m_preview->setMinimumSize(320, 240);
     m_status = new QLabel("", view);
     m_status->setObjectName("camStatus");
+    m_grid = new CameraGrid(m_preview);
+    m_grid->setVisible(QSettings("Arento", "ArentoOS").value("camera/grid", false).toBool());
     vvl->addWidget(m_devCombo, 0, Qt::AlignLeft);
     vvl->addWidget(m_preview, 1);
     vvl->addWidget(m_status);
@@ -4063,7 +4201,24 @@ CameraApp::CameraApp(QWidget *parent)
     shutter->setAccessibleName("Foto maken");
     m_shutter = shutter;
 
+    auto *optionsBtn = makeIconButton(strip, "camOptions", "more", "…", "Opties", 20);
+    optionsBtn->setFixedSize(44, 44);
+    optionsBtn->setPopupMode(QToolButton::InstantPopup);
+    auto *options = new QMenu(optionsBtn);
+    QAction *gridAct = options->addAction("Rasterlijnen");
+    gridAct->setCheckable(true);
+    gridAct->setChecked(QSettings("Arento", "ArentoOS").value("camera/grid", false).toBool());
+    connect(gridAct, &QAction::toggled, this, [this](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("camera/grid", on);
+        m_grid->setVisible(on);
+    });
+    QAction *blurAct = options->addAction("Achtergrond van foto's vervagen");
+    blurAct->setCheckable(true);
+    connect(blurAct, &QAction::toggled, this, [this](bool on) { m_blurBackground = on; });
+    optionsBtn->setMenu(options);
+
     svl->addWidget(switchBtn, 0, Qt::AlignHCenter);
+    svl->addWidget(optionsBtn, 0, Qt::AlignHCenter);
     svl->addStretch(1);
     svl->addWidget(m_photoModeBtn, 0, Qt::AlignHCenter);
     svl->addWidget(m_shutter, 0, Qt::AlignHCenter);
@@ -4173,6 +4328,18 @@ void CameraApp::capturePhoto()
         if (code == 0 && !pm.isNull() && QFile::rename(tmp, out)) {
             m_preview->setPixmap(pm.scaled(m_preview->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
             m_status->setText("Foto opgeslagen: " + out);
+            if (m_blurBackground) {
+                m_status->setText("Achtergrond vervagen...");
+                AppConnect::replaceBackground(pm.toImage(), AppConnect::Backdrop::Blurred, this, [this, out](const QImage &result, const QString &problem) {
+                    const QString soft = out.chopped(4) + "-vervaagd.jpg"; // the original stays
+                    if (result.isNull() || !result.save(soft, nullptr, 92)) {
+                        m_status->setText("Foto opgeslagen: " + out + ". " + problem);
+                        return;
+                    }
+                    m_preview->setPixmap(QPixmap::fromImage(result).scaled(m_preview->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                    m_status->setText("Foto opgeslagen: " + soft);
+                });
+            }
             // A QR code or barcode in the photo (zbar-tools)
             QStringList scan = ProApps3::buildQrScanCommand(out);
             const QString scanner = scan.takeFirst();

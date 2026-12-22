@@ -19,6 +19,7 @@
 #include "popups.h"
 #include "icons.h"
 #include "x11tracker.h"
+#include "appconnect.h"
 #include "taskmanager.h"
 #include "apps.h"
 #include "store.h"
@@ -906,6 +907,7 @@ Desktop::Desktop(QWidget *parent)
     connect(maintenance, &BackgroundMaintenance::toastRequested, this, &Desktop::showToast);
     connect(new SystemGuard(this), &SystemGuard::toastRequested, this, &Desktop::showToast);
     connect(new DeviceWatcher(this), &DeviceWatcher::toastRequested, this, &Desktop::showToast);
+    connect(new AccessWatcher(this), &AccessWatcher::toastRequested, this, &Desktop::showToast);
     auto *schedule = new PersonalSchedule(this);
     connect(schedule, &PersonalSchedule::wallpaperWanted, this, &Desktop::setWallpaper);
     connect(schedule, &PersonalSchedule::lockWanted, this, &Desktop::lockScreen);
@@ -4847,7 +4849,7 @@ void Desktop::syncExternalThemes(bool dark)
         if (in.open(QIODevice::ReadOnly | QIODevice::Text)) {
             QString xml = QString::fromUtf8(in.readAll());
             in.close();
-            const QString targetTheme = dark ? "Arento-Dark" : "Arento-Light";
+            const QString targetTheme = AppConnect::windowThemeName(dark);
             xml.replace(QRegularExpression("<theme>\\s*<name>[^<]*</name>"),
                         QString("<theme>\n    <name>%1</name>").arg(targetTheme));
             // Win11 title bar order: app icon + title left, minimise/maximise/close right

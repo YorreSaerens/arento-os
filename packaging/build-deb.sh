@@ -80,8 +80,10 @@ if [ -d "${BUILD_DIR}/translations" ]; then
 fi
 install -m 755 "${REPO_DIR}/session/arento-session" "${PKG_ROOT}/usr/local/bin/arento-session"
 install -m 755 "${REPO_DIR}/session/arento-wayland-session" "${PKG_ROOT}/usr/local/bin/arento-wayland-session"
+install -m 755 "${REPO_DIR}/session/arento-game-session" "${PKG_ROOT}/usr/local/bin/arento-game-session"
 install -m 644 "${REPO_DIR}/session/arento.desktop" "${PKG_ROOT}/usr/share/xsessions/arento.desktop"
 install -m 644 "${REPO_DIR}/session/arento-wayland.desktop" "${PKG_ROOT}/usr/share/wayland-sessions/arento-wayland.desktop"
+install -m 644 "${REPO_DIR}/session/arento-gaming.desktop" "${PKG_ROOT}/usr/share/wayland-sessions/arento-gaming.desktop"
 install -m 644 "${REPO_DIR}/session/picom.conf" "${PKG_ROOT}/etc/xdg/arento/picom.conf"
 install -m 644 "${REPO_DIR}/session/openbox-rc.xml" "${PKG_ROOT}/etc/xdg/arento/openbox/rc.xml"
 install -m 644 "${REPO_DIR}/session/labwc-rc.xml" "${PKG_ROOT}/etc/xdg/arento/labwc/rc.xml"

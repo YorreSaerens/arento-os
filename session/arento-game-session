@@ -1,0 +1,11 @@
+#!/bin/sh
+# Steam Big Picture on the whole screen, without a desktop. Closing Steam returns to the sign-in screen.
+export XDG_CURRENT_DESKTOP="gamescope"
+export XDG_SESSION_TYPE="wayland"
+if command -v steam >/dev/null 2>&1; then
+    exec gamescope -e -f -- steam -gamepadui
+elif command -v flatpak >/dev/null 2>&1 && flatpak info com.valvesoftware.Steam >/dev/null 2>&1; then
+    exec gamescope -e -f -- flatpak run com.valvesoftware.Steam -gamepadui
+fi
+# Without Steam there is nothing to show: the normal session is better than a black screen
+exec /usr/local/bin/arento-session

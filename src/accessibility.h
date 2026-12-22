@@ -120,6 +120,12 @@ void selectOutputSink(const QString &sink); // default output; keeps mono audio 
 void setStickyKeys(bool on);
 bool stickyKeysEnabled();
 // Puts the saved sticky, slow, bounce and mouse keys on the X server; it forgets them at sign-out
+// Which keys are down right now (X11)
+struct KeyState {
+    bool control = false;
+    bool other = false;
+};
+KeyState keyState();
 void applyKeyControls();
 void applyHighContrast(const QString &themeName);
 void setSystemLanguage(const QString &langLabel);

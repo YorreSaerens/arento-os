@@ -96,6 +96,7 @@ private:
     QWidget *snipHostWindow();
     void startNew();
     void toggleScreenRecording();
+    void coverSensitiveText();
     void setSnipMode(int mode);
     void updateNewButton();
 
@@ -358,6 +359,8 @@ private:
     QAbstractButton *m_shutter = nullptr;
     QToolButton *m_photoModeBtn = nullptr;
     QToolButton *m_videoModeBtn = nullptr;
+    QWidget *m_grid = nullptr; // lines over the picture
+    bool m_blurBackground = false;
     QProcess *m_videoProc = nullptr;
     QString m_videoPath;
     bool m_videoStopping = false;

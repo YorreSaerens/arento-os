@@ -808,6 +808,7 @@ QStringList translationSearchDirs(const QString &appDir)
 // file so the X11 macros (None, Bool, Status, Success...) cannot clash with Qt.
 // ============================================================================
 #include <X11/XKBlib.h>
+#include <X11/keysym.h>
 
 namespace Accessibility {
 
@@ -825,6 +826,26 @@ bool stickyKeysEnabled()
     }
     XCloseDisplay(dpy);
     return on;
+}
+
+KeyState keyState()
+{
+    static Display *dpy = XOpenDisplay(nullptr); // kept: this is asked many times a second
+    KeyState s;
+    if (!dpy)
+        return s;
+    char keys[32] = {0};
+    XQueryKeymap(dpy, keys);
+    const int left = XKeysymToKeycode(dpy, XK_Control_L), right = XKeysymToKeycode(dpy, XK_Control_R);
+    for (int code = 0; code < 256; ++code) {
+        if (!(keys[code / 8] & (1 << (code % 8))))
+            continue;
+        if (code != 0 && (code == left || code == right))
+            s.control = true;
+        else
+            s.other = true;
+    }
+    return s;
 }
 
 void setStickyKeys(bool on)

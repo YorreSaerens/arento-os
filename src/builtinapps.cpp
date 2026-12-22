@@ -118,7 +118,9 @@ MediaPlayerApp::MediaPlayerApp(const QString &initialFile, QWidget *parent)
                 if (m_files.contains(item.filePath))
                     continue;
                 m_files << item.filePath;
-                m_playlist->addItem(item.title);
+                auto *row = new QListWidgetItem(item.title, m_playlist);
+                if (!item.albumArtPath.isEmpty())
+                    row->setIcon(QIcon(item.albumArtPath));
                 ++added;
             }
             m_nowPlaying->setText(QString("%1 nummers en video's toegevoegd").arg(added));

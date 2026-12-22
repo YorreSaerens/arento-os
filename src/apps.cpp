@@ -10,7 +10,10 @@
 #include "startmenu.h"
 #include "useraccount.h"
 #include "asyncproc.h"
+#include "appconnect.h"
 #include "appextras.h"
+#include "hardwarepro.h"
+#include "proapps2.h"
 #include <QShortcut>
 #include <QKeySequence>
 #include <QVBoxLayout>
@@ -390,6 +393,21 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     QAction *actCrop169 = editMenu->addAction("Bijsnijden naar 16:9");
     QAction *actCrop11 = editMenu->addAction("Bijsnijden naar vierkant (1:1)");
     QAction *actFlip = editMenu->addAction("Horizontaal spiegelen");
+    QAction *actRedEye = editMenu->addAction("Rode ogen corrigeren…");
+    QMenu *backMenu = editMenu->addMenu("Achtergrond");
+    const std::pair<const char *, AppConnect::Backdrop> backdrops[] = {
+        {"Verwijderen", AppConnect::Backdrop::Transparent}, {"Vervagen", AppConnect::Backdrop::Blurred}, {"Wit maken", AppConnect::Backdrop::White}};
+    for (const auto &b : backdrops)
+        connect(backMenu->addAction(b.first), &QAction::triggered, this, [this, kind = int(b.second)] { editBackground(kind); });
+    connect(actRedEye, &QAction::triggered, this, [this] {
+        if (m_origPixmap.isNull()) return;
+        const QImage photo = m_origPixmap.toImage();
+        const QRect eye = AppConnect::pickRegion(photo, "Rode ogen corrigeren", "Sleep een kader om het oog.", this);
+        if (eye.isEmpty()) return;
+        m_origPixmap = QPixmap::fromImage(ProApps2::applyRedEyeReduction(photo, eye));
+        renderImage();
+        m_infoLabel->setText("Bewerkt. Kies 'Opslaan als' in het menu om de foto te bewaren.");
+    });
     editMenu->addSeparator();
     QMenu *filterMenu = editMenu->addMenu("Filter");
     auto *filterGroup = new QActionGroup(filterMenu);
@@ -515,8 +533,9 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     auto openDialog = [this] {
         const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
         const QString p = QFileDialog::getOpenFileName(this, "Afbeelding openen", dir,
-            "Afbeeldingen (*.png *.jpg *.jpeg *.webp *.bmp *.gif)");
-        if (!p.isEmpty()) openImage(p);
+            "Afbeeldingen (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;RAW-foto's (" + AppConnect::rawPhotoFilters().join(' ') + ")");
+        if (!p.isEmpty() && !openImage(p))
+            m_infoLabel->setText(AppConnect::isRawPhoto(p) ? "Voor RAW-foto's is het pakket libraw-bin nodig." : "De afbeelding kan niet worden geopend.");
     };
     auto rotate = [this] { m_rotation = (m_rotation + 90) % 360; renderImage(); };
     auto copyImage = [this] {
@@ -749,11 +768,45 @@ void PhotoViewer::setDarkTheme(bool dark)
     updateInfoPanel();
 }
 
+void PhotoViewer::editBackground(int backdrop)
+{
+    if (m_origPixmap.isNull()) return;
+    m_infoLabel->setText("Bezig met de achtergrond... De eerste keer duurt dit langer.");
+    const qint64 key = m_origPixmap.cacheKey();
+    AppConnect::replaceBackground(m_origPixmap.toImage(), AppConnect::Backdrop(backdrop), this, [this, key](const QImage &result, const QString &problem) {
+        if (m_origPixmap.cacheKey() != key)
+            return; // another photo or another edit meanwhile
+        if (!result.isNull()) {
+            m_origPixmap = QPixmap::fromImage(result);
+            renderImage();
+        }
+        m_infoLabel->setText(result.isNull() ? problem : QString("Bewerkt. Kies 'Opslaan als' in het menu om de foto te bewaren."));
+    });
+}
+
 bool PhotoViewer::openImage(const QString &path)
 {
-    QPixmap pm(path);
+    if (AppConnect::isRawPhoto(path)) {
+        if (!QFileInfo::exists(path) || QStandardPaths::findExecutable("dcraw_emu").isEmpty())
+            return false;
+        m_infoLabel->setText("RAW-foto wordt geopend...");
+        AppConnect::decodeRawPhoto(path, this, [this, path](const QImage &image) {
+            if (image.isNull())
+                m_infoLabel->setText("Deze RAW-foto kan niet worden geopend.");
+            else
+                showPhoto(path, QPixmap::fromImage(image));
+        });
+        return true;
+    }
+    const QPixmap pm(path);
     if (pm.isNull())
         return false;
+    showPhoto(path, pm);
+    return true;
+}
+
+void PhotoViewer::showPhoto(const QString &path, const QPixmap &pm)
+{
     m_currentPath = path;
     m_origPixmap = pm;
     m_rotation = 0;
@@ -773,7 +826,10 @@ bool PhotoViewer::openImage(const QString &path)
     const QFileInfo fi(path);
     QDir dir(fi.absolutePath());
     m_siblings.clear();
-    for (const QFileInfo &e : dir.entryInfoList({"*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif"}, QDir::Files, QDir::Name))
+    QStringList kinds{"*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif"};
+    if (!QStandardPaths::findExecutable("dcraw_emu").isEmpty())
+        kinds << AppConnect::rawPhotoFilters();
+    for (const QFileInfo &e : dir.entryInfoList(kinds, QDir::Files, QDir::Name))
         m_siblings << e.absoluteFilePath();
 
     const QStringList favs = QSettings("Arento", "ArentoOS").value("photos/favorites").toStringList();
@@ -785,7 +841,6 @@ bool PhotoViewer::openImage(const QString &path)
     renderImage();
     updateInfoPanel();
     layoutOverlays();
-    return true;
 }
 
 void PhotoViewer::deleteCurrent()
@@ -1413,6 +1468,13 @@ protected:
         update();
     }
 
+    void tabletEvent(QTabletEvent *e) override
+    {
+        // Only the pressure is kept: Qt turns an ignored pen event into the mouse event that draws
+        m_pressure = e->type() == QEvent::TabletRelease ? 1.0 : qBound(0.05, double(e->pressure()), 1.0);
+        e->ignore();
+    }
+
     void mouseReleaseEvent(QMouseEvent *e) override
     {
         if (!m_drawing || e->button() != m_strokeButton) return;
@@ -1466,7 +1528,9 @@ private:
             p.setCompositionMode(QPainter::CompositionMode_Clear);
         const QColor ink = m_tool == Eraser ? m_color2 : m_strokeColor;
         const Qt::PenCapStyle cap = m_tool == Pencil ? Qt::SquareCap : Qt::RoundCap;
-        p.setPen(QPen(ink, m_brushSize, Qt::SolidLine, cap, Qt::RoundJoin));
+        // A pen that is pressed harder draws a thicker line
+        const double width = m_tool == Eraser ? m_brushSize : qMax(1.0, m_brushSize * HardwarePro::evaluateStylusPressureCurve(m_pressure, 1.0));
+        p.setPen(QPen(ink, width, Qt::SolidLine, cap, Qt::RoundJoin));
     }
 
     void drawShape(QPainter &p, const QPoint &a, const QPoint &b) const
@@ -1581,6 +1645,7 @@ private:
     QHash<int, QString> m_docPaths;
     Qt::MouseButton m_strokeButton = Qt::NoButton;
     Tool m_tool = Brush;
+    double m_pressure = 1.0; // of the pen; a mouse always presses fully
     QColor m_color = QColor("#000000");
     QColor m_color2 = QColor("#ffffff");
     QColor m_strokeColor = QColor("#000000");
@@ -3056,6 +3121,15 @@ QWidget *ClockApp::buildWorldClockPage()
     m_worldList->setContentsMargins(0, 0, 0, 0);
     m_worldList->setSpacing(8);
     body->addWidget(host);
+    auto *compare = new QPushButton("Tijden vergelijken", body->parentWidget());
+    compare->setObjectName("worldCompare");
+    connect(compare, &QPushButton::clicked, this, [this] {
+        QList<QPair<QString, QByteArray>> cities;
+        for (const auto &c : std::as_const(m_worldClocks))
+            cities << qMakePair(c.first->property("city").toString(), c.second);
+        AppConnect::compareTimes(cities, this);
+    });
+    body->addWidget(compare, 0, Qt::AlignLeft);
     body->addStretch();
 
     addWorldClockCard("Lokale tijd", QByteArray()); // empty = follows the current system zone
@@ -3102,6 +3176,7 @@ void ClockApp::addWorldClockCard(const QString &city, const QByteArray &tz)
     auto *timeLbl = new QLabel(card);
     timeLbl->setObjectName("worldTime");
     timeLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    timeLbl->setProperty("city", city);
     timeLbl->setProperty("subLabel", QVariant::fromValue(static_cast<QObject *>(sub)));
     hl->addWidget(icon);
     hl->addLayout(txt, 1);

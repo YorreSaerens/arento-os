@@ -25,6 +25,7 @@
 #include "shellextras.h"
 #include "devicesettings.h"
 #include "accesssettings.h"
+#include "appconnect.h"
 #include "settingspro.h"
 #include "taskbar.h"
 #include "displaybackend.h"
@@ -3139,6 +3140,8 @@ QWidget *SettingsApp::createColorsSubpage()
             s.setValue("ui/accent", hex);
             s.setValue("theme/accent", hex);
             ArentoTheme::applyAppTheme(qApp, m_dark);
+            if (s.value("ui/accentBorders", false).toBool())
+                AppConnect::applyWindowTheme(m_dark);
         });
         acl->addWidget(sw);
     }
@@ -3152,9 +3155,12 @@ QWidget *SettingsApp::createColorsSubpage()
         s.setValue("ui/accent", c.name());
         s.setValue("theme/accent", c.name());
         ArentoTheme::applyAppTheme(qApp, m_dark);
+        if (s.value("ui/accentBorders", false).toBool())
+            AppConnect::applyWindowTheme(m_dark);
     });
     acl->addWidget(ownAccent);
     vl->addWidget(accCard);
+    vl->addWidget(AppConnect::windowBorderCard(page, m_dark));
     vl->addStretch();
     return page;
 }
@@ -3831,6 +3837,8 @@ QWidget *SettingsApp::createGamingPage()
 
     vl->addWidget(makeSectionLabel("Opnamen", page));
     vl->addWidget(Gaming::captureCards(page));
+    vl->addWidget(makeSectionLabel("Meten, controller en volledig scherm", page));
+    vl->addWidget(AppConnect::gamingCards(page));
 
     vl->addWidget(makeSectionLabel("Gaming-stack & Hardware", page));
     auto *gpuCard = makeInfoCard("Grafische kaart (GPU)", st.gpuName, page);

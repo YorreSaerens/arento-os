@@ -21,5 +21,6 @@
 *.sh text eol=lf
 session/arento-session text eol=lf
 session/arento-wayland-session text eol=lf
+session/arento-game-session text eol=lf
 iso/plymouth/* text eol=lf
 iso/grub/* text eol=lf

@@ -68,6 +68,7 @@
 #include "shellextras.h"
 #include "devicesettings.h"
 #include "accesssettings.h"
+#include "appconnect.h"
 #include <QTimeZone>
 #include "systemdepth.h"
 #include "settingspro.h"
@@ -6183,6 +6184,41 @@ int main(int argc, char *argv[])
         const QStringList python{"-I", "-c", "import sys; compile(open(sys.argv[1]).read(), 'x', 'exec')"};
         ARENTO_ASSERT(valid(pinCheckScript(), "python3", python) && valid(screenTimeScript(), "python3", python), "Beheerdersscripts: Python");
         ARENTO_ASSERT(valid(kioskScript(), "sh", {"-n"}) && valid(safeModeScript(), "sh", {"-n"}), "Beheerdersscripts: shell");
+    }
+
+    // ---- Functies van de apps ----
+    {
+        using namespace AppConnect;
+        const auto word = [](int line, int number, int left, const QString &text) {
+            return QString("5\t1\t1\t1\t%1\t%2\t%3\t10\t50\t20\t90\t%4\n").arg(line).arg(number).arg(left).arg(text);
+        };
+        const QString tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n" + word(1, 1, 0, "Mail") + word(1, 2, 60, "jan@voorbeeld.be")
+                            + word(2, 1, 0, "Bel") + word(2, 2, 60, "0470") + word(2, 3, 120, "12") + word(2, 4, 180, "34") + word(2, 5, 240, "56") + word(3, 1, 0, "Kamer") + word(3, 2, 60, "12");
+        ARENTO_ASSERT(sensitiveRects(tsv).size() == 5 && sensitiveRects(tsv).first() == QRect(57, 7, 56, 26), "Gevoelige tekst: adres en telefoonnummer, geen kamernummer");
+        ARENTO_ASSERT(urlAt("zie https://arento.example/a. Klaar", 6) == "https://arento.example/a" && urlAt("zie https://arento.example/a. Klaar", 1).isEmpty()
+                          && urlAt("zie https://arento.example/a. Klaar", 28).isEmpty(), "Terminal: webadres onder de aanwijzer");
+        const auto cards = parseVCards("BEGIN:VCARD\r\nFN:Jan Pe\r\n eters\r\nitem1.EMAIL;TYPE=home:jan@voorbeeld.be\r\nTEL:+32 1\r\nEND:VCARD\r\nBEGIN:VCARD\r\nTEL:1\r\nEND:VCARD\r\n");
+        ARENTO_ASSERT(cards.size() == 1 && cards.first().name == "Jan Peeters" && cards.first().email == "jan@voorbeeld.be" && cards.first().phone == "+32 1", "Contacten: vCard lezen");
+        ARENTO_ASSERT(cardDavText("<d:m xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:carddav\"><c:address-data>BEGIN:VCARD\nFN:A\nEND:VCARD</c:address-data></d:m>").contains("FN:A"), "Contacten: CardDAV lezen");
+        const FrameLog log = parseMangoHudLog("os,cpu\nDebian,x\nfps,frametime,cpu_load\n100,10,1\n100,10,1\n50,20,1\n");
+        ARENTO_ASSERT(qRound(log.average) == 75 && qRound(log.low) == 50 && parseMangoHudLog("leeg").average == 0, "Games: gemiddelde en laagste 1 procent");
+        ARENTO_ASSERT(airQualityText(R"({"current":{"european_aqi":35,"grass_pollen":60,"birch_pollen":0}})") == "Luchtkwaliteit: 35 (redelijk)  •  Pollen: gras (veel)"
+                          && airQualityText("{}").isEmpty() && uvText(7).contains("hoog"), "Weer: lucht, pollen en uv");
+        const QByteArray rated = R"({"content_rating_details":{"en_US":{"categories":[{"id":"social","level":"intense"},{"id":"violence","level":"moderate"},{"id":"drugs","level":"none"}]}}})";
+        ARENTO_ASSERT(strongestContent(rated) == "moderate" && strongestContent("{}").isNull(), "Store: leeftijd uit Flathub");
+        ARENTO_ASSERT(steamCover("/geen", "../x").isEmpty() && isRawPhoto("/a/foto.CR2") && !isRawPhoto("/a/foto.jpg"), "Hoezen en RAW-foto's");
+        QImage photo(40, 40, QImage::Format_ARGB32), cut(40, 40, QImage::Format_ARGB32);
+        photo.fill(Qt::blue);
+        cut.fill(Qt::transparent);
+        cut.setPixelColor(5, 5, Qt::red);
+        const QImage white = composeBackdrop(photo, cut, Backdrop::White), soft = composeBackdrop(photo, cut, Backdrop::Blurred);
+        ARENTO_ASSERT(white.pixelColor(20, 20) == QColor(Qt::white) && white.pixelColor(5, 5) == QColor(Qt::red) && soft.pixelColor(20, 20).blue() > 240, "Foto's: achtergrond vervangen");
+
+        using Assist::VoiceAction;
+        ARENTO_ASSERT(Assist::voiceAction("Toon nummers.").kind == VoiceAction::Grid && Assist::voiceAction("Vijf").number == 5 && Assist::voiceAction("klik op 3").text == "click"
+                          && Assist::voiceAction("Typ Hallo daar").text == "Hallo daar" && Assist::voiceAction("druk op enter").text == "Return"
+                          && Assist::voiceAction("mooi weer vandaag").kind == VoiceAction::None, "Spraaktoegang: opdrachten");
+        ARENTO_ASSERT(Assist::gridPart(QRect(0, 0, 100, 100), 1).topLeft() == QPoint(0, 0) && Assist::gridPart(QRect(0, 0, 100, 100), 9).bottomRight() == QPoint(99, 99), "Spraaktoegang: raster");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

@@ -1,4 +1,5 @@
 #include "gaming.h"
+#include "appconnect.h"
 #include <memory>
 #include "asyncproc.h"
 #include "acrylic.h"
@@ -303,7 +304,10 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
             program = "gamescope";
         }
     }
-    if (useMh) {
+    const bool measure = cfg.value("gaming/fpsLog", false).toBool() && !QStandardPaths::findExecutable("mangohud").isEmpty();
+    if (measure && QDir().mkpath(AppConnect::frameLogFolder()))
+        env.insert("MANGOHUD_CONFIG", "read_cfg,autostart_log=5,output_folder=" + AppConnect::frameLogFolder() + (useMh ? "" : ",no_display"));
+    if (useMh || measure) {
         args.prepend(program);
         program = "mangohud";
     }

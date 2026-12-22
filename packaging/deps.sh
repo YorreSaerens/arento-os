@@ -135,6 +135,9 @@ ARENTO_SUGGESTS=(
     "gocryptfs"
     "network-manager-strongswan"
     "network-manager-l2tp"
+    # Controller dead zone and RAW photos
+    "joystick"
+    "libraw-bin"
 )
 
 # Join an array into a Debian control field value: "a, b | c, d".
