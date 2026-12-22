@@ -3413,11 +3413,11 @@ void Explorer::formatDrive(const QString &mountPoint)
 {
     const QPointer<Explorer> self(this);
     // Only a partition of a removable drive: HOTPLUG is 1 for USB sticks, SD cards and USB disks
-    AsyncProc::run("findmnt", {"-n", "-r", "-o", "SOURCE", "--mountpoint", mountPoint}, this, [self, mountPoint](int, const QString &src, const QString &) {
-        const QString device = src.trimmed();
+    AsyncProc::run("findmnt", {"-n", "-r", "-o", "SOURCE,UUID", "--mountpoint", mountPoint}, this, [self, mountPoint](int, const QString &src, const QString &) {
+        const QString device = src.section(' ', 0, 0).trimmed();
         if (!self || !device.startsWith("/dev/"))
             return;
-        AsyncProc::run("lsblk", {"-dnro", "HOTPLUG,SIZE", device}, self, [self, mountPoint, device](int, const QString &out, const QString &) {
+        AsyncProc::run("lsblk", {"-dnro", "HOTPLUG,SIZE", device}, self, [self, mountPoint, device, src](int, const QString &out, const QString &) {
             if (out.section(' ', 0, 0).trimmed() != QLatin1String("1")) {
                 QMessageBox::information(self, "Formatteren", "Alleen een usb-stick, geheugenkaart of externe schijf kan hier worden geformatteerd.");
                 return;
@@ -3471,9 +3471,16 @@ void Explorer::formatDrive(const QString &mountPoint)
             if (dlg.exec() != QDialog::Accepted || !self)
                 return;
             static const QRegularExpression unsafe("[^A-Za-z0-9 _-]");
-            if (type->currentData().toString() == QLatin1String("luks")) {
-                const QString name = label->text().remove(unsafe);
-                const QString secret = password->text();
+            const QString kind = type->currentData().toString(), name = label->text().remove(unsafe), secret = password->text();
+            // The stick can be exchanged while the question is open: another one then has the same device name
+            AsyncProc::run("findmnt", {"-n", "-r", "-o", "SOURCE,UUID", "--mountpoint", mountPoint}, self, [=](int, const QString &again, const QString &) {
+            if (!self)
+                return;
+            if (again.trimmed() != src.trimmed()) {
+                self->m_status->setText("Er is niets gewist: het station is intussen veranderd.");
+                return;
+            }
+            if (kind == QLatin1String("luks")) {
                 if (self->m_currentPath == mountPoint || self->m_currentPath.startsWith(mountPoint + '/'))
                     self->navigate(kThisPcUri);
                 self->m_status->setText("Versleutelen van " + device + "...");
@@ -3491,18 +3498,21 @@ void Explorer::formatDrive(const QString &mountPoint)
                                         {"encrypt.passphrase", secret}, {"encrypt.type", "luks2"}};
                     call.setInteractiveAuthorizationAllowed(true);
                     auto *w = new QDBusPendingCallWatcher(QDBusConnection::systemBus().asyncCall(call, 600000), qApp);
-                    QObject::connect(w, &QDBusPendingCallWatcher::finished, w, [self, w] {
+                    QObject::connect(w, &QDBusPendingCallWatcher::finished, w, [self, w, device] {
                         const bool ok = !w->isError();
                         w->deleteLater();
-                        if (!self) return;
-                        self->rebuildPlaces();
-                        self->refreshLockedVolumes();
-                        self->m_status->setText(ok ? "Klaar. De stick vraagt voortaan om het wachtwoord." : "Versleutelen is niet gelukt of geannuleerd");
+                        // Still open after it was made: close it, so it shows up as a locked drive
+                        runKeepAlive("udisksctl", {"lock", "-b", device}, [self, ok](int, const QString &, const QString &) {
+                            if (!self) return;
+                            self->rebuildPlaces();
+                            self->refreshLockedVolumes();
+                            self->m_status->setText(ok ? "Klaar. Open de stick met je wachtwoord." : "Versleutelen is niet gelukt of geannuleerd");
+                        }, 30000);
                     });
                 }, 60000);
                 return;
             }
-            QStringList make = ProApps3::buildFormatFilesystemCommand(device, type->currentData().toString(), label->text().remove(unsafe));
+            QStringList make = ProApps3::buildFormatFilesystemCommand(device, kind, name);
             if (make.isEmpty())
                 return;
             make[0] = "/usr/sbin/" + make.at(0);
@@ -3523,6 +3533,7 @@ void Explorer::formatDrive(const QString &mountPoint)
                     }, 60000);
                 }, 600000);
             }, 60000);
+            }, 5000);
         }, 5000);
     }, 5000);
 }

@@ -6184,6 +6184,14 @@ int main(int argc, char *argv[])
         const QStringList python{"-I", "-c", "import sys; compile(open(sys.argv[1]).read(), 'x', 'exec')"};
         ARENTO_ASSERT(valid(pinCheckScript(), "python3", python) && valid(screenTimeScript(), "python3", python), "Beheerdersscripts: Python");
         ARENTO_ASSERT(valid(kioskScript(), "sh", {"-n"}) && valid(safeModeScript(), "sh", {"-n"}), "Beheerdersscripts: shell");
+        // update-grub (and so every kernel update) stops at the first script that fails
+        QFile menu(scripts.filePath("menu"));
+        ARENTO_ASSERT(menu.open(QIODevice::WriteOnly) && menu.write(safeModeScript().toUtf8()) > 0, "Veilige modus: script bewaren");
+        menu.close();
+        ARENTO_ASSERT(QProcess::execute("sh", {menu.fileName()}) == 0, "Veilige modus: het startmenu mislukt nooit door dit script");
+        const QString limits = "import sys, datetime as d\nns = {'__name__': 'x'}\nexec(sys.argv[1], ns)\nv = ns['verdict']\nt = lambda h, m: d.datetime(2026, 1, 1, h, m)\n"
+                               "sys.exit(0 if (v(0, 8, 19, 1, t(18, 55)), v(0, 8, 19, 1, t(19, 0)), v(60, 0, 0, 59, t(1, 1)), v(0, 20, 6, 1, t(23, 0)), v(0, 0, 0, 9, t(1, 1))) == (5, 0, 1, 420, None) else 1)";
+        ARENTO_ASSERT(QProcess::execute("python3", {"-I", "-c", limits, screenTimeScript()}) == 0, "Schermtijd: minuten die over zijn");
     }
 
     // ---- Functies van de apps ----

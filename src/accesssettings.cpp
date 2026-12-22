@@ -16,6 +16,7 @@
 #include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QUrl>
+#include <algorithm>
 #include <pwd.h>
 #include <unistd.h>
 
@@ -143,12 +144,11 @@ QString pinCheckScript()
 {
     // Called by PAM. Anything but a correct PIN ends with an error, and then the normal password counts.
     return QStringLiteral(R"PY(#!/usr/bin/python3 -I
-import hashlib, hmac, json, os, re, sys, time
+import fcntl, hashlib, hmac, json, os, re, sys, time
 user = os.environ.get("PAM_USER", "")
 if os.environ.get("PAM_TYPE") != "auth" or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user):
     sys.exit(1)
-base = os.environ.get("ARENTO_PIN_DIR", "") if os.geteuid() != 0 else ""
-base = base or "/var/lib/arento-pin"
+base = "/var/lib/arento-pin"
 pin = sys.stdin.buffer.read(256).split(b"\0")[0].strip(b"\r\n")
 if not re.fullmatch(rb"[0-9]{6,12}", pin):
     sys.exit(1)
@@ -158,6 +158,9 @@ try:
 except (OSError, ValueError):
     sys.exit(1)
 tries = os.path.join(base, user + ".pogingen")
+# One attempt at a time: many at once would all see the same number of failures
+lock = open(os.path.join(base, user + ".slot"), "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
 now = time.time()
 try:
     with open(tries) as f:
@@ -185,6 +188,8 @@ static QString pinSetupScript()
 import hashlib, os, pwd, re, sys
 user = pwd.getpwuid(int(os.environ["PKEXEC_UID"])).pw_name
 prog, base = "/usr/local/lib/arento/pin-check", "/var/lib/arento-pin"
+if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user):
+    sys.exit("Dit kan niet met deze gebruikersnaam")
 def write(path, data, mode):
     new = path + ".arento-nieuw"
     fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
@@ -204,14 +209,14 @@ if on:
     salt = os.urandom(16)
     write(os.path.join(base, user), (salt.hex() + " " + hashlib.pbkdf2_hmac("sha256", pin, salt, 600000).hex()).encode(), 0o600)
 else:
-    for name in (user, user + ".pogingen"):
+    for name in (user, user + ".pogingen", user + ".slot"):
         try:
             os.remove(os.path.join(base, name))
         except FileNotFoundError:
             pass
     if os.path.isdir(base) and [n for n in os.listdir(base) if "." not in n]:
         sys.exit(0)  # somebody else still uses a PIN
-line = "auth sufficient pam_exec.so quiet expose_authtok " + prog + "\n"
+line = "auth sufficient pam_exec.so quiet seteuid expose_authtok " + prog + "\n"
 changed = 0
 for service in ("lightdm", "polkit-1"):
     path = "/etc/pam.d/" + service
@@ -231,13 +236,19 @@ for service in ("lightdm", "polkit-1"):
         write(path, text.encode(), 0o644)
 if on and not changed:
     sys.exit("Het aanmeldscherm van deze pc kan dit niet")
+if not on:
+    for remove, path in ((os.remove, prog), (os.rmdir, base)):
+        try:
+            remove(path)
+        except OSError:
+            pass
 )PY");
 }
 
 QString screenTimeScript()
 {
     return QStringLiteral(R"PY(#!/usr/bin/python3 -I
-import datetime, os, pwd, subprocess, sys
+import datetime, grp, os, pwd, subprocess, sys
 CONF = os.environ.get("ARENTO_CONF", "/etc/arento/schermtijd.conf") if os.geteuid() else "/etc/arento/schermtijd.conf"
 STATE = os.environ.get("ARENTO_STATE", "/var/lib/arento-schermtijd") if os.geteuid() else "/var/lib/arento-schermtijd"
 
@@ -247,14 +258,53 @@ def verdict(minutes, start, end, used, now):
     if minutes:
         left = minutes - used
     if start != end:
-        hour = now.hour + now.minute / 60
-        inside = start <= hour < end if start < end else hour >= start or hour < end
-        until = int(((end - hour) % 24) * 60) if inside else 0
+        # Whole minutes: with fractions of an hour the warnings could be skipped
+        minute, start, end = now.hour * 60 + now.minute, start * 60, end * 60
+        inside = start <= minute < end if start < end else minute >= start or minute < end
+        until = (end - minute) % 1440 if inside else 0
         left = until if left is None else min(left, until)
     return left
 
 def out(*cmd):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=20).stdout
+
+def is_admin(user):
+    groups = {grp.getgrgid(g).gr_name for g in os.getgrouplist(user, pwd.getpwnam(user).pw_gid)}
+    return user == "root" or bool(groups & {"sudo", "wheel", "admin"})
+
+def tell(user, text):
+    uid = pwd.getpwnam(user).pw_uid
+    subprocess.run(["runuser", "-u", user, "--", "env", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus" % uid,
+                    "notify-send", "Schermtijd", text], timeout=20)
+
+def check(line, active, now):
+    f = line.split()
+    if len(f) != 5 or line.startswith("#") or f[0] not in active or is_admin(f[0]):
+        return
+    user, minutes, start, end = f[0], int(f[1]), int(f[2]), int(f[3])
+    path = os.path.join(STATE, user)
+    used = warned = 0
+    try:
+        day, count, last = open(path).read().split()
+        used, warned = int(count) if day == str(now.date()) else 0, int(last)
+    except (OSError, ValueError):
+        pass
+    used += 1
+    left = verdict(minutes, start, end, used, now)
+    tick = int(now.timestamp()) // 60
+    # Never without notice: somebody who signs in outside the hours gets one minute
+    sign_out = left is not None and left <= 0 and 0 < tick - warned <= 2
+    if left is not None and left <= 1 and not sign_out:
+        warned = tick
+    with open(path + ".nieuw", "w") as h:
+        h.write("%s %d %d" % (now.date(), used, warned))
+    os.replace(path + ".nieuw", path)
+    if sign_out:
+        subprocess.run(["loginctl", "terminate-user", user], timeout=20)
+    elif left is not None and left <= 1:
+        tell(user, "Je tijd is om. Over een minuut word je afgemeld. Sla je werk op.")
+    elif left in (15, 5):
+        tell(user, "Nog %d minuten. Sla je werk op." % left)
 
 def main():
     now = datetime.datetime.now()
@@ -265,29 +315,10 @@ def main():
             active.add(info.get("Name"))
     os.makedirs(STATE, 0o755, exist_ok=True)
     for line in open(CONF):
-        f = line.split()
-        if len(f) != 5 or line.startswith("#") or f[0] not in active:
-            continue
-        user, minutes, start, end = f[0], int(f[1]), int(f[2]), int(f[3])
-        path = os.path.join(STATE, user)
-        used = 0
         try:
-            day, count = open(path).read().split()
-            used = int(count) if day == str(now.date()) else 0
-        except (OSError, ValueError):
-            pass
-        used += 1
-        with open(path, "w") as h:
-            h.write("%s %d" % (now.date(), used))
-        left = verdict(minutes, start, end, used, now)
-        if left is None:
-            continue
-        if left <= 0:
-            subprocess.run(["loginctl", "terminate-user", user], timeout=20)
-        elif left in (15, 5, 1):
-            uid = pwd.getpwnam(user).pw_uid
-            subprocess.run(["runuser", "-u", user, "--", "env", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus" % uid,
-                            "notify-send", "Schermtijd", "Nog %d %s. Sla je werk op." % (left, "minuut" if left == 1 else "minuten")], timeout=20)
+            check(line, active, now)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+            print("Schermtijd: %s" % e, file=sys.stderr)  # one bad line does not stop the others
 
 if __name__ == "__main__":
     main()
@@ -309,6 +340,8 @@ xset s off -dpms 2>/dev/null
             firefox-esr --new-instance --profile "$PROFILE" --kiosk "$URL"
         elif command -v firefox >/dev/null 2>&1; then
             firefox --new-instance --profile "$PROFILE" --kiosk "$URL"
+        elif ! command -v chromium >/dev/null 2>&1; then
+            kill "$WM" # no browser: back to the sign-in screen instead of a black screen
         else
             chromium --user-data-dir="$PROFILE" --no-first-run --kiosk "$URL"
         fi
@@ -316,8 +349,10 @@ xset s off -dpms 2>/dev/null
         sleep 1
     done
 ) &
+LOOP=$!
 wait "$WM"
-kill 0
+kill "$LOOP" 2>/dev/null
+exit 0
 )SH");
 }
 
@@ -325,23 +360,35 @@ QString safeModeScript()
 {
     // Runs inside grub-mkconfig, which exports GRUB_DEVICE and the helpers of grub-mkconfig_lib
     return QStringLiteral(R"SH(#!/bin/sh
+# An error here must never stop update-grub: a kernel update would then fail. So print all or nothing.
+menu=$(
 set -e
 . /usr/share/grub/grub-mkconfig_lib
 kernel=$(ls -1 /boot/vmlinuz-* 2>/dev/null | sort -V | tail -n 1)
-[ -n "$kernel" ] || exit 0
+[ -n "$kernel" ] || exit 1
 version=${kernel#/boot/vmlinuz-}
 dir=$(make_system_path_relative_to_its_root /boot)
 root=$GRUB_DEVICE
-if [ -n "$GRUB_DEVICE_UUID" ] && [ -e "/dev/disk/by-uuid/$GRUB_DEVICE_UUID" ]; then root="UUID=$GRUB_DEVICE_UUID"; fi
+# Like 10_linux: a logical volume keeps its name, and btrfs needs the subvolume
+if [ -n "$GRUB_DEVICE_UUID" ] && [ -e "/dev/disk/by-uuid/$GRUB_DEVICE_UUID" ] && ! uses_abstraction "$GRUB_DEVICE" lvm; then root="UUID=$GRUB_DEVICE_UUID"; fi
+flags=
+if [ "$GRUB_FS" = btrfs ]; then
+    subvolume=$(make_system_path_relative_to_its_root /)
+    subvolume=${subvolume#/}
+    if [ -n "$subvolume" ]; then flags="rootflags=subvol=$subvolume"; fi
+fi
 entry() {
     echo "menuentry '$1' --class arento --id $2 {"
     prepare_grub_to_access_device "$(${grub_probe:-grub-probe} --target=device /boot)"
-    echo "  linux $dir/vmlinuz-$version root=$root ro $GRUB_CMDLINE_LINUX $3"
+    echo "  linux $dir/vmlinuz-$version root=$root ro $flags $GRUB_CMDLINE_LINUX $3"
     if [ -e "/boot/initrd.img-$version" ]; then echo "  initrd $dir/initrd.img-$version"; fi
     echo "}"
 }
 entry "Arento OS veilige modus" arento-veilig "nomodeset arento.safemode=1"
 entry "Arento OS herstel (opdrachtregel)" arento-herstel "nomodeset systemd.unit=multi-user.target"
+) 2>/dev/null
+[ $? -eq 0 ] && printf '%s\n' "$menu"
+exit 0
 )SH");
 }
 
@@ -434,8 +481,13 @@ static void addKiosk(QWidget *box)
     const bool on = QFile::exists(kKioskSession);
     QLabel *status = nullptr;
     auto *row = addCard(box, "Kioskmodus", on ? "Ingesteld. Kies de sessie Arento Kiosk op het aanmeldscherm."
-                                              : "Toont één website over het hele scherm, zonder bureaublad. Handig voor een balie.", &status);
+                                              : "Toont één website over het hele scherm, zonder bureaublad. Meld je op een openbare plek aan als Gast: de browser kan bij de bestanden van het account.", &status);
     QObject::connect(addButton(row, on ? "Wijzigen" : "Instellen", "actionBtn"), &QPushButton::clicked, box, [box, status] {
+        const QStringList browsers{"firefox-esr", "firefox", "chromium"};
+        if (std::none_of(browsers.begin(), browsers.end(), [](const QString &b) { return !QStandardPaths::findExecutable(b).isEmpty(); })) {
+            warn(box, "Kioskmodus", "Installeer eerst Firefox of Chromium.");
+            return;
+        }
         bool ok = false;
         const QString url = QInputDialog::getText(box->window(), "Kioskmodus", "Webadres:", QLineEdit::Normal, "https://", &ok).trimmed();
         if (!ok)
@@ -640,7 +692,11 @@ QWidget *safeModeCards(QWidget *parent)
                                      QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Ok)
                 return;
             status->setText("Voorbereiden...");
-            asRoot(status, "sh", "set -e\numask 022\ncat > \"$1\"\nchmod 755 \"$1\"\nPATH=$PATH:/usr/sbin:/sbin\nupdate-grub >/dev/null 2>&1\ngrub-reboot \"$2\"\nsystemctl reboot\n",
+            asRoot(status, "sh", "set -e\numask 022\ncat > \"$1\"\nchmod 755 \"$1\"\nPATH=$PATH:/usr/sbin:/sbin\nupdate-grub >/dev/null 2>&1\n"
+                             // GRUB cannot write on these: the choice would then stay after the next start
+                             "if grub-probe --target=abstraction /boot/grub | grep -qE 'lvm|diskfilter|cryptodisk|raid' || [ \"$(grub-probe --target=fs /boot/grub)\" = btrfs ]; then\n"
+                             "echo 'Start de pc zelf opnieuw op en kies deze modus in het startmenu' >&2; exit 1; fi\n"
+                             "grep -q -- \"$2\" /boot/grub/grub.cfg || { echo 'Deze pc kan deze modus niet starten' >&2; exit 1; }\ngrub-reboot \"$2\"\nsystemctl reboot\n",
                    {kSafeModePath, id}, safeModeScript().toUtf8(), [status](bool ok, const QString &err) {
                 status->setText(ok ? QString("De pc start opnieuw op") : firstLine(err, "Voorbereiden is niet gelukt"));
             });
