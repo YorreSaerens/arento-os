@@ -87,6 +87,12 @@
 #include "asyncproc.h"
 #include "asynctask.h"
 #include "winparity.h"
+#include "folderlook.h"
+#include "newfile.h"
+#include <QColorDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QCompleter>
 #include <QStringListModel>
 #include <QImageIOHandler>
@@ -113,11 +119,66 @@ const QString kNetworkUri = QStringLiteral("network://");
 const QString kTagUriPrefix = QStringLiteral("tag://");
 const QString kGvfsConnectUri = QStringLiteral("gvfs-connect://");
 const QString kLockedUriPrefix = QStringLiteral("vergrendeld://"); // encrypted volume, the device follows
+const QString kLibraryUriPrefix = QStringLiteral("bibliotheek://"); // the name follows
+const QString kSavedSearchUriPrefix = QStringLiteral("zoekopdracht://"); // the number follows
+
+QJsonDocument jsonSetting(const QString &key)
+{
+    return QJsonDocument::fromJson(QSettings("Arento", "ArentoOS").value(key).toString().toUtf8());
+}
+
+void setJsonSetting(const QString &key, const QJsonDocument &value)
+{
+    QSettings("Arento", "ArentoOS").setValue(key, QString::fromUtf8(value.toJson(QJsonDocument::Compact)));
+}
+
+// Name and folders of every library; the four of Windows until the user changes one
+QList<QPair<QString, QStringList>> libraries()
+{
+    const QJsonObject changed = jsonSetting(QStringLiteral("explorer/libraries")).object();
+    const QList<QPair<QString, QStandardPaths::StandardLocation>> known = {
+        {QStringLiteral("Afbeeldingen"), QStandardPaths::PicturesLocation}, {QStringLiteral("Documenten"), QStandardPaths::DocumentsLocation},
+        {QStringLiteral("Muziek"), QStandardPaths::MusicLocation}, {QStringLiteral("Video's"), QStandardPaths::MoviesLocation}};
+    QList<QPair<QString, QStringList>> out;
+    for (const auto &k : known) {
+        QStringList folders{QStandardPaths::writableLocation(k.second)};
+        if (changed.contains(k.first)) {
+            folders.clear();
+            for (const QJsonValue &v : changed.value(k.first).toArray())
+                folders << v.toString();
+        }
+        out.append({k.first, folders});
+    }
+    return out;
+}
+
+QStringList libraryFolders(const QString &library)
+{
+    for (const auto &l : libraries()) {
+        if (l.first == library)
+            return l.second;
+    }
+    return {};
+}
+
+void setLibraryFolders(const QString &library, const QStringList &folders)
+{
+    QJsonObject changed = jsonSetting(QStringLiteral("explorer/libraries")).object();
+    changed.insert(library, QJsonArray::fromStringList(folders));
+    setJsonSetting(QStringLiteral("explorer/libraries"), QJsonDocument(changed));
+}
+
+QIcon folderIconOf(const QString &path, int size)
+{
+    const QIcon own = FolderLook::icon(path, size);
+    return own.isNull() ? WinIcons::folder(size) : own;
+}
 
 bool isVirtualUri(const QString &p)
 {
     return p == kThisPcUri || p == kGalleryUri || p == kNetworkUri
-        || p.startsWith(kTagUriPrefix) || p == kGvfsConnectUri || p.startsWith(kLockedUriPrefix);
+        || p.startsWith(kTagUriPrefix) || p == kGvfsConnectUri || p.startsWith(kLockedUriPrefix)
+        || p.startsWith(kLibraryUriPrefix) || p.startsWith(kSavedSearchUriPrefix);
 }
 
 // Archives being written right now (archiveTargetKey paths): two tools must never write the same file
@@ -195,7 +256,10 @@ public:
     {
         const bool onGui = qApp && (QThread::currentThread() == qApp->thread());
         if (info.isDir())
-            return onGui ? folderIcon() : QIcon();
+        {
+            const QIcon own = onGui ? FolderLook::icon(info.absoluteFilePath(), 128) : QIcon();
+            return !onGui ? QIcon() : own.isNull() ? folderIcon() : own;
+        }
 
         const QString ext = info.suffix().toLower();
         static const QStringList imgExts = {"png", "jpg", "jpeg", "webp", "bmp", "gif"};
@@ -1076,6 +1140,20 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         const QString p = it->data(Qt::UserRole).toString();
         if (p.isEmpty() || p.startsWith(kLockedUriPrefix)) return;
         QMenu m(this);
+        if (p.startsWith(kSavedSearchUriPrefix)) {
+            const int index = p.mid(kSavedSearchUriPrefix.size()).toInt();
+            m.addAction("Zoeken", this, [this, index] { openSavedSearch(index); });
+            m.addAction("Zoekopdracht verwijderen", this, [this, index] {
+                QJsonArray saved = jsonSetting("explorer/savedSearches").array();
+                if (index < 0 || index >= saved.size())
+                    return;
+                saved.removeAt(index);
+                setJsonSetting("explorer/savedSearches", QJsonDocument(saved));
+                rebuildPlaces();
+            });
+            m.exec(m_places->viewport()->mapToGlobal(pos));
+            return;
+        }
         m.addAction("Openen in nieuw tabblad", this, [this, p] { addTab(p); });
         if (p == kThisPcUri) {
             m.addAction(m_thisPcExpanded ? "Samenvouwen" : "Uitvouwen", this, [this] {
@@ -1085,6 +1163,8 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     refreshLockedVolumes();
             });
         }
+        if (p.startsWith(kLibraryUriPrefix) && p != kLibraryUriPrefix)
+            addLibraryMenu(&m, p.mid(kLibraryUriPrefix.size()));
         if (p == kNetworkUri) {
             // GVFS/GIO network & cloud mounts (formerly a separate nav pane entry)
             m.addSeparator();
@@ -1444,7 +1524,8 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         m_pathStack->setCurrentIndex(0);
     });
     connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString &t) {
-        m_searchQuery = t.trimmed();
+        m_typed = WinParity::parseSearch(t);
+        m_searchQuery = m_typed.text;
         m_contentSearch = false;
         applyNameFilters();
     });
@@ -1457,6 +1538,10 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         }
         if (p.startsWith(kLockedUriPrefix)) {
             unlockVolume(p.mid(kLockedUriPrefix.size()));
+            return;
+        }
+        if (p.startsWith(kSavedSearchUriPrefix)) {
+            openSavedSearch(p.mid(kSavedSearchUriPrefix.size()).toInt());
             return;
         }
         if (!isVirtualUri(p))
@@ -1859,6 +1944,8 @@ void Explorer::populateMoreMenu(QMenu *m)
         m_status->setText(on ? "Zoeken in bestandsinhoud: typ een term en druk op Enter"
                              : "Zoeken op bestandsnaam");
     });
+    if (!m_searchEdit->text().trimmed().isEmpty() && !isVirtualUri(m_currentPath))
+        withIcon(m->addAction("Zoekopdracht opslaan", this, &Explorer::saveSearch), QStringLiteral("pin"));
     m->addSeparator();
     withIcon(m->addAction("Comprimeren naar ZIP-bestand", this, &Explorer::compressSelected), QStringLiteral("zip"));
     withIcon(m->addAction("Schijfruimte analyseren...", this, [this] { openDiskTreemap(currentDirPath()); }),
@@ -2106,7 +2193,7 @@ void Explorer::openGroupedItem(QTreeWidgetItem *item)
     if (!item) return;
     const QString p = item->data(0, Qt::UserRole).toString();
     if (p.isEmpty()) return;
-    if (QFileInfo(p).isDir()) {
+    if (isVirtualUri(p) || QFileInfo(p).isDir()) {
         navigate(p);
         return;
     }
@@ -2267,16 +2354,31 @@ void Explorer::rebuildPlaces()
     for (const auto &k : known) {
         const QString path = QStandardPaths::writableLocation(k.second);
         shownPaths << path;
-        addPlace(k.first, WinIcons::folder(16), path, 0)->setData(kNavPinnedRole, true);
+        addPlace(k.first, folderIconOf(path, 16), path, 0)->setData(kNavPinnedRole, true);
     }
     const QStringList pinned = QSettings("Arento", "ArentoOS").value("explorer/pinnedFolders").toStringList();
     for (const QString &pf : pinned) {
         if (!QDir(pf).exists() || shownPaths.contains(pf))
             continue;
         const QString name = QFileInfo(pf).fileName().isEmpty() ? driveNameForMountPoint(pf) : QFileInfo(pf).fileName();
-        addPlace(name.isEmpty() ? homePageTitle() : name, WinIcons::folder(16), pf, 0)->setData(kNavPinnedRole, true);
+        addPlace(name.isEmpty() ? homePageTitle() : name, folderIconOf(pf, 16), pf, 0)->setData(kNavPinnedRole, true);
     }
     addSeparator();
+
+    if (QSettings("Arento", "ArentoOS").value("explorer/showLibraries", false).toBool()) {
+        addPlace("Bibliotheken", WinIcons::fluentGlyph("folder", 16, accent), kLibraryUriPrefix, 0);
+        for (const auto &library : libraries())
+            addPlace(library.first, WinIcons::fluentGlyph("folder", 16, accent), kLibraryUriPrefix + library.first, 1)->setToolTip("Bibliotheek " + library.first);
+        addSeparator();
+    }
+    const QJsonArray saved = jsonSetting("explorer/savedSearches").array();
+    for (int i = 0; i < saved.size(); ++i) {
+        const QJsonObject search = saved.at(i).toObject();
+        addPlace(search.value("query").toString(), WinIcons::search(16, accent), kSavedSearchUriPrefix + QString::number(i), 0)
+            ->setToolTip(QString("Zoeken naar %1 in %2").arg(search.value("query").toString(), search.value("folder").toString()));
+    }
+    if (!saved.isEmpty())
+        addSeparator();
 
     // Deze pc with its drives as children (chevron folds them in/out)
     addPlace("Deze pc", WinIcons::thisPc(16), kThisPcUri, 0)->setData(kNavExpandRole, m_thisPcExpanded);
@@ -2381,6 +2483,12 @@ void Explorer::rebuildBreadcrumbs(const QString &path)
         addSeg("Netwerk", kNetworkUri);
     } else if (path.startsWith(kTagUriPrefix)) {
         addSeg("Tag: " + path.mid(kTagUriPrefix.size()), path);
+    } else if (path.startsWith(kLibraryUriPrefix)) {
+        addSeg("Bibliotheken", kLibraryUriPrefix);
+        if (path != kLibraryUriPrefix) {
+            addSep();
+            addSeg(path.mid(kLibraryUriPrefix.size()), path);
+        }
     } else {
         const QString homeCanon = QFileInfo(QDir::homePath()).canonicalFilePath();
         if (!homeCanon.isEmpty() && path == homeCanon) {
@@ -2564,15 +2672,15 @@ void Explorer::rebuildThisPcPage()
 
 bool Explorer::searchActive() const
 {
-    return !m_searchQuery.isEmpty() || !m_typeFilters.isEmpty() || m_searchMinMb > 0 || m_searchMaxDays > 0;
+    return !m_searchQuery.isEmpty() || !typeFilters().isEmpty() || searchMinMb() > 0 || searchMaxDays() > 0;
 }
 
 // Size, date, subfolder and name-plus-type searches cannot be expressed as name filters
 bool Explorer::searchNeedsScan() const
 {
-    const bool deep = m_searchSubfolders && (!m_searchQuery.isEmpty() || m_searchMinMb > 0 || m_searchMaxDays > 0);
-    return searchActive() && (deep || m_searchMinMb > 0 || m_searchMaxDays > 0
-                              || (!m_searchQuery.isEmpty() && !m_typeFilters.isEmpty()));
+    const bool deep = m_searchSubfolders && (!m_searchQuery.isEmpty() || !m_typed.types.isEmpty() || searchMinMb() > 0 || searchMaxDays() > 0);
+    return searchActive() && (deep || searchMinMb() > 0 || searchMaxDays() > 0
+                              || (!m_searchQuery.isEmpty() && !typeFilters().isEmpty()));
 }
 
 void Explorer::applyNameFilters()
@@ -2587,7 +2695,7 @@ void Explorer::applyNameFilters()
         runContentSearch();
         return;
     }
-    const bool deep = m_searchSubfolders && (!m_searchQuery.isEmpty() || m_searchMinMb > 0 || m_searchMaxDays > 0);
+    const bool deep = m_searchSubfolders && (!m_searchQuery.isEmpty() || !m_typed.types.isEmpty() || searchMinMb() > 0 || searchMaxDays() > 0);
     const bool needScan = searchNeedsScan();
     if (m_groupByMode != GroupByMode::None && !needScan) {
         m_model->setNameFilters({});
@@ -2607,10 +2715,10 @@ void Explorer::applyNameFilters()
     if (needScan) {
         ExplorerExtras::SearchOptions options;
         options.text = m_searchQuery;
-        options.types = m_typeFilters;
-        options.minBytes = static_cast<qint64>(m_searchMinMb) * 1024LL * 1024LL;
-        if (m_searchMaxDays > 0)
-            options.modifiedSince = QDateTime::currentDateTime().addDays(-m_searchMaxDays);
+        options.types = typeFilters();
+        options.minBytes = static_cast<qint64>(searchMinMb()) * 1024LL * 1024LL;
+        if (searchMaxDays() > 0)
+            options.modifiedSince = QDateTime::currentDateTime().addDays(-searchMaxDays());
         options.subfolders = deep;
         options.hidden = m_model->filter().testFlag(QDir::Hidden);
         const QStringList found = ExplorerExtras::findFiles(m_currentPath, options);
@@ -2637,12 +2745,12 @@ void Explorer::applyNameFilters()
 
     const QString query = ExplorerExtras::escapeNameFilter(m_searchQuery);
     QStringList combined;
-    if (m_typeFilters.isEmpty()) {
+    if (typeFilters().isEmpty()) {
         combined << QString("*%1*").arg(query);
     } else if (m_searchQuery.isEmpty()) {
-        combined = m_typeFilters;
+        combined = typeFilters();
     } else {
-        for (const QString &extPat : m_typeFilters) {
+        for (const QString &extPat : typeFilters()) {
             const QString suffix = extPat.startsWith('*') ? extPat.mid(1) : extPat;
             combined << QString("*%1*%2").arg(query, suffix);
         }
@@ -2852,7 +2960,7 @@ void Explorer::setSearchModifiedDays(int maxDays)
 void Explorer::setSearchIncludeSubfolders(bool include)
 {
     m_searchSubfolders = include;
-    if (m_searchMinMb > 0 || m_searchMaxDays > 0 || !m_searchQuery.isEmpty())
+    if (searchMinMb() > 0 || searchMaxDays() > 0 || !m_searchQuery.isEmpty())
         applyNameFilters();
 }
 
@@ -3026,16 +3134,16 @@ void Explorer::rebuildGroupedView()
     const QFileInfoList entries = dir.entryInfoList(shown, dirSortFlags(m_sortColumn, m_sortOrder));
     m_showingResults = false;
 
-    const qint64 minBytes = static_cast<qint64>(m_searchMinMb) * 1024LL * 1024LL;
-    const QDateTime cutoff = (m_searchMaxDays > 0) ? QDateTime::currentDateTime().addDays(-m_searchMaxDays) : QDateTime();
+    const qint64 minBytes = static_cast<qint64>(searchMinMb()) * 1024LL * 1024LL;
+    const QDateTime cutoff = (searchMaxDays() > 0) ? QDateTime::currentDateTime().addDays(-searchMaxDays()) : QDateTime();
 
     auto passes = [&](const QFileInfo &fi) {
         if (minBytes > 0 && !fi.isDir() && fi.size() < minBytes) return false;
         if (cutoff.isValid() && fi.lastModified() < cutoff) return false;
         if (!m_searchQuery.isEmpty() && !fi.fileName().contains(m_searchQuery, Qt::CaseInsensitive)) return false;
-        if (!m_typeFilters.isEmpty() && !fi.isDir()) {
+        if (!typeFilters().isEmpty() && !fi.isDir()) {
             bool typeOk = false;
-            for (const QString &pattern : m_typeFilters)
+            for (const QString &pattern : typeFilters())
                 typeOk = typeOk || fi.fileName().endsWith(pattern.mid(1), Qt::CaseInsensitive);
             if (!typeOk) return false;
         }
@@ -3134,6 +3242,134 @@ void Explorer::rebuildTagView(const QString &tag)
         child->setData(0, Qt::UserRole, fp);
     }
     hdr->setExpanded(true);
+}
+
+void Explorer::rebuildLibraryView(const QString &library)
+{
+    if (!m_groupedTree) return;
+    m_groupedTree->clear();
+    const QStringList extraKeys = ExplorerFsModel::extraColumnKeys();
+    for (int i = 0; i < extraKeys.size(); ++i)
+        m_groupedTree->setColumnHidden(ExplorerFsModel::kFirstExtraColumn + i, !isExtraColumnVisible(extraKeys.at(i)));
+    m_groupedTree->setColumnWidth(0, 300);
+    m_groupedTree->setColumnWidth(3, 140);
+    if (library.isEmpty()) { // all libraries together
+        auto *hdr = new QTreeWidgetItem(m_groupedTree, QStringList{"Bibliotheken"});
+        for (const auto &l : libraries()) {
+            auto *child = new QTreeWidgetItem(hdr, QStringList{l.first, QString(), "Bibliotheek"});
+            child->setIcon(0, WinIcons::folder(16));
+            child->setData(0, Qt::UserRole, kLibraryUriPrefix + l.first);
+        }
+        hdr->setExpanded(true);
+        return;
+    }
+    QDir::Filters shown = QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot;
+    if (m_model->filter().testFlag(QDir::Hidden))
+        shown |= QDir::Hidden;
+    for (const QString &folder : libraryFolders(library)) {
+        const QFileInfoList entries = QDir(folder).entryInfoList(shown, dirSortFlags(m_sortColumn, m_sortOrder));
+        auto *hdr = new QTreeWidgetItem(m_groupedTree);
+        hdr->setText(0, QString("%1 (%2 item(s))").arg(QDir::toNativeSeparators(folder)).arg(entries.size()));
+        QFont bold = hdr->font(0);
+        bold.setBold(true);
+        hdr->setFont(0, bold);
+        hdr->setFirstColumnSpanned(true);
+        for (const QFileInfo &fi : entries.mid(0, 2000))
+            addGroupedItem(hdr, fi.absoluteFilePath(), fi.fileName());
+        hdr->setExpanded(true);
+    }
+}
+
+void Explorer::addLibraryMenu(QMenu *menu, const QString &library)
+{
+    menu->addSeparator();
+    const auto show = [this, library] { navigate(kLibraryUriPrefix + library); };
+    menu->addAction("Map aan bibliotheek toevoegen...", this, [this, library, show] {
+        const QString folder = QFileDialog::getExistingDirectory(this, "Map toevoegen aan " + library, QDir::homePath());
+        QStringList folders = libraryFolders(library);
+        if (folder.isEmpty() || folders.contains(folder))
+            return;
+        setLibraryFolders(library, folders << folder);
+        show();
+    });
+    QMenu *remove = menu->addMenu("Map uit bibliotheek halen");
+    for (const QString &folder : libraryFolders(library)) {
+        // Only the reference goes, the folder itself stays
+        remove->addAction(folder, this, [library, folder, show] {
+            QStringList folders = libraryFolders(library);
+            folders.removeAll(folder);
+            setLibraryFolders(library, folders);
+            show();
+        });
+    }
+    remove->setEnabled(!remove->isEmpty());
+}
+
+void Explorer::saveSearch()
+{
+    const QString query = m_searchEdit->text().trimmed();
+    if (query.isEmpty() || isVirtualUri(m_currentPath))
+        return;
+    QJsonArray saved = jsonSetting("explorer/savedSearches").array();
+    const QJsonObject search{{"query", query}, {"folder", m_currentPath}};
+    if (!saved.contains(search))
+        saved.append(search);
+    setJsonSetting("explorer/savedSearches", QJsonDocument(saved));
+    rebuildPlaces();
+    m_status->setText("Zoekopdracht opgeslagen in het navigatievenster");
+}
+
+void Explorer::openSavedSearch(int index)
+{
+    const QJsonObject search = jsonSetting("explorer/savedSearches").array().at(index).toObject();
+    const QString folder = search.value("folder").toString();
+    if (!QFileInfo(folder).isDir()) {
+        m_status->setText("De map van deze zoekopdracht bestaat niet meer");
+        return;
+    }
+    m_searchEdit->clear();
+    navigate(folder);
+    m_searchEdit->setText(search.value("query").toString());
+}
+
+void Explorer::folderLookChanged()
+{
+    FolderLook::reload();
+    rebuildPlaces();
+    m_view->viewport()->update();
+    m_treeView->viewport()->update();
+    ShellIpc::sendSetting("desktopIcons", {}); // the folder may be on the desktop
+}
+
+void Explorer::addToArchive(const QStringList &paths, const QString &archive)
+{
+    const QString name = QFileInfo(archive).fileName();
+    const QString folder = QFileInfo(paths.first()).absolutePath();
+    for (const QString &p : paths) {
+        if (QFileInfo(p).absolutePath() != folder) {
+            m_status->setText("Sleep bestanden uit \u00e9\u00e9n map tegelijk naar een zip-bestand");
+            return;
+        }
+    }
+    if (QMessageBox::question(this, "Toevoegen aan " + name, QString("%1 item(s) toevoegen aan %2?\n\nBestanden met dezelfde naam in het zip-bestand worden vervangen.")
+                                  .arg(paths.size()).arg(name)) != QMessageBox::Yes)
+        return;
+    auto plan = compressPlan(paths);
+    const QString target = archiveTargetKey(archive);
+    if (plan.first.isEmpty() || busyArchiveTargets().contains(target)) {
+        m_status->setText(name + " wordt nog geschreven");
+        return;
+    }
+    plan.second[1] = archive;
+    busyArchiveTargets().insert(target);
+    const QPointer<Explorer> self(this);
+    startArchiveJob("zip", plan.second, plan.first, "Toevoegen aan " + name, [self, name, target](bool ok, bool) {
+        busyArchiveTargets().remove(target);
+        if (!self)
+            return;
+        self->refreshView();
+        self->m_status->setText(ok ? "Toegevoegd aan " + name : "Toevoegen aan " + name + " is niet gelukt");
+    });
 }
 
 void Explorer::showGvfsConnectDialog()
@@ -3269,6 +3505,9 @@ void Explorer::navigate(const QString &path, bool addToHistory)
     } else if (p.startsWith(kTagUriPrefix)) {
         rebuildTagView(p.mid(kTagUriPrefix.size()));
         m_viewStack->setCurrentIndex(5);
+    } else if (p.startsWith(kLibraryUriPrefix)) {
+        rebuildLibraryView(p.mid(kLibraryUriPrefix.size()));
+        m_viewStack->setCurrentIndex(5);
     } else {
         const QModelIndex rootIdx = m_model->index(p);
         m_view->setRootIndex(rootIdx);
@@ -3290,6 +3529,7 @@ void Explorer::navigate(const QString &path, bool addToHistory)
     else if (p == kGalleryUri) name = "Galerij";
     else if (p == kNetworkUri) name = "Netwerk";
     else if (p.startsWith(kTagUriPrefix)) name = "Tag: " + p.mid(kTagUriPrefix.size());
+    else if (p.startsWith(kLibraryUriPrefix)) name = p == kLibraryUriPrefix ? QStringLiteral("Bibliotheken") : p.mid(kLibraryUriPrefix.size());
     else if (isHome) name = homePageTitle();
     else if (isTrash) name = "Prullenbak";
     else {
@@ -3419,6 +3659,7 @@ void Explorer::showFolderOptions()
     auto *extensions = box("Extensies van bestandsnamen verbergen", cfg.value("explorer/hideExtensions", false).toBool());
     auto *checks = box("Selectievakjes voor items gebruiken", m_itemCheckboxes);
     auto *restore = box("Vorige mapvensters herstellen bij openen", cfg.value("explorer/restoreTabs", false).toBool());
+    auto *libs = box("Bibliotheken weergeven", cfg.value("explorer/showLibraries", false).toBool());
     auto *confirm = box("Bevestiging vragen bij verwijderen", cfg.value("explorer/confirmDelete", false).toBool());
     auto *forget = new QPushButton("Kolombreedtes van alle mappen herstellen", &dlg);
     form->addRow(forget);
@@ -3439,8 +3680,10 @@ void Explorer::showFolderOptions()
     cfg.setValue("explorer/itemCheckboxes", checks->isChecked());
     cfg.setValue("explorer/restoreTabs", restore->isChecked());
     cfg.setValue("explorer/confirmDelete", confirm->isChecked());
+    cfg.setValue("explorer/showLibraries", libs->isChecked());
     cfg.sync();
     applyFolderOptions();
+    rebuildPlaces();
 }
 
 void Explorer::showDriveMenu(const QString &mountPoint, const QPoint &globalPos)
@@ -4557,7 +4800,7 @@ void Explorer::startFileDrag(QAbstractItemView *view)
     drag->setPixmap(pm);
     drag->setHotSpot(QPoint(pm.width() / 2, pm.height() / 2));
     // Copy by default; Shift = move, Ctrl = copy (Qt maps the modifiers on the source side too)
-    drag->exec(Qt::CopyAction | Qt::MoveAction, Qt::CopyAction);
+    drag->exec(Qt::CopyAction | Qt::MoveAction | Qt::LinkAction, Qt::CopyAction);
 }
 
 QString Explorer::dropTargetDir(QObject *viewport, const QPoint &pos) const
@@ -4577,7 +4820,7 @@ QString Explorer::dropTargetDir(QObject *viewport, const QPoint &pos) const
     else if (m_splitView && viewport == m_splitView->viewport()) view = m_splitView;
     if (!view) return QString();
     const QModelIndex idx = view->indexAt(pos);
-    if (idx.isValid() && isDirAt(idx))
+    if (idx.isValid() && (isDirAt(idx) || filePathOf(idx).endsWith(".zip", Qt::CaseInsensitive)))
         return filePathOf(idx);
     if (view == m_splitView) {
         const QString root = filePathOf(m_splitView->rootIndex());
@@ -4617,14 +4860,16 @@ bool Explorer::handleFileDropEvent(QObject *viewport, QEvent *event)
 
     const QString target = QDir::cleanPath(dropTargetDir(viewport, de->position().toPoint()));
     const bool toTrash = !target.isEmpty() && target != "." && isTrashFolder(target);
-    bool allowed = !target.isEmpty() && target != "." && (toTrash || QFileInfo(target).isDir());
+    const bool toZip = target.endsWith(".zip", Qt::CaseInsensitive) && QFileInfo(target).isFile();
+    bool allowed = !target.isEmpty() && target != "." && (toTrash || toZip || QFileInfo(target).isDir());
+    const bool link = FileOps::dropActionForModifiers(de->modifiers()) == Qt::LinkAction && (de->possibleActions() & Qt::LinkAction) && !toTrash && !toZip;
     if (allowed) {
         bool allInTarget = true;
         for (const QString &p : paths) {
             if (p == target) { allowed = false; break; }           // onto itself
             if (QFileInfo(p).absolutePath() != target) allInTarget = false;
         }
-        if (allInTarget) allowed = false;                          // same folder: Windows does nothing
+        if (allInTarget && !link) allowed = false;                 // same folder: Windows does nothing
     }
 
     Qt::DropAction act = FileOps::dropActionForModifiers(de->modifiers());
@@ -4633,6 +4878,8 @@ bool Explorer::handleFileDropEvent(QObject *viewport, QEvent *event)
             : (de->possibleActions() & Qt::MoveAction) ? Qt::MoveAction : Qt::IgnoreAction;
     if (toTrash) // a drop on the Prullenbak deletes, whatever the modifiers say
         act = (de->possibleActions() & Qt::MoveAction) ? Qt::MoveAction : Qt::IgnoreAction;
+    if (toZip) // adding never removes the originals
+        act = (de->possibleActions() & Qt::CopyAction) ? Qt::CopyAction : Qt::IgnoreAction;
     if (act == Qt::IgnoreAction) allowed = false;
 
     if (event->type() == QEvent::DragEnter) {
@@ -4654,6 +4901,20 @@ bool Explorer::handleFileDropEvent(QObject *viewport, QEvent *event)
         if (move && !de->source())
             de->setDropAction(Qt::CopyAction);
         // Defer: the drag source may still be inside QDrag::exec()
+        if (toZip) {
+            QTimer::singleShot(0, this, [this, paths, target] { addToArchive(paths, target); });
+            return true;
+        }
+        if (link) {
+            QTimer::singleShot(0, this, [this, paths, target] {
+                int made = 0;
+                for (const QString &p : paths)
+                    made += NewFile::createShortcut(p, target).isEmpty() ? 0 : 1;
+                refreshView();
+                m_status->setText(QString("%1 snelkoppeling(en) gemaakt").arg(made));
+            });
+            return true;
+        }
         QTimer::singleShot(0, this, [this, paths, target, move] { runFileOperation(paths, target, move); });
     }
     return true;
@@ -4859,7 +5120,7 @@ void Explorer::showProperties()
 
     QDialog dlg(this);
     dlg.setWindowTitle(QString("Eigenschappen van %1").arg(fi.fileName().isEmpty() ? path : fi.fileName()));
-    dlg.setFixedSize(440, 410);
+    dlg.setFixedSize(520, 430);
     auto *vl = new QVBoxLayout(&dlg);
     vl->setContentsMargins(14, 12, 14, 12);
 
@@ -4890,6 +5151,20 @@ void Explorer::showProperties()
     }
     form->addRow("Eigenaar / Groep:", new QLabel(QString("%1 : %2").arg(fi.owner(), fi.group()), tGen));
     form->addRow("Gewijzigd:", new QLabel(fi.lastModified().toString("dd-MM-yyyy HH:mm:ss"), tGen));
+    // Applied with OK. Hidden is the dot before the name; read-only means something else for a folder here
+    auto *readOnly = new QCheckBox("Alleen-lezen", tGen);
+    readOnly->setObjectName("propReadOnly");
+    readOnly->setChecked(!fi.permissions().testFlag(QFileDevice::WriteOwner));
+    readOnly->setEnabled(fi.isFile() && !fi.isSymLink());
+    auto *hidden = new QCheckBox("Verborgen", tGen);
+    hidden->setObjectName("propHidden");
+    hidden->setChecked(fi.fileName().startsWith('.'));
+    hidden->setEnabled(!sel.isEmpty());
+    auto *marks = new QHBoxLayout;
+    marks->addWidget(readOnly);
+    marks->addWidget(hidden);
+    marks->addStretch();
+    form->addRow("Kenmerken:", marks);
     gl->addLayout(form);
     gl->addStretch();
     tabs->addTab(tGen, "Algemeen");
@@ -5014,12 +5289,95 @@ void Explorer::showProperties()
     });
     tabs->addTab(tVer, "Vorige versies");
 
+    if (fi.isDir()) {
+        auto *tLook = new QWidget(tabs);
+        tLook->setObjectName("propLook");
+        auto *lookLayout = new QVBoxLayout(tLook);
+        lookLayout->addWidget(new QLabel("<b>Pictogram van deze map</b>", tLook));
+        auto *preview = new QLabel(tLook);
+        const auto showLook = [preview, path] { preview->setPixmap(folderIconOf(path, 64).pixmap(64, 64)); };
+        showLook();
+        lookLayout->addWidget(preview);
+        const auto choose = [this, path, showLook](const QString &look) {
+            FolderLook::setLook(path, look);
+            folderLookChanged();
+            showLook();
+        };
+        auto *colors = new QHBoxLayout;
+        static const QList<QPair<QString, QString>> kColors = {{"Blauw", "#0078d4"}, {"Groen", "#16a34a"}, {"Rood", "#d13438"}, {"Paars", "#8764b8"},
+                                                               {"Oranje", "#f7630c"}, {"Roze", "#e3008c"}, {"Grijs", "#767676"}};
+        for (const auto &color : kColors) {
+            auto *swatch = new QToolButton(tLook);
+            swatch->setFixedSize(28, 28);
+            swatch->setStyleSheet("background: " + color.second + "; border-radius: 14px; border: none;");
+            swatch->setToolTip(color.first);
+            swatch->setAccessibleName(color.first);
+            connect(swatch, &QToolButton::clicked, &dlg, [choose, color] { choose(color.second); });
+            colors->addWidget(swatch);
+        }
+        colors->addStretch();
+        lookLayout->addLayout(colors);
+        auto *own = new QHBoxLayout;
+        auto *picture = new QPushButton("Eigen afbeelding...", tLook);
+        connect(picture, &QPushButton::clicked, &dlg, [&dlg, choose] {
+            const QString file = QFileDialog::getOpenFileName(&dlg, "Afbeelding kiezen", QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+                                                              "Afbeeldingen (*.png *.jpg *.jpeg *.webp *.svg *.ico)");
+            if (!file.isEmpty())
+                choose(file);
+        });
+        auto *otherColor = new QPushButton("Andere kleur...", tLook);
+        connect(otherColor, &QPushButton::clicked, &dlg, [&dlg, choose] {
+            const QColor color = QColorDialog::getColor(QColor("#0078d4"), &dlg, "Kleur van de map");
+            if (color.isValid())
+                choose(color.name());
+        });
+        auto *standard = new QPushButton("Standaard", tLook);
+        connect(standard, &QPushButton::clicked, &dlg, [choose] { choose(QString()); });
+        for (QPushButton *b : {picture, otherColor, standard})
+            own->addWidget(b);
+        own->addStretch();
+        lookLayout->addLayout(own);
+        lookLayout->addStretch();
+        tabs->addTab(tLook, "Aanpassen");
+    }
+
     vl->addWidget(tabs, 1);
 
-    auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok, &dlg);
+    auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    bb->button(QDialogButtonBox::Cancel)->setText("Annuleren");
     connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     vl->addWidget(bb);
-    dlg.exec();
+    const bool wasReadOnly = readOnly->isChecked();
+    const bool wasHidden = hidden->isChecked();
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    if (readOnly->isChecked() != wasReadOnly) {
+        QFileDevice::Permissions now = QFileInfo(path).permissions(); // the Beveiliging tab may have changed them
+        const auto write = QFileDevice::WriteOwner | QFileDevice::WriteUser;
+        if (readOnly->isChecked())
+            now &= ~(write | QFileDevice::WriteGroup | QFileDevice::WriteOther);
+        else
+            now |= write;
+        if (!QFile::setPermissions(path, now))
+            QMessageBox::warning(this, "Eigenschappen", "Alleen-lezen kon niet worden gewijzigd (geen rechten).");
+    }
+    if (hidden->isChecked() != wasHidden) {
+        QString name = fi.fileName();
+        static const QRegularExpression dots("^\\.+");
+        name = hidden->isChecked() ? '.' + name : name.remove(dots);
+        const QString renamed = fi.dir().filePath(name);
+        if (name.isEmpty() || QFileInfo::exists(renamed) || !QFile::rename(path, renamed)) {
+            QMessageBox::warning(this, "Eigenschappen", "Verborgen kon niet worden gewijzigd. Bestaat er al iets met die naam?");
+            return;
+        }
+        UndoEntry u;
+        u.kind = UndoEntry::Rename;
+        u.pairs.append({path, renamed});
+        m_undoStack.append(u);
+        m_redoStack.clear();
+        refreshView();
+    }
 }
 
 void Explorer::extractArchive(const QString &path)
@@ -5922,15 +6280,15 @@ void Explorer::runContentSearch()
     m_contentSearch = true;
     ExplorerExtras::SearchOptions options;
     options.text = needle;
-    options.types = m_typeFilters;
+    options.types = typeFilters();
     options.content = true;
     options.subfolders = m_searchSubfolders;
     options.hidden = m_model->filter().testFlag(QDir::Hidden);
     options.maxScanned = 2000;
     // The size and date filters stay in force, also when the search is repeated
-    options.minBytes = static_cast<qint64>(m_searchMinMb) * 1024LL * 1024LL;
-    if (m_searchMaxDays > 0)
-        options.modifiedSince = QDateTime::currentDateTime().addDays(-m_searchMaxDays);
+    options.minBytes = static_cast<qint64>(searchMinMb()) * 1024LL * 1024LL;
+    if (searchMaxDays() > 0)
+        options.modifiedSince = QDateTime::currentDateTime().addDays(-searchMaxDays());
     const QString dir = m_currentPath;
     const int generation = ++*m_searchGeneration;
     options.cancelled = [generation, latest = m_searchGeneration] { return latest->load() != generation; };

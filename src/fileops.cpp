@@ -164,6 +164,8 @@ Qt::DropAction dropActionForModifiers(Qt::KeyboardModifiers mods)
         return Qt::CopyAction;
     if (mods & Qt::ShiftModifier)
         return Qt::MoveAction;
+    if (mods & Qt::AltModifier)
+        return Qt::LinkAction; // a shortcut
     return Qt::CopyAction;
 }
 

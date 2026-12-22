@@ -51,6 +51,9 @@ public:
     bool isPinned(const QString &appId) const;
     void savePinnedState() const;
     void loadPinnedState();
+    // Dropped on the edge of another tile, or "Naar voren verplaatsen" (empty target)
+    void movePinned(const QString &appId, const QString &nextTo, bool after);
+    QStringList pinnedIds() const { return m_pinnedIds; }
     void setLayoutMode(LayoutMode mode);
     LayoutMode layoutMode() const { return m_layoutMode; }
 
@@ -65,6 +68,14 @@ public:
     void showAllApps(bool visible);
     bool isAllAppsShown() const { return m_allAppsShown; }
     int allAppsCount() const;
+    enum class AllAppsView { Name, Category, Grid };
+    static AllAppsView allAppsView();
+    void setAllAppsView(AllAppsView view);
+    // Letters to jump to, shown after a click on a letter header
+    void showLetterIndex(bool visible);
+    void jumpToLetter(const QString &letter);
+    // Counts for "Meest gebruikt" (startmenu/launches)
+    static void recordLaunch(const QString &appId);
 
     // Pinned grid paging (18 per page in the standard layout, dots on the right)
     int pinnedPageCount() const;
@@ -141,9 +152,11 @@ private:
     QWidget *m_homePage = nullptr;
     QWidget *m_allAppsPage = nullptr;
     QListWidget *m_allAppsList = nullptr;
+    QWidget *m_letterPage = nullptr;
     QList<DesktopAppEntry> m_installedApps;
     bool m_allAppsShown = false;
     bool m_allAppsBuilt = false;
+    bool m_mostUsedShown = true;
     QAction *m_searchIcon = nullptr;
     QPushButton *m_powerBtn = nullptr;
     void rebuildFooterFolders();

@@ -1,4 +1,7 @@
 #include "startmenu.h"
+#include "winparity.h"
+#include <QDragMoveEvent>
+#include <QJsonObject>
 #include "shellextras.h"
 #include "useraccount.h"
 #include "icons.h"
@@ -64,7 +67,7 @@ static const StartAppMeta kDefaultStartApps[] = {
 };
 
 constexpr int kPhonePanelWidth = 236;
-constexpr int kMaxPinColumns = 6;
+constexpr int kMaxPinColumns = 8;
 constexpr int kTileWidth = 92;
 constexpr int kTileHeight = 78;
 constexpr int kTileSpacing = 2;
@@ -84,8 +87,11 @@ QSize startPanelSize()
     QSize avail(1920, 1080);
     if (const QScreen *scr = QGuiApplication::primaryScreen())
         avail = scr->availableGeometry().size();
-    const int w = qBound(480, avail.width() - 24, 642);
-    const int h = qBound(520, avail.height() - 48 - 24, 726);
+    // Settings > Start: "large" shows 8 columns and a row more
+    const QString chosen = QSettings("Arento", "ArentoOS").value("startmenu/size").toString();
+    const QSize most = chosen == QLatin1String("large") ? QSize(830, 860) : chosen == QLatin1String("small") ? QSize(548, 600) : QSize(642, 726);
+    const int w = qBound(480, avail.width() - 24, most.width());
+    const int h = qBound(520, avail.height() - 48 - 24, most.height());
     return QSize(w, h);
 }
 
@@ -160,8 +166,9 @@ bool hasExecutable(const QString &name)
 class StartAppTile : public QToolButton
 {
 public:
-    StartAppTile(const QString &itemId, bool isFolder, QWidget *parent)
-        : QToolButton(parent), m_itemId(itemId), m_isFolder(isFolder)
+    enum class Side { Before, On, After };
+    StartAppTile(const QString &itemId, QWidget *parent)
+        : QToolButton(parent), m_itemId(itemId)
     {
         setAcceptDrops(true);
         setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
@@ -169,14 +176,14 @@ public:
         setFocusPolicy(Qt::NoFocus);
         setContextMenuPolicy(Qt::CustomContextMenu);
     }
-    std::function<void(const QString &dragId)> onAppDropped;
+    std::function<void(const QString &dragId, Side side)> onAppDropped;
 protected:
     void mousePressEvent(QMouseEvent *e) override {
         if (e->button() == Qt::LeftButton) m_dragOrigin = e->pos();
         QToolButton::mousePressEvent(e);
     }
     void mouseMoveEvent(QMouseEvent *e) override {
-        if (!m_isFolder && (e->buttons() & Qt::LeftButton) &&
+        if ((e->buttons() & Qt::LeftButton) &&
             (e->pos() - m_dragOrigin).manhattanLength() >= 10) {
             auto *drag = new QDrag(this);
             auto *mime = new QMimeData;
@@ -192,17 +199,47 @@ protected:
         if (e->mimeData() && e->mimeData()->hasFormat("application/x-arento-start-app"))
             e->acceptProposedAction();
     }
+    void dragMoveEvent(QDragMoveEvent *e) override {
+        m_marked = true;
+        m_side = sideAt(e->position().toPoint());
+        update();
+        e->acceptProposedAction();
+    }
+    void dragLeaveEvent(QDragLeaveEvent *) override {
+        m_marked = false;
+        update();
+    }
+    void paintEvent(QPaintEvent *e) override {
+        QToolButton::paintEvent(e);
+        if (!m_marked)
+            return;
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QColor mark = palette().color(QPalette::Highlight);
+        if (m_side == Side::On) { // makes a folder
+            p.setPen(QPen(mark, 2));
+            p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 6, 6);
+        } else {
+            p.fillRect(QRect(m_side == Side::Before ? 0 : width() - 3, 8, 3, height() - 16), mark);
+        }
+    }
     void dropEvent(QDropEvent *e) override {
+        m_marked = false;
+        update();
         if (e->mimeData() && e->mimeData()->hasFormat("application/x-arento-start-app") && onAppDropped) {
             const QString dragId = QString::fromUtf8(e->mimeData()->data("application/x-arento-start-app"));
             if (!dragId.isEmpty() && dragId != m_itemId)
-                onAppDropped(dragId);
+                onAppDropped(dragId, sideAt(e->position().toPoint()));
             e->acceptProposedAction();
         }
     }
 private:
+    Side sideAt(const QPoint &p) const {
+        return p.x() < width() / 4 ? Side::Before : p.x() > width() - width() / 4 ? Side::After : Side::On;
+    }
     QString m_itemId;
-    bool m_isFolder = false;
+    bool m_marked = false;
+    Side m_side = Side::On;
     QPoint m_dragOrigin;
 };
 } // namespace
@@ -425,9 +462,8 @@ StartMenu::StartMenu(QWidget *parent)
     m_sortAppsBtn->setObjectName("startBackBtn");
     m_sortAppsBtn->setFocusPolicy(Qt::NoFocus);
     connect(m_sortAppsBtn, &QPushButton::clicked, this, [this] {
-        QSettings cfg("Arento", "ArentoOS");
-        cfg.setValue("startmenu/appsByCategory", !cfg.value("startmenu/appsByCategory", false).toBool());
-        rebuildAllAppsList();
+        setAllAppsView(allAppsView() == AllAppsView::Name ? AllAppsView::Category
+                       : allAppsView() == AllAppsView::Category ? AllAppsView::Grid : AllAppsView::Name);
     });
     allHeader->addWidget(m_sortAppsBtn);
     allHeader->addWidget(backBtn);
@@ -444,6 +480,11 @@ StartMenu::StartMenu(QWidget *parent)
     m_allAppsList->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_allAppsList, &QWidget::customContextMenuRequested, this, &StartMenu::showAllAppsMenu);
     allLayout->addWidget(m_allAppsList, 1);
+    m_letterPage = new QWidget(m_allAppsPage);
+    m_letterPage->setObjectName("startLetters");
+    new QGridLayout(m_letterPage);
+    m_letterPage->hide();
+    allLayout->addWidget(m_letterPage, 1);
     m_allAppsPage->hide();
     root->addWidget(m_allAppsPage, 1);
 
@@ -685,6 +726,10 @@ StartMenu::StartMenu(QWidget *parent)
     applyRecommendationLayout();
     connect(m_search, &QLineEdit::textChanged, this, &StartMenu::updateSearch);
     setDarkTheme(false);
+    connect(this, &StartMenu::openAppRequested, this, [this](const QString &id) {
+        recordLaunch(id);
+        m_allAppsBuilt = false; // "Meest gebruikt" may change
+    });
 }
 
 void StartMenu::setDarkTheme(bool dark)
@@ -1015,6 +1060,8 @@ void StartMenu::activateHit(int row)
         emit openAppRequested(h.id);
         break;
     case UnifiedSearchHit::InstalledApp:
+        recordLaunch(AppIndex::pinIdForApp(h.app));
+        m_allAppsBuilt = false;
         AppIndex::launchApp(h.app);
         break;
     case UnifiedSearchHit::SystemAction:
@@ -1112,6 +1159,8 @@ StartMenu::HomeRows StartMenu::homeRows() const
     if (m_layoutMode == LayoutMode::MorePins) { pins = 4; recs = 1; }
     else if (m_layoutMode == LayoutMode::MoreRecommendations) { pins = 2; recs = 4; }
     else if (m_layoutMode == LayoutMode::NoRecommendations) { pins = 4; recs = 0; }
+    if (m_panelSize.height() > 800)
+        ++pins;
     return homeRowsForHeight(m_panelSize.height(), pins, recs);
 }
 
@@ -1154,6 +1203,7 @@ void StartMenu::updatePages()
     if (m_homePage) m_homePage->setVisible(!searching && !m_allAppsShown);
     if (m_allAppsPage) m_allAppsPage->setVisible(!searching && m_allAppsShown);
     if (m_searchPage) m_searchPage->setVisible(searching);
+    update(); // the whole panel: a part on its own can show another blur than the edge around it
 }
 
 void StartMenu::showAllApps(bool visible)
@@ -1161,6 +1211,8 @@ void StartMenu::showAllApps(bool visible)
     if (visible && !m_allAppsBuilt)
         rebuildAllAppsList();
     m_allAppsShown = visible;
+    if (m_letterPage)
+        showLetterIndex(false);
     if (visible && isSearchActive())
         m_search->clear(); // textChanged -> updateSearch -> updatePages
     // Hiding the focused list moves Qt's focus to the next widget in the chain, so remember it first
@@ -1190,11 +1242,103 @@ void StartMenu::launchAllAppsItem(QListWidgetItem *it)
     const QString builtinId = it->data(Qt::UserRole).toString();
     const int idx = it->data(Qt::UserRole + 1).toInt();
     if (builtinId.isEmpty() && (idx < 0 || idx >= m_installedApps.size()))
-        return; // letter header
+    { // letter header
+        if (allAppsView() != AllAppsView::Category)
+            showLetterIndex(true);
+        return;
+    }
     const DesktopAppEntry entry = builtinId.isEmpty() ? m_installedApps.at(idx) : DesktopAppEntry();
     hide();
     if (!builtinId.isEmpty()) emit openAppRequested(builtinId);
-    else AppIndex::launchApp(entry);
+    else {
+        recordLaunch(AppIndex::pinIdForApp(entry));
+        m_allAppsBuilt = false;
+        AppIndex::launchApp(entry);
+    }
+}
+
+StartMenu::AllAppsView StartMenu::allAppsView()
+{
+    const QSettings cfg("Arento", "ArentoOS");
+    const QString view = cfg.value("startmenu/allAppsView").toString();
+    if (view.isEmpty()) // the setting of before the grid existed
+        return cfg.value("startmenu/appsByCategory", false).toBool() ? AllAppsView::Category : AllAppsView::Name;
+    return view == QLatin1String("category") ? AllAppsView::Category : view == QLatin1String("grid") ? AllAppsView::Grid : AllAppsView::Name;
+}
+
+void StartMenu::setAllAppsView(AllAppsView view)
+{
+    QSettings("Arento", "ArentoOS").setValue("startmenu/allAppsView", view == AllAppsView::Category ? "category" : view == AllAppsView::Grid ? "grid" : "name");
+    showLetterIndex(false);
+    rebuildAllAppsList();
+}
+
+void StartMenu::showLetterIndex(bool visible)
+{
+    if (visible) {
+        QSet<QString> present;
+        for (int i = 0; i < m_allAppsList->count(); ++i) {
+            const QListWidgetItem *item = m_allAppsList->item(i);
+            if (!(item->flags() & Qt::ItemIsSelectable))
+                present.insert(item->text());
+        }
+        qDeleteAll(m_letterPage->findChildren<QToolButton *>(Qt::FindDirectChildrenOnly));
+        auto *grid = static_cast<QGridLayout *>(m_letterPage->layout());
+        QStringList letters{"#"};
+        for (char c = 'A'; c <= 'Z'; ++c)
+            letters << QString(QLatin1Char(c));
+        for (int i = 0; i < letters.size(); ++i) {
+            const QString letter = letters.at(i);
+            auto *button = new QToolButton(m_letterPage);
+            button->setText(letter);
+            button->setAccessibleName("Naar apps met " + letter);
+            button->setFixedSize(64, 48);
+            QFont font = button->font();
+            font.setBold(present.contains(letter));
+            button->setFont(font);
+            button->setEnabled(present.contains(letter));
+            button->setStyleSheet("QToolButton:disabled { color: rgba(128, 128, 128, 130); }");
+            connect(button, &QToolButton::clicked, this, [this, letter] { jumpToLetter(letter); });
+            grid->addWidget(button, i / 6, i % 6);
+        }
+        grid->setRowStretch(5, 1);
+    }
+    m_letterPage->setVisible(visible);
+    m_allAppsList->setVisible(!visible);
+}
+
+void StartMenu::jumpToLetter(const QString &letter)
+{
+    showLetterIndex(false);
+    for (int i = 0; i + 1 < m_allAppsList->count(); ++i) {
+        QListWidgetItem *header = m_allAppsList->item(i);
+        if ((header->flags() & Qt::ItemIsSelectable) || header->text() != letter)
+            continue;
+        m_allAppsList->setCurrentRow(i + 1);
+        m_allAppsList->scrollToItem(header, QAbstractItemView::PositionAtTop);
+        break;
+    }
+    m_allAppsList->setFocus(Qt::OtherFocusReason);
+}
+
+void StartMenu::recordLaunch(const QString &appId)
+{
+    if (appId.isEmpty() || appId == QLatin1String("lock"))
+        return;
+    QSettings cfg("Arento", "ArentoOS");
+    QJsonObject counts = QJsonDocument::fromJson(cfg.value("startmenu/launches").toString().toUtf8()).object();
+    counts.insert(appId, qMin(counts.value(appId).toInt() + 1, 100000));
+    cfg.setValue("startmenu/launches", QString::fromUtf8(QJsonDocument(counts).toJson(QJsonDocument::Compact)));
+}
+
+void StartMenu::movePinned(const QString &appId, const QString &nextTo, bool after)
+{
+    const QStringList moved = WinParity::movedNextTo(m_pinnedIds, appId, nextTo.isEmpty() ? m_pinnedIds.value(0) : nextTo, after);
+    if (moved == m_pinnedIds)
+        return;
+    m_pinnedIds = moved;
+    savePinnedState();
+    rebuildPinnedGrid();
 }
 
 QString StartMenu::builtinIdForDesktopEntry(const DesktopAppEntry &entry)
@@ -1248,8 +1392,10 @@ void StartMenu::rebuildAllAppsList()
 
     // Deduplicate by app identity, not display name: a built-in id once, and an installed entry
     // only when it launches that same built-in app. Separate apps with the same name both stay.
-    const bool byCategory = QSettings("Arento", "ArentoOS").value("startmenu/appsByCategory", false).toBool();
-    m_sortAppsBtn->setText(byCategory ? "Weergave: Categorie" : "Weergave: Naam");
+    const AllAppsView view = allAppsView();
+    const bool byCategory = view == AllAppsView::Category;
+    const bool grid = view == AllAppsView::Grid;
+    m_sortAppsBtn->setText(byCategory ? "Weergave: Categorie" : grid ? "Weergave: Raster" : "Weergave: Naam");
     struct Row { QString name; QString builtinId; int installedIdx; QString category; };
     QList<Row> rows;
     QSet<QString> builtinIds;
@@ -1273,26 +1419,70 @@ void StartMenu::rebuildAllAppsList()
     });
 
     m_allAppsList->clear();
+    m_allAppsList->setViewMode(grid ? QListView::IconMode : QListView::ListMode);
+    m_allAppsList->setFlow(grid ? QListView::LeftToRight : QListView::TopToBottom);
+    m_allAppsList->setWrapping(grid);
+    m_allAppsList->setWordWrap(grid);
+    m_allAppsList->setMovement(QListView::Static);
+    m_allAppsList->setResizeMode(QListView::Adjust);
+    m_allAppsList->setDragEnabled(false);
+    m_allAppsList->setStyleSheet(grid ? "QListWidget#startAllApps::item { padding: 2px 0px; }" : "");
+    m_allAppsList->setIconSize(grid ? QSize(32, 32) : QSize(24, 24));
+    // In the grid a header as wide as the list keeps a line of its own
+    const int lineWidth = m_panelSize.width() - 64 - 24;
+    const auto addHeader = [&](const QString &text) {
+        auto *hdr = new QListWidgetItem(text, m_allAppsList);
+        hdr->setFlags(Qt::ItemIsEnabled); // letter header: not selectable
+        hdr->setData(Qt::UserRole + 1, -1);
+        hdr->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        QFont hf = hdr->font();
+        hf.setBold(true);
+        hdr->setFont(hf);
+        hdr->setSizeHint(QSize(grid ? lineWidth : 0, 32));
+    };
+    const auto addRow = [&](const Row &r) {
+        const int px = grid ? 32 : 24;
+        const QIcon icon = r.builtinId.isEmpty() ? AppIndex::iconForApp(m_installedApps.at(r.installedIdx), px)
+                                                 : iconForStartApp(r.builtinId, px);
+        auto *it = new QListWidgetItem(icon, r.name, m_allAppsList);
+        it->setData(Qt::UserRole, r.builtinId);
+        it->setData(Qt::UserRole + 1, r.installedIdx);
+        it->setSizeHint(grid ? QSize(lineWidth / 6, 78) : QSize(0, 40));
+        if (grid)
+            it->setToolTip(r.name);
+    };
+    const QSettings cfg("Arento", "ArentoOS");
+    m_mostUsedShown = cfg.value("startmenu/showMostUsed", true).toBool();
+    if (m_mostUsedShown) {
+        QMap<QString, int> counts;
+        const QJsonObject saved = QJsonDocument::fromJson(cfg.value("startmenu/launches").toString().toUtf8()).object();
+        for (auto it = saved.begin(); it != saved.end(); ++it)
+            counts.insert(it.key(), it.value().toInt());
+        QHash<QString, int> rowOf;
+        QMap<QString, int> present; // an app that is gone must not take a place
+        for (int i = 0; i < rows.size(); ++i) {
+            const Row &r = rows.at(i);
+            const QString id = r.builtinId.isEmpty() ? AppIndex::pinIdForApp(m_installedApps.at(r.installedIdx)) : r.builtinId;
+            if (counts.contains(id)) {
+                rowOf.insert(id, i);
+                present.insert(id, counts.value(id));
+            }
+        }
+        const QStringList most = WinParity::mostUsed(present, grid ? 6 : 5, 3);
+        if (!most.isEmpty())
+            addHeader("Meest gebruikt");
+        for (const QString &id : most)
+            addRow(rows.at(rowOf.value(id)));
+    }
     QString currentGroup;
     for (const Row &r : rows) {
         const QChar first = r.name.at(0).toUpper();
         const QString group = byCategory ? r.category : first.isLetter() ? QString(first) : QStringLiteral("#");
         if (group != currentGroup) {
             currentGroup = group;
-            auto *hdr = new QListWidgetItem(group, m_allAppsList);
-            hdr->setFlags(Qt::ItemIsEnabled); // letter header: not selectable
-            hdr->setData(Qt::UserRole + 1, -1);
-            QFont hf = hdr->font();
-            hf.setBold(true);
-            hdr->setFont(hf);
-            hdr->setSizeHint(QSize(0, 32));
+            addHeader(group);
         }
-        const QIcon icon = r.builtinId.isEmpty() ? AppIndex::iconForApp(m_installedApps.at(r.installedIdx), 24)
-                                                 : iconForStartApp(r.builtinId, 24);
-        auto *it = new QListWidgetItem(icon, r.name, m_allAppsList);
-        it->setData(Qt::UserRole, r.builtinId);
-        it->setData(Qt::UserRole + 1, r.installedIdx);
-        it->setSizeHint(QSize(0, 40));
+        addRow(r);
     }
 }
 
@@ -1355,6 +1545,16 @@ void StartMenu::applySettings()
         m_accountName->setText(QSettings("Arento", "ArentoOS").value("startmenu/showAccountName", true).toBool() ? UserAccount::displayName() : QStringLiteral("\u2026"));
     if (!m_phonePanel || !m_mainPanel)
         return;
+    const QSize size = startPanelSize();
+    if (size != m_panelSize) {
+        m_panelSize = size;
+        m_mainPanel->setFixedSize(size);
+        m_phonePanel->setFixedHeight(size.height());
+        m_allAppsBuilt = false;
+        rebuildPinnedGrid();
+    }
+    if (m_mostUsedShown != QSettings("Arento", "ArentoOS").value("startmenu/showMostUsed", true).toBool())
+        m_allAppsBuilt = false;
     const bool phoneLink = isPhoneLinkPanelEnabled();
     m_phonePanel->setVisible(phoneLink);
     const int extra = phoneLink ? kPhonePanelWidth + (layout() ? layout()->spacing() : 0) : 0;
@@ -1611,12 +1811,15 @@ void StartMenu::rebuildPinnedGrid()
                 }
             }
         }
-        auto *b = new StartAppTile(id, isUserFolder, m_pinnedHost);
+        auto *b = new StartAppTile(id, m_pinnedHost);
         b->setText(label);
         b->setIcon(icon);
         b->setIconSize(QSize(32, 32));
-        b->onAppDropped = [this, id](const QString &dragId) {
-            createFolderFromDrop(dragId, id);
+        b->onAppDropped = [this, id](const QString &dragId, StartAppTile::Side side) {
+            if (side == StartAppTile::Side::On)
+                createFolderFromDrop(dragId, id);
+            else
+                movePinned(dragId, id, side == StartAppTile::Side::After);
         };
         connect(b, &QToolButton::clicked, this, [this, b, id, isUserFolder] {
             if (isUserFolder) {
@@ -1647,6 +1850,11 @@ void StartMenu::rebuildPinnedGrid()
         });
         connect(b, &QWidget::customContextMenuRequested, this, [this, b, id, isUserFolder](const QPoint &p) {
             QMenu m(this);
+            if (m_pinnedIds.value(0) != id)
+                m.addAction("Naar voren verplaatsen", this, [this, id] {
+                    movePinned(id, QString(), false);
+                    setPinnedPage(0);
+                });
             if (isUserFolder) {
                 m.addAction("Map openen / hernoemen", this, [this, id] { openFolderDialog(id); });
             } else {

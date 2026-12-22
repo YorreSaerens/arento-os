@@ -57,6 +57,11 @@ struct MenuHandlers {
     std::function<void(const QString &)> setIconSize;   // "large" / "medium" / "small"
     std::function<void(const QString &)> setSort;       // "name" / "size" / "type" / "date"
     std::function<void(bool)> showIcons;
+    bool autoArrange = false;
+    bool alignToGrid = true;
+    std::function<void(bool)> setAutoArrange;
+    std::function<void(bool)> setAlignToGrid;
+    std::function<void()> paste;                        // only with files on the clipboard
     std::function<void()> refresh;
     std::function<void()> newFolder;
     std::function<void(const NewFile::Kind &)> newFile;

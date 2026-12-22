@@ -114,7 +114,7 @@ bool ShellIpc::isKnownSetting(const QString &key)
     static const QStringList keys = {"theme", "wallpaper", "backgroundColor", "taskbarAlignment",
                                      "taskbarItems", "taskbarCombine", "taskbarMultiMonitor",
                                      "mica", "lock", "trayIcon", "textScale", "taskbarBehaviour", "proxyApply",
-                                     "systemAction", "pinStart", "shortcut"};
+                                     "systemAction", "pinStart", "shortcut", "desktopIcons"};
     return keys.contains(key);
 }
 

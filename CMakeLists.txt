@@ -97,6 +97,8 @@ add_library(arento_core STATIC
     src/windowsnap.cpp
     src/windowsnap.h
     src/newfile.cpp
+    src/folderlook.cpp
+    src/folderlook.h
     src/winparity.cpp
     src/winparity.h
     src/newfile.h

@@ -55,6 +55,11 @@
 #include "fluentchrome.h"
 #include "gestures.h"
 #include "screencast.h"
+#include "folderlook.h"
+#include "fileops.h"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMimeData>
 #include <QDrag>
 #include <QDragEnterEvent>
@@ -155,7 +160,9 @@ public:
     }
 
     std::function<void()> onActivate;
+    std::function<void(const QPoint &)> onDrag;
     QString path; // file or folder in ~/Desktop, empty for a system icon
+    QString key;  // "sys:trash" or the file name
 
     bool isSelected() const { return m_selected; }
     void setSelected(bool on)
@@ -184,14 +191,38 @@ protected:
             const bool add = e->modifiers() & Qt::ControlModifier;
             if (add) {
                 setSelected(!m_selected);
-            } else {
+            } else if (!m_selected) { // pressing one of several selected icons can start a drag of all
                 for (auto *other : parentWidget()->findChildren<QToolButton *>(Qt::FindDirectChildrenOnly)) {
                     if (auto *icon = dynamic_cast<DesktopIconButton *>(other))
                         icon->setSelected(icon == this);
                 }
             }
         }
+        m_pressedAt = e->pos();
+        m_dragged = false;
         QToolButton::mousePressEvent(e);
+    }
+    void mouseMoveEvent(QMouseEvent *e) override
+    {
+        if ((e->buttons() & Qt::LeftButton) && !m_dragged && onDrag
+            && (e->pos() - m_pressedAt).manhattanLength() >= QApplication::startDragDistance()) {
+            m_dragged = true;
+            setDown(false);
+            const auto drag = onDrag; // the drop can rebuild the icons, this one included
+            drag(m_pressedAt);
+            return;
+        }
+        QToolButton::mouseMoveEvent(e);
+    }
+    void mouseReleaseEvent(QMouseEvent *e) override
+    {
+        if (e->button() == Qt::LeftButton && !m_dragged && !(e->modifiers() & Qt::ControlModifier)) {
+            for (auto *other : parentWidget()->findChildren<QToolButton *>(Qt::FindDirectChildrenOnly)) {
+                if (auto *icon = dynamic_cast<DesktopIconButton *>(other))
+                    icon->setSelected(icon == this);
+            }
+        }
+        QToolButton::mouseReleaseEvent(e);
     }
     void mouseDoubleClickEvent(QMouseEvent *e) override
     {
@@ -202,6 +233,84 @@ protected:
 
 private:
     bool m_selected = false;
+    bool m_dragged = false;
+    QPoint m_pressedAt;
+};
+
+// Name field below an icon; Enter and a click elsewhere keep the name, Escape does not
+class IconNameEdit : public QLineEdit
+{
+public:
+    using QLineEdit::QLineEdit;
+    std::function<void(const QString &)> onDone;
+    void finish(bool keep)
+    {
+        if (m_finished)
+            return;
+        m_finished = true;
+        hide();
+        deleteLater();
+        if (keep && onDone)
+            onDone(text());
+    }
+
+protected:
+    void keyPressEvent(QKeyEvent *e) override
+    {
+        if (e->key() == Qt::Key_Escape || e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) {
+            e->accept();
+            finish(e->key() != Qt::Key_Escape);
+            return;
+        }
+        QLineEdit::keyPressEvent(e);
+        e->accept(); // F2, Delete and the arrows belong to the name now, not to the icons
+    }
+    void focusOutEvent(QFocusEvent *e) override
+    {
+        QLineEdit::focusOutEvent(e);
+        if (e->reason() != Qt::PopupFocusReason)
+            finish(true);
+    }
+
+private:
+    bool m_finished = false;
+};
+
+const QString kIconDragFormat = QStringLiteral("application/x-arento-desktop-icons");
+
+// "span": one picture over all screens together, of which this screen shows its own part
+void paintScreenWallpaper(QPainter &p, const QPixmap &picture, const QRect &screen, const QString &fit, const QColor &back)
+{
+    const QScreen *primary = QGuiApplication::primaryScreen();
+    if (fit != QLatin1String("span") || !primary) {
+        WinParity::paintWallpaper(p, picture, screen.size(), fit, back);
+        return;
+    }
+    const QRect all = primary->virtualGeometry();
+    p.save();
+    p.translate(all.topLeft() - screen.topLeft());
+    WinParity::paintWallpaper(p, picture, all.size(), QStringLiteral("fill"), back);
+    p.restore();
+}
+
+// Background of a screen other than the primary one
+class ScreenBackdrop : public QWidget
+{
+public:
+    QPixmap picture;
+    QString fit;
+    QColor back;
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        if (picture.isNull())
+            p.fillRect(rect(), back);
+        else
+            paintScreenWallpaper(p, picture, geometry(), fit, back);
+    }
 };
 } // namespace
 
@@ -214,6 +323,8 @@ Desktop::Desktop(QWidget *parent)
 {
     setAttribute(Qt::WA_StyledBackground, true);
     setAttribute(Qt::WA_AcceptTouchEvents, true);
+    setAcceptDrops(true);
+    loadIconPlaces();
     m_startMenu->hide();
 
     QSettings cfg("Arento", "ArentoOS");
@@ -953,6 +1064,8 @@ Desktop::~Desktop()
             delete tb;
     }
     m_secondaryTaskbars.clear();
+    qDeleteAll(m_backdrops);
+    m_backdrops.clear();
     if (m_taskbar && !m_taskbar->parent()) {
         delete m_taskbar;
         m_taskbar = nullptr;
@@ -980,24 +1093,37 @@ void Desktop::rebuildDesktopIcons()
         btn->hide(); // layoutDesktopIcons() shows what fits
         return btn;
     };
-    auto addIcon = [&](const QString &label, const QIcon &icon, std::function<void()> action) {
-        m_desktopIcons << makeIcon(label, icon, std::move(action));
+    auto addIcon = [&](const QString &key, const QString &label, const QIcon &icon, std::function<void()> action) {
+        auto *btn = makeIcon(label, icon, std::move(action));
+        btn->key = key;
+        btn->onDrag = [this, btn](const QPoint &hotSpot) { startIconDrag(btn, hotSpot); };
+        m_desktopIcons << btn;
+    };
+    // Shown or hidden, and with an own picture, by "Bureaubladpictogrammen" in Settings
+    auto addSystemIcon = [&](const QString &id, const QString &label, const QIcon &icon, std::function<void()> action) {
+        if (!deskCfg.value("desktop/icon_" + id, id != QLatin1String("network")).toBool())
+            return;
+        const QPixmap own(deskCfg.value("desktop/iconFile_" + id).toString());
+        addIcon("sys:" + id, label, own.isNull() ? icon : QIcon(own.scaled(iconPx, iconPx, Qt::KeepAspectRatio, Qt::SmoothTransformation)),
+                std::move(action));
     };
 
-    addIcon("Deze pc", WinIcons::thisPc(iconPx), [this] { openExplorerAt("thispc://"); });
-    addIcon("Prullenbak", WinIcons::trash(iconPx), [this] {
+    addSystemIcon("thispc", "Deze pc", WinIcons::thisPc(iconPx), [this] { openExplorerAt("thispc://"); });
+    addSystemIcon("trash", "Prullenbak", WinIcons::trash(iconPx), [this] {
         const QString trashDir = QDir::homePath() + "/.local/share/Trash/files";
         QDir().mkpath(trashDir);
         openExplorerAt(trashDir);
     });
-    addIcon("Verkenner", WinIcons::explorer(iconPx), [this] { openExplorerAt(QDir::homePath()); });
-    addIcon("Browser", WinIcons::browser(iconPx), [] { launchDefaultBrowser(); });
-    addIcon("Instellingen", WinIcons::settings(iconPx), [this] { openSettings(); });
-    addIcon("Arento Store", WinIcons::store(iconPx), [this] { openArentoStore(); });
+    addSystemIcon("explorer", "Verkenner", WinIcons::explorer(iconPx), [this] { openExplorerAt(QDir::homePath()); });
+    addSystemIcon("network", "Netwerk", WinIcons::network(iconPx, QColor("#ffffff")), [this] { openExplorerAt("network://"); });
+    addSystemIcon("browser", "Browser", WinIcons::browser(iconPx), [] { launchDefaultBrowser(); });
+    addSystemIcon("settings", "Instellingen", WinIcons::settings(iconPx), [this] { openSettings(); });
+    addSystemIcon("store", "Arento Store", WinIcons::store(iconPx), [this] { openArentoStore(); });
 
     // Also display real files & folders from ~/Desktop (~/Bureaublad)
     const QString deskPath = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
     QDir deskDir(deskPath);
+    FolderLook::reload();
     if (deskDir.exists()) {
         const auto entries = deskDir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot,
                                                    DesktopView::sortFlags(deskCfg.value("desktop/sortKey", "name").toString()));
@@ -1006,7 +1132,8 @@ void Desktop::rebuildDesktopIcons()
         for (const QFileInfo &fi : entries) {
             if (shown >= 300) break; // more than fits on any screen
             const QString p = fi.absoluteFilePath();
-            const QIcon ic = fi.isDir() ? WinIcons::folder(iconPx) : WinIcons::fileDoc(iconPx);
+            const QIcon own = fi.isDir() ? FolderLook::icon(p, iconPx) : QIcon();
+            const QIcon ic = !own.isNull() ? own : fi.isDir() ? WinIcons::folder(iconPx) : WinIcons::fileDoc(iconPx);
             const auto open = [this, p, isDir = fi.isDir()] {
                 if (isDir) {
                     openExplorerAt(p);
@@ -1016,7 +1143,7 @@ void Desktop::rebuildDesktopIcons()
                     QDesktopServices::openUrl(QUrl::fromLocalFile(p));
                 }
             };
-            addIcon(fi.fileName(), ic, open);
+            addIcon(fi.fileName(), fi.fileName(), ic, open);
             static_cast<DesktopIconButton *>(m_desktopIcons.last())->path = p;
             const QLocale loc;
             QStringList about{fi.fileName().toHtmlEscaped(), fi.isDir() ? QStringLiteral("Type: Map") : "Type: " + (fi.suffix().isEmpty() ? QStringLiteral("Bestand") : fi.suffix().toUpper().toHtmlEscaped() + "-bestand")};
@@ -1045,16 +1172,29 @@ QList<QToolButton *> Desktop::selectedDesktopIcons() const
 
 void Desktop::layoutDesktopIcons()
 {
-    if (m_desktopIcons.isEmpty() || !m_moreDesktopIcons)
+    if (!m_moreDesktopIcons)
         return;
     constexpr int kLeft = 16, kTop = 18, kBottom = 16, kGap = 10;
-    const QSize cell = m_desktopIcons.first()->size();
+    const QSize cell = m_moreDesktopIcons->size();
     const int rows = qMax(1, (m_iconArea->height() - kTop - kBottom + kGap) / (cell.height() + kGap));
-    m_iconRows = rows;
     const int columns = qMax(1, (m_iconArea->width() - 2 * kLeft + kGap) / (cell.width() + kGap));
     const int capacity = rows * columns;
     const bool allFit = m_desktopItemCount <= capacity && m_desktopItemCount == m_desktopIcons.size();
     const int shown = allFit ? int(m_desktopIcons.size()) : qMin(int(m_desktopIcons.size()), capacity - 1);
+    m_iconGrid = {QPoint(kLeft, kTop), cell + QSize(kGap, kGap), rows, columns};
+    const QSettings cfg("Arento", "ArentoOS");
+    if (allFit && !m_iconPlaces.isEmpty() && !cfg.value("desktop/autoArrange", false).toBool()) {
+        QStringList keys;
+        for (QToolButton *btn : std::as_const(m_desktopIcons))
+            keys << static_cast<DesktopIconButton *>(btn)->key;
+        const QList<QPoint> places = WinParity::placeIcons(keys, m_iconPlaces, m_iconGrid, cfg.value("desktop/alignToGrid", true).toBool());
+        for (int i = 0; i < m_desktopIcons.size(); ++i) {
+            m_desktopIcons.at(i)->move(places.at(i));
+            m_desktopIcons.at(i)->show();
+        }
+        m_moreDesktopIcons->hide();
+        return;
+    }
     auto place = [&](QToolButton *btn, int slot) {
         btn->move(kLeft + (slot / rows) * (cell.width() + kGap), kTop + (slot % rows) * (cell.height() + kGap));
         btn->show();
@@ -1293,6 +1433,9 @@ void Desktop::applySettingFromApp(const QString &key, const QStringList &values)
             for (QWidget *icon : bar->findChildren<QWidget *>(name))
                 icon->setVisible(flag(1));
         }
+    } else if (key == "desktopIcons") {
+        rebuildDesktopIcons();
+        syncBackdrops();
     } else if (key == "systemAction") {
         runSystemAction(values.value(0));
     } else if (key == "textScale") {
@@ -2460,6 +2603,7 @@ void Desktop::setBackgroundColor(const QString &hexColor)
     m_defaultWallpaper = QPixmap();
     Acrylic::updateBackdrop(m_wallpaper, QColor(m_bgColor), size());
     update();
+    syncBackdrops();
     m_taskbar->update();
     for (auto *tb : m_secondaryTaskbars) tb->update();
     for (auto *win : m_windows) win->update();
@@ -2473,6 +2617,7 @@ void Desktop::setWallpaper(const QString &imagePath)
         m_wallpaperFit = QSettings("Arento", "ArentoOS").value("desktop/wallpaperFit").toString();
         if (!m_switchingDesktopWallpaper)
             m_defaultWallpaper = pm;
+        syncBackdrops();
         Acrylic::updateBackdrop(m_wallpaper, QColor(m_bgColor), size());
         update();
         m_taskbar->update();
@@ -2514,8 +2659,54 @@ void Desktop::connectSecondaryTaskbarSignals(Taskbar *tb)
     });
 }
 
+void Desktop::syncBackdrops()
+{
+    if (!DisplayBackend::isWayland() && !DisplayBackend::isX11())
+        return;
+    QScreen *primary = QGuiApplication::primaryScreen();
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    for (auto it = m_backdrops.begin(); it != m_backdrops.end();) {
+        if (!screens.contains(it.key()) || it.key() == primary) {
+            it.value()->hide();
+            it.value()->deleteLater();
+            it = m_backdrops.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    const QSettings cfg("Arento", "ArentoOS");
+    for (QScreen *screen : screens) {
+        if (screen == primary)
+            continue;
+        auto *backdrop = static_cast<ScreenBackdrop *>(m_backdrops.value(screen));
+        const bool created = !backdrop;
+        if (created) {
+            backdrop = new ScreenBackdrop;
+            backdrop->setWindowTitle("Bureaublad");
+            m_backdrops.insert(screen, backdrop);
+            DisplayBackend::LayerSurfaceConfig layer;
+            layer.role = DisplayBackend::LayerRole::Background;
+            layer.anchors = DisplayBackend::AnchorTop | DisplayBackend::AnchorBottom | DisplayBackend::AnchorLeft | DisplayBackend::AnchorRight;
+            layer.exclusiveZone = -1;
+            layer.scope = QStringLiteral("arento-backdrop");
+            layer.screen = screen;
+            DisplayBackend::configureLayerSurface(backdrop, layer);
+            connect(screen, &QScreen::geometryChanged, backdrop, [this](const QRect &) { syncBackdrops(); });
+        }
+        const QPixmap own(cfg.value("desktop/screenWallpaper_" + screen->name()).toString());
+        backdrop->picture = own.isNull() || m_wallpaperFit == QLatin1String("span") ? m_wallpaper : own;
+        backdrop->fit = m_wallpaperFit;
+        backdrop->back = QColor(m_bgColor);
+        backdrop->setGeometry(screen->geometry());
+        if (created)
+            backdrop->show();
+        backdrop->update();
+    }
+}
+
 void Desktop::syncMonitorTaskbars()
 {
+    syncBackdrops();
     QScreen *primary = QGuiApplication::primaryScreen();
     if (primary)
         m_taskbar->setScreenGeometry(primary->geometry());
@@ -2663,7 +2854,7 @@ void Desktop::paintEvent(QPaintEvent *)
     p.setRenderHint(QPainter::SmoothPixmapTransform);
 
     if (!m_wallpaper.isNull()) {
-        WinParity::paintWallpaper(p, m_wallpaper, size(), m_wallpaperFit, QColor(m_bgColor));
+        paintScreenWallpaper(p, m_wallpaper, QRect(mapToGlobal(QPoint(0, 0)), size()), m_wallpaperFit, QColor(m_bgColor));
     } else {
         const QColor base(m_bgColor);
         QRadialGradient bg(width() * 0.5, height() * 0.45, qMax(width(), height()) * 0.85);
@@ -4147,6 +4338,7 @@ void Desktop::switchVirtualDesktop(int desktopIndex)
         setWallpaper(wp);
     } else {
         m_wallpaper = m_defaultWallpaper;
+        syncBackdrops();
         Acrylic::updateBackdrop(m_wallpaper, QColor(m_bgColor), size());
         update();
         m_taskbar->update();
@@ -5191,6 +5383,8 @@ void Desktop::mousePressEvent(QMouseEvent *e)
     for (auto *win : m_windows)
         win->setActive(false);
     m_taskbar->setActiveWindow(-1);
+    if (auto *name = m_iconArea->findChild<QLineEdit *>("desktopIconName"))
+        static_cast<IconNameEdit *>(name)->finish(true);
     if (e->button() == Qt::LeftButton) {
         m_selecting = true;
         m_selOrigin = e->pos();
@@ -5326,17 +5520,27 @@ bool Desktop::handleIconKey(QKeyEvent *e)
     int shown = 0;
     int current = -1;
     QStringList names;
+    QList<QPoint> places;
     for (QToolButton *btn : std::as_const(m_desktopIcons)) {
         if (btn->isHidden())
             break;
         if (static_cast<DesktopIconButton *>(btn)->isSelected() && current < 0)
             current = shown;
         names << btn->text();
+        places << btn->pos();
         ++shown;
     }
     const Qt::KeyboardModifiers mods = e->modifiers() & ~Qt::KeypadModifier;
     if (mods == Qt::ControlModifier && e->key() == Qt::Key_C) {
         copyDesktopFiles(selectedDesktopPaths());
+        return true;
+    }
+    if (mods == Qt::ControlModifier && e->key() == Qt::Key_X) {
+        copyDesktopFiles(selectedDesktopPaths(), true);
+        return true;
+    }
+    if (mods == Qt::ControlModifier && e->key() == Qt::Key_V) {
+        pasteDesktopFiles();
         return true;
     }
     if (mods & ~Qt::ShiftModifier)
@@ -5348,7 +5552,7 @@ bool Desktop::handleIconKey(QKeyEvent *e)
     case Qt::Key_Right:
     case Qt::Key_Home:
     case Qt::Key_End:
-        selectDesktopIcon(WinParity::nextIcon(current, shown, m_iconRows, e->key()));
+        selectDesktopIcon(WinParity::nextIcon(places, current, e->key()));
         return true;
     case Qt::Key_F2:
         if (const QStringList paths = selectedDesktopPaths(); !paths.isEmpty())
@@ -5375,12 +5579,174 @@ bool Desktop::handleIconKey(QKeyEvent *e)
     return true;
 }
 
-void Desktop::copyDesktopFiles(const QStringList &paths)
+void Desktop::loadIconPlaces()
+{
+    m_iconPlaces.clear();
+    const QJsonObject saved = QJsonDocument::fromJson(QSettings("Arento", "ArentoOS").value("desktop/iconPlaces").toString().toUtf8()).object();
+    for (auto it = saved.begin(); it != saved.end(); ++it) {
+        const QJsonArray at = it.value().toArray();
+        if (at.size() == 2)
+            m_iconPlaces.insert(it.key(), QPointF(at.at(0).toDouble(), at.at(1).toDouble()));
+    }
+}
+
+void Desktop::saveIconPlaces() const
+{
+    QJsonObject saved;
+    for (auto it = m_iconPlaces.cbegin(); it != m_iconPlaces.cend(); ++it)
+        saved.insert(it.key(), QJsonArray{it->x(), it->y()});
+    QSettings("Arento", "ArentoOS").setValue("desktop/iconPlaces", QString::fromUtf8(QJsonDocument(saved).toJson(QJsonDocument::Compact)));
+}
+
+void Desktop::startIconDrag(QToolButton *icon, const QPoint &hotSpot)
+{
+    auto *grabbed = static_cast<DesktopIconButton *>(icon);
+    if (!grabbed->isSelected())
+        selectDesktopIcon(int(m_desktopIcons.indexOf(icon)));
+    auto *data = new QMimeData;
+    data->setData(kIconDragFormat, grabbed->key.toUtf8());
+    QList<QUrl> urls;
+    for (const QString &path : selectedDesktopPaths())
+        urls << QUrl::fromLocalFile(path);
+    if (!urls.isEmpty())
+        data->setUrls(urls);
+    m_draggedIcon = grabbed->key;
+    m_dragHotSpot = hotSpot;
+    auto *drag = new QDrag(this);
+    drag->setMimeData(data);
+    drag->setPixmap(icon->grab());
+    drag->setHotSpot(hotSpot);
+    drag->exec(Qt::CopyAction | Qt::MoveAction | Qt::LinkAction, Qt::CopyAction);
+    m_draggedIcon.clear();
+}
+
+void Desktop::moveDraggedIcons(const QPoint &dropAt)
+{
+    QSettings cfg("Arento", "ArentoOS");
+    if (cfg.value("desktop/autoArrange", false).toBool() || m_moreDesktopIcons->isVisible())
+        return; // the icons keep to their own order
+    const auto cellOf = [this](const QPoint &pixel) {
+        const QPoint d = pixel - m_iconGrid.origin;
+        return QPointF(double(d.x()) / m_iconGrid.pitch.width(), double(d.y()) / m_iconGrid.pitch.height());
+    };
+    QPoint shift;
+    QStringList staying, moving;
+    QMap<QString, QPointF> wanted;
+    for (QToolButton *btn : std::as_const(m_desktopIcons)) {
+        auto *icon = static_cast<DesktopIconButton *>(btn);
+        if (icon->key == m_draggedIcon)
+            shift = dropAt - m_dragHotSpot - icon->pos();
+        (icon->isSelected() ? moving : staying) << icon->key;
+    }
+    for (QToolButton *btn : std::as_const(m_desktopIcons)) {
+        auto *icon = static_cast<DesktopIconButton *>(btn);
+        wanted.insert(icon->key, cellOf(icon->isSelected() ? icon->pos() + shift : icon->pos()));
+    }
+    // From now on every icon has a place of its own; what stayed put is not pushed aside
+    const QStringList order = staying + moving;
+    const QList<QPoint> places = WinParity::placeIcons(order, wanted, m_iconGrid, cfg.value("desktop/alignToGrid", true).toBool());
+    for (int i = 0; i < order.size(); ++i)
+        m_iconPlaces.insert(order.at(i), cellOf(places.at(i)));
+    saveIconPlaces();
+    layoutDesktopIcons();
+}
+
+void Desktop::transferFiles(const QStringList &paths, const QString &dir, bool move)
+{
+    if (paths.isEmpty() || !QDir().mkpath(dir))
+        return;
+    auto *work = new FileOpProgressDialog(paths, dir, move, m_dark); // no parent: a dialog of the desktop window stays hidden
+    work->setAttribute(Qt::WA_DeleteOnClose);
+    connect(work, &FileOpProgressDialog::operationFinished, this, [this, work, move] {
+        const FileOpResult result = work->result();
+        if (!result.errors.isEmpty())
+            showToast(move ? "Verplaatsen" : "Kopiëren", QString("%1 item(s) zijn niet gelukt: %2").arg(result.errors.size()).arg(result.errors.first()));
+        rebuildDesktopIcons();
+    });
+    work->start();
+}
+
+void Desktop::pasteDesktopFiles()
+{
+    const QMimeData *data = QApplication::clipboard()->mimeData();
+    QStringList paths;
+    if (data) {
+        for (const QUrl &url : data->urls()) {
+            if (url.isLocalFile())
+                paths << QDir::cleanPath(url.toLocalFile());
+        }
+    }
+    if (paths.isEmpty())
+        return;
+    const bool cut = data->data("x-special/gnome-copied-files").startsWith("cut")
+                     || data->data("application/x-kde-cutselection").trimmed() == "1";
+    const QString desk = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+    if (cut) {
+        QApplication::clipboard()->clear(); // what was cut can be pasted once
+        paths.removeIf([&desk](const QString &p) { return QFileInfo(p).absolutePath() == desk; });
+    }
+    transferFiles(paths, desk, cut);
+}
+
+void Desktop::dragEnterEvent(QDragEnterEvent *e)
+{
+    if (e->mimeData()->hasUrls() || e->mimeData()->hasFormat(kIconDragFormat))
+        e->acceptProposedAction();
+}
+
+void Desktop::dragMoveEvent(QDragMoveEvent *e)
+{
+    // Only the desktop itself: a window or bar on top of it is no place for a file
+    const QWidget *under = childAt(e->position().toPoint());
+    e->setAccepted(!under || under == m_iconArea || m_iconArea->isAncestorOf(under));
+}
+
+void Desktop::dropEvent(QDropEvent *e)
+{
+    const QPoint at = m_iconArea->mapFrom(this, e->position().toPoint());
+    const bool own = e->source() == this && !m_draggedIcon.isEmpty();
+    QStringList paths;
+    for (const QUrl &url : e->mimeData()->urls()) {
+        if (url.isLocalFile())
+            paths << QDir::cleanPath(url.toLocalFile());
+    }
+    auto *onto = dynamic_cast<DesktopIconButton *>(m_iconArea->childAt(at));
+    if (onto && own && onto->isSelected())
+        onto = nullptr; // dropped on itself: a small move
+    const bool trash = onto && onto->key == QLatin1String("sys:trash");
+    const bool folder = onto && !onto->path.isEmpty() && QFileInfo(onto->path).isDir();
+    e->setDropAction(Qt::CopyAction); // the files are handled here, the source must not touch them
+    e->accept();
+    // Later: the source may still be inside its drag loop
+    if (trash && !paths.isEmpty()) {
+        QTimer::singleShot(0, this, [this, paths] { trashDesktopFiles(paths); });
+        return;
+    }
+    const QString desk = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+    const QString target = folder ? onto->path : desk;
+    if (own && !folder && !(e->modifiers() & Qt::AltModifier)) {
+        moveDraggedIcons(at);
+        return;
+    }
+    if (FileOps::dropActionForModifiers(e->modifiers()) == Qt::LinkAction) {
+        QTimer::singleShot(0, this, [this, paths, target] {
+            for (const QString &p : paths)
+                NewFile::createShortcut(p, target);
+            rebuildDesktopIcons();
+        });
+        return;
+    }
+    paths.removeIf([&target](const QString &p) { return p == target || QFileInfo(p).absolutePath() == target; });
+    const bool move = own ? !(e->modifiers() & Qt::ControlModifier) : FileOps::dropActionForModifiers(e->modifiers()) == Qt::MoveAction;
+    QTimer::singleShot(0, this, [this, paths, target, move] { transferFiles(paths, target, move); });
+}
+
+void Desktop::copyDesktopFiles(const QStringList &paths, bool cut)
 {
     if (paths.isEmpty())
         return;
     QList<QUrl> urls;
-    QByteArray gnome("copy");
+    QByteArray gnome(cut ? "cut" : "copy");
     for (const QString &p : paths) {
         urls << QUrl::fromLocalFile(p);
         gnome += '\n' + urls.last().toEncoded();
@@ -5394,13 +5760,39 @@ void Desktop::copyDesktopFiles(const QStringList &paths)
 void Desktop::renameDesktopFile(const QString &path)
 {
     const QFileInfo file(path);
-    promptDesktopName("Naam wijzigen", file.fileName(), [this, file](const QString &name) {
+    QToolButton *icon = nullptr;
+    for (QToolButton *btn : std::as_const(m_desktopIcons)) {
+        if (static_cast<DesktopIconButton *>(btn)->path == path)
+            icon = btn;
+    }
+    if (!icon || icon->isHidden())
+        return;
+    // In the place of the name, like Windows
+    auto *edit = new IconNameEdit(file.fileName(), m_iconArea);
+    edit->setObjectName("desktopIconName");
+    edit->setAlignment(Qt::AlignCenter);
+    edit->setStyleSheet("QLineEdit { background: #ffffff; color: #1a1a1a; border: 1px solid #0067c0; border-radius: 3px; font-size: 12px; padding: 1px; }");
+    edit->setGeometry(icon->x() - 8, icon->y() + icon->iconSize().height() + 14, icon->width() + 16, 24);
+    edit->onDone = [this, file](const QString &typed) {
+        const QString name = typed.trimmed();
+        if (name.isEmpty() || name == file.fileName())
+            return;
         const QString target = file.dir().filePath(name);
         // QFile::rename() never replaces an existing file
-        if (name != file.fileName() && (name.contains('/') || !QFile::rename(file.filePath(), target)))
+        if (name.contains('/') || !QFile::rename(file.filePath(), target)) {
             showToast("Naam wijzigen", QString("'%1' kan niet worden gebruikt. Bestaat de naam al?").arg(name));
+        } else if (m_iconPlaces.contains(file.fileName())) {
+            m_iconPlaces.insert(name, m_iconPlaces.take(file.fileName()));
+            saveIconPlaces();
+        }
         rebuildDesktopIcons();
-    });
+    };
+    edit->show();
+    edit->raise();
+    QWidget::activateWindow();
+    edit->setFocus(Qt::OtherFocusReason);
+    // The extension stays when typing starts at once
+    edit->setSelection(0, int(file.isDir() ? file.fileName().size() : file.completeBaseName().size()));
 }
 
 void Desktop::trashDesktopFiles(const QStringList &paths)
@@ -5420,7 +5812,8 @@ void Desktop::showDesktopFileMenu(const QStringList &paths, const QPoint &at)
         return;
     const QString first = paths.first();
     QMenu *menu = ContextMenu::create(this);
-    ContextMenu::addCommandBar(menu, {{"copy", "Kopiëren (Ctrl+C)", [this, paths] { copyDesktopFiles(paths); }, true},
+    ContextMenu::addCommandBar(menu, {{"cut", "Knippen (Ctrl+X)", [this, paths] { copyDesktopFiles(paths, true); }, true},
+                                      {"copy", "Kopiëren (Ctrl+C)", [this, paths] { copyDesktopFiles(paths); }, true},
                                       {"rename", "Naam wijzigen (F2)", [this, first] { renameDesktopFile(first); }, paths.size() == 1},
                                       {"delete", "Verwijderen (Delete)", [this, paths] { trashDesktopFiles(paths); }, true}});
     ContextMenu::addItem(menu, "open", "Openen", [this] {
@@ -5492,8 +5885,26 @@ void Desktop::contextMenuEvent(QContextMenuEvent *e)
     };
     h.setSort = [this](const QString &k) {
         QSettings("Arento", "ArentoOS").setValue("desktop/sortKey", k);
+        m_iconPlaces.clear(); // sorting puts everything in a row again
+        saveIconPlaces();
         rebuildDesktopIcons();
     };
+    h.autoArrange = st.value("desktop/autoArrange", false).toBool();
+    h.alignToGrid = st.value("desktop/alignToGrid", true).toBool();
+    h.setAutoArrange = [this](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("desktop/autoArrange", on);
+        if (on) {
+            m_iconPlaces.clear();
+            saveIconPlaces();
+        }
+        layoutDesktopIcons();
+    };
+    h.setAlignToGrid = [this](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("desktop/alignToGrid", on);
+        layoutDesktopIcons();
+    };
+    if (const QMimeData *clip = QApplication::clipboard()->mimeData(); clip && clip->hasUrls())
+        h.paste = [this] { pasteDesktopFiles(); };
     h.showIcons = [this](bool on) {
         QSettings("Arento", "ArentoOS").setValue("desktop/showIcons", on);
         if (m_iconArea) m_iconArea->setVisible(on);

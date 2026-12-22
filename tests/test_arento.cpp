@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #endif
 
+#include "folderlook.h"
 #include "security.h"
 #include "network.h"
 #include "accessibility.h"
@@ -6278,10 +6279,63 @@ int main(int argc, char *argv[])
         painter.end();
         ARENTO_ASSERT(canvas.pixelColor(20, 10) == QColor(Qt::red) && canvas.pixelColor(1, 10) == QColor(Qt::blue), "Achtergrond: passend met randen");
 
-        ARENTO_ASSERT(nextIcon(-1, 7, 3, Qt::Key_Down) == 0 && nextIcon(0, 7, 3, Qt::Key_Down) == 1 && nextIcon(2, 7, 3, Qt::Key_Down) == 2
-                          && nextIcon(1, 7, 3, Qt::Key_Right) == 4 && nextIcon(4, 7, 3, Qt::Key_Right) == 6 && nextIcon(6, 7, 3, Qt::Key_Right) == 6
-                          && nextIcon(4, 7, 3, Qt::Key_Left) == 1 && nextIcon(1, 7, 3, Qt::Key_Left) == 1 && nextIcon(0, 0, 3, Qt::Key_Down) == -1,
+        const IconGrid cells{QPoint(10, 20), QSize(100, 90), 3, 4};
+        const QList<QPoint> rowsOfThree = placeIcons({"a", "b", "c", "d", "e", "f", "g"}, {}, cells, true);
+        ARENTO_ASSERT(rowsOfThree.at(0) == QPoint(10, 20) && rowsOfThree.at(2) == QPoint(10, 200) && rowsOfThree.at(3) == QPoint(110, 20)
+                          && rowsOfThree.at(6) == QPoint(210, 20), "Bureaublad: zonder eigen plaats van boven naar onder");
+        ARENTO_ASSERT(nextIcon(rowsOfThree, -1, Qt::Key_Down) == 0 && nextIcon(rowsOfThree, 0, Qt::Key_Down) == 1 && nextIcon(rowsOfThree, 2, Qt::Key_Down) == 2
+                          && nextIcon(rowsOfThree, 1, Qt::Key_Right) == 4 && nextIcon(rowsOfThree, 6, Qt::Key_Right) == 6
+                          && nextIcon(rowsOfThree, 4, Qt::Key_Left) == 1 && nextIcon(rowsOfThree, 1, Qt::Key_Left) == 1
+                          && nextIcon(rowsOfThree, 4, Qt::Key_Home) == 0 && nextIcon(rowsOfThree, 0, Qt::Key_End) == 6 && nextIcon({}, 0, Qt::Key_Down) == -1,
                       "Bureaublad: pijltjestoetsen");
+        const QList<QPoint> moved = placeIcons({"a", "b", "c"}, {{"b", QPointF(2.1, 0.9)}, {"c", QPointF(2, 1)}}, cells, true);
+        ARENTO_ASSERT(moved.at(0) == QPoint(10, 20) && moved.at(1) == QPoint(210, 110) && moved.at(2) != moved.at(1), "Bureaublad: op het raster, nooit op elkaar");
+        const QList<QPoint> loose = placeIcons({"a", "b"}, {{"b", QPointF(0.5, 0.5)}}, cells, false);
+        ARENTO_ASSERT(loose.at(1) == QPoint(60, 65) && loose.at(0) == QPoint(10, 200), "Bureaublad: vrije plaats, de rest wijkt uit");
+        ARENTO_ASSERT(placeIcons({"a"}, {{"a", QPointF(40, 40)}}, cells, true).first() == QPoint(310, 200), "Bureaublad: op een kleiner scherm blijft het zichtbaar");
+        ARENTO_ASSERT(movedNextTo({"a", "b", "c"}, "c", "a", false) == QStringList({"c", "a", "b"}) && movedNextTo({"a", "b", "c"}, "a", "b", true) == QStringList({"b", "a", "c"})
+                          && movedNextTo({"a"}, "x", "a", true) == QStringList({"a"}), "Start: volgorde veranderen");
+        ARENTO_ASSERT(mostUsed({{"a", 2}, {"b", 9}, {"c", 5}, {"d", 5}}, 2, 3) == QStringList({"b", "c"}), "Start: meest gebruikt");
+        const SearchWords words = parseSearch("verslag grootte:>2gb datum:week soort:foto");
+        ARENTO_ASSERT(words.text == "verslag" && words.minMb == 2048 && words.maxDays == 7 && words.types.contains("*.png"), "Zoeken: filters in de tekst");
+        ARENTO_ASSERT(parseSearch("a  soort:onzin").text == "a  soort:onzin" && !parseSearch("nota:1").hasFilters && parseSearch("size:large").minMb == 100, "Zoeken: gewone tekst blijft staan");
+        ARENTO_ASSERT(FileOps::dropActionForModifiers(Qt::AltModifier) == Qt::LinkAction, "Verkenner: Alt+slepen maakt een snelkoppeling");
+        {
+            QTemporaryDir folders;
+            QDir(folders.path()).mkdir("Blauw");
+            const QString blue = folders.filePath("Blauw");
+            ARENTO_ASSERT(FolderLook::icon(blue, 48).isNull(), "Map: gewoon pictogram");
+            FolderLook::setLook(blue, "#0078d4");
+            const QImage look = FolderLook::icon(blue, 48).pixmap(48, 48).toImage();
+            const QColor middle = look.pixelColor(look.width() / 2, look.height() * 2 / 3);
+            ARENTO_ASSERT(middle.blue() > middle.red(), "Map: eigen kleur");
+            FolderLook::reload();
+            ARENTO_ASSERT(FolderLook::look(blue) == "#0078d4", "Map: kleur wordt bewaard");
+            FolderLook::setLook(blue, QString());
+            ARENTO_ASSERT(FolderLook::icon(blue, 48).isNull(), "Map: terug naar standaard");
+        }
+        {
+            QSettings cfg("Arento", "ArentoOS");
+            for (int i = 0; i < 3; ++i)
+                StartMenu::recordLaunch("calculator");
+            StartMenu start;
+            const QStringList before = start.pinnedIds();
+            ARENTO_ASSERT(before.size() > 3, "Start: vastgemaakte apps");
+            start.movePinned(before.at(3), QString(), false);
+            ARENTO_ASSERT(start.pinnedIds().first() == before.at(3) && start.pinnedIds().size() == before.size(), "Start: naar voren verplaatsen");
+            start.setAllAppsView(StartMenu::AllAppsView::Grid);
+            start.showAllApps(true);
+            auto *apps = start.findChild<QListWidget *>("startAllApps");
+            ARENTO_ASSERT(apps && apps->viewMode() == QListView::IconMode && apps->item(0)->text() == "Meest gebruikt"
+                              && apps->item(1)->data(Qt::UserRole).toString() == "calculator", "Start: raster met meest gebruikt");
+            start.setAllAppsView(StartMenu::AllAppsView::Name);
+            start.showLetterIndex(true);
+            ARENTO_ASSERT(apps->isHidden() && !start.findChild<QWidget *>("startLetters")->isHidden(), "Start: letterindex");
+            start.jumpToLetter("K");
+            ARENTO_ASSERT(!apps->isHidden() && apps->currentItem() && apps->currentItem()->text().startsWith("K", Qt::CaseInsensitive), "Start: naar een letter springen");
+            for (const char *key : {"startmenu/launches", "startmenu/allAppsView", "startmenu/pinnedIds", "startmenu/folders"})
+                cfg.remove(QString::fromLatin1(key));
+        }
         const QStringList names{"Deze pc", "Map", "maart.txt", "Muziek"};
         ARENTO_ASSERT(findByPrefix(names, 0, "m") == 1 && findByPrefix(names, 1, "m") == 2 && findByPrefix(names, 3, "m") == 1
                           && findByPrefix(names, 1, "maa") == 2 && findByPrefix(names, 0, "x") == -1, "Bureaublad: letters typen");

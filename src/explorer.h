@@ -1,4 +1,5 @@
 #pragma once
+#include "winparity.h"
 #include "newfile.h"
 #include <QFileDevice>
 #include <QDir>
@@ -224,6 +225,16 @@ private:
     void applyNameFilters();
     bool searchNeedsScan() const;
     bool searchActive() const;
+    // The filter menu and what is typed ("grootte:>10mb") together
+    int searchMinMb() const { return qMax(m_searchMinMb, m_typed.minMb); }
+    int searchMaxDays() const { return m_typed.maxDays > 0 ? m_typed.maxDays : m_searchMaxDays; }
+    QStringList typeFilters() const { return m_typed.types.isEmpty() ? m_typeFilters : m_typed.types; }
+    void saveSearch();
+    void openSavedSearch(int index);
+    void rebuildLibraryView(const QString &library);
+    void addLibraryMenu(QMenu *menu, const QString &library);
+    void addToArchive(const QStringList &paths, const QString &archive);
+    void folderLookChanged();
     void showSearchResults(const QStringList &paths);
     // Headers and rows of the grouped page by the chosen group mode; labels are relative to labelBase
     void addGroups(const QStringList &paths, const QDir *labelBase);
@@ -304,6 +315,7 @@ private:
 
     QString m_currentPath;
     QString m_searchQuery;
+    WinParity::SearchWords m_typed;
     QStringList m_typeFilters;
     bool m_contentSearchMode = false;
     int m_viewMode = 1; // 0=Large, 1=Medium, 2=List, 3=Details, 4=Compact, 5=Extra large, 6=Tiles, 7=Content
