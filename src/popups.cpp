@@ -1,6 +1,7 @@
 #include "popups.h"
 #include "displaybackend.h"
 #include "fluentfont.h"
+#include "devicesettings.h"
 #include "sysbackends.h"
 #include "icons.h"
 #include "acrylic.h"
@@ -561,7 +562,7 @@ QString tileDisplayName(const QString &id)
         {"wifi", "Wi-Fi"}, {"bluetooth", "Bluetooth"}, {"airplane", "Vliegtuigstand"}, {"nightlight", "Nachtlamp"},
         {"hotspot", "Mobiele hotspot"}, {"accessibility", "Toegankelijkheid"}, {"captions", "Liveondertitels"},
         {"vpn", "VPN"}, {"share", "Scherm delen"}, {"display", "Beeldscherm"}, {"project", "Projecteren"},
-        {"power", "Energieverbruik"}};
+        {"power", "Energieverbruik"}, {"spatial", "Ruimtelijk geluid"}, {"rotation", "Draaivergrendeling"}};
     return names.value(id, id);
 }
 
@@ -1049,7 +1050,7 @@ QWidget *QuickSettingsPopup::buildMainPage()
     // Live Captions), page dots on the right, no scrollbar
     const QStringList defaultOrder = {
         "wifi", "bluetooth", "airplane", "nightlight", "hotspot", "accessibility",
-        "captions", "vpn", "share", "project", "power"
+        "captions", "vpn", "share", "project", "power", "spatial", "rotation"
     };
     QSettings qsCfg("Arento", "ArentoOS");
     m_tileOrder = qsCfg.value("quicksettings/tileOrder", defaultOrder).toStringList();
@@ -1958,6 +1959,15 @@ void QuickSettingsPopup::rebuildScrollableTiles()
             iconFn = WinIcons::battery; caption = "Energiebesparing"; subPage = 4;
             defaultOn = SysBackends::powerSaverEnabled();
             onToggle = [](bool on) { SysBackends::setPowerSaver(on); };
+        } else if (id == "spatial") {
+            iconFn = WinIcons::volume; caption = "Ruimtelijk geluid";
+            defaultOn = DeviceSettings::spatialSound();
+            onToggle = [](bool on) { DeviceSettings::setSpatialSound(on); };
+        } else if (id == "rotation") {
+            iconFn = [](int size, const QColor &ink) { return FluentFont::icon(QStringLiteral("rotate"), size, ink); };
+            caption = "Draaivergrendeling";
+            defaultOn = DeviceSettings::rotationLocked();
+            onToggle = [](bool on) { DeviceSettings::setRotationLocked(on); };
         } else {
             continue; // unknown id (e.g. from an older settings file)
         }

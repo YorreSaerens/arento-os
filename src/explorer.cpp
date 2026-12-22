@@ -62,6 +62,11 @@
 #include <QInputDialog>
 #include <QMessageBox>
 #include <QDesktopServices>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusObjectPath>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QApplication>
 #include <QClipboard>
 #include <QKeyEvent>
@@ -104,11 +109,12 @@ const QString kGalleryUri = QStringLiteral("gallery://");
 const QString kNetworkUri = QStringLiteral("network://");
 const QString kTagUriPrefix = QStringLiteral("tag://");
 const QString kGvfsConnectUri = QStringLiteral("gvfs-connect://");
+const QString kLockedUriPrefix = QStringLiteral("vergrendeld://"); // encrypted volume, the device follows
 
 bool isVirtualUri(const QString &p)
 {
     return p == kThisPcUri || p == kGalleryUri || p == kNetworkUri
-        || p.startsWith(kTagUriPrefix) || p == kGvfsConnectUri;
+        || p.startsWith(kTagUriPrefix) || p == kGvfsConnectUri || p.startsWith(kLockedUriPrefix);
 }
 
 // Archives being written right now (archiveTargetKey paths): two tools must never write the same file
@@ -1065,7 +1071,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         auto *it = m_places->itemAt(pos);
         if (!it) return;
         const QString p = it->data(Qt::UserRole).toString();
-        if (p.isEmpty()) return;
+        if (p.isEmpty() || p.startsWith(kLockedUriPrefix)) return;
         QMenu m(this);
         m.addAction("Openen in nieuw tabblad", this, [this, p] { addTab(p); });
         if (p == kThisPcUri) {
@@ -1073,6 +1079,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
                 m_thisPcExpanded = !m_thisPcExpanded;
                 QSettings("Arento", "ArentoOS").setValue("explorer/navThisPcExpanded", m_thisPcExpanded);
                 rebuildPlaces();
+    refreshLockedVolumes();
             });
         }
         if (p == kNetworkUri) {
@@ -1421,6 +1428,10 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         if (p.isEmpty()) return;
         if (p == kGvfsConnectUri) {
             showGvfsConnectDialog();
+            return;
+        }
+        if (p.startsWith(kLockedUriPrefix)) {
+            unlockVolume(p.mid(kLockedUriPrefix.size()));
             return;
         }
         if (!isVirtualUri(p))
@@ -2228,6 +2239,8 @@ void Explorer::rebuildPlaces()
         const QStringList mounts = mountPointsOf(volumes);
         for (const DriveVolume &v : volumes)
             addPlace(driveDisplayName(v.mountPoint, v.label, mounts), WinIcons::diskDrive(16), v.mountPoint, 1);
+        for (const QString &device : std::as_const(m_lockedVolumes))
+            addPlace("Vergrendeld station (" + QFileInfo(device).fileName() + ")", WinIcons::fluentGlyph("lock", 16, accent), kLockedUriPrefix + device, 1);
     }
 
     // Netwerk; mounted GVFS/GIO shares are listed on the Netwerk page itself, adding one goes
@@ -2250,6 +2263,47 @@ void Explorer::rebuildPlaces()
             addPlace("Prullenbak (" + (vname.isEmpty() ? v.mountPoint : vname) + ")", WinIcons::trash(16), tdir, 0);
         }
     }
+}
+
+void Explorer::refreshLockedVolumes()
+{
+    AsyncProc::run("lsblk", {"-J", "-o", "NAME,PATH,FSTYPE"}, this, [this](int code, const QString &out, const QString &) {
+        const QStringList locked = code == 0 ? ExplorerExtras::lockedVolumes(out.toUtf8()) : QStringList();
+        if (locked == m_lockedVolumes)
+            return;
+        m_lockedVolumes = locked;
+        rebuildPlaces();
+    }, 5000);
+}
+
+void Explorer::unlockVolume(const QString &device)
+{
+    bool ok = false;
+    const QString secret = QInputDialog::getText(this, "Station ontgrendelen", "Wachtwoord van " + QFileInfo(device).fileName() + ":",
+                                                 QLineEdit::Password, QString(), &ok);
+    if (!ok || secret.isEmpty())
+        return;
+    m_status->setText("Ontgrendelen...");
+    // Through D-Bus: the password never appears in the command line of a program
+    QDBusMessage call = QDBusMessage::createMethodCall("org.freedesktop.UDisks2",
+                                                       "/org/freedesktop/UDisks2/block_devices/" + QFileInfo(device).fileName(),
+                                                       "org.freedesktop.UDisks2.Encrypted", "Unlock");
+    call << secret << QVariantMap();
+    call.setInteractiveAuthorizationAllowed(true);
+    auto *w = new QDBusPendingCallWatcher(QDBusConnection::systemBus().asyncCall(call, 120000), this);
+    connect(w, &QDBusPendingCallWatcher::finished, this, [this, w] {
+        const QDBusPendingReply<QDBusObjectPath> reply = *w;
+        w->deleteLater();
+        if (reply.isError()) {
+            m_status->setText("Ontgrendelen is niet gelukt. Controleer het wachtwoord.");
+            return;
+        }
+        AsyncProc::run("udisksctl", {"mount", "-p", reply.value().path().section('/', -2)}, this, [this](int code, const QString &, const QString &) {
+            m_status->setText(code == 0 ? "Het station is geopend" : "Ontgrendeld, maar koppelen is niet gelukt");
+            rebuildPlaces();
+            refreshLockedVolumes();
+        }, 60000);
+    });
 }
 
 void Explorer::rebuildBreadcrumbs(const QString &path)
@@ -3378,6 +3432,7 @@ void Explorer::formatDrive(const QString &mountPoint)
             type->addItem("exFAT (Windows, Mac en Linux)", "exfat");
             type->addItem("FAT32 (oude apparaten, bestanden tot 4 GB)", "fat32");
             type->addItem("NTFS (Windows)", "ntfs");
+            type->addItem("Versleuteld met een wachtwoord (alleen Linux)", "luks");
             auto *label = new QLineEdit(&dlg);
             label->setMaxLength(11);
             label->setText("USB");
@@ -3387,6 +3442,14 @@ void Explorer::formatDrive(const QString &mountPoint)
             form->addRow("Station", what);
             form->addRow("Bestandssysteem", type);
             form->addRow("Naam", label);
+            auto *password = new QLineEdit(&dlg), *repeat = new QLineEdit(&dlg);
+            for (QLineEdit *ed : {password, repeat}) {
+                ed->setEchoMode(QLineEdit::Password);
+                ed->setEnabled(false);
+            }
+            password->setPlaceholderText("Minstens 8 tekens. Zonder dit wachtwoord is alles kwijt.");
+            form->addRow("Wachtwoord", password);
+            form->addRow("Herhalen", repeat);
             form->addRow(warning);
             auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dlg);
             buttons->button(QDialogButtonBox::Cancel)->setText("Annuleren");
@@ -3395,10 +3458,50 @@ void Explorer::formatDrive(const QString &mountPoint)
             buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
             connect(go, &QPushButton::clicked, &dlg, &QDialog::accept);
             connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+            const auto check = [=] {
+                const bool locked = type->currentData().toString() == QLatin1String("luks");
+                password->setEnabled(locked);
+                repeat->setEnabled(locked);
+                go->setEnabled(!locked || (password->text().size() >= 8 && password->text() == repeat->text()));
+            };
+            connect(type, &QComboBox::currentIndexChanged, &dlg, check);
+            connect(password, &QLineEdit::textChanged, &dlg, check);
+            connect(repeat, &QLineEdit::textChanged, &dlg, check);
             form->addRow(buttons);
             if (dlg.exec() != QDialog::Accepted || !self)
                 return;
             static const QRegularExpression unsafe("[^A-Za-z0-9 _-]");
+            if (type->currentData().toString() == QLatin1String("luks")) {
+                const QString name = label->text().remove(unsafe);
+                const QString secret = password->text();
+                if (self->m_currentPath == mountPoint || self->m_currentPath.startsWith(mountPoint + '/'))
+                    self->navigate(kThisPcUri);
+                self->m_status->setText("Versleutelen van " + device + "...");
+                runKeepAlive("udisksctl", {"unmount", "-b", device}, [self, device, name, secret](int code, const QString &, const QString &) {
+                    if (code != 0) {
+                        if (self) self->m_status->setText("Het station is nog in gebruik. Sluit de bestanden en probeer opnieuw.");
+                        return;
+                    }
+                    // Through D-Bus: the password never appears in the command line of a program
+                    QDBusMessage call = QDBusMessage::createMethodCall("org.freedesktop.UDisks2",
+                                                                       "/org/freedesktop/UDisks2/block_devices/" + QFileInfo(device).fileName(),
+                                                                       "org.freedesktop.UDisks2.Block", "Format");
+                    call << QStringLiteral("ext4")
+                         << QVariantMap{{"label", name}, {"take-ownership", true}, {"update-partition-type", true},
+                                        {"encrypt.passphrase", secret}, {"encrypt.type", "luks2"}};
+                    call.setInteractiveAuthorizationAllowed(true);
+                    auto *w = new QDBusPendingCallWatcher(QDBusConnection::systemBus().asyncCall(call, 600000), qApp);
+                    QObject::connect(w, &QDBusPendingCallWatcher::finished, w, [self, w] {
+                        const bool ok = !w->isError();
+                        w->deleteLater();
+                        if (!self) return;
+                        self->rebuildPlaces();
+                        self->refreshLockedVolumes();
+                        self->m_status->setText(ok ? "Klaar. De stick vraagt voortaan om het wachtwoord." : "Versleutelen is niet gelukt of geannuleerd");
+                    });
+                }, 60000);
+                return;
+            }
             QStringList make = ProApps3::buildFormatFilesystemCommand(device, type->currentData().toString(), label->text().remove(unsafe));
             if (make.isEmpty())
                 return;
@@ -5544,6 +5647,18 @@ void Explorer::ejectExternalDrive(const QString &mountPoint)
                        [self, dev, mountPoint](int code, const QString &, const QString &) {
             if (code != 0) {
                 if (self) self->m_status->setText("Kon schijf niet uitwerpen (mogelijk nog in gebruik)");
+                return;
+            }
+            if (dev.startsWith("/dev/mapper/") || dev.startsWith("/dev/dm-")) {
+                // Encrypted volume: close it, then switch off the drive it is on
+                runKeepAlive("sh", {"-c", "p=$(lsblk -nrso PATH \"$1\" | sed -n 2p); [ -n \"$p\" ] && udisksctl lock -b \"$p\" && udisksctl power-off -b \"$p\"", "sh", dev},
+                             [self, mountPoint](int lockCode, const QString &, const QString &) {
+                    if (!self) return;
+                    self->rebuildPlaces();
+                    self->refreshLockedVolumes();
+                    self->m_status->setText(lockCode == 0 ? "Apparaat veilig verwijderd: " + mountPoint
+                                                          : "Ontkoppeld, maar het apparaat kon niet worden verwijderd: " + mountPoint);
+                }, 60000);
                 return;
             }
             // A mounted ISO is a loop device: delete it, there is nothing to power off

@@ -66,6 +66,7 @@
 #include "systemtools.h"
 #include "assist.h"
 #include "shellextras.h"
+#include "devicesettings.h"
 #include <QTimeZone>
 #include "systemdepth.h"
 #include "settingspro.h"
@@ -6136,6 +6137,27 @@ int main(int argc, char *argv[])
         tabEx.navigateToPath(tabTmp.filePath("twee"));
         press(QKeySequence(Qt::Key_Backspace));
         ARENTO_ASSERT(tabEx.currentPath() == tabTmp.filePath("een"), "Verkenner: Backspace gaat naar de vorige map");
+    }
+
+    // ---- Apparaten: Thunderbolt, pen, sensoren, versleutelde stations ----
+    {
+        using namespace DeviceSettings;
+        const auto docks = parseBoltctl(" \u25CF Dock van werk\n   \u251C\u2500 type:          peripheral\n   \u251C\u2500 name:          Dock van werk\n"
+                                        "   \u251C\u2500 uuid:          c6010000-0070\n   \u251C\u2500 status:        connected\n   \u2502  \u251C\u2500 domain:     x\n"
+                                        " \u25CB Zonder id\n");
+        ARENTO_ASSERT(docks.size() == 1 && docks.first().uuid == "c6010000-0070" && docks.first().status == "connected"
+                          && docks.first().name == "Dock van werk", "Thunderbolt: apparaten lezen");
+        ARENTO_ASSERT(penCurve(1.0) == QStringList({"0", "0", "100", "100"}) && penCurve(0.5) == QStringList({"0", "50", "50", "100"})
+                          && penCurve(2.0) == QStringList({"50", "0", "100", "50"}), "Pen: drukcurve");
+        ARENTO_ASSERT(parsePens("Wacom S Pad pad  \tid: 11\ttype: PAD\nWacom S Pen stylus  \tid: 12\ttype: STYLUS\n") == QStringList{"Wacom S Pen stylus"}, "Pen: pennen vinden");
+        ARENTO_ASSERT(brightnessForLux(0) == 15 && brightnessForLux(1000) == 100 && brightnessForLux(30) > brightnessForLux(10), "Lichtsensor naar helderheid");
+        ARENTO_ASSERT(xrandrRotation("bottom-up") == "inverted" && xrandrRotation("undefined").isEmpty() && isConvertible(31) && !isConvertible(10), "Schermrotatie");
+        ARENTO_ASSERT(spatialSoundConfig().count('{') == spatialSoundConfig().count('}') && spatialSoundConfig().count('[') == spatialSoundConfig().count(']'),
+                      "Ruimtelijk geluid: geldige configuratie");
+        ARENTO_ASSERT(ExplorerExtras::lockedVolumes(R"({"blockdevices":[{"path":"/dev/sda","fstype":null,"children":[)"
+                                                    R"({"path":"/dev/sda1","fstype":"crypto_LUKS"},)"
+                                                    R"({"path":"/dev/sda2","fstype":"crypto_LUKS","children":[{"path":"/dev/mapper/x","fstype":"ext4"}]}]}]})")
+                          == QStringList{"/dev/sda1"}, "Versleutelde stations: alleen de gesloten");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

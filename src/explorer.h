@@ -236,6 +236,8 @@ private:
     void rebuildGalleryPage();
     void rebuildNetworkPage();
     void rebuildPlaces();
+    void refreshLockedVolumes();
+    void unlockVolume(const QString &device);
     void populateMoreMenu(QMenu *menu);
     void addGroupBySubmenu(QMenu *menu);
     void applyTabStripStyle();
@@ -290,6 +292,7 @@ private:
     QPushButton *m_up;
     QPushButton *m_refresh;
     QListWidget *m_places;
+    QStringList m_lockedVolumes; // encrypted partitions that are not open yet
     QWidget *m_detailsPane;
     QLabel *m_detIcon;
     QLabel *m_detTitle;

@@ -45,6 +45,7 @@
 #include "systemtools.h"
 #include "assist.h"
 #include "shellextras.h"
+#include "devicesettings.h"
 #include "settingspro.h"
 #include "a11yi18n.h"
 #include "idlelock.h"
@@ -895,6 +896,7 @@ Desktop::Desktop(QWidget *parent)
     auto *maintenance = new BackgroundMaintenance(this);
     connect(maintenance, &BackgroundMaintenance::toastRequested, this, &Desktop::showToast);
     connect(new SystemGuard(this), &SystemGuard::toastRequested, this, &Desktop::showToast);
+    connect(new DeviceWatcher(this), &DeviceWatcher::toastRequested, this, &Desktop::showToast);
     auto *schedule = new PersonalSchedule(this);
     connect(schedule, &PersonalSchedule::wallpaperWanted, this, &Desktop::setWallpaper);
     connect(schedule, &PersonalSchedule::lockWanted, this, &Desktop::lockScreen);

@@ -584,6 +584,24 @@ QList<TimelineBucket> groupPhotosByYearMonth(const QFileInfoList &photos)
     return out;
 }
 
+static void collectLocked(const QJsonArray &devices, QStringList &out)
+{
+    for (const QJsonValue &v : devices) {
+        const QJsonObject o = v.toObject();
+        const QJsonArray children = o.value("children").toArray();
+        if (o.value("fstype").toString() == QLatin1String("crypto_LUKS") && children.isEmpty())
+            out << o.value("path").toString();
+        collectLocked(children, out);
+    }
+}
+
+QStringList lockedVolumes(const QByteArray &lsblkJson)
+{
+    QStringList out;
+    collectLocked(QJsonDocument::fromJson(lsblkJson).object().value("blockdevices").toArray(), out);
+    return out;
+}
+
 } // namespace ExplorerExtras
 
 int ExplorerFsModel::columnCount(const QModelIndex &parent) const

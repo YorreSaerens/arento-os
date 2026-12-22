@@ -23,6 +23,7 @@
 #include "systemtools.h"
 #include "assist.h"
 #include "shellextras.h"
+#include "devicesettings.h"
 #include "settingspro.h"
 #include "taskbar.h"
 #include "displaybackend.h"
@@ -1695,6 +1696,7 @@ QWidget *SettingsApp::createSystemPage()
             [minsOf](const QString &v) { QSettings("Arento", "ArentoOS").setValue("security/lockAfterMinutes", minsOf(v)); }));
         vl->addWidget(SettingsExtra::powerCards(sub));
         vl->addWidget(SystemTools::batteryCards(sub));
+        vl->addWidget(DeviceSettings::wakeCards(sub));
         vl->addWidget(makeToggleRow("power", "Energiebesparingsmodus (animaties & achtergrondsync beperken)",
             "Schakelt UI-animaties uit en activeert het energiebesparingsprofiel voor langere accuduur",
             cfg.value("power/saverMode", false).toBool(), m_dark, sub, [](bool on) {
@@ -2089,6 +2091,7 @@ QWidget *SettingsApp::createDisplaySubpage()
         sl->addStretch();
         pushSubpage("Multi-Monitor-opstelling", sub);
     }));
+    vl->addWidget(DeviceSettings::sensorCards(page));
     vl->addStretch();
     return page;
 }
@@ -2342,6 +2345,9 @@ QWidget *SettingsApp::createSoundSubpage()
         SystemDepth::isEchoCancelEnabled(), m_dark, page, [](bool on) {
             SystemDepth::applyPipeWireVoiceClarity(SystemDepth::isRnnoiseEnabled(), on);
         }));
+
+    vl->addWidget(makeSectionLabel("Ruimtelijk geluid en delen", page));
+    vl->addWidget(DeviceSettings::soundCards(page));
 
     vl->addWidget(makeSectionLabel("Balans & luidsprekertest", page));
     auto *balCard = new QWidget(page);
@@ -2696,6 +2702,7 @@ QWidget *SettingsApp::createBluetoothPage()
         btCodecs, curCodecIdx, m_dark, page, [](const QString &codec) {
             SystemDepth::setPreferredBluetoothCodec(codec);
         }));
+    vl->addWidget(DeviceSettings::bluetoothCards(page));
     vl->addWidget(makeNavRow("printer", "Printers en scanners", "Voorkeuren, problemen oplossen (CUPS actief)", page,
         [this] { pushSubpage("Printers en scanners", createPrintersSubpage()); }));
     vl->addWidget(makeNavRow("camera", "Camera's", "Verbonden camera's en videoapparaten (/dev/video*)", page,
@@ -2706,6 +2713,10 @@ QWidget *SettingsApp::createBluetoothPage()
         [this] { pushSubpage("Typen", createTypingSubpage()); }));
     vl->addWidget(makeNavRow("usb", "USB", "Verbonden USB-apparaten weergeven (lsusb)", page,
         [this] { pushSubpage("USB", createUsbSubpage()); }));
+    vl->addWidget(makeNavRow("usb", "Docks en firmware", "Thunderbolt, externe grafische kaart en updates voor hardware", page,
+        [this] { pushSubpage("Docks en firmware", DeviceSettings::connectedPage()); }));
+    vl->addWidget(makeNavRow("mouse", "Pen en tekentablet", "Pendruk, penknoppen en het scherm waar het tablet bij hoort", page,
+        [this] { pushSubpage("Pen en tekentablet", DeviceSettings::penPage()); }));
     vl->addWidget(makeNavRow("mouse", "Touchpad (libinput)", "Tikken om te klikken, tweevinger-rechterklik, natuurlijk scrollen & muisdetectie", page, [this] {
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
@@ -4240,6 +4251,8 @@ void SettingsApp::showSearchResults(const QString &query)
         {"IP-adres en DNS", "ip adres dns vast statisch gateway dhcp netwerk opnieuw instellen", "globe", [this] { showSection(3); pushSubpage("IP-adres en DNS", SettingsExtra::connectionsPage()); }},
         {"Bedrijfs- en schoolnetwerk", "eduroam 802.1x bedrijf school wifi wpa enterprise", "wifi", [this] { showSection(3); pushSubpage("Bedrijfs- en schoolnetwerk", SettingsExtra::enterpriseWifiPage()); }},
         {"Firewallregels", "firewall regel poort ufw blokkeren toestaan", "shield", [this] { showSection(10); pushSubpage("Firewallregels", SettingsExtra::firewallRulesPage()); }},
+        {"Docks en firmware", "thunderbolt usb4 dock firmware uefi bios bijwerken egpu", "usb", [this] { showSection(2); pushSubpage("Docks en firmware", DeviceSettings::connectedPage()); }},
+        {"Pen en tekentablet", "pen stylus wacom tekentablet druk", "mouse", [this] { showSection(2); pushSubpage("Pen en tekentablet", DeviceSettings::penPage()); }},
         {"Scannen", "scanner scannen document sane", "printer", [this] { showSection(2); pushSubpage("Scannen", SettingsExtra::scannerPage()); }},
         {"Stations controleren", "schijf gezondheid smart trim ssd optimaliseren defragmenteren", "storage", [this] { showSection(1); pushSubpage("Stations", SettingsExtra::driveHealthPage()); }},
         {"Proxy", "proxy http server", "proxy", [this] { showSection(3); pushSubpage("Proxy", createProxySubpage()); }},
