@@ -3,6 +3,8 @@
 #include "aienterprise.h"
 #include "asyncproc.h"
 #include "asynctask.h"
+#include "winparity.h"
+#include <QRandomGenerator>
 #include "hardwarepro.h"
 #include "proapps3.h"
 #include "storepro.h"
@@ -644,6 +646,12 @@ QWidget *slideshowCard(QWidget *parent)
         if (every->currentIndex() == 0)
             every->setCurrentIndex(3);
     });
+    auto *shuffleRow = addCard(box, "Willekeurige volgorde", "Voor de foto's van de diavoorstelling");
+    auto *shuffle = new QCheckBox("Aan", box);
+    shuffle->setChecked(cfg.value("desktop/slideshowShuffle", false).toBool());
+    shuffle->setAccessibleName("Willekeurige volgorde");
+    shuffleRow->addWidget(shuffle);
+    QObject::connect(shuffle, &QCheckBox::toggled, box, [](bool on) { settings().setValue("desktop/slideshowShuffle", on); });
     return box;
 }
 
@@ -1097,6 +1105,18 @@ void PersonalSchedule::checkSlideshow()
     const QDateTime now = QDateTime::currentDateTime();
     if (m_listing || minutes <= 0 || folder.isEmpty() || (last.isValid() && last <= now && last.secsTo(now) < qint64(minutes) * 60))
         return;
+    loadNextPicture(folder);
+}
+
+void PersonalSchedule::showNextPicture()
+{
+    const QString folder = QSettings("Arento", "ArentoOS").value("desktop/slideshowFolder").toString();
+    if (!m_listing && !folder.isEmpty())
+        loadNextPicture(folder);
+}
+
+void PersonalSchedule::loadNextPicture(const QString &folder)
+{
     m_listing = true; // the folder can be a slow network drive
     AsyncTask::run(this, [folder] {
         QStringList files;
@@ -1107,7 +1127,10 @@ void PersonalSchedule::checkSlideshow()
         m_listing = false;
         QSettings s("Arento", "ArentoOS");
         s.setValue("desktop/slideshowLast", QDateTime::currentDateTime());
-        const QString next = SettingsExtra::nextPicture(files, s.value("desktop/wallpaper").toString());
+        const QString shown = s.value("desktop/wallpaper").toString();
+        const QString next = s.value("desktop/slideshowShuffle", false).toBool()
+                                 ? WinParity::randomPicture(files, shown, QRandomGenerator::global()->generate())
+                                 : SettingsExtra::nextPicture(files, shown);
         if (next.isEmpty())
             return;
         s.setValue("desktop/wallpaper", next);

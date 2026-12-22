@@ -87,6 +87,10 @@
 #include <QHash>
 #include <QSaveFile>
 #include <QImageReader>
+#include <QMouseEvent>
+#include <QPointer>
+#include "asynctask.h"
+#include "soundeffects.h"
 #include <QImageWriter>
 #include "fileops.h"
 #include <QtMath>
@@ -334,6 +338,133 @@ void addShortcut(QWidget *owner, const QKeySequence &seq, const std::function<vo
 // ============================================================================
 // 1. PhotoViewer (Windows 11 Foto's-app)
 // ============================================================================
+namespace {
+// Pictures of a folder over the whole screen; a click, an arrow or Escape works like in Windows
+class PhotoSlideshow : public QWidget
+{
+public:
+    PhotoSlideshow(const QStringList &files, int index)
+        : m_files(files), m_index(index)
+    {
+        setAttribute(Qt::WA_DeleteOnClose);
+        setWindowTitle("Diavoorstelling");
+        setCursor(Qt::BlankCursor);
+        m_timer.setInterval(5000);
+        connect(&m_timer, &QTimer::timeout, this, [this] { step(1); });
+        m_timer.start();
+        load();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.fillRect(rect(), Qt::black);
+        if (m_image.isNull())
+            return;
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        const QSize s = m_image.size().scaled(size(), Qt::KeepAspectRatio);
+        p.drawImage(QRect(QPoint((width() - s.width()) / 2, (height() - s.height()) / 2), s), m_image);
+    }
+    void keyPressEvent(QKeyEvent *e) override
+    {
+        if (e->key() == Qt::Key_Left)
+            step(-1);
+        else if (e->key() == Qt::Key_Right)
+            step(1);
+        else if (e->key() != Qt::Key_Space)
+            close();
+        else if (m_timer.isActive())
+            m_timer.stop();
+        else
+            m_timer.start();
+    }
+    void mousePressEvent(QMouseEvent *) override { close(); }
+
+private:
+    void step(int delta)
+    {
+        const int n = int(m_files.size());
+        m_index = ((m_index + delta) % n + n) % n;
+        if (m_timer.isActive())
+            m_timer.start(); // the full time for this picture
+        load();
+    }
+    void load()
+    {
+        const int wanted = m_index;
+        AsyncTask::run(this, [file = m_files.at(m_index)] {
+            QImageReader reader(file);
+            reader.setAutoTransform(true);
+            const QSize size = reader.size();
+            if (size.width() > 3840 || size.height() > 3840)
+                reader.setScaledSize(size.scaled(3840, 3840, Qt::KeepAspectRatio));
+            return reader.read();
+        }, [this, wanted](const QImage &image) {
+            if (wanted != m_index || image.isNull())
+                return;
+            m_image = image;
+            update();
+        });
+    }
+
+    QStringList m_files;
+    int m_index = 0;
+    QImage m_image;
+    QTimer m_timer;
+};
+} // namespace
+
+void PhotoViewer::startSlideshow()
+{
+    if (m_siblings.isEmpty()) {
+        m_infoLabel->setText("Open eerst een foto. De diavoorstelling toont de hele map.");
+        return;
+    }
+    (new PhotoSlideshow(m_siblings, qMax(0, int(m_siblings.indexOf(m_currentPath)))))->showFullScreen();
+}
+
+void PhotoViewer::updateFilmStrip()
+{
+    const bool on = m_siblings.size() > 1 && QSettings("Arento", "ArentoOS").value("photos/filmstrip", true).toBool();
+    m_film->setVisible(on);
+    if (!on)
+        return;
+    const QSignalBlocker block(m_film);
+    if (m_filmPaths != m_siblings) {
+        m_filmPaths = m_siblings;
+        m_film->clear();
+        for (const QString &path : std::as_const(m_filmPaths)) {
+            auto *item = new QListWidgetItem(m_film);
+            item->setToolTip(QFileInfo(path).fileName());
+            item->setData(Qt::AccessibleTextRole, item->toolTip());
+            item->setSizeHint(QSize(76, 60));
+        }
+    }
+    const int at = int(m_filmPaths.indexOf(m_currentPath));
+    m_film->setCurrentRow(at);
+    if (at >= 0)
+        m_film->scrollToItem(m_film->item(at), QAbstractItemView::PositionAtCenter);
+    // Only the pictures around this one: a folder can hold thousands
+    for (int i = qMax(0, at - 12); i <= qMin(at + 12, int(m_filmPaths.size()) - 1); ++i) {
+        QListWidgetItem *item = m_film->item(i);
+        if (item->data(Qt::UserRole).toBool())
+            continue;
+        item->setData(Qt::UserRole, true);
+        AsyncTask::run(m_film, [path = m_filmPaths.at(i)] {
+            QImageReader reader(path);
+            reader.setAutoTransform(true);
+            const QSize size = reader.size();
+            if (size.isValid())
+                reader.setScaledSize(size.scaled(136, 104, Qt::KeepAspectRatio));
+            return reader.read();
+        }, [this, i, path = m_filmPaths.at(i)](const QImage &image) {
+            if (!image.isNull() && m_filmPaths.value(i) == path)
+                m_film->item(i)->setIcon(QIcon(QPixmap::fromImage(image)));
+        });
+    }
+}
+
 PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     : QWidget(parent)
 {
@@ -442,6 +573,16 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     QAction *actPrint = moreMenu->addAction("Afdrukken\tCtrl+P");
     QAction *actWp = moreMenu->addAction("Instellen als achtergrond");
     QAction *actCopy = moreMenu->addAction("Kopiëren\tCtrl+C");
+    moreMenu->addSeparator();
+    connect(moreMenu->addAction("Diavoorstelling\tF5"), &QAction::triggered, this, [this] { startSlideshow(); });
+    QAction *filmAct = moreMenu->addAction("Filmstrook weergeven");
+    filmAct->setCheckable(true);
+    filmAct->setChecked(QSettings("Arento", "ArentoOS").value("photos/filmstrip", true).toBool());
+    connect(filmAct, &QAction::toggled, this, [this](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("photos/filmstrip", on);
+        updateFilmStrip();
+    });
+    moreMenu->addSeparator();
     QMenu *openWith = moreMenu->addMenu("Openen met");
     QAction *actPaint = openWith->addAction("Paint");
     QAction *actDefault = openWith->addAction("Standaard-app");
@@ -527,7 +668,26 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     m_infoLabel->setObjectName("statusBar");
 
     vl->addWidget(bar);
+    m_film = new QListWidget(this);
+    m_film->setObjectName("photoFilmStrip");
+    m_film->setAccessibleName("Filmstrook");
+    m_film->setFlow(QListView::LeftToRight);
+    m_film->setWrapping(false);
+    m_film->setIconSize(QSize(68, 52));
+    m_film->setFixedHeight(80);
+    m_film->setFrameShape(QFrame::NoFrame);
+    m_film->setFocusPolicy(Qt::NoFocus);
+    m_film->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_film->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_film->hide();
+    connect(m_film, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+        const QString path = m_filmPaths.value(m_film->row(item));
+        if (!path.isEmpty() && path != m_currentPath && !openImage(path))
+            m_infoLabel->setText("De afbeelding kan niet worden geopend.");
+    });
+
     vl->addWidget(body, 1);
+    vl->addWidget(m_film);
     vl->addWidget(m_infoLabel);
 
     auto openDialog = [this] {
@@ -687,6 +847,7 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     addShortcut(this, QKeySequence(Qt::Key_Right), [this] { stepImage(1); });
     addShortcut(this, QKeySequence(Qt::Key_Delete), [this] { deleteCurrent(); });
     addShortcut(this, QKeySequence::Print, [this] { printImage(false); });
+    addShortcut(this, QKeySequence(Qt::Key_F5), [this] { startSlideshow(); });
     addShortcut(this, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), [this] { printImage(true); });
 
     m_scroll->installEventFilter(this);
@@ -763,6 +924,10 @@ void PhotoViewer::setDarkTheme(bool dark)
         "QWidget#photoInfoPanel { background: " + chrome + "; border-left: 1px solid " + line + "; }"
         "QLabel#infoTitle { color: " + fg + "; font-size: 18px; font-weight: 600; background: transparent; }"
         "QLabel#infoText { color: " + fg + "; font-size: 13px; background: transparent; }"
+        "QListWidget#photoFilmStrip { background: " + chrome + "; border: none; border-top: 1px solid " + line + "; padding: 4px; }"
+        "QListWidget#photoFilmStrip::item { border: 2px solid transparent; border-radius: 6px; }"
+        "QListWidget#photoFilmStrip::item:hover { background: " + hover + "; }"
+        "QListWidget#photoFilmStrip::item:selected { background: " + hover + "; border: 2px solid " + t.accent.name() + "; }"
         "QLabel#statusBar { background: " + chrome + "; color: " + sub + "; padding: 5px 16px; font-size: 12px; border-top: 1px solid " + line + "; }");
     retintGlyphs(this, dark);
     updateInfoPanel();
@@ -841,6 +1006,7 @@ void PhotoViewer::showPhoto(const QString &path, const QPixmap &pm)
     renderImage();
     updateInfoPanel();
     layoutOverlays();
+    updateFilmStrip();
 }
 
 void PhotoViewer::deleteCurrent()
@@ -903,6 +1069,7 @@ void PhotoViewer::showEmptyState()
     setWindowTitle("Foto's");
     updateInfoPanel();
     layoutOverlays();
+    updateFilmStrip();
 }
 
 void PhotoViewer::setFavoriteState(bool on)
@@ -2311,8 +2478,10 @@ FabPage *makeClockPage(QWidget *parent, const QString &title, QVBoxLayout **body
     vl->setSpacing(0);
     auto *ttl = new QLabel(title, page);
     ttl->setObjectName("clockTitle");
-    ttl->setContentsMargins(36, 28, 36, 12);
-    vl->addWidget(ttl);
+    auto *head = new QHBoxLayout; // a style sheet drops the margins of the label itself
+    head->setContentsMargins(36, 28, 36, 12);
+    head->addWidget(ttl);
+    vl->addLayout(head);
     auto *scroll = new QScrollArea(page);
     scroll->setObjectName("clockScroll");
     scroll->setWidgetResizable(true);
@@ -2632,7 +2801,8 @@ QWidget *ClockApp::buildFocusPage()
     return p;
 }
 
-QStringList ClockApp::buildSystemdAlarmArgs(const QString &hhmm, const QString &label, int dayMask)
+QStringList ClockApp::buildSystemdAlarmArgs(const QString &hhmm, const QString &label, int dayMask, int snoozeMinutes,
+                                            const QString &soundFile)
 {
     // The calendar argument is complete before the notification text is appended, so a label is
     // never rewritten; "--" keeps a label that starts with '-' from being read as an option.
@@ -2647,13 +2817,18 @@ QStringList ClockApp::buildSystemdAlarmArgs(const QString &hhmm, const QString &
         days = ds.join(',') + QLatin1Char(' ');
     }
     const QString cal = days + QString("*-*-* %1:00").arg(hhmm.isEmpty() ? QStringLiteral("08:00") : hhmm);
-    // Stays on screen until the user answers; "later" rings again after nine minutes. An old
+    // Stays on screen until the user answers; "later" rings again after the chosen time. An old
     // notify-send without buttons still shows the plain notification.
-    static const QString ring = QStringLiteral(
-        "while r=$(notify-send -t 0 -A later='9 minuten uitstellen' -A stop=Stoppen -- \"$0\" \"$1\")"
-        " || { notify-send -- \"$0\" \"$1\"; false; }; do [ \"$r\" = later ] || break; sleep 540; done");
-    return {"--user", "--on-calendar=" + cal, "sh", "-c", ring, "Arento Wekker",
-            label.isEmpty() ? "Je wekker gaat af!" : label};
+    // The sound repeats until then, at most about five minutes.
+    const int wait = qBound(1, snoozeMinutes, 60);
+    const QString ring = QStringLiteral(
+        "bell() { n=0; while [ -f \"$ARENTO_ALARM_SOUND\" ] && [ $n -lt 100 ]; do paplay \"$ARENTO_ALARM_SOUND\" || break; n=$((n+1)); sleep 1; done; }; "
+        "while bell & b=$!; r=$(notify-send -t 0 -A later='%1 minuten uitstellen' -A stop=Stoppen -- \"$0\" \"$1\")"
+        " || { notify-send -- \"$0\" \"$1\"; false; }; do kill $b 2>/dev/null; [ \"$r\" = later ] || break; sleep %2; done").arg(wait).arg(wait * 60);
+    QStringList args{"--user", "--on-calendar=" + cal};
+    if (!soundFile.isEmpty())
+        args << "--setenv=ARENTO_ALARM_SOUND=" + soundFile;
+    return args << "sh" << "-c" << ring << "Arento Wekker" << (label.isEmpty() ? "Je wekker gaat af!" : label);
 }
 
 QString ClockApp::dayDiffLabel(qint64 dayDiff)
@@ -2728,7 +2903,7 @@ void ClockApp::addTimerCard(const QString &name, int seconds)
     auto *card = new QWidget(m_timerGrid->parentWidget());
     card->setObjectName("clockCard");
     card->setAttribute(Qt::WA_StyledBackground, true);
-    card->setMinimumWidth(260);
+    card->setMinimumWidth(236); // two next to each other in the default window
     auto *vl = new QVBoxLayout(card);
     vl->setContentsMargins(16, 14, 16, 16);
     vl->setSpacing(8);
@@ -2742,17 +2917,41 @@ void ClockApp::addTimerCard(const QString &name, int seconds)
     row->addStretch();
     auto *play = roundButton(card, "play", "Starten", true);
     auto *reset = roundButton(card, "refresh", "Opnieuw instellen", false);
+    auto *onTop = roundButton(card, "pin", "Altijd bovenaan", false);
     row->addWidget(play);
     row->addWidget(reset);
+    row->addWidget(onTop);
     row->addStretch();
     vl->addLayout(row);
+    // A small window with only the time, above every other window
+    auto top = std::make_shared<QPointer<QLabel>>();
 
     struct State { int left; bool running; };
     auto st = std::make_shared<State>(State{total, false});
     auto *tick = new QTimer(card);
     tick->setInterval(1000);
-    const auto refresh = [ring, st, total] { ring->setState(double(st->left) / total, formatHms(st->left)); };
+    const auto refresh = [ring, st, total, top] {
+        ring->setState(double(st->left) / total, formatHms(st->left));
+        if (*top)
+            (*top)->setText(formatHms(st->left));
+    };
     refresh();
+    connect(onTop, &QPushButton::clicked, card, [card, top, st, name] {
+        if (*top) {
+            delete top->data();
+            return;
+        }
+        auto *small = new QLabel(formatHms(st->left));
+        small->setWindowFlags(Qt::Tool | Qt::WindowStaysOnTopHint);
+        small->setAttribute(Qt::WA_DeleteOnClose);
+        small->setWindowTitle(name);
+        small->setAlignment(Qt::AlignCenter);
+        small->setStyleSheet("background: #202020; color: #ffffff; font-size: 34px; font-weight: 600; padding: 10px 24px;");
+        small->resize(240, 90);
+        connect(card, &QObject::destroyed, small, &QObject::deleteLater);
+        *top = small;
+        small->show();
+    });
     const auto setRunning = [st, tick, play](bool on) {
         st->running = on;
         if (on) tick->start(); else tick->stop();
@@ -2782,6 +2981,12 @@ void ClockApp::addTimerCard(const QString &name, int seconds)
     ++m_timerCount;
 }
 
+static SoundEffects::Event alarmSound(const QString &key)
+{
+    return key == QLatin1String("bell") ? SoundEffects::Event::Notify
+         : key == QLatin1String("arpeggio") ? SoundEffects::Event::Unlock : SoundEffects::Event::Startup;
+}
+
 QWidget *ClockApp::buildAlarmPage()
 {
     QVBoxLayout *body = nullptr;
@@ -2809,7 +3014,7 @@ QWidget *ClockApp::buildAlarmPage()
         if (!unit.startsWith(QLatin1String("arento-alarm-")) || !t.isValid())
             continue;
         const int days = m.value("days").toInt() & 0x7f;
-        addAlarmCard(t, m.value("name").toString(), days ? days : 0x7f, false, unit);
+        addAlarmCard(t, m.value("name").toString(), days ? days : 0x7f, false, unit, m.value("snooze", 9).toInt(), m.value("sound").toString());
     }
     if (saved.isEmpty())
         addAlarmCard(QTime(7, 0), "Goedemorgen", 0x1f, false);
@@ -2856,8 +3061,26 @@ QWidget *ClockApp::buildAlarmPage()
         for (QPushButton *b : dayBtns)
             connect(b, &QPushButton::toggled, &dlg, syncSave);
         form->addWidget(timeEdit);
+        auto *soundBox = new QComboBox(&dlg);
+        soundBox->setAccessibleName("Alarmgeluid");
+        soundBox->addItem("Geluid: akkoord", "chord");
+        soundBox->addItem("Geluid: bel", "bell");
+        soundBox->addItem("Geluid: arpeggio", "arpeggio");
+        soundBox->addItem("Geen geluid", QString());
+        connect(soundBox, &QComboBox::activated, &dlg, [soundBox] {
+            const QString key = soundBox->currentData().toString();
+            if (!key.isEmpty())
+                SoundEffects::play(alarmSound(key));
+        });
+        auto *snoozeBox = new QComboBox(&dlg);
+        snoozeBox->setAccessibleName("Uitsteltijd");
+        for (int minutes : {5, 9, 10, 20, 30, 60})
+            snoozeBox->addItem(QString("Uitstellen: %1 minuten").arg(minutes), minutes);
+        snoozeBox->setCurrentIndex(1);
         form->addWidget(nameEdit);
         form->addLayout(days);
+        form->addWidget(soundBox);
+        form->addWidget(snoozeBox);
         form->addWidget(btns);
         if (dlg.exec() != QDialog::Accepted)
             return;
@@ -2868,13 +3091,14 @@ QWidget *ClockApp::buildAlarmPage()
         if (mask == 0)
             return;
         const QString nm = nameEdit->text().trimmed();
-        addAlarmCard(timeEdit->time(), nm.isEmpty() ? QStringLiteral("Alarm") : nm, mask, true);
+        addAlarmCard(timeEdit->time(), nm.isEmpty() ? QStringLiteral("Alarm") : nm, mask, true, QString(),
+                     snoozeBox->currentData().toInt(), soundBox->currentData().toString());
     });
     return page;
 }
 
 void ClockApp::addAlarmCard(const QTime &time, const QString &name, int dayMask, bool enabled,
-                            const QString &existingUnit)
+                            const QString &existingUnit, int snoozeMinutes, const QString &sound)
 {
     auto *card = new QWidget(m_alarmList->parentWidget());
     card->setObjectName("clockCard");
@@ -2931,13 +3155,15 @@ void ClockApp::addAlarmCard(const QTime &time, const QString &name, int dayMask,
               .arg(QCoreApplication::applicationPid()).arg(++m_alarmCount);
     // Saves the card; false when it could not be written (the in-memory value is removed then).
     // No timer is ever started for an unsaved card: it could not be switched off after a reopen.
-    const auto persist = [unit, hhmm, name, dayMask]() -> bool {
+    const auto persist = [unit, hhmm, name, dayMask, snoozeMinutes, sound]() -> bool {
         QSettings cfg("Arento", "ArentoOS");
         const QString key = "clockAlarms/" + unit;
         QVariantMap m;
         m.insert("time", hhmm);
         m.insert("name", name);
         m.insert("days", dayMask & 0x7f);
+        m.insert("snooze", snoozeMinutes);
+        m.insert("sound", sound);
         cfg.setValue(key, m);
         cfg.sync();
         if (cfg.status() == QSettings::NoError)
@@ -2969,7 +3195,7 @@ void ClockApp::addAlarmCard(const QTime &time, const QString &name, int dayMask,
     const QString scheduledText = "Gepland om " + hhmm + " (blijft actief op de achtergrond).";
 
     connect(sw, &QAbstractButton::toggled, card,
-            [status, unit, hhmm, name, dayMask, runCommand, setConfirmed, scheduledText, persist, saved](bool on) {
+            [status, unit, hhmm, name, dayMask, snoozeMinutes, sound, runCommand, setConfirmed, scheduledText, persist, saved](bool on) {
         if (!on) {
             status->setText("Uitschakelen…");
             runCommand("systemctl", {"--user", "stop", unit + ".timer"}, [setConfirmed](int code) {
@@ -2985,7 +3211,8 @@ void ClockApp::addAlarmCard(const QTime &time, const QString &name, int dayMask,
             setConfirmed(false, "Kan het alarm niet opslaan. Probeer het opnieuw.");
             return;
         }
-        QStringList args = buildSystemdAlarmArgs(hhmm, name, dayMask);
+        QStringList args = buildSystemdAlarmArgs(hhmm, name, dayMask, snoozeMinutes,
+                                                 sound.isEmpty() ? QString() : SoundEffects::ensureWavFile(alarmSound(sound)));
         args.insert(1, "--unit=" + unit);
         status->setText("Plannen…");
         runCommand("systemd-run", args, [setConfirmed, scheduledText](int code) {
@@ -3075,6 +3302,20 @@ QWidget *ClockApp::buildStopwatchPage()
             .arg((ms / 10) % 100, 2, 10, QChar('0'));
     };
     auto lastLap = std::make_shared<qint64>(0);
+    // Laps stay until "Opnieuw instellen", also after closing Klok
+    const auto lapText = [fmtMs](int number, qint64 lap, qint64 total) {
+        return QString("Ronde %1      %2      Totaal %3").arg(number).arg(fmtMs(lap), fmtMs(total));
+    };
+    for (const QString &saved : QSettings("Arento", "ArentoOS").value("clock/laps").toStringList()) {
+        const qint64 total = saved.toLongLong();
+        m_laps->insertItem(0, lapText(m_laps->count() + 1, total - *lastLap, total));
+        *lastLap = total;
+    }
+    if (*lastLap > 0) {
+        m_swAccumMs = *lastLap;
+        m_swDisp->setText(fmtMs(m_swAccumMs));
+        m_swBtn->setToolTip("Hervatten");
+    }
     connect(m_swTimer, &QTimer::timeout, this, [this, fmtMs] {
         m_swDisp->setText(fmtMs(m_swAccumMs + m_swElapsed.elapsed()));
     });
@@ -3093,11 +3334,13 @@ QWidget *ClockApp::buildStopwatchPage()
             m_swBtn->setToolTip("Hervatten");
         }
     });
-    connect(lapBtn, &QPushButton::clicked, this, [this, fmtMs, lastLap] {
+    connect(lapBtn, &QPushButton::clicked, this, [this, lapText, lastLap] {
         const qint64 cur = m_swRunning ? (m_swAccumMs + m_swElapsed.elapsed()) : m_swAccumMs;
         const qint64 lap = cur - *lastLap;
         *lastLap = cur;
-        m_laps->insertItem(0, QString("Ronde %1      %2      Totaal %3").arg(m_laps->count() + 1).arg(fmtMs(lap), fmtMs(cur)));
+        m_laps->insertItem(0, lapText(m_laps->count() + 1, lap, cur));
+        QSettings cfg("Arento", "ArentoOS");
+        cfg.setValue("clock/laps", cfg.value("clock/laps").toStringList() << QString::number(cur));
     });
     connect(rstBtn, &QPushButton::clicked, this, [this, lastLap] {
         m_swTimer->stop();
@@ -3108,6 +3351,7 @@ QWidget *ClockApp::buildStopwatchPage()
         setGlyph(m_swBtn, "play", 20, true);
         m_swBtn->setToolTip("Starten");
         m_laps->clear();
+        QSettings("Arento", "ArentoOS").remove("clock/laps");
     });
     return p;
 }

@@ -7,6 +7,13 @@ mkdir -p "$OUT" "$HOME/.config/Arento" "$HOME/Documenten" "$HOME/Afbeeldingen" "
 export DISPLAY=:99 LANG=nl_BE.UTF-8 XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$(mktemp -d)}"
 printf 'Boodschappen\nMelk en brood\n' > "$HOME/Documenten/Notitie.txt"
 cp /usr/local/share/arento/wallpaper.jpg "$HOME/Afbeeldingen/Foto.jpg"
+for color in tomato seagreen goldenrod; do
+    convert -size 640x480 "gradient:$color-black" "$HOME/Afbeeldingen/$color.jpg"
+done
+DESK="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
+[ -n "$DESK" ] && [ "$DESK" != "$HOME" ] || DESK="$HOME/Desktop"
+mkdir -p "$DESK"
+echo "Een brief" > "$DESK/Brief.txt"
 
 Xvfb "$DISPLAY" -screen 0 1600x900x24 >/dev/null 2>&1 &
 XVFB=$!
@@ -25,6 +32,19 @@ app() { # name, app, extra arguments
     wait "$pid" 2>/dev/null
     sleep 0.5
 }
+inside() { # name, app, then xdotool arguments that act in the window
+    local name="$1" id="$2"
+    shift 2
+    /usr/local/bin/arento "--app=$id" > "$OUT/log-$name.txt" 2>&1 &
+    local pid=$!
+    sleep 4
+    xdotool "$@"
+    sleep 2
+    shot "$name"
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    sleep 0.5
+}
 keys() { # name, key combination
     xdotool key "$2"
     sleep 2
@@ -36,7 +56,7 @@ keys() { # name, key combination
 for theme in licht donker; do
     dark=false
     [ "$theme" = donker ] && dark=true
-    printf '[theme]\ndark=%s\n' "$dark" > "$HOME/.config/Arento/ArentoOS.conf"
+    printf '[theme]\ndark=%s\n[taskbar]\nbatteryPercent=true\n[calendar]\nweekNumbers=true\n' "$dark" > "$HOME/.config/Arento/ArentoOS.conf"
     /usr/local/bin/arento-session > "$OUT/log-sessie-$theme.txt" 2>&1 &
     SESSION=$!
     sleep 10
@@ -48,6 +68,7 @@ for theme in licht donker; do
     keys "$theme-04-meldingen" super+n
     keys "$theme-05-widgets" super+w
     xdotool mousemove 800 300 click 3; sleep 2; shot "$theme-06-snelmenu"; xdotool key Escape; sleep 1
+    xdotool mousemove 67 675 click 3; sleep 2; shot "$theme-07-bestandsmenu"; xdotool key Escape; sleep 1
     app "$theme-10-verkenner" explorer
     app "$theme-11-verkenner-afbeeldingen" explorer "--dir=$HOME/Afbeeldingen"
     app "$theme-20-instellingen" settings
@@ -61,6 +82,12 @@ for theme in licht donker; do
     for id in store security recovery clock calculator terminal taskmgr weather sticky recorder mail contacts disks devicemanager drivers snip tips; do
         app "$theme-40-$id" "$id"
     done
+    inside "$theme-50-taakbeheer-details" taskmgr mousemove 360 395 click 1
+    inside "$theme-50-klok-timer" clock mousemove 472 279 click 1
+    inside "$theme-50-klok-alarm" clock mousemove 472 318 click 1 sleep 1 mousemove 1160 650
+    inside "$theme-50-rekenmachine-bits" calculator mousemove 631 212 click 1 sleep 1 key --delay 150 Down Down Down Down Return
+    inside "$theme-50-rekenmachine-datum" calculator mousemove 631 212 click 1 sleep 1 key --delay 150 Down Down Down Down Down Return
+    inside "$theme-50-terminal-zoeken" terminal key --delay 80 l s Return ctrl+shift+f l Return
     [ -s "$HOME/.local/share/arento/crash.log" ] && { echo "the shell crashed:"; cat "$HOME/.local/share/arento/crash.log"; }
     pkill -x -TERM arento; sleep 2
     pkill -x openbox; pkill -x picom

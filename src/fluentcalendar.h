@@ -34,6 +34,8 @@ public:
     void setToday(const QDate &today);
     QDate today() const;
     QString monthTitle() const;
+    void setWeekNumbers(bool on);
+    static int weekOfRow(const QDate &monday) { return monday.weekNumber(); } // ISO 8601, as in Belgium and the Netherlands
 
     QSize sizeHint() const override;
 
@@ -50,6 +52,7 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent *event) override;
+    void showEvent(QShowEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void leaveEvent(QEvent *event) override;
@@ -72,4 +75,5 @@ private:
     int m_hoverRow = -1;
     int m_hoverCol = -1;
     bool m_dark = false;
+    bool m_weekNumbers = false;
 };

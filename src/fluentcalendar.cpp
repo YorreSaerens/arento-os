@@ -7,6 +7,7 @@
 #include <QLocale>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QSettings>
 #include <QPushButton>
 #include <QWheelEvent>
 #include <QAccessible>
@@ -342,6 +343,18 @@ bool FluentCalendar::cellAt(const QPoint &pos, int *row, int *col) const
     return true;
 }
 
+void FluentCalendar::setWeekNumbers(bool on)
+{
+    m_weekNumbers = on;
+    update();
+}
+
+void FluentCalendar::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    setWeekNumbers(QSettings("Arento", "ArentoOS").value("calendar/weekNumbers", false).toBool());
+}
+
 void FluentCalendar::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
@@ -363,6 +376,12 @@ void FluentCalendar::paintEvent(QPaintEvent *)
     for (int c = 0; c < kCols; ++c) {
         const QString name = dutch().dayName(c + 1, QLocale::ShortFormat).left(2);
         p.drawText(QRect(g.x() + c * kCell, kHeaderHeight, kCell, kWeekdayHeight), Qt::AlignCenter, name);
+    }
+
+    if (m_weekNumbers && g.x() >= 20) { // in the margin next to the grid
+        p.setPen(dim);
+        for (int r = 0; r < kRows; ++r)
+            p.drawText(QRect(0, g.y() + r * kCell, g.x(), kCell), Qt::AlignCenter, QString::number(weekOfRow(dateAt(r, 0))));
     }
 
     QFont df = font();

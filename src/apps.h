@@ -61,6 +61,8 @@ private:
     void setFavoriteState(bool on);
     void updateInfoPanel();
     void layoutOverlays();
+    void updateFilmStrip();
+    void startSlideshow();
     QPixmap buildProcessedPixmap() const;
 
     QScrollArea *m_scroll = nullptr;
@@ -73,6 +75,8 @@ private:
     QToolButton *m_prevBtn = nullptr;
     QToolButton *m_nextBtn = nullptr;
     QWidget *m_infoPanel = nullptr;
+    QListWidget *m_film = nullptr; // small pictures of the folder
+    QStringList m_filmPaths;
     QLabel *m_infoText = nullptr;
     QString m_currentPath;
     QStringList m_siblings;
@@ -119,7 +123,8 @@ public:
     explicit ClockApp(QWidget *parent = nullptr);
     void setDarkTheme(bool dark);
     // dayMask: bit 0 = maandag ... bit 6 = zondag; all or none set means every day.
-    static QStringList buildSystemdAlarmArgs(const QString &hhmm, const QString &label, int dayMask = 0x7f);
+    static QStringList buildSystemdAlarmArgs(const QString &hhmm, const QString &label, int dayMask = 0x7f,
+                                             int snoozeMinutes = 9, const QString &soundFile = QString());
     // "Vandaag" / "Morgen" / "Gisteren", or the real number of days for larger differences.
     static QString dayDiffLabel(qint64 dayDiff);
 
@@ -135,7 +140,7 @@ private:
     void addTimerCard(const QString &name, int seconds);
     // A non-empty unit restores a saved card: its state is read from systemd, no new timer is made.
     void addAlarmCard(const QTime &time, const QString &name, int dayMask, bool enabled,
-                      const QString &existingUnit = QString());
+                      const QString &existingUnit = QString(), int snoozeMinutes = 9, const QString &sound = QString());
     void addWorldClockCard(const QString &city, const QByteArray &tz);
     void refreshNavIcons();
 

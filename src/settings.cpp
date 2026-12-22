@@ -3088,6 +3088,15 @@ QWidget *SettingsApp::createBackgroundSubpage()
     row->addWidget(spotBtn);
     row->addStretch();
     vl->addLayout(row);
+    static const QStringList fits{"fill", "fit", "stretch", "tile", "center"};
+    static const QStringList fitNames{"Vullen", "Passend", "Uitrekken", "Naast elkaar", "Centreren"};
+    vl->addWidget(makeComboRow("", "Een passende grootte kiezen voor je bureaubladafbeelding", "", fitNames,
+        qMax(0, int(fits.indexOf(QSettings("Arento", "ArentoOS").value("desktop/wallpaperFit").toString()))), m_dark, page, [this](const QString &name) {
+            QSettings cfg("Arento", "ArentoOS");
+            cfg.setValue("desktop/wallpaperFit", fits.value(int(fitNames.indexOf(name)), "fill"));
+            cfg.sync();
+            emit wallpaperChanged(cfg.value("desktop/wallpaper", "/usr/local/share/arento/wallpaper.jpg").toString());
+        }));
     vl->addWidget(SettingsExtra::slideshowCard(page));
     vl->addStretch();
     return page;
@@ -3237,6 +3246,20 @@ QWidget *SettingsApp::createTaskbarSubpage()
     behExp->addChild(makeToggleRow("", "Selecteer de uiterste hoek van de taakbalk om het bureaublad weer te geven", "",
         tbCfg.value("taskbar/showDesktopCorner", true).toBool(), m_dark, behExp, [](bool on) {
         QSettings("Arento", "ArentoOS").setValue("taskbar/showDesktopCorner", on);
+        applyTaskbarBehaviour();
+    }));
+    // The clock reads its two settings again every second
+    behExp->addChild(makeComboRow("", "Klok op de taakbalk", "", {"Tijd en datum", "Alleen tijd"},
+        tbCfg.value("taskbar/clockDate", true).toBool() ? 0 : 1, m_dark, behExp, [](const QString &val) {
+        QSettings("Arento", "ArentoOS").setValue("taskbar/clockDate", val != "Alleen tijd");
+    }));
+    behExp->addChild(makeToggleRow("", "Klok op alle beeldschermen weergeven", "",
+        tbCfg.value("taskbar/clockOnAllMonitors", true).toBool(), m_dark, behExp, [](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("taskbar/clockOnAllMonitors", on);
+    }));
+    behExp->addChild(makeToggleRow("", "Accupercentage weergeven", "",
+        tbCfg.value("taskbar/batteryPercent", false).toBool(), m_dark, behExp, [](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("taskbar/batteryPercent", on);
         applyTaskbarBehaviour();
     }));
     const bool showAllMon = tbCfg.value("taskbar/showOnAllMonitors", true).toBool();
@@ -3756,6 +3779,10 @@ QWidget *SettingsApp::createDateTimeSubpage()
         }));
     vl->addWidget(SettingsExtra::timeServerCard(page));
     vl->addWidget(SettingsExtra::extraClocksCard(page));
+    vl->addWidget(makeToggleRow("", "Weeknummers weergeven in de kalender", "",
+        QSettings("Arento", "ArentoOS").value("calendar/weekNumbers", false).toBool(), m_dark, page, [](bool on) {
+            QSettings("Arento", "ArentoOS").setValue("calendar/weekNumbers", on);
+        }));
     vl->addWidget(makeInfoCard("Tijdzone", QString::fromUtf8(QTimeZone::systemTimeZoneId()), page));
     vl->addWidget(makeSectionLabel("Interactieve Tijdzone-wereldkaart", page));
     auto *tzMap = new SystemDepth::WorldTimezoneMapWidget(QString::fromUtf8(QTimeZone::systemTimeZoneId()), page);

@@ -516,6 +516,13 @@ Taskbar::Taskbar(QWidget *parent)
         qsl->addWidget(lbl);
     }
 
+    m_batPercent = new QLabel(m_qsPill);
+    m_batPercent->setObjectName("batteryPercent");
+    m_batPercent->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_batPercent->setStyleSheet("background: transparent; font-size: 12px;");
+    m_batPercent->hide();
+    qsl->addWidget(m_batPercent);
+
     // Unified Clock + Notification Bell pill
     m_clockPill->setObjectName("winPill");
     m_clockPill->setFocusPolicy(Qt::NoFocus);
@@ -902,6 +909,7 @@ TaskbarAppButton *Taskbar::createPinnedButton(const QString &appId)
 void Taskbar::updateBatteryTooltip()
 {
     QString batInfo = "Netstroom (100%)";
+    QString percent; // stays empty without a battery
     QDir psDir("/sys/class/power_supply");
     for (const QString &entry : psDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         if (entry.startsWith("BAT")) {
@@ -909,6 +917,7 @@ void Taskbar::updateBatteryTooltip()
             QFile stF(psDir.filePath(entry + "/status"));
             if (capF.open(QIODevice::ReadOnly)) {
                 const QString cap = QString::fromUtf8(capF.readAll()).trimmed();
+                percent = cap + "%";
                 QString st;
                 if (stF.open(QIODevice::ReadOnly))
                     st = QString::fromUtf8(stF.readAll()).trimmed();
@@ -917,6 +926,12 @@ void Taskbar::updateBatteryTooltip()
             }
         }
     }
+    if (!QSettings("Arento", "ArentoOS").value("taskbar/batteryPercent", false).toBool())
+        percent.clear();
+    m_batPercent->setText(percent);
+    m_batPercent->setVisible(!percent.isEmpty());
+    m_qsPill->setFixedWidth(84 + (percent.isEmpty() ? 0 : m_batPercent->sizeHint().width() + 8));
+    layoutItems();
     m_qsPill->setToolTip(QString("Netwerk, geluid en batterij\n%1").arg(batInfo));
 }
 
@@ -1636,6 +1651,7 @@ void Taskbar::applyBehaviourSettings()
     const bool corner = c.value("taskbar/showDesktopCorner", true).toBool();
     m_showDesktopBtn->setEnabled(corner);
     m_showDesktopBtn->setToolTip(corner ? QStringLiteral("Bureaublad weergeven") : QString());
+    updateBatteryTooltip();
     update();
     for (QWidget *w : findChildren<QWidget *>())
         w->update();
@@ -1884,7 +1900,7 @@ void Taskbar::onUnityLauncherUpdate(const QString &appUri, const QVariantMap &pr
     }
 }
 
-QString Taskbar::clockText(const QDateTime &now, bool showSeconds)
+QString Taskbar::clockText(const QDateTime &now, bool showSeconds, bool showDate)
 {
     // Time + date in the user's locale (nl_NL/nl_BE short date: 7-12-2026, like Windows)
     const QLocale loc; // default locale == system locale (LANG) unless overridden
@@ -1893,15 +1909,18 @@ QString Taskbar::clockText(const QDateTime &now, bool showSeconds)
     if (datePart.startsWith(QLatin1Char('0')) && datePart.size() > 1 && !datePart.at(1).isLetter())
         datePart.remove(0, 1);
     const QString timePart = now.time().toString(showSeconds ? QStringLiteral("HH:mm:ss") : QStringLiteral("HH:mm"));
-    return timePart + QLatin1Char('\n') + datePart;
+    return showDate ? timePart + QLatin1Char('\n') + datePart : timePart;
 }
 
 void Taskbar::updateClock()
 {
     const QDateTime now = QDateTime::currentDateTime();
-    m_clockLabel->setText(clockText(now, m_showSeconds));
+    const QSettings cfg("Arento", "ArentoOS");
+    m_clockLabel->setText(clockText(now, m_showSeconds, cfg.value("taskbar/clockDate", true).toBool()));
+    if (m_secondaryMonitor)
+        m_clockPill->setVisible(cfg.value("taskbar/clockOnAllMonitors", true).toBool());
     QStringList tip{QLocale().toString(now, "dddd d MMMM yyyy")};
-    tip += SettingsExtra::extraClockLines(now, QSettings("Arento", "ArentoOS").value("time/extraClocks").toStringList());
+    tip += SettingsExtra::extraClockLines(now, cfg.value("time/extraClocks").toStringList());
     m_clockPill->setToolTip(tip.join('\n'));
     // The pill follows the text (seconds, long date formats) instead of a fixed width
     const QFontMetrics fm(m_clockLabel->font());
@@ -1911,7 +1930,8 @@ void Taskbar::updateClock()
     int w = 8 + textW + 8 + 8 + 20; // margins, spacing, bell
     if (m_notifBadge && !m_notifBadge->isHidden())
         w += 8 + 18;
-    m_clockPill->setFixedSize(qMax(w, m_notifBadge && !m_notifBadge->isHidden() ? 130 : 110), 38);
+    const int least = !m_clockLabel->text().contains('\n') ? 0 : m_notifBadge && !m_notifBadge->isHidden() ? 130 : 110;
+    m_clockPill->setFixedSize(qMax(w, least), 38);
     layoutItems();
 }
 

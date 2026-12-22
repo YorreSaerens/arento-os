@@ -73,6 +73,7 @@ class PersonalSchedule : public QObject
     Q_OBJECT
 public:
     explicit PersonalSchedule(QObject *parent = nullptr);
+    void showNextPicture(); // now, whatever the interval says
 
 signals:
     void darkThemeWanted(bool dark);
@@ -83,6 +84,7 @@ private:
     void check();
     void checkTheme();
     void checkSlideshow();
+    void loadNextPicture(const QString &folder);
     void checkPhone();
     void checkBattery();
 
