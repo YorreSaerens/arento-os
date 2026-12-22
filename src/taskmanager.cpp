@@ -1783,6 +1783,9 @@ QWidget *TaskManager::buildDetailsPage()
     // More columns than fit: the name keeps its own width and the table scrolls
     m_detailsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
     m_detailsTable->setColumnWidth(0, 200);
+    m_detailsTable->setColumnWidth(1, 70);
+    m_detailsTable->setColumnWidth(2, 140);
+    m_detailsTable->setColumnWidth(3, 60);
     m_detailsTable->setColumnWidth(4, 150);
     m_detailsTable->setColumnWidth(5, 120);
     m_detailsTable->setColumnWidth(7, 280);

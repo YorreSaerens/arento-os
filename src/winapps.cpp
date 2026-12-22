@@ -2450,6 +2450,13 @@ void CalculatorAppV2::setMode(int page, const QString &title)
 {
     if (!m_stack || page < 0 || page >= m_stack->count())
         return;
+    if (page == 3) {
+        const bool dates = title == QLatin1String("Datumberekening");
+        if (auto *part = m_stack->widget(page)->findChild<QWidget *>("calcUnits"))
+            part->setVisible(!dates);
+        if (auto *part = m_stack->widget(page)->findChild<QWidget *>("calcDates"))
+            part->setVisible(dates);
+    }
     // Standaard (0) and Wetenschappelijk (1) each keep their own state: like Windows, the
     // number on screen goes along and a pending operation does not
     const int from = m_stack->currentIndex();
@@ -2832,10 +2839,23 @@ QWidget *CalculatorAppV2::buildConverterPage()
     auto *vl = new QVBoxLayout(w);
     vl->setSpacing(10);
 
-    vl->addWidget(new QLabel("<b>Eenheden omrekenen</b>", w));
-    vl->addWidget(AppExtras::unitConverter(w));
+    // One page for two modes: setMode() shows the half that belongs to the chosen mode
+    auto *units = new QWidget(w);
+    units->setObjectName("calcUnits");
+    auto *ul = new QVBoxLayout(units);
+    ul->setContentsMargins(0, 0, 0, 0);
+    ul->addWidget(new QLabel("<b>Eenheden omrekenen</b>", units));
+    ul->addWidget(AppExtras::unitConverter(units));
+    vl->addWidget(units);
+    auto *dates = new QWidget(w);
+    dates->setObjectName("calcDates");
+    auto *outer = vl;
+    vl = new QVBoxLayout(dates);
+    vl->setContentsMargins(0, 0, 0, 0);
+    vl->setSpacing(10);
+    outer->addWidget(dates);
+    dates->hide();
 
-    vl->addSpacing(12);
     vl->addWidget(new QLabel("<b>Datumberekening (dagen tussen datums)</b>", w));
     auto *d1 = new QDateEdit(QDate::currentDate(), w);
     auto *d2 = new QDateEdit(QDate::currentDate().addDays(30), w);
@@ -2883,7 +2903,7 @@ QWidget *CalculatorAppV2::buildConverterPage()
     vl->addWidget(from);
     vl->addLayout(amounts);
     vl->addWidget(sum);
-    vl->addStretch();
+    outer->addStretch();
     return w;
 }
 

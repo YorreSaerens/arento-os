@@ -6308,6 +6308,10 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(bit0 && bit8 && bit0->text() == "1" && bit8->text() == "0", "Rekenmachine: 255 in bits");
         bit8->click();
         ARENTO_ASSERT(bit8->text() == "1" && bit0->text() == "1", "Rekenmachine: een bit omzetten");
+        calc.setMode(3, "Datumberekening");
+        ARENTO_ASSERT(calc.findChild<QWidget *>("calcUnits")->isHidden() && !calc.findChild<QWidget *>("calcDates")->isHidden(), "Rekenmachine: datums en eenheden apart");
+        calc.setMode(3, "Eenheden");
+        ARENTO_ASSERT(!calc.findChild<QWidget *>("calcUnits")->isHidden() && calc.findChild<QWidget *>("calcDates")->isHidden(), "Rekenmachine: eenheden zonder datums");
         ARENTO_ASSERT(calc.findChild<QLabel *>("calcDateSum") && !calc.findChild<QLabel *>("calcDateSum")->text().isEmpty(), "Rekenmachine: dagen optellen");
 
         QTemporaryDir photos;

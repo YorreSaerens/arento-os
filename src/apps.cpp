@@ -2478,8 +2478,10 @@ FabPage *makeClockPage(QWidget *parent, const QString &title, QVBoxLayout **body
     vl->setSpacing(0);
     auto *ttl = new QLabel(title, page);
     ttl->setObjectName("clockTitle");
-    ttl->setContentsMargins(36, 28, 36, 12);
-    vl->addWidget(ttl);
+    auto *head = new QHBoxLayout; // a style sheet drops the margins of the label itself
+    head->setContentsMargins(36, 28, 36, 12);
+    head->addWidget(ttl);
+    vl->addLayout(head);
     auto *scroll = new QScrollArea(page);
     scroll->setObjectName("clockScroll");
     scroll->setWidgetResizable(true);
@@ -2901,7 +2903,7 @@ void ClockApp::addTimerCard(const QString &name, int seconds)
     auto *card = new QWidget(m_timerGrid->parentWidget());
     card->setObjectName("clockCard");
     card->setAttribute(Qt::WA_StyledBackground, true);
-    card->setMinimumWidth(260);
+    card->setMinimumWidth(236); // two next to each other in the default window
     auto *vl = new QVBoxLayout(card);
     vl->setContentsMargins(16, 14, 16, 16);
     vl->setSpacing(8);
@@ -2916,7 +2918,6 @@ void ClockApp::addTimerCard(const QString &name, int seconds)
     auto *play = roundButton(card, "play", "Starten", true);
     auto *reset = roundButton(card, "refresh", "Opnieuw instellen", false);
     auto *onTop = roundButton(card, "pin", "Altijd bovenaan", false);
-    onTop->setObjectName("timerOnTop");
     row->addWidget(play);
     row->addWidget(reset);
     row->addWidget(onTop);

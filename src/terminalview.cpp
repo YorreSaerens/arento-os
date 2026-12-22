@@ -431,12 +431,12 @@ QByteArray TerminalView::keySequence(int key, Qt::KeyboardModifiers mods, const 
 bool TerminalView::event(QEvent *e)
 {
     // Ctrl/Alt combinations belong to the program in the terminal, not to shortcuts around it.
-    // Ctrl+Shift+T/W (tabs), Alt+F4 and the Windows key stay with the shell.
+    // Ctrl+Shift+T/W (tabs), Ctrl+Shift+F (find), Alt+F4 and the Windows key stay with the shell.
     if (e->type() == QEvent::ShortcutOverride) {
         auto *k = static_cast<QKeyEvent *>(e);
         const Qt::KeyboardModifiers m = k->modifiers();
         const bool tabShortcut = (m & Qt::ControlModifier) && (m & Qt::ShiftModifier)
-                                 && (k->key() == Qt::Key_T || k->key() == Qt::Key_W);
+                                 && (k->key() == Qt::Key_T || k->key() == Qt::Key_W || k->key() == Qt::Key_F);
         if (!tabShortcut && !(m & Qt::MetaModifier) && !((m & Qt::AltModifier) && k->key() == Qt::Key_F4)) {
             e->accept();
             return true;
