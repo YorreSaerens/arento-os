@@ -1296,6 +1296,7 @@ void StartMenu::showLetterIndex(bool visible)
             font.setBold(present.contains(letter));
             button->setFont(font);
             button->setEnabled(present.contains(letter));
+            button->setStyleSheet("QToolButton:disabled { color: rgba(128, 128, 128, 130); }");
             connect(button, &QToolButton::clicked, this, [this, letter] { jumpToLetter(letter); });
             grid->addWidget(button, i / 6, i % 6);
         }
@@ -1424,6 +1425,7 @@ void StartMenu::rebuildAllAppsList()
     m_allAppsList->setMovement(QListView::Static);
     m_allAppsList->setResizeMode(QListView::Adjust);
     m_allAppsList->setDragEnabled(false);
+    m_allAppsList->setStyleSheet(grid ? "QListWidget#startAllApps::item { padding: 2px 0px; }" : "");
     m_allAppsList->setIconSize(grid ? QSize(32, 32) : QSize(24, 24));
     // In the grid a header as wide as the list keeps a line of its own
     const int lineWidth = m_panelSize.width() - 64 - 24;

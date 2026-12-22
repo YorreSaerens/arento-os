@@ -86,6 +86,7 @@ for theme in licht donker; do
     app "$theme-10-verkenner" explorer
     app "$theme-11-verkenner-afbeeldingen" explorer "--dir=$HOME/Afbeeldingen"
     app "$theme-12-bibliotheek" explorer "--dir=bibliotheek://Afbeeldingen"
+    app "$theme-12-bibliotheken" explorer "--dir=bibliotheek://"
     app "$theme-12-gekleurde-map" explorer "--dir=$DESK"
     app "$theme-20-instellingen" settings
     for page in display sound network personalization taskbar accounts accessibility about; do
@@ -99,6 +100,8 @@ for theme in licht donker; do
         app "$theme-40-$id" "$id"
     done
     inside "$theme-50-taakbeheer-details" taskmgr mousemove 360 395 click 1
+    inside "$theme-50-bureaubladpictogrammen" settings mousemove 404 456 click 1 sleep 2 mousemove 900 696 click 1
+    inside "$theme-50-eigenschappen" explorer key alt+Return
     inside "$theme-50-klok-timer" clock mousemove 472 279 click 1
     inside "$theme-50-klok-alarm" clock mousemove 472 318 click 1 sleep 1 mousemove 1160 650
     inside "$theme-50-rekenmachine-bits" calculator mousemove 631 212 click 1 sleep 1 key --delay 150 Down Down Down Down Return

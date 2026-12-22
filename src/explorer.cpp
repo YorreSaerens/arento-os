@@ -1163,7 +1163,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     refreshLockedVolumes();
             });
         }
-        if (p.startsWith(kLibraryUriPrefix))
+        if (p.startsWith(kLibraryUriPrefix) && p != kLibraryUriPrefix)
             addLibraryMenu(&m, p.mid(kLibraryUriPrefix.size()));
         if (p == kNetworkUri) {
             // GVFS/GIO network & cloud mounts (formerly a separate nav pane entry)
@@ -2193,7 +2193,7 @@ void Explorer::openGroupedItem(QTreeWidgetItem *item)
     if (!item) return;
     const QString p = item->data(0, Qt::UserRole).toString();
     if (p.isEmpty()) return;
-    if (QFileInfo(p).isDir()) {
+    if (isVirtualUri(p) || QFileInfo(p).isDir()) {
         navigate(p);
         return;
     }
@@ -2366,8 +2366,9 @@ void Explorer::rebuildPlaces()
     addSeparator();
 
     if (QSettings("Arento", "ArentoOS").value("explorer/showLibraries", false).toBool()) {
+        addPlace("Bibliotheken", WinIcons::fluentGlyph("folder", 16, accent), kLibraryUriPrefix, 0);
         for (const auto &library : libraries())
-            addPlace("Bibliotheek " + library.first, WinIcons::fluentGlyph("folder", 16, accent), kLibraryUriPrefix + library.first, 0);
+            addPlace(library.first, WinIcons::fluentGlyph("folder", 16, accent), kLibraryUriPrefix + library.first, 1)->setToolTip("Bibliotheek " + library.first);
         addSeparator();
     }
     const QJsonArray saved = jsonSetting("explorer/savedSearches").array();
@@ -2483,7 +2484,11 @@ void Explorer::rebuildBreadcrumbs(const QString &path)
     } else if (path.startsWith(kTagUriPrefix)) {
         addSeg("Tag: " + path.mid(kTagUriPrefix.size()), path);
     } else if (path.startsWith(kLibraryUriPrefix)) {
-        addSeg("Bibliotheek " + path.mid(kLibraryUriPrefix.size()), path);
+        addSeg("Bibliotheken", kLibraryUriPrefix);
+        if (path != kLibraryUriPrefix) {
+            addSep();
+            addSeg(path.mid(kLibraryUriPrefix.size()), path);
+        }
     } else {
         const QString homeCanon = QFileInfo(QDir::homePath()).canonicalFilePath();
         if (!homeCanon.isEmpty() && path == homeCanon) {
@@ -3243,6 +3248,21 @@ void Explorer::rebuildLibraryView(const QString &library)
 {
     if (!m_groupedTree) return;
     m_groupedTree->clear();
+    const QStringList extraKeys = ExplorerFsModel::extraColumnKeys();
+    for (int i = 0; i < extraKeys.size(); ++i)
+        m_groupedTree->setColumnHidden(ExplorerFsModel::kFirstExtraColumn + i, !isExtraColumnVisible(extraKeys.at(i)));
+    m_groupedTree->setColumnWidth(0, 300);
+    m_groupedTree->setColumnWidth(3, 140);
+    if (library.isEmpty()) { // all libraries together
+        auto *hdr = new QTreeWidgetItem(m_groupedTree, QStringList{"Bibliotheken"});
+        for (const auto &l : libraries()) {
+            auto *child = new QTreeWidgetItem(hdr, QStringList{l.first, QString(), "Bibliotheek"});
+            child->setIcon(0, WinIcons::folder(16));
+            child->setData(0, Qt::UserRole, kLibraryUriPrefix + l.first);
+        }
+        hdr->setExpanded(true);
+        return;
+    }
     QDir::Filters shown = QDir::AllDirs | QDir::Files | QDir::NoDotAndDotDot;
     if (m_model->filter().testFlag(QDir::Hidden))
         shown |= QDir::Hidden;
@@ -3509,7 +3529,7 @@ void Explorer::navigate(const QString &path, bool addToHistory)
     else if (p == kGalleryUri) name = "Galerij";
     else if (p == kNetworkUri) name = "Netwerk";
     else if (p.startsWith(kTagUriPrefix)) name = "Tag: " + p.mid(kTagUriPrefix.size());
-    else if (p.startsWith(kLibraryUriPrefix)) name = p.mid(kLibraryUriPrefix.size());
+    else if (p.startsWith(kLibraryUriPrefix)) name = p == kLibraryUriPrefix ? QStringLiteral("Bibliotheken") : p.mid(kLibraryUriPrefix.size());
     else if (isHome) name = homePageTitle();
     else if (isTrash) name = "Prullenbak";
     else {
