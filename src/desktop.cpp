@@ -5789,7 +5789,7 @@ void Desktop::renameDesktopFile(const QString &path)
     };
     edit->show();
     edit->raise();
-    activateWindow();
+    QWidget::activateWindow();
     edit->setFocus(Qt::OtherFocusReason);
     // The extension stays when typing starts at once
     edit->setSelection(0, int(file.isDir() ? file.fileName().size() : file.completeBaseName().size()));
