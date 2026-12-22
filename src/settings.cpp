@@ -24,6 +24,7 @@
 #include "assist.h"
 #include "shellextras.h"
 #include "devicesettings.h"
+#include "accesssettings.h"
 #include "settingspro.h"
 #include "taskbar.h"
 #include "displaybackend.h"
@@ -1776,6 +1777,14 @@ QWidget *SettingsApp::createSystemPage()
             QSettings("Arento", "ArentoOS").value("clipboard/historyEnabled", true).toBool(), m_dark, sub, [](bool on) {
                 QSettings("Arento", "ArentoOS").setValue("clipboard/historyEnabled", on);
             }));
+        const bool phone = !QStandardPaths::findExecutable("kdeconnect-cli").isEmpty();
+        auto *share = makeToggleRow("", "Klembord delen met je telefoon",
+            phone ? "Wat je kopieert, staat ook op je gekoppelde telefoon. Wachtwoorden uit een wachtwoordbeheerder niet." : "Hiervoor is KDE Connect nodig (Telefoonkoppeling)",
+            QSettings("Arento", "ArentoOS").value("clipboard/shareWithPhone", false).toBool(), m_dark, sub, [](bool on) {
+                QSettings("Arento", "ArentoOS").setValue("clipboard/shareWithPhone", on);
+            });
+        share->setEnabled(phone);
+        vl->addWidget(share);
         vl->addStretch();
         pushSubpage("Klembord", sub);
     }));
@@ -2532,6 +2541,7 @@ QWidget *SettingsApp::createStorageSubpage()
 
     vl->addWidget(makeNavRow("storage", "Stations controleren en optimaliseren", "Gezondheid van schijven en TRIM voor SSD's", page,
         [this] { pushSubpage("Stations controleren en optimaliseren", SettingsExtra::driveHealthPage()); }));
+    vl->addWidget(makeInfoCard("Een usb-station versleutelen", "Klik in Verkenner met rechts op het station, kies Formatteren en dan Versleuteld met een wachtwoord", page));
     // Disk Usage by Category (Apps, Documenten, Afbeeldingen, Video's, Tijdelijke bestanden, Systeem)
     vl->addWidget(makeSectionLabel("Schijfgebruik per categorie", page));
     // Scans the home folder: on a worker thread, the bar and cards appear when it is done
@@ -2860,7 +2870,7 @@ QWidget *SettingsApp::createNetworkPage()
         [this] { pushSubpage("IP-adres en DNS", SettingsExtra::connectionsPage()); }));
     vl->addWidget(makeNavRow("wifi", "Bedrijfs- en schoolnetwerk", "Wi-Fi met gebruikersnaam en wachtwoord, zoals eduroam", page,
         [this] { pushSubpage("Bedrijfs- en schoolnetwerk", SettingsExtra::enterpriseWifiPage()); }));
-    vl->addWidget(makeNavRow("lock", "VPN (WireGuard & OpenVPN)", "Importeer .conf / .ovpn profielen met 1 klik", page,
+    vl->addWidget(makeNavRow("lock", "VPN", "WireGuard, OpenVPN, IKEv2, L2TP en SSTP", page,
         [this] { pushSubpage("VPN", Network::createVpnSubpage(m_dark)); }));
     vl->addWidget(makeNavRow("hotspot", "Mobiele hotspot & QR-code", "Deel je internetverbinding met scanbare Wi-Fi QR-code", page,
         [this] { pushSubpage("Mobiele hotspot", Network::createHotspotSubpage(m_dark)); }));
@@ -2868,6 +2878,8 @@ QWidget *SettingsApp::createNetworkPage()
         [this] { pushSubpage("Extern Bureaublad", Network::createRemoteDesktopSubpage(m_dark)); }));
     vl->addWidget(makeNavRow("proxy", "Proxy", "Proxyserver voor Wi-Fi- en Ethernet-verbindingen", page,
         [this] { pushSubpage("Proxy", createProxySubpage()); }));
+    vl->addWidget(AccessSettings::mobileCard(page));
+    vl->addWidget(AccessSettings::trustCards(page));
     vl->addStretch();
     return page;
 }
@@ -3546,7 +3558,7 @@ QWidget *SettingsApp::createAccountsPage()
         [this] { pushSubpage("Uw info", createUserInfoSubpage()); }));
     vl->addWidget(makeNavRow("key", "Aanmeldingsopties", "Pincode voor vergrendelingsscherm (Win + L)", page,
         [this] { pushSubpage("Aanmeldingsopties", createSignInOptionsSubpage()); }));
-    vl->addWidget(makeNavRow("user", "Andere gebruikers", "Lokale gebruikers op deze pc bekijken", page,
+    vl->addWidget(makeNavRow("user", "Andere gebruikers", "Gebruikers, schermtijd voor kinderen, gastaccount en kioskmodus", page,
         [this] { pushSubpage("Andere gebruikers", createOtherUsersSubpage()); }));
     vl->addStretch();
     return page;
@@ -3620,6 +3632,7 @@ QWidget *SettingsApp::createSignInOptionsSubpage()
     pl->addWidget(setPinBtn);
     pl->addWidget(clrPinBtn);
     vl->addWidget(pinCard);
+    vl->addWidget(AccessSettings::signInPinCard(page));
 
     // Fingerprint Enrollment (fprintd)
     auto *fpCard = new QWidget(page);
@@ -3972,6 +3985,7 @@ QWidget *SettingsApp::createPrivacyPage()
         sec->setDarkTheme(m_dark);
         pushSubpage("Arento Beveiliging", sec);
     }));
+    vl->addWidget(AccessSettings::vaultCard(page));
 
     auto *fwCard = new QWidget(page);
     fwCard->setObjectName("card");
@@ -4212,6 +4226,9 @@ QWidget *SettingsApp::createUpdatePage()
     vl->addWidget(SystemTools::fileHistoryCard(page));
     vl->addWidget(SystemTools::transferCard(page));
     vl->addWidget(SystemTools::advancedStartCard(page));
+    vl->addWidget(AccessSettings::safeModeCards(page));
+    vl->addWidget(makeNavRow("info", "Naast Windows installeren", "Wat je eerst doet als Windows BitLocker gebruikt", page,
+        [this] { pushSubpage("Naast Windows installeren", AccessSettings::windowsNextDoorPage()); }));
     vl->addStretch();
     return page;
 }
@@ -4251,6 +4268,10 @@ void SettingsApp::showSearchResults(const QString &query)
         {"IP-adres en DNS", "ip adres dns vast statisch gateway dhcp netwerk opnieuw instellen", "globe", [this] { showSection(3); pushSubpage("IP-adres en DNS", SettingsExtra::connectionsPage()); }},
         {"Bedrijfs- en schoolnetwerk", "eduroam 802.1x bedrijf school wifi wpa enterprise", "wifi", [this] { showSection(3); pushSubpage("Bedrijfs- en schoolnetwerk", SettingsExtra::enterpriseWifiPage()); }},
         {"Firewallregels", "firewall regel poort ufw blokkeren toestaan", "shield", [this] { showSection(10); pushSubpage("Firewallregels", SettingsExtra::firewallRulesPage()); }},
+        {"Pincode bij het aanmelden", "pincode aanmeldscherm inloggen beheerder pam", "key", [this] { showSection(6); pushSubpage("Aanmeldingsopties", createSignInOptionsSubpage()); }},
+        {"Schermtijd, gastaccount en kioskmodus", "kind gezin schermtijd ouderlijk toezicht gast kiosk gebruikers", "user", [this] { showSection(6); pushSubpage("Andere gebruikers", createOtherUsersSubpage()); }},
+        {"Kluis", "kluis map versleutelen wachtwoord efs", "lock", [this] { showSection(10); }},
+        {"Veilige modus", "veilige modus herstel opstarten grub safe mode", "power", [this] { showSection(11); }},
         {"Docks en firmware", "thunderbolt usb4 dock firmware uefi bios bijwerken egpu", "usb", [this] { showSection(2); pushSubpage("Docks en firmware", DeviceSettings::connectedPage()); }},
         {"Pen en tekentablet", "pen stylus wacom tekentablet druk", "mouse", [this] { showSection(2); pushSubpage("Pen en tekentablet", DeviceSettings::penPage()); }},
         {"Scannen", "scanner scannen document sane", "printer", [this] { showSection(2); pushSubpage("Scannen", SettingsExtra::scannerPage()); }},
@@ -4555,6 +4576,7 @@ QWidget *SettingsApp::createProxySubpage()
     cl->addWidget(saveBtn);
     vl->addWidget(card);
     vl->addWidget(status);
+    vl->addWidget(AccessSettings::proxyScriptCard(page));
     vl->addStretch();
     return page;
 }
@@ -4755,6 +4777,7 @@ QWidget *SettingsApp::createOtherUsersSubpage()
     accBox->setContentsMargins(0, 0, 0, 0);
     accBox->setSpacing(8);
     vl->addWidget(accHost);
+    vl->addWidget(AccessSettings::otherPeopleCards(page));
     runBackground<QList<SysBackends::SystemUser>>(accHost, [] { return SysBackends::listAccountsServiceUsers(); },
         [this, accHost, accBox](const QList<SysBackends::SystemUser> &accUsers) {
         if (!accUsers.isEmpty()) {

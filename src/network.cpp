@@ -7,6 +7,8 @@
 #include <QRandomGenerator>
 #include <QTemporaryDir>
 #include "security.h"
+#include "accesssettings.h"
+#include <QInputDialog>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -684,12 +686,15 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
     cl->setSpacing(10);
 
     auto *hdr = new QHBoxLayout();
-    auto *vpnTitle = new QLabel(QString("<b style='font-size:15px;color:%1;'>VPN-verbindingen (WireGuard &amp; OpenVPN)</b><br>"
+    auto *vpnTitle = new QLabel(QString("<b style='font-size:15px;color:%1;'>VPN-verbindingen</b><br>"
         "<span style='color:%2;font-size:12px;'>Importeer .conf of .ovpn profielen met 1 klik en schakel via Snelle Instellingen.</span>").arg(fg, muted), card);
     vpnTitle->setWordWrap(true);
     hdr->addWidget(vpnTitle, 1);
     auto *importBtn = new QPushButton("+ VPN importeren", card);
     importBtn->setStyleSheet(primaryBtnStyle());
+    auto *addVpnBtn = new QPushButton("+ VPN toevoegen", card);
+    addVpnBtn->setStyleSheet(secondaryBtnStyle(dark));
+    hdr->addWidget(addVpnBtn);
     hdr->addWidget(importBtn);
     cl->addLayout(hdr);
 
@@ -756,6 +761,10 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
         }
     };
 
+    QObject::connect(addVpnBtn, &QPushButton::clicked, card, [card, refreshOpenPages] {
+        if (AccessSettings::addVpnDialog(card->window()))
+            refreshOpenPages();
+    });
     QObject::connect(importBtn, &QPushButton::clicked, card, [card, statusLbl, refreshOpenPages]() {
         const QString path = QFileDialog::getOpenFileName(card, "VPN-profiel importeren",
             QDir::homePath(), "VPN Configuratie (*.conf *.ovpn);;Alle bestanden (*)");
@@ -783,10 +792,27 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
         if (!it || it->data(Qt::UserRole).toString().isEmpty()) return;
         const QString name = it->data(Qt::UserRole).toString();
         statusLbl->setText("Verbinden met VPN " + name + "...");
-        AsyncProc::run("nmcli", {"con", "up", name}, vpnList, [statusLbl, name, refreshVpns](int code, const QString &, const QString &err) {
-            if (statusLbl)
-                statusLbl->setText(code == 0 ? "Verbonden met VPN " + name : "Verbinden met " + name + " mislukt: " + err.left(80));
+        AsyncProc::run("env", {"LC_ALL=C.UTF-8", "nmcli", "con", "up", name}, vpnList, [statusLbl, name, refreshVpns](int code, const QString &, const QString &err) {
             refreshVpns();
+            // A VPN that never stores its password: ask for it and pass it on through stdin
+            if (code != 0 && err.contains("secret", Qt::CaseInsensitive)) {
+                bool ok = false;
+                const QString password = QInputDialog::getText(statusLbl->window(), "VPN " + name, "Wachtwoord:", QLineEdit::Password, QString(), &ok);
+                const QString key = ok ? QInputDialog::getText(statusLbl->window(), "VPN " + name, "Gedeelde sleutel (alleen voor L2TP, anders leeg laten):", QLineEdit::Password, QString(), &ok) : QString();
+                if (!ok || password.isEmpty()) {
+                    statusLbl->setText("Verbinden met " + name + " is geannuleerd.");
+                    return;
+                }
+                QByteArray secrets = "vpn.secrets.password:" + password.toUtf8() + '\n';
+                if (!key.isEmpty())
+                    secrets += "vpn.secrets.ipsec-psk:" + key.toUtf8() + '\n';
+                AsyncProc::run("nmcli", {"con", "up", name, "passwd-file", "/dev/stdin"}, statusLbl, [statusLbl, name, refreshVpns](int again, const QString &, const QString &why) {
+                    statusLbl->setText(again == 0 ? "Verbonden met VPN " + name : "Verbinden met " + name + " mislukt: " + why.left(80));
+                    refreshVpns();
+                }, 60000, secrets);
+                return;
+            }
+            statusLbl->setText(code == 0 ? "Verbonden met VPN " + name : "Verbinden met " + name + " mislukt: " + err.left(80));
         }, 60000);
     });
     QObject::connect(downBtn, &QPushButton::clicked, card, [vpnList, statusLbl, refreshVpns]() {

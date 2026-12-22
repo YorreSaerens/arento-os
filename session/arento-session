@@ -133,7 +133,8 @@ sleep 0.5
 # Set ARENTO_PICOM_BACKEND=xrender in ~/.config/arento/locale.env (or the
 # environment) to force the safe path.
 # ---------------------------------------------------------------------------
-if command -v picom >/dev/null 2>&1; then
+# Safe mode (Instellingen > Systeemherstel) runs without effects
+if command -v picom >/dev/null 2>&1 && ! grep -qs "arento.safemode=1" /proc/cmdline; then
     PICOM_CFG=""
     [ -r /etc/xdg/arento/picom.conf ] && PICOM_CFG="--config /etc/xdg/arento/picom.conf"
 

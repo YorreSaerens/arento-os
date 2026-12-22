@@ -131,6 +131,10 @@ ARENTO_SUGGESTS=(
     "iio-sensor-proxy"
     "bolt"
     "xserver-xorg-input-wacom"
+    # Password-locked folder and company VPNs
+    "gocryptfs"
+    "network-manager-strongswan"
+    "network-manager-l2tp"
 )
 
 # Join an array into a Debian control field value: "a, b | c, d".

@@ -67,6 +67,7 @@
 #include "assist.h"
 #include "shellextras.h"
 #include "devicesettings.h"
+#include "accesssettings.h"
 #include <QTimeZone>
 #include "systemdepth.h"
 #include "settingspro.h"
@@ -6158,6 +6159,30 @@ int main(int argc, char *argv[])
                                                     R"({"path":"/dev/sda1","fstype":"crypto_LUKS"},)"
                                                     R"({"path":"/dev/sda2","fstype":"crypto_LUKS","children":[{"path":"/dev/mapper/x","fstype":"ext4"}]}]}]})")
                           == QStringList{"/dev/sda1"}, "Versleutelde stations: alleen de gesloten");
+    }
+
+    // ---- Aanmelden, schermtijd, VPN en scripts van de beheerder ----
+    {
+        using namespace AccessSettings;
+        const auto rules = parseScreenTime("# uitleg\nkind 60 8 19 12\n../x 1 2 3 4\nte weinig\n");
+        ARENTO_ASSERT(rules.size() == 1 && rules.first().user == "kind" && rules.first().minutes == 60 && rules.first().until == 19 && rules.first().age == 12, "Schermtijd lezen");
+        ARENTO_ASSERT(parseScreenTime(screenTimeFile(rules)).size() == 1 && parseScreenTime(screenTimeFile({ScreenTime{}})).isEmpty(), "Schermtijd bewaren");
+        ARENTO_ASSERT(isValidSignInPin("482913") && !isValidSignInPin("111111") && !isValidSignInPin("12345") && !isValidSignInPin("12345a"), "Pincode bij het aanmelden");
+        ARENTO_ASSERT(isValidWebAddress("https://voorbeeld.be/a.pac") && !isValidWebAddress("https://x.be/'; rm") && !isValidWebAddress("file:///etc/passwd"), "Webadres voor kiosk en proxyscript");
+        ARENTO_ASSERT(vpnArguments("strongswan", "Werk", "vpn.werk.be", "jan").last().contains("password-flags = 2")
+                          && vpnArguments("l2tp", "Werk", "vpn.werk.be", "jan, x = y").isEmpty() && vpnArguments("onbekend", "W", "a.be", "jan").isEmpty(), "VPN toevoegen");
+        // The programs that run as administrator are at least valid for their interpreter
+        QTemporaryDir scripts;
+        const auto valid = [&scripts](const QString &text, const QString &program, const QStringList &args) {
+            QFile f(scripts.filePath("script"));
+            if (!f.open(QIODevice::WriteOnly) || f.write(text.toUtf8()) <= 0)
+                return false;
+            f.close();
+            return QProcess::execute(program, args + QStringList{f.fileName()}) == 0;
+        };
+        const QStringList python{"-I", "-c", "import sys; compile(open(sys.argv[1]).read(), 'x', 'exec')"};
+        ARENTO_ASSERT(valid(pinCheckScript(), "python3", python) && valid(screenTimeScript(), "python3", python), "Beheerdersscripts: Python");
+        ARENTO_ASSERT(valid(kioskScript(), "sh", {"-n"}) && valid(safeModeScript(), "sh", {"-n"}), "Beheerdersscripts: shell");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

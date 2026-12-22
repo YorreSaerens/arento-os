@@ -297,6 +297,15 @@ Desktop::Desktop(QWidget *parent)
     connect(m_toastTimer, &QTimer::timeout, m_toast, &QWidget::hide);
 
     // Track clipboard history v2 (Win+V — Text & Images/Screenshots)
+    connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [] {
+        if (!QSettings("Arento", "ArentoOS").value("clipboard/shareWithPhone", false).toBool())
+            return;
+        const QMimeData *data = QApplication::clipboard()->mimeData();
+        // Password managers mark what they copy
+        if (!data || !data->hasText() || data->data("x-kde-passwordManagerHint") == "secret")
+            return;
+        QProcess::startDetached("sh", {"-c", "kdeconnect-cli -a --id-only | while read -r id; do kdeconnect-cli -d \"$id\" --send-clipboard; done"});
+    });
     connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [this] {
         if (!QSettings("Arento", "ArentoOS").value("clipboard/historyEnabled", true).toBool())
             return; // Instellingen > Systeem > Klembord: geschiedenis uitgeschakeld
@@ -913,7 +922,13 @@ Desktop::Desktop(QWidget *parent)
     }
 
     // Opstart-apps, once the taskbar and tray are there to receive them
-    QTimer::singleShot(3000, this, [] { Autostart::startForSession(); });
+    QTimer::singleShot(3000, this, [this] {
+        QFile cmdline("/proc/cmdline");
+        if (cmdline.open(QIODevice::ReadOnly) && cmdline.readAll().contains("arento.safemode=1"))
+            showToast("Veilige modus", "Apps die vanzelf starten zijn nu uit. Start de pc opnieuw op om terug te gaan.");
+        else
+            Autostart::startForSession();
+    });
 }
 
 Desktop::~Desktop()
