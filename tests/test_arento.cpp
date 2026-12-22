@@ -6190,7 +6190,7 @@ int main(int argc, char *argv[])
     {
         using namespace AppConnect;
         const auto word = [](int line, int number, int left, const QString &text) {
-            return QString("5\t1\t1\t1\t%1\t%2\t%3\t10\t50\t20\t90\t%4\n").arg(line).arg(number).arg(left).arg(text);
+            return QString("5\t1\t1\t1\t%1\t%2\t%3\t%4\t50\t20\t90\t%5\n").arg(line).arg(number).arg(left).arg(line * 10).arg(text);
         };
         const QString tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n" + word(1, 1, 0, "Mail") + word(1, 2, 60, "jan@voorbeeld.be")
                             + word(2, 1, 0, "Bel") + word(2, 2, 60, "0470") + word(2, 3, 120, "12") + word(2, 4, 180, "34") + word(2, 5, 240, "56") + word(3, 1, 0, "Kamer") + word(3, 2, 60, "12");
