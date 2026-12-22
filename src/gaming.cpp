@@ -184,7 +184,7 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
         sub->setStyleSheet("font-size: 11px; color: #71717a;");
         vl->addWidget(sub);
 
-        auto *chkDxvk = new QCheckBox("DXVK / VKD3D (DirectX \u2192 Vulkan) & Esync/Fsync inschakelen", &dlg);
+        auto *chkDxvk = new QCheckBox("DXVK / VKD3D (DirectX \u2192 Vulkan) en Esync/Fsync inschakelen", &dlg);
         chkDxvk->setChecked(useDxvk);
         const StackStatus st = probeGamingStack();
         auto *chkProton = new QCheckBox(
@@ -201,7 +201,7 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
         vl->addWidget(chkShortcut);
 
         if (st.hasWinetricks) {
-            auto *wtBtn = new QPushButton("Winetricks: DXVK, VKD3D, VC++ & Corefonts installeren", &dlg);
+            auto *wtBtn = new QPushButton("Winetricks: DXVK, VKD3D, VC++ en Corefonts installeren", &dlg);
             wtBtn->setStyleSheet("QPushButton { background: #27272a; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 6px; padding: 6px 10px; font-size: 11px; }");
             QObject::connect(wtBtn, &QPushButton::clicked, &dlg, [prefixDir, wtBtn] {
                 wtBtn->setEnabled(false);

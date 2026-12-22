@@ -51,9 +51,9 @@ lightdm-gtk-greeter
 plymouth
 plymouth-themes
 shim-signed
-grub-efi-amd64
+grub-efi-amd64-bin
+grub2-common
 grub-efi-amd64-signed
-grub-pc
 grub-pc-bin
 efibootmgr
 os-prober

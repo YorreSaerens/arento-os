@@ -415,7 +415,7 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
 
     dl->addWidget(new QLabel(QString("<b style='font-size:14px;color:%1;'>Datalimiet &amp; Privé-DNS (DNS-over-TLS)</b>").arg(fg), dnsCard));
 
-    auto *meteredCb = new QCheckBox("Verbinding met datalimiet (beperkt achtergrond-updates & downloads)", dnsCard);
+    auto *meteredCb = new QCheckBox("Verbinding met datalimiet (beperkt achtergrond-updates en downloads)", dnsCard);
     meteredCb->setStyleSheet(QString("color:%1; font-size:13px;").arg(fg));
     meteredCb->setChecked(QSettings("Arento", "ArentoOS").value("network/metered", false).toBool());
     if (s_meteredWanted >= 0) // a change from an earlier visit is still waiting

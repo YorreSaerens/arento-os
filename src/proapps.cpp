@@ -10,6 +10,7 @@
 #include <QLocale>
 #include <QSplitter>
 #include <QVBoxLayout>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
 #include <QLineEdit>
@@ -107,7 +108,9 @@ WeatherApp::ForecastSummary WeatherApp::parseWttrJson(const QByteArray &json)
         fs.feelsLikeC = c.value("FeelsLikeC").toString("--");
         fs.humidity   = c.value("humidity").toString("--");
         fs.windKmph   = c.value("windspeedKmph").toString("--");
-        const QJsonArray desc = c.value("weatherDesc").toArray();
+        QJsonArray desc = c.value("lang_nl").toArray(); // only when the answer has Dutch texts
+        if (desc.isEmpty())
+            desc = c.value("weatherDesc").toArray();
         if (!desc.isEmpty()) fs.condition = desc.first().toObject().value("value").toString();
         bool ok = false;
         const int uv = c.value("uvIndex").toString().toInt(&ok);
@@ -132,7 +135,7 @@ void WeatherApp::fetchWeather()
     QSettings("Arento", "ArentoOS").setValue("weather/city", city);
     m_status->setText("Weer ophalen voor " + city + "...");
     QPointer<WeatherApp> self(this);
-    AsyncProc::run("curl", {"-fsSL", "--max-time", "10", QString("https://wttr.in/%1?format=j1").arg(QString::fromUtf8(QUrl::toPercentEncoding(city)))},
+    AsyncProc::run("curl", {"-fsSL", "--max-time", "10", QString("https://wttr.in/%1?format=j1&lang=nl").arg(QString::fromUtf8(QUrl::toPercentEncoding(city)))},
                    this, [self, city](int code, const QString &out, const QString &) {
         if (!self) return;
         if (code != 0 || out.isEmpty()) {
@@ -194,23 +197,22 @@ ContactsApp::ContactsApp(QWidget *parent) : QWidget(parent)
     form->addRow("Notities:", m_notes);
     right->addLayout(form);
 
-    auto *btns = new QHBoxLayout();
-    auto *saveBtn = new QPushButton("Opslaan / Toevoegen", this);
+    auto *btns = new QGridLayout(); // two rows: four buttons do not fit next to each other
+    auto *saveBtn = new QPushButton("Opslaan", this);
     saveBtn->setObjectName("primaryBtn");
-    auto *vcfBtn = new QPushButton("Exporteer .vcf", this);
-    btns->addWidget(saveBtn);
-    btns->addWidget(vcfBtn);
-    auto *importBtn = new QPushButton("Importeer .vcf", this);
-    btns->addWidget(importBtn);
+    auto *vcfBtn = new QPushButton("Exporteren…", this);
+    btns->addWidget(saveBtn, 0, 0);
+    btns->addWidget(vcfBtn, 1, 0);
+    auto *importBtn = new QPushButton("Importeren…", this);
+    btns->addWidget(importBtn, 1, 1);
     connect(importBtn, &QPushButton::clicked, this, [this] {
         QFile f(QFileDialog::getOpenFileName(this, "Contacten importeren", QDir::homePath(), "vCard (*.vcf)"));
         if (!f.fileName().isEmpty() && f.open(QIODevice::ReadOnly))
             importCards(QString::fromUtf8(f.readAll()));
     });
     auto *davBtn = new QPushButton("Ophalen van een server…", this);
-    btns->addWidget(davBtn);
+    btns->addWidget(davBtn, 0, 1);
     connect(davBtn, &QPushButton::clicked, this, &ContactsApp::fetchCardDav);
-    btns->addStretch();
     right->addLayout(btns);
 
     m_status = new QLabel("Lokaal opgeslagen in ~/.local/share/arento/contacts.json", this);

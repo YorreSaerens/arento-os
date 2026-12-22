@@ -3756,7 +3756,7 @@ void Explorer::updateStatus()
         int items = 0;
         for (int g = 0; g < m_groupedTree->topLevelItemCount(); ++g)
             items += m_groupedTree->topLevelItem(g)->childCount();
-        m_status->setText(QString("%1 items").arg(items));
+        m_status->setText(QString(items == 1 ? "%1 item" : "%1 items").arg(items));
         return;
     }
     updateStatusFor(m_model->rowCount(m_view->rootIndex()));
@@ -3774,7 +3774,7 @@ void Explorer::updateStatusFor(int total)
         m_status->setText(QString("%1 items   |   %2 geselecteerd (%3)")
             .arg(total).arg(sel.size()).arg(formatSize(totalBytes)));
     } else {
-        m_status->setText(QString("%1 items").arg(total));
+        m_status->setText(QString(total == 1 ? "%1 item" : "%1 items").arg(total));
     }
 }
 

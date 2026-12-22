@@ -5,6 +5,10 @@
 #include <QSettings>
 #include <QString>
 
+namespace FluentChrome {
+QString controlQss(bool dark, const QColor &accent); // sliders, check boxes, combo arrows
+}
+
 // Central Arento OS Design System — Single Source of Truth for colors, spacing, radii, typography & motion
 namespace ArentoTheme {
 
@@ -120,7 +124,7 @@ inline void applyAppTheme(QApplication *app, bool dark)
         "QMenu::item:selected { background: %5; color: %6; }")
         .arg(t.bgBase.name(), t.textPrimary.name(), t.bgSurface.name(),
              t.borderSubtle.name(), t.accent.name(), dark ? "#000000" : "#ffffff")
-        + toolTipQss(dark) + scrollBarQss(dark));
+        + toolTipQss(dark) + scrollBarQss(dark) + FluentChrome::controlQss(dark, t.accent));
 }
 
 } // namespace ArentoTheme

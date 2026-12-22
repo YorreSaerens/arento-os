@@ -352,7 +352,7 @@ RecoveryCenterWidget::RecoveryCenterWidget(bool dark, QWidget *parent)
     m_backupBar->setFixedHeight(6);
     m_backupBar->setTextVisible(false);
     m_backupBar->hide();
-    auto *bakBtn = new QPushButton("Doelmap kiezen & nu back-up maken", bakCard);
+    auto *bakBtn = new QPushButton("Doelmap kiezen en nu een back-up maken", bakCard);
     bakBtn->setObjectName("secondaryBtn");
     connect(bakBtn, &QPushButton::clicked, this, &RecoveryCenterWidget::runFileBackup);
     bl->addWidget(m_backupLbl);

@@ -6229,6 +6229,33 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(Assist::gridPart(QRect(0, 0, 100, 100), 1).topLeft() == QPoint(0, 0) && Assist::gridPart(QRect(0, 0, 100, 100), 9).bottomRight() == QPoint(99, 99), "Spraaktoegang: raster");
     }
 
+    // ---- Leesbare kleuren in het donkere thema ----
+    {
+        const bool wasDark = FluentChrome::isDarkTheme();
+        FluentChrome::setDarkTheme(true);
+        QWidget window;
+        auto *box = new QVBoxLayout(&window);
+        auto *grey = new QLabel("<span style='color:#71717a;'>Uitleg</span>", &window);
+        grey->setStyleSheet("font-size: 11px; color: #0067c0;");
+        auto *badge = new QLabel("Nieuw", &window);
+        badge->setStyleSheet("background: #e0f2fe; color: #0067c0;");
+        auto *next = new QPushButton(QString(QChar(0x23ED)), &window);
+        next->setToolTip("Volgende");
+        for (QWidget *w : {static_cast<QWidget *>(grey), static_cast<QWidget *>(badge), static_cast<QWidget *>(next)})
+            box->addWidget(w);
+        window.show();
+        ARENTO_ASSERT(!grey->text().contains("#71717a") && !grey->styleSheet().contains("#0067c0"), "Donker thema: grijze en blauwe tekst wordt lichter");
+        ARENTO_ASSERT(badge->styleSheet().contains("color: #0067c0"), "Donker thema: tekst op een eigen lichte achtergrond blijft");
+        ARENTO_ASSERT(next->text().isEmpty() && !next->icon().isNull() && next->accessibleName() == "Volgende", "Mediaknop: getekend pictogram met een naam");
+        FluentChrome::setDarkTheme(false);
+        ARENTO_ASSERT(grey->text().contains("#71717a") && grey->styleSheet().contains("#0067c0"), "Licht thema: de gewone kleuren komen terug");
+        FluentChrome::setDarkTheme(wasDark);
+        SearchPopup search;
+        search.setDarkTheme(false);
+        const QImage picture = search.grab().toImage();
+        ARENTO_ASSERT(picture.pixelColor(picture.width() / 3, picture.height() - 40).alpha() > 200, "Zoeken: geen gat in het venster");
+    }
+
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";
     return 0;
 }

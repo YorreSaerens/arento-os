@@ -2308,6 +2308,7 @@ QWidget *SettingsApp::createSoundSubpage()
     mxl->setSpacing(6);
     auto *mxHint = new QLabel("Actieve audiostreams ophalen...", mixerCard);
     mxHint->setStyleSheet("font-size: 11px; color: #71717a;");
+    mxHint->setWordWrap(true);
     mxl->addWidget(mxHint);
     QPointer<QWidget> safeMxCard(mixerCard);
     QPointer<QLabel> safeMxHint(mxHint);
@@ -2381,15 +2382,16 @@ QWidget *SettingsApp::createSoundSubpage()
     balRow->addWidget(new QLabel("R", balCard));
     bl->addLayout(balRow);
 
-    auto *testRow = new QHBoxLayout();
-    testRow->addWidget(new QLabel("Luidsprekertest per kanaal:", balCard));
-    for (const QString &ch : QStringList{"Left", "Right", "Center", "LFE", "RearLeft", "RearRight"}) {
-        auto *tb = new QPushButton(ch, balCard);
+    bl->addWidget(new QLabel("Luidsprekertest per kanaal:", balCard));
+    auto *testRow = new QGridLayout();
+    const QList<QPair<QString, QString>> speakers{{"Left", "Links"}, {"Right", "Rechts"}, {"Center", "Midden"},
+                                                  {"LFE", "Subwoofer"}, {"RearLeft", "Linksachter"}, {"RearRight", "Rechtsachter"}};
+    for (int i = 0; i < speakers.size(); ++i) {
+        auto *tb = new QPushButton(speakers.at(i).second, balCard);
         tb->setObjectName("secondaryBtn");
-        connect(tb, &QPushButton::clicked, balCard, [ch] { SystemDepth::testSpeakerChannel(ch); });
-        testRow->addWidget(tb);
+        connect(tb, &QPushButton::clicked, balCard, [ch = speakers.at(i).first] { SystemDepth::testSpeakerChannel(ch); });
+        testRow->addWidget(tb, i / 3, i % 3);
     }
-    testRow->addStretch();
     bl->addLayout(testRow);
     vl->addWidget(balCard);
 
@@ -2416,7 +2418,9 @@ QWidget *SettingsApp::createSoundSubpage()
         const auto &inDevs = audio.inDevs;
         const auto &appStreams = audio.appStreams;
         if (appStreams.isEmpty()) {
-            rl->addWidget(new QLabel("Geen actieve app-audiostreams gevonden. Start bijv. een game of Discord om per app een uitvoer-/invoerapparaat te kiezen.", routeCard));
+            auto *none = new QLabel("Er speelt nu geen app geluid af. Start een game of muziek om per app een apparaat te kiezen.", routeCard);
+            none->setWordWrap(true);
+            rl->addWidget(none);
         } else {
             for (const auto &st : appStreams) {
                 auto *row = new QHBoxLayout();
@@ -2488,7 +2492,7 @@ QWidget *SettingsApp::createStorageSubpage()
             senseLbl->setText(QString("Op te ruimen (miniatuurcache + Prullenbak): %1 MB").arg(mb, 0, 'f', 1));
     });
     senseLbl->setStyleSheet("font-size: 11px; color: #71717a;");
-    auto *cleanBtn = new QPushButton("Tijdelijke bestanden & Prullenbak nu opschonen", senseCard);
+    auto *cleanBtn = new QPushButton("Tijdelijke bestanden en Prullenbak nu opschonen", senseCard);
     cleanBtn->setObjectName("actionBtn");
     connect(cleanBtn, &QPushButton::clicked, this, [this, senseLbl, calcReclaimMb, senseGeneration] {
         if (QMessageBox::warning(this, "Prullenbak & cache legen",
@@ -2839,7 +2843,7 @@ QWidget *SettingsApp::createNetworkPage()
             connBox->addWidget(portalBtn);
         }
     });
-    QWidget *wifiRow = makeToggleRow("bluetooth", "Wi-Fi", "Verbinding maken met draadloze netwerken", true, m_dark, page, [](bool on) {
+    QWidget *wifiRow = makeToggleRow("wifi", "Wi-Fi", "Verbinding maken met draadloze netwerken", true, m_dark, page, [](bool on) {
         QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"});
     });
     vl->addWidget(wifiRow);

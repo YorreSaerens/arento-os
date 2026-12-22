@@ -2725,8 +2725,9 @@ SearchPopup::SearchPopup(QWidget *parent)
     leftScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     leftScroll->setStyleSheet("QScrollArea { background: transparent; border: none; }");
     leftScroll->viewport()->setAutoFillBackground(false);
-    leftCol->setAttribute(Qt::WA_TranslucentBackground, true);
     leftScroll->setWidget(leftCol);
+    // No WA_TranslucentBackground on a child: it punches a hole through the acrylic backdrop
+    leftCol->setAutoFillBackground(false);
     outerCols->addWidget(leftScroll, 3);
 
     // Rich 2-column Right Preview Pane (path, size, modified date & quick actions)

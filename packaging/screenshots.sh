@@ -42,7 +42,8 @@ for theme in licht donker; do
     sleep 10
     kill -0 "$SESSION" 2>/dev/null || { echo "the session did not start"; cat "$OUT/log-sessie-$theme.txt"; exit 1; }
     shot "$theme-01-bureaublad"
-    keys "$theme-02-start" super+s
+    keys "$theme-02-start" Super_L
+    keys "$theme-02-zoeken" super+s
     keys "$theme-03-snelle-instellingen" super+a
     keys "$theme-04-meldingen" super+n
     keys "$theme-05-widgets" super+w
@@ -56,7 +57,8 @@ for theme in licht donker; do
     app "$theme-30-kladblok" notepad --standalone -- "$HOME/Documenten/Notitie.txt"
     app "$theme-30-fotos" photos --standalone -- "$HOME/Afbeeldingen/Foto.jpg"
     app "$theme-30-paint" paint --standalone -- "$HOME/Afbeeldingen/Foto.jpg"
-    for id in store security recovery clock calculator terminal taskmgr weather sticky recorder mail contacts disks devicemanager drivers mediaplayer snip tips; do
+    app "$theme-40-mediaplayer" mediaplayer --standalone
+    for id in store security recovery clock calculator terminal taskmgr weather sticky recorder mail contacts disks devicemanager drivers snip tips; do
         app "$theme-40-$id" "$id"
     done
     [ -s "$HOME/.local/share/arento/crash.log" ] && { echo "the shell crashed:"; cat "$HOME/.local/share/arento/crash.log"; }
