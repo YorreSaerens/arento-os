@@ -23,6 +23,8 @@ public:
     void paste(const QString &text);
     QString selectedText() const;
     void copySelection();
+    // Selects the next match before or after the selection and scrolls to it; goes round once
+    bool find(const QString &text, bool backward);
     const VtScreen &screen() const { return m_screen; }
 
     // Colour scheme of every terminal; kept in the settings

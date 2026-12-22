@@ -96,7 +96,7 @@ public:
     bool hasButtonForApp(const QString &appId) const;
     // Right edge of the app row stays left of the tray (layout check, used by tests)
     bool appRowClearOfTray() const;
-    static QString clockText(const QDateTime &now, bool showSeconds);
+    static QString clockText(const QDateTime &now, bool showSeconds, bool showDate = true);
     // Neutral Windows 11 taskbar surface colour (light #eeeeee / dark #1c1c1c)
     static QColor surfaceColor(bool dark);
 
@@ -200,6 +200,7 @@ private:
     QLabel *m_volIcon = nullptr;
     QLabel *m_batIcon = nullptr;
     QPushButton *m_clockPill;
+    QLabel *m_batPercent = nullptr;
     QLabel *m_clockLabel;
     QLabel *m_bellIcon = nullptr;
     QLabel *m_notifBadge = nullptr;

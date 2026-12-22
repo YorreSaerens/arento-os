@@ -56,6 +56,7 @@ class QLabel;
 class QTimer;
 class QScreen;
 
+class PersonalSchedule;
 class Desktop : public QWidget
 {
     Q_OBJECT
@@ -72,8 +73,16 @@ protected:
     void mouseReleaseEvent(QMouseEvent *e) override;
     void contextMenuEvent(QContextMenuEvent *e) override;
     void keyPressEvent(QKeyEvent *e) override;
+    void wheelEvent(QWheelEvent *e) override;
 
 private:
+    bool handleIconKey(QKeyEvent *e); // arrows, letters, F2, Delete and Ctrl+C on the icons
+    void selectDesktopIcon(int index);
+    void showDesktopFileMenu(const QStringList &paths, const QPoint &at);
+    void renameDesktopFile(const QString &path);
+    void trashDesktopFiles(const QStringList &paths);
+    void copyDesktopFiles(const QStringList &paths);
+    QStringList selectedDesktopPaths() const;
     void toggleStartMenu();
     void toggleSearchPopup();
     void toggleWidgets();
@@ -366,6 +375,11 @@ private:
     bool m_syncingTheme = false;
     QString m_bgColor = "#0b5cad";
     QPixmap m_wallpaper;
+    QString m_wallpaperFit;
+    PersonalSchedule *m_schedule = nullptr;
+    int m_iconRows = 1;
+    QString m_typedName; // letters typed to find an icon
+    QElapsedTimer m_typedAt;
     QPixmap m_defaultWallpaper;
 
     // Rubber-band desktop selection

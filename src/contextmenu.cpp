@@ -357,6 +357,8 @@ QMenu *buildMenu(QWidget *parent, const QString &sizeKey, const QString &sortKey
     ContextMenu::addChoice(sort, QStringLiteral("Datum gewijzigd"), sortKey == QLatin1String("date"), sortBy(QStringLiteral("date")));
 
     ContextMenu::addItem(menu, QStringLiteral("refresh"), QStringLiteral("Vernieuwen"), h.refresh);
+    if (h.nextBackground)
+        ContextMenu::addItem(menu, QStringLiteral("next"), QStringLiteral("Volgende bureaubladachtergrond"), h.nextBackground);
     menu->addSeparator();
     QMenu *nw = ContextMenu::addSubmenu(menu, QStringLiteral("add"), QStringLiteral("Nieuw"));
     ContextMenu::addItem(nw, QStringLiteral("folder"), QStringLiteral("Map"), h.newFolder);

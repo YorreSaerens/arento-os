@@ -86,6 +86,9 @@
 #include <QPushButton>
 #include "asyncproc.h"
 #include "asynctask.h"
+#include "winparity.h"
+#include <QCompleter>
+#include <QStringListModel>
 #include <QImageIOHandler>
 #include <QSet>
 #include <QEventLoopLocker>
@@ -1369,6 +1372,10 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         sc->setContext(Qt::WidgetWithChildrenShortcut);
         connect(sc, &QShortcut::activated, this, [run] { run(); });
     };
+    // Ctrl+Shift+1..8 in the order of Windows: from extra large icons to content
+    static constexpr int kViewKeys[] = {5, 0, 1, 4, 2, 3, 6, 7};
+    for (int n = 0; n < 8; ++n)
+        addShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | static_cast<Qt::Key>(Qt::Key_1 + n)), [this, n] { setViewMode(kViewKeys[n]); });
     addShortcut(QKeySequence(Qt::Key_Backspace), [this] { goBack(); });
     addShortcut(QKeySequence(Qt::SHIFT | Qt::Key_Delete), [this] { deletePermanently(); });
     addShortcut(QKeySequence(Qt::ALT | Qt::Key_D), [this] { focusAddressBar(); });
@@ -1410,10 +1417,28 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
         if (m_tabs)
             closeTab(m_tabs->currentIndex());
     });
-    connect(m_pathEdit, &QLineEdit::returnPressed, this, [this] {
-        const QString target = pathForDriveInput(m_pathEdit->text().trimmed(), mountPointsOf(driveVolumes()));
+    auto *typedPaths = new QStringListModel(QSettings("Arento", "ArentoOS").value("explorer/typedPaths").toStringList(), this);
+    auto *completer = new QCompleter(typedPaths, m_pathEdit);
+    completer->setCaseSensitivity(Qt::CaseInsensitive);
+    completer->setFilterMode(Qt::MatchContains);
+    m_pathEdit->setCompleter(completer);
+    connect(m_pathEdit, &QLineEdit::returnPressed, this, [this, typedPaths] {
+        const QString typed = m_pathEdit->text().trimmed();
         m_pathStack->setCurrentIndex(0);
+        if (WinParity::isTerminalCommand(typed)) {
+            const QString dir = currentDirPath();
+            m_pathEdit->setText(m_currentPath);
+            if (!AppProcess::launch("terminal", {}, dir))
+                QProcess::startDetached("x-terminal-emulator", {"--working-directory=" + dir});
+            return;
+        }
+        const QString target = pathForDriveInput(WinParity::expandVariables(typed, QDir::homePath()), mountPointsOf(driveVolumes()));
         navigate(target);
+        if (isVirtualUri(target) || QFileInfo(target).isDir()) {
+            QSettings cfg("Arento", "ArentoOS");
+            typedPaths->setStringList(WinParity::withRecent(cfg.value("explorer/typedPaths").toStringList(), target, 25));
+            cfg.setValue("explorer/typedPaths", typedPaths->stringList());
+        }
     });
     connect(m_pathEdit, &QLineEdit::editingFinished, this, [this] {
         m_pathStack->setCurrentIndex(0);
@@ -1445,6 +1470,9 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
             u.pairs.append({QDir(dir).filePath(oldName), QDir(dir).filePath(newName)});
             m_undoStack.append(u);
             m_redoStack.clear();
+            const QString problem = WinParity::windowsNameProblem(newName);
+            if (!problem.isEmpty())
+                m_status->setText(QString("Let op: Windows kan deze naam niet gebruiken (%1).").arg(problem));
         });
         connect(model, &QFileSystemModel::directoryLoaded, this, &Explorer::updateStatus);
     }
@@ -1463,7 +1491,16 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
 
     setDarkTheme(false);
     applyFolderOptions();
-    const QString startPage = QSettings("Arento", "ArentoOS").value("explorer/startPage").toString();
+    const QSettings startCfg("Arento", "ArentoOS");
+    if (startPath.isEmpty() && startCfg.value("explorer/restoreTabs", false).toBool()) {
+        for (const QString &path : startCfg.value("explorer/lastTabs").toStringList()) {
+            if (isVirtualUri(path) || QFileInfo(path).isDir())
+                addTab(path);
+        }
+        if (m_tabs->count() > 0)
+            return;
+    }
+    const QString startPage = startCfg.value("explorer/startPage").toString();
     addTab(!startPath.isEmpty() ? startPath : startPage == QLatin1String("pc") ? kThisPcUri
            : startPage == QLatin1String("downloads") ? QStandardPaths::writableLocation(QStandardPaths::DownloadLocation) : QDir::homePath());
 }
@@ -1472,6 +1509,15 @@ Explorer::~Explorer()
 {
     // Children are deleted after this body; focus moves then must not reach the lambda
     QObject::disconnect(m_focusConn);
+    QSettings cfg("Arento", "ArentoOS");
+    if (cfg.value("explorer/restoreTabs", false).toBool()) {
+        QStringList open;
+        for (const TabState &st : std::as_const(m_tabStates)) {
+            if (st.pos >= 0 && st.pos < st.history.size())
+                open << st.history.at(st.pos);
+        }
+        cfg.setValue("explorer/lastTabs", open.mid(0, 20));
+    }
     // The tab strip may live in the WinWindow title bar (not our child): take it along
     if (m_tabStrip && !isAncestorOf(m_tabStrip))
         delete m_tabStrip.data();
@@ -3372,6 +3418,8 @@ void Explorer::showFolderOptions()
     auto *hidden = box("Verborgen bestanden en mappen weergeven", m_model->filter().testFlag(QDir::Hidden));
     auto *extensions = box("Extensies van bestandsnamen verbergen", cfg.value("explorer/hideExtensions", false).toBool());
     auto *checks = box("Selectievakjes voor items gebruiken", m_itemCheckboxes);
+    auto *restore = box("Vorige mapvensters herstellen bij openen", cfg.value("explorer/restoreTabs", false).toBool());
+    auto *confirm = box("Bevestiging vragen bij verwijderen", cfg.value("explorer/confirmDelete", false).toBool());
     auto *forget = new QPushButton("Kolombreedtes van alle mappen herstellen", &dlg);
     form->addRow(forget);
     connect(forget, &QPushButton::clicked, &dlg, [forget] {
@@ -3389,6 +3437,8 @@ void Explorer::showFolderOptions()
     cfg.setValue("explorer/showHidden", hidden->isChecked());
     cfg.setValue("explorer/hideExtensions", extensions->isChecked());
     cfg.setValue("explorer/itemCheckboxes", checks->isChecked());
+    cfg.setValue("explorer/restoreTabs", restore->isChecked());
+    cfg.setValue("explorer/confirmDelete", confirm->isChecked());
     cfg.sync();
     applyFolderOptions();
 }
@@ -4070,6 +4120,28 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
         menu.addAction("Kopiëren", this, [this] { copySelected(false); });
         menu.addAction("Kopiëren naar map...", this, [this] { copyOrMoveSelectedTo(false); });
         menu.addAction("Verplaatsen naar map...", this, [this] { copyOrMoveSelectedTo(true); });
+        QMenu *sendTo = menu.addMenu("Verzenden naar");
+        const auto sendTarget = [this, sendTo](const QString &name, const QString &dir) {
+            sendTo->addAction(name, this, [this, dir] {
+                QStringList paths;
+                for (const QModelIndex &i : selectedFileIndexes())
+                    paths << filePathOf(i);
+                if (!paths.isEmpty())
+                    runFileOperation(paths, dir, false);
+            });
+        };
+        sendTo->addAction("Bureaublad (snelkoppeling maken)", this, [this] {
+            const QString desk = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+            int failed = 0;
+            for (const QModelIndex &i : selectedFileIndexes())
+                failed += NewFile::createShortcut(filePathOf(i), desk).isEmpty() ? 1 : 0;
+            m_status->setText(failed > 0 ? QString("%1 snelkoppeling(en) niet gelukt").arg(failed) : QString("Snelkoppeling op het bureaublad gemaakt"));
+        });
+        sendTarget("Documenten", QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
+        for (const DriveVolume &drive : driveVolumes()) {
+            if (drive.mountPoint != QLatin1String("/"))
+                sendTarget(driveNameForMountPoint(drive.mountPoint), drive.mountPoint);
+        }
         menu.addAction("Pad kopiëren", this, &Explorer::shareSelected);
         menu.addAction("Delen...", this, [this, path] { showShareMenu(path); });
         menu.addAction("Naam wijzigen", this, &Explorer::renameSelected);
@@ -4698,7 +4770,9 @@ void Explorer::deleteSelected()
             paths << p;
     }
     if (paths.isEmpty()) return;
-    if (QMessageBox::question(this, "Verwijderen",
+    // As in Windows: no question by default, Ctrl+Z brings the items back
+    if (QSettings("Arento", "ArentoOS").value("explorer/confirmDelete", false).toBool()
+        && QMessageBox::question(this, "Verwijderen",
             QString("Weet je zeker dat je %1 item(s) naar de Prullenbak wilt verplaatsen?").arg(paths.size()))
         != QMessageBox::Yes)
         return;

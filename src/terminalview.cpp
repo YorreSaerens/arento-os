@@ -697,6 +697,53 @@ QString TerminalView::selectedText() const
     return out;
 }
 
+bool TerminalView::find(const QString &text, bool backward)
+{
+    const int lines = m_screen.lineCount();
+    if (text.isEmpty() || lines <= 0)
+        return false;
+    // Column in the text of a line -> column on the screen (wide characters take two cells)
+    const auto cellOf = [this](int line, int index) {
+        int at = 0;
+        const auto &cells = m_screen.line(line);
+        for (int c = 0; c < int(cells.size()); ++c) {
+            if (cells[c].attrs & VtCell::WideTail)
+                continue;
+            const int width = QChar::requiresSurrogates(cells[c].ch) ? 2 : 1;
+            if (index < at + width)
+                return c;
+            at += width;
+        }
+        return qMax(0, int(cells.size()) - 1);
+    };
+    const int step = backward ? -1 : 1;
+    const int startLine = m_hasSelection ? qBound(0, m_selAnchor.y(), lines - 1) : (backward ? lines - 1 : 0);
+    for (int n = 0; n <= lines; ++n) {
+        const int line = ((startLine + step * n) % lines + lines) % lines;
+        const QString content = m_screen.lineText(line);
+        int hit = backward ? int(content.size()) : -1;
+        for (;;) { // the matches of this line, from the side where the search comes from
+            if (backward)
+                hit = hit <= 0 ? -1 : int(content.lastIndexOf(text, hit - 1, Qt::CaseInsensitive));
+            else
+                hit = int(content.indexOf(text, hit + 1, Qt::CaseInsensitive));
+            if (hit < 0)
+                break;
+            const int column = cellOf(line, hit);
+            if (n == 0 && m_hasSelection && (backward ? column >= m_selAnchor.x() : column <= m_selAnchor.x()))
+                continue; // the match that is selected now, or one before it
+            m_selAnchor = QPoint(column, line);
+            m_selEnd = QPoint(cellOf(line, hit + int(text.size()) - 1), line);
+            m_hasSelection = true;
+            if (!m_screen.alternateScreen())
+                verticalScrollBar()->setValue(line - m_screen.rows() / 2);
+            viewport()->update();
+            return true;
+        }
+    }
+    return false;
+}
+
 void TerminalView::copySelection()
 {
     const QString text = selectedText();

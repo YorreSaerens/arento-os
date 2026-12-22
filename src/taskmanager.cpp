@@ -1779,7 +1779,13 @@ QWidget *TaskManager::buildDetailsPage()
     auto *btnEco = makeCommand(page, "leaf", QString::fromUtf8("Efficiëntiemodus"));
     vl->addWidget(buildPageHeader(page, "Details", {btnRun, btnEnd, btnEco}));
 
-    m_detailsTable = makeTable(page, 0, {"Naam", "PID", "Status", "CPU", QStringLiteral("Werkset (geheugen)")});
+    m_detailsTable = makeTable(page, 0, {"Naam", "PID", "Status", "CPU", QStringLiteral("Werkset (geheugen)"), "Gebruikersnaam", "Threads", "Opdrachtregel"});
+    // More columns than fit: the name keeps its own width and the table scrolls
+    m_detailsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+    m_detailsTable->setColumnWidth(0, 200);
+    m_detailsTable->setColumnWidth(4, 150);
+    m_detailsTable->setColumnWidth(5, 120);
+    m_detailsTable->setColumnWidth(7, 280);
     addBody(vl, m_detailsTable);
     m_detailsTable->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_detailsTable, &QWidget::customContextMenuRequested, this, &TaskManager::showDetailsMenu);
@@ -2485,6 +2491,14 @@ void TaskManager::showProcesses()
             m_detailsTable->setItem(i, 2, new QTableWidgetItem(isSuspended(p) ? "Onderbroken" : "Wordt uitgevoerd"));
             m_detailsTable->setItem(i, 3, new QTableWidgetItem(QString("%1").arg(qRound(p.cpuPct), 2, 10, QChar('0'))));
             m_detailsTable->setItem(i, 4, new QTableWidgetItem(nl.toString(qlonglong(p.memMb * 1024.0)) + " K"));
+            const QString proc = QString("/proc/%1").arg(p.pid);
+            m_detailsTable->setItem(i, 5, new QTableWidgetItem(QFileInfo(proc).owner()));
+            m_detailsTable->setItem(i, 6, new QTableWidgetItem(QString::number(p.threads)));
+            QFile cmd(proc + "/cmdline");
+            const QString line = cmd.open(QIODevice::ReadOnly) ? QString::fromLocal8Bit(cmd.read(4096).replace('\0', ' ')).trimmed() : QString();
+            auto *lineItem = new QTableWidgetItem(line);
+            lineItem->setToolTip(line.toHtmlEscaped().left(1000));
+            m_detailsTable->setItem(i, 7, lineItem);
         }
         if (selRow >= 0) {
             m_detailsTable->setCurrentCell(selRow, curCol);
@@ -2582,6 +2596,26 @@ void TaskManager::showDetailsMenu(const QPoint &pos)
     for (const auto &level : levels)
         priority->addAction(level.first, this, [this, pid, start, value = level.second] { setProcessPriority(pid, start, value); });
     menu.addAction("Affiniteit instellen...", this, [this, pid, start, name] { chooseAffinity(pid, start, name); });
+    menu.addSeparator();
+    // Empty for a process of another user
+    const QString program = QFile::symLinkTarget(QString("/proc/%1/exe").arg(pid));
+    QAction *location = menu.addAction("Bestandslocatie openen", this, [program] {
+        const QString dir = QFileInfo(program).absolutePath();
+        if (!AppProcess::launch("explorer", {}, dir))
+            QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+    });
+    location->setEnabled(!program.isEmpty());
+    menu.addAction("Online zoeken", this, [name] {
+        QDesktopServices::openUrl(QUrl("https://duckduckgo.com/?q=" + QString::fromUtf8(QUrl::toPercentEncoding(name + " linux proces"))));
+    });
+    QAction *props = menu.addAction("Eigenschappen", this, [this, program] {
+        const QFileInfo fi(program);
+        const QLocale loc(QLocale::Dutch, QLocale::Netherlands);
+        QMessageBox::information(this, "Eigenschappen van " + fi.fileName(),
+            QString("Locatie: %1\nGrootte: %2\nGewijzigd: %3\nEigenaar: %4").arg(fi.absolutePath(), loc.formattedDataSize(fi.size()),
+                loc.toString(fi.lastModified(), QLocale::ShortFormat), fi.owner()));
+    });
+    props->setEnabled(!program.isEmpty());
     menu.exec(m_detailsTable->viewport()->mapToGlobal(pos));
 }
 

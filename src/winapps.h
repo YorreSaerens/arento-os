@@ -166,6 +166,7 @@ private:
     void printCurrentTab(bool preview);
     void saveSession();
     void loadSession();
+    static void rememberFile(const QString &path); // Bestand > Recent
     void updateStatusBar();
     void updateTabIndicator(int index);
     void toggleMarkdownPreview();
@@ -316,6 +317,10 @@ protected:
 private:
     void addTerminalTab(const QString &profile, const QString &dir);
     void closeTerminalTab(int index);
+    void buildFindBar();
+    void findInTerminal(bool backward);
+    void showTabMenu(const QPoint &pos);
+    TerminalView *activeTerminal() const;
     TerminalView *createTerminal(const QString &profile, const QString &dir, QWidget *parent);
     void splitActivePane(Qt::Orientation orientation);
     void paneFinished(TerminalView *view, int exitCode);
@@ -328,6 +333,9 @@ private:
     QPointer<QTabBar> m_tabBar;   // may be destroyed together with that title bar
     QStackedWidget *m_pages = nullptr;
     QString m_startDir;
+    QWidget *m_findBar = nullptr;
+    QLineEdit *m_findEdit = nullptr;
+    QLabel *m_findStatus = nullptr;
     bool m_dark = true;
     bool m_tabStripEmbedded = false;
 };

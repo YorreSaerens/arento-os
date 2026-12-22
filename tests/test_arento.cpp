@@ -86,6 +86,7 @@
 #include "printhelper.h"
 #include "shellipc.h"
 #include "winapps.h"
+#include "winparity.h"
 #include <QFile>
 #include <QPlainTextEdit>
 #include <QTextDocument>
@@ -6260,6 +6261,71 @@ int main(int argc, char *argv[])
         search.setDarkTheme(false);
         const QImage picture = search.grab().toImage();
         ARENTO_ASSERT(picture.pixelColor(picture.width() / 3, picture.height() - 40).alpha() > 200, "Zoeken: geen gat in het venster");
+    }
+
+    // ---- Volgende ronde Windows 11: kleine regels ----
+    {
+        using namespace WinParity;
+        const QSize photo(200, 100), screen(100, 100);
+        ARENTO_ASSERT(wallpaperRect(photo, screen, "fill") == QRect(-50, 0, 200, 100) && wallpaperRect(photo, screen, "") == QRect(-50, 0, 200, 100)
+                          && wallpaperRect(photo, screen, "fit") == QRect(0, 25, 100, 50) && wallpaperRect(photo, screen, "stretch") == QRect(0, 0, 100, 100)
+                          && wallpaperRect(QSize(20, 20), screen, "center") == QRect(40, 40, 20, 20), "Achtergrond: passende grootte");
+        QPixmap red(10, 10);
+        red.fill(Qt::red);
+        QImage canvas(40, 20, QImage::Format_RGB32);
+        QPainter painter(&canvas);
+        paintWallpaper(painter, red, canvas.size(), "fit", Qt::blue);
+        painter.end();
+        ARENTO_ASSERT(canvas.pixelColor(20, 10) == QColor(Qt::red) && canvas.pixelColor(1, 10) == QColor(Qt::blue), "Achtergrond: passend met randen");
+
+        ARENTO_ASSERT(nextIcon(-1, 7, 3, Qt::Key_Down) == 0 && nextIcon(0, 7, 3, Qt::Key_Down) == 1 && nextIcon(2, 7, 3, Qt::Key_Down) == 2
+                          && nextIcon(1, 7, 3, Qt::Key_Right) == 4 && nextIcon(4, 7, 3, Qt::Key_Right) == 6 && nextIcon(6, 7, 3, Qt::Key_Right) == 6
+                          && nextIcon(4, 7, 3, Qt::Key_Left) == 1 && nextIcon(1, 7, 3, Qt::Key_Left) == 1 && nextIcon(0, 0, 3, Qt::Key_Down) == -1,
+                      "Bureaublad: pijltjestoetsen");
+        const QStringList names{"Deze pc", "Map", "maart.txt", "Muziek"};
+        ARENTO_ASSERT(findByPrefix(names, 0, "m") == 1 && findByPrefix(names, 1, "m") == 2 && findByPrefix(names, 3, "m") == 1
+                          && findByPrefix(names, 1, "maa") == 2 && findByPrefix(names, 0, "x") == -1, "Bureaublad: letters typen");
+        ARENTO_ASSERT(expandVariables("%AppData%\\Code", "/home/a") == "/home/a/.config/Code" && expandVariables("%userprofile%", "/home/a") == "/home/a"
+                          && expandVariables("%onbekend%", "/home/a") == "%onbekend%" && expandVariables("/tmp", "/home/a") == "/tmp", "Adresbalk: variabelen");
+        ARENTO_ASSERT(isTerminalCommand("CMD") && isTerminalCommand("powershell") && !isTerminalCommand("cmd2"), "Adresbalk: cmd");
+        ARENTO_ASSERT(windowsNameProblem("verslag.txt").isEmpty() && !windowsNameProblem("a:b").isEmpty() && !windowsNameProblem("CON.txt").isEmpty()
+                          && !windowsNameProblem("naam.").isEmpty() && windowsNameProblem("console").isEmpty(), "Namen die Windows weigert");
+        ARENTO_ASSERT(withRecent(QStringList({"a", "b", "c"}), "b", 3) == QStringList({"b", "a", "c"}) && withRecent(QStringList({"a", "b"}), "c", 2) == QStringList({"c", "a"}), "Recente items");
+        ARENTO_ASSERT(randomPicture(QStringList({"a", "b"}), "a", 7) == "b" && randomPicture(QStringList({"a"}), "a", 7) == "a" && randomPicture({}, "a", 7).isEmpty(), "Diavoorstelling: willekeurig");
+
+        ARENTO_ASSERT(!Taskbar::clockText(QDateTime(QDate(2026, 12, 7), QTime(9, 5)), false, false).contains('\n'), "Klok: alleen de tijd");
+        ARENTO_ASSERT(FluentCalendar::weekOfRow(QDate(2026, 12, 28)) == 53 && FluentCalendar::weekOfRow(QDate(2027, 1, 4)) == 1, "Kalender: weeknummers");
+        const QStringList alarm = ClockApp::buildSystemdAlarmArgs("07:30", "Sport", 0x7f, 20, "/tmp/bel.wav");
+        ARENTO_ASSERT(alarm.contains("--setenv=ARENTO_ALARM_SOUND=/tmp/bel.wav") && alarm.at(alarm.size() - 3).contains("20 minuten uitstellen")
+                          && alarm.at(alarm.size() - 3).contains("sleep 1200") && alarm.last() == "Sport", "Alarm: geluid en uitsteltijd");
+        QProcess syntax;
+        syntax.start("sh", {"-n", "-c", alarm.at(alarm.size() - 3)});
+        ARENTO_ASSERT(syntax.waitForFinished(5000) && syntax.exitCode() == 0, "Alarm: het script is geldig");
+
+        CalculatorAppV2 calc;
+        auto *bit0 = calc.findChild<QToolButton *>("calcBit0");
+        auto *bit8 = calc.findChild<QToolButton *>("calcBit8");
+        ARENTO_ASSERT(bit0 && bit8 && bit0->text() == "1" && bit8->text() == "0", "Rekenmachine: 255 in bits");
+        bit8->click();
+        ARENTO_ASSERT(bit8->text() == "1" && bit0->text() == "1", "Rekenmachine: een bit omzetten");
+        ARENTO_ASSERT(calc.findChild<QLabel *>("calcDateSum") && !calc.findChild<QLabel *>("calcDateSum")->text().isEmpty(), "Rekenmachine: dagen optellen");
+
+        QTemporaryDir photos;
+        for (const char *name : {"a.png", "b.png"})
+            red.save(photos.filePath(name));
+        PhotoViewer viewer(photos.filePath("a.png"));
+        auto *film = viewer.findChild<QListWidget *>("photoFilmStrip");
+        ARENTO_ASSERT(film && film->count() == 2 && film->currentRow() == 0 && !film->isHidden(), "Foto's: filmstrook");
+
+        TerminalView term;
+        term.resize(600, 300);
+        ARENTO_ASSERT(term.start({"/bin/sh", "-c", "echo appel peer; echo banaan; echo appel"}, "/tmp"), "Terminal: start voor de zoektest");
+        QElapsedTimer waited;
+        waited.start();
+        while (!term.screen().screenText().contains("banaan\nappel") && waited.elapsed() < 5000)
+            QApplication::processEvents(QEventLoop::AllEvents, 50);
+        ARENTO_ASSERT(term.find("APPEL", true) && term.selectedText().trimmed() == "appel" && term.find("peer", true) && term.selectedText().trimmed() == "peer"
+                          && !term.find("kers", false), "Terminal: zoeken in de uitvoer");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

@@ -82,6 +82,8 @@
 #include "fluentfont.h"
 #include "winwindow.h"
 #include "appprocess.h"
+#include "winparity.h"
+#include <QLocale>
 #include <cmath>
 
 // ============================================================================
@@ -1431,6 +1433,26 @@ void NotepadAppV2::buildMenuBar()
         const QString p = QFileDialog::getOpenFileName(this, "Openen", QDir::homePath());
         if (!p.isEmpty()) openFile(p);
     });
+    QMenu *recent = file->addMenu("Recent");
+    recent->setObjectName("npMenuRecent");
+    connect(file, &QMenu::aboutToShow, recent, [this, recent] {
+        recent->clear();
+        for (const QString &path : QSettings("Arento", "ArentoOS").value("notepad/recent").toStringList()) {
+            QAction *a = recent->addAction(QFileInfo(path).fileName().replace('&', "&&"));
+            a->setToolTip(path);
+            connect(a, &QAction::triggered, this, [this, path] {
+                if (QFileInfo::exists(path))
+                    openFile(path);
+                else
+                    QMessageBox::information(this, "Kladblok", "Dit bestand bestaat niet meer:\n" + path);
+            });
+        }
+        recent->setEnabled(!recent->isEmpty());
+        if (recent->isEmpty())
+            return;
+        recent->addSeparator();
+        connect(recent->addAction("Lijst wissen"), &QAction::triggered, this, [] { QSettings("Arento", "ArentoOS").remove("notepad/recent"); });
+    });
     connect(mk(file, "Opslaan", QKeySequence(Qt::CTRL | Qt::Key_S)), &QAction::triggered, this, [this] { saveCurrentTab(false); });
     connect(mk(file, "Opslaan als…", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S)), &QAction::triggered, this, [this] { saveCurrentTab(true); });
     connect(mk(file, "Codering…", QKeySequence()), &QAction::triggered, this, [this] { chooseEncoding(); });
@@ -1475,6 +1497,12 @@ void NotepadAppV2::buildMenuBar()
     });
     edit->addSeparator();
     connect(mk(edit, "Zoeken", QKeySequence(Qt::CTRL | Qt::Key_F)), &QAction::triggered, this, [this] { showFindBar(false); });
+    connect(mk(edit, "Zoeken op internet", QKeySequence(Qt::CTRL | Qt::Key_E)), &QAction::triggered, this, [this] {
+        const QPlainTextEdit *ed = currentEditor();
+        const QString text = ed ? ed->textCursor().selectedText().simplified().left(300) : QString();
+        if (!text.isEmpty())
+            QDesktopServices::openUrl(QUrl("https://duckduckgo.com/?q=" + QString::fromUtf8(QUrl::toPercentEncoding(text))));
+    });
     connect(mk(edit, "Volgende zoeken", QKeySequence(QKeyCombination(Qt::Key_F3))), &QAction::triggered, this, [this] { findInCurrent(false); });
     connect(mk(edit, "Vorige zoeken", QKeySequence(Qt::SHIFT | Qt::Key_F3)), &QAction::triggered, this, [this] { findInCurrent(true); });
     connect(mk(edit, "Vervangen", QKeySequence(Qt::CTRL | Qt::Key_H)), &QAction::triggered, this, [this] { showFindBar(true); });
@@ -1533,6 +1561,12 @@ void NotepadAppV2::buildMenuBar()
     gearMenu->addAction(wrapAct);
     gearMenu->addAction(statusAct);
     gearMenu->addAction(mdAct);
+    gearMenu->addSeparator();
+    QAction *sessionAct = gearMenu->addAction("Doorgaan met de vorige sessie");
+    sessionAct->setCheckable(true);
+    sessionAct->setChecked(QSettings("Arento", "ArentoOS").value("notepad/restoreSession", true).toBool());
+    sessionAct->setToolTip("Uit: begin leeg. Tekst die nog niet is opgeslagen, komt altijd terug.");
+    connect(sessionAct, &QAction::toggled, this, [](bool on) { QSettings("Arento", "ArentoOS").setValue("notepad/restoreSession", on); });
     gear->setMenu(gearMenu);
     m_menuBar->setCornerWidget(gear, Qt::TopRightCorner);
 }
@@ -1816,6 +1850,13 @@ void NotepadAppV2::openFile(const QString &path)
     const bool crlf = txt.contains(QLatin1String("\r\n"));
     txt.replace(QLatin1String("\r\n"), QLatin1String("\n"));
     addNewTab(QFileInfo(path).fileName(), txt, path, crlf, encoding);
+    rememberFile(path);
+}
+
+void NotepadAppV2::rememberFile(const QString &path)
+{
+    QSettings cfg("Arento", "ArentoOS");
+    cfg.setValue("notepad/recent", WinParity::withRecent(cfg.value("notepad/recent").toStringList(), QFileInfo(path).absoluteFilePath(), 10));
 }
 
 bool NotepadAppV2::saveTab(int index, bool saveAs)
@@ -1941,8 +1982,12 @@ void NotepadAppV2::loadSession()
     QFile f(QDir::homePath() + "/.config/arento/notepad_session.json");
     if (!f.open(QIODevice::ReadOnly)) return;
     const auto arr = QJsonDocument::fromJson(f.readAll()).array();
+    const bool restore = QSettings("Arento", "ArentoOS").value("notepad/restoreSession", true).toBool();
     for (const auto &v : arr) {
         const auto o = v.toObject();
+        // Starting empty never throws unsaved text away
+        if (!restore && o.contains(QStringLiteral("modified")) && !o["modified"].toBool())
+            continue;
         QString text = o["text"].toString();
         const QString path = o["path"].toString();
         bool crlf = o["crlf"].toBool();
@@ -2736,6 +2781,39 @@ QWidget *CalculatorAppV2::buildProgrammerPage()
         bitRow->addWidget(b);
     }
 
+    // The 64 bits, highest first; a click changes one bit
+    auto *bits = new QGridLayout;
+    bits->setHorizontalSpacing(1);
+    bits->setVerticalSpacing(4);
+    QList<QToolButton *> bitButtons;
+    for (int i = 0; i < 64; ++i) {
+        const int bit = 63 - i;
+        auto *b = new QToolButton(w);
+        b->setObjectName(QString("calcBit%1").arg(bit));
+        b->setText("0");
+        b->setFixedSize(16, 22);
+        b->setToolTip(QString("Bit %1").arg(bit));
+        b->setAccessibleName(b->toolTip());
+        connect(b, &QToolButton::clicked, w, [in, bit, parseProgValue] {
+            bool ok = false;
+            const quint64 uv = parseProgValue(in->text(), ok);
+            in->setText(QString::number(static_cast<qint64>((ok ? uv : 0ULL) ^ (1ULL << bit))));
+        });
+        bits->addWidget(b, i / 16, (i % 16) + (i % 16) / 4); // an empty column between two groups of four
+        bitButtons.prepend(b);
+    }
+    for (int gap : {4, 9, 14})
+        bits->setColumnMinimumWidth(gap, 6);
+    bits->setColumnStretch(19, 1);
+    const auto showBits = [bitButtons, parseProgValue](const QString &txt) {
+        bool ok = false;
+        const quint64 uv = parseProgValue(txt, ok);
+        for (int bit = 0; ok && bit < 64; ++bit)
+            bitButtons.at(bit)->setText((uv >> bit) & 1ULL ? "1" : "0");
+    };
+    connect(in, &QLineEdit::textChanged, w, showBits);
+    showBits(in->text());
+
     vl->addWidget(new QLabel("<b>Programmeur-invoer</b>", w));
     vl->addWidget(in);
     vl->addLayout(bitRow);
@@ -2743,6 +2821,7 @@ QWidget *CalculatorAppV2::buildProgrammerPage()
     vl->addWidget(decLbl);
     vl->addWidget(octLbl);
     vl->addWidget(binLbl);
+    vl->addLayout(bits);
     vl->addStretch();
     return w;
 }
@@ -2773,6 +2852,37 @@ QWidget *CalculatorAppV2::buildConverterPage()
     vl->addWidget(d1);
     vl->addWidget(d2);
     vl->addWidget(dRes);
+
+    vl->addSpacing(12);
+    vl->addWidget(new QLabel("<b>Dagen optellen of aftrekken</b>", w));
+    auto *from = new QDateEdit(QDate::currentDate(), w);
+    from->setCalendarPopup(true);
+    from->setAccessibleName("Begindatum");
+    auto *amounts = new QHBoxLayout;
+    QList<QDoubleSpinBox *> parts;
+    for (const char *unit : {" jaar", " mnd", " dgn"}) {
+        auto *box = new QDoubleSpinBox(w);
+        box->setDecimals(0);
+        box->setRange(-9999, 9999);
+        box->setSuffix(unit);
+        box->setAccessibleName(QString(unit).trimmed());
+        amounts->addWidget(box);
+        parts << box;
+    }
+    auto *sum = new QLabel(w);
+    sum->setObjectName("calcDateSum");
+    sum->setStyleSheet("font-size: 14px; font-weight: bold;");
+    const auto addDays = [from, parts, sum] {
+        const QDate day = from->date().addYears(int(parts.at(0)->value())).addMonths(int(parts.at(1)->value())).addDays(qint64(parts.at(2)->value()));
+        sum->setText(QLocale(QLocale::Dutch).toString(day, "dddd d MMMM yyyy"));
+    };
+    connect(from, &QDateEdit::dateChanged, w, addDays);
+    for (QDoubleSpinBox *box : std::as_const(parts))
+        connect(box, &QDoubleSpinBox::valueChanged, w, addDays);
+    addDays();
+    vl->addWidget(from);
+    vl->addLayout(amounts);
+    vl->addWidget(sum);
     vl->addStretch();
     return w;
 }
@@ -3832,6 +3942,14 @@ ArentoTerminalApp::ArentoTerminalApp(const QString &startDir, QWidget *parent)
     m_pages->setObjectName("wtPages");
     vl->addWidget(m_tabStrip.data());
     vl->addWidget(m_pages, 1);
+    buildFindBar();
+    connect(profiles->addAction("Zoeken\tCtrl+Shift+F"), &QAction::triggered, this, [this] {
+        m_findBar->show();
+        m_findEdit->setFocus();
+        m_findEdit->selectAll();
+    });
+    m_tabBar->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_tabBar.data(), &QWidget::customContextMenuRequested, this, &ArentoTerminalApp::showTabMenu);
 
     connect(newTabBtn, &QToolButton::clicked, this, [this] { addProfileTab(QStringLiteral("Bash")); });
     connect(aBash, &QAction::triggered, this, [this] { addProfileTab(QStringLiteral("Bash")); });
@@ -4036,6 +4154,108 @@ void ArentoTerminalApp::closeHostWindow()
         close();
 }
 
+TerminalView *ArentoTerminalApp::activeTerminal() const
+{
+    QWidget *page = m_pages->currentWidget();
+    if (!page)
+        return nullptr;
+    // With split panes: the one used last
+    if (auto *view = qobject_cast<TerminalView *>(page->focusWidget()))
+        return view;
+    return page->findChild<TerminalView *>();
+}
+
+void ArentoTerminalApp::buildFindBar()
+{
+    m_findBar = new QWidget(this);
+    m_findBar->setObjectName("wtFindBar");
+    auto *row = new QHBoxLayout(m_findBar);
+    row->setContentsMargins(8, 4, 8, 4);
+    m_findEdit = new QLineEdit(m_findBar);
+    m_findEdit->setObjectName("wtFindEdit");
+    m_findEdit->setPlaceholderText("Zoeken");
+    m_findEdit->setAccessibleName("Zoeken in de uitvoer");
+    m_findStatus = new QLabel(m_findBar);
+    auto *up = new QPushButton("Vorige", m_findBar);
+    auto *down = new QPushButton("Volgende", m_findBar);
+    auto *close = new QPushButton("Sluiten", m_findBar);
+    row->addWidget(m_findEdit, 1);
+    row->addWidget(m_findStatus);
+    row->addWidget(up);
+    row->addWidget(down);
+    row->addWidget(close);
+    layout()->addWidget(m_findBar);
+    m_findBar->hide();
+    const auto hideBar = [this] {
+        m_findBar->hide();
+        if (TerminalView *view = activeTerminal())
+            view->setFocus();
+    };
+    connect(up, &QPushButton::clicked, this, [this] { findInTerminal(true); });
+    connect(down, &QPushButton::clicked, this, [this] { findInTerminal(false); });
+    connect(close, &QPushButton::clicked, this, hideBar);
+    // The newest output is at the bottom, so Enter looks upwards like Windows Terminal
+    connect(m_findEdit, &QLineEdit::returnPressed, this, [this] { findInTerminal(true); });
+    auto *escape = new QShortcut(QKeySequence(Qt::Key_Escape), m_findBar);
+    escape->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(escape, &QShortcut::activated, this, hideBar);
+    auto *open = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F), this);
+    open->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(open, &QShortcut::activated, this, [this] {
+        m_findBar->show();
+        m_findEdit->setFocus();
+        m_findEdit->selectAll();
+    });
+}
+
+void ArentoTerminalApp::findInTerminal(bool backward)
+{
+    TerminalView *view = activeTerminal();
+    if (view && !m_findEdit->text().isEmpty())
+        m_findStatus->setText(view->find(m_findEdit->text(), backward) ? QString() : QString("Niet gevonden"));
+}
+
+void ArentoTerminalApp::showTabMenu(const QPoint &pos)
+{
+    const int index = m_tabBar ? m_tabBar->tabAt(pos) : -1;
+    if (index < 0)
+        return;
+    // By page: tabs can move or close while the menu or the dialog is open
+    const QPointer<QWidget> page = m_tabBar->tabData(index).value<QWidget *>();
+    const auto tabOf = [this, page] {
+        for (int i = 0; page && m_tabBar && i < m_tabBar->count(); ++i) {
+            if (m_tabBar->tabData(i).value<QWidget *>() == page)
+                return i;
+        }
+        return -1;
+    };
+    auto *menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    connect(menu->addAction("Naam van tabblad wijzigen"), &QAction::triggered, this, [this, tabOf] {
+        const int now = tabOf();
+        if (now < 0)
+            return;
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, "Naam van tabblad wijzigen", "Naam", QLineEdit::Normal, m_tabBar->tabText(now), &ok).trimmed();
+        if (const int i = tabOf(); ok && !name.isEmpty() && i >= 0)
+            m_tabBar->setTabText(i, name);
+    });
+    QMenu *colors = menu->addMenu("Kleur");
+    const std::pair<const char *, const char *> choices[] = {{"Standaard", ""}, {"Rood", "#e74856"}, {"Oranje", "#f7630c"},
+                                                             {"Groen", "#16c60c"}, {"Blauw", "#3b9eff"}, {"Paars", "#b4009e"}};
+    for (const auto &choice : choices) {
+        const QColor color = *choice.second ? QColor(QLatin1String(choice.second)) : QColor("#7a7a7a");
+        const QIcon icon = FluentFont::icon(QStringLiteral("terminal"), 16, color);
+        connect(colors->addAction(icon, choice.first), &QAction::triggered, this, [this, tabOf, icon] {
+            if (const int i = tabOf(); i >= 0)
+                m_tabBar->setTabIcon(i, icon);
+        });
+    }
+    menu->addSeparator();
+    connect(menu->addAction("Tabblad sluiten"), &QAction::triggered, this, [this, tabOf] { closeTerminalTab(tabOf()); });
+    menu->popup(m_tabBar->mapToGlobal(pos));
+}
+
 void ArentoTerminalApp::closeTerminalTab(int index)
 {
     // Keep at least one shell open (as before)
@@ -4105,6 +4325,10 @@ void ArentoTerminalApp::setDarkTheme(bool dark)
     setStyleSheet(QStringLiteral(
         "ArentoTerminalApp { background: #0c0c0c; }"
         "QStackedWidget#wtPages, QWidget#wtPage { background: #0c0c0c; }"
+        "QWidget#wtFindBar { background: #2d2d2d; }"
+        "QWidget#wtFindBar QLabel { color: #cccccc; }"
+        "QWidget#wtFindBar QLineEdit { background: #1a1a1a; color: #ffffff; border: 1px solid #555555; border-radius: 4px; padding: 4px 8px; }"
+        "QWidget#wtFindBar QPushButton { background: #3b3b3b; color: #ffffff; border: none; border-radius: 4px; padding: 5px 12px; }"
         "QLabel { background: transparent; }"));
     if (m_tabStrip) {
         m_tabStrip->setStyleSheet(terminalTabStripStyle(dark, m_tabStripEmbedded));

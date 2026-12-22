@@ -64,6 +64,7 @@ struct MenuHandlers {
     std::function<void()> displaySettings;
     std::function<void()> personalization;
     std::function<void()> openTerminal;
+    std::function<void()> nextBackground;               // only with a slideshow
     std::function<void(QMenu *)> fillClassic;           // "Meer opties weergeven"
 };
 // Windows 11 desktop menu: Weergave >, Sorteren op >, Vernieuwen | Nieuw > |
