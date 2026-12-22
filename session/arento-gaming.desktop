@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Arento Gaming
+Comment=Steam op het hele scherm, te bedienen met een controller
+Exec=/usr/local/bin/arento-game-session
+TryExec=gamescope
+Type=Application
+DesktopNames=gamescope

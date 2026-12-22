@@ -1,0 +1,76 @@
+# Packages to try out in a virtual machine (also for a Mac with an Apple chip) and pictures of the windows.
+name: Try-out packages & screenshots
+
+on:
+  push:
+    branches: [ "feat/**" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: try-out-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    container: debian:trixie
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y build-essential cmake pkg-config qt6-base-dev qt6-base-private-dev qt6-tools-dev qt6-l10n-tools libx11-dev libwayland-dev dpkg-dev imagemagick
+
+      - name: Build the package
+        run: bash packaging/build-deb.sh "" ${{ matrix.arch }}
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: arento-os-${{ matrix.arch }}
+          path: arento-os_*.deb
+
+  screenshots:
+    needs: package
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: arento-os-amd64
+
+      - name: Install the package like a user does
+        run: |
+          apt-get update
+          apt-get install -y ./arento-os_*.deb
+          apt-get install -y xvfb imagemagick xdotool procps locales
+          sed -i 's/^# *nl_BE.UTF-8/nl_BE.UTF-8/' /etc/locale.gen && locale-gen
+          useradd -m -c "Test" arento-test
+
+      - name: Photograph the windows
+        run: |
+          install -d -o arento-test pictures
+          install -m 755 packaging/screenshots.sh /usr/local/bin/arento-screenshots
+          runuser -u arento-test -- env HOME=/home/arento-test dbus-run-session -- arento-screenshots "$PWD/pictures"
+
+      - name: Upload the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arento-screenshots
+          path: pictures
+          retention-days: 14

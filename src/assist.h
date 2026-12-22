@@ -1,5 +1,6 @@
 #pragma once
 #include <QPointer>
+#include <QRect>
 #include <QString>
 #include <QStringList>
 #include <QWidget>
@@ -9,6 +10,7 @@ class QLabel;
 class QProcess;
 class QPushButton;
 class QTemporaryDir;
+class QTimer;
 
 // Accessibility extras: speech to text, caption style, pointer themes and a visual sound signal
 namespace Assist {
@@ -27,6 +29,17 @@ QStringList cursorThemes();
 
 QString captionStyleSheet(const QString &style, int fontPx);
 void flashScreen(); // short white flash on every screen, for people who do not hear the sound
+
+void locatePointer(); // rings around the pointer
+
+// Commands of Spraaktoegang. The grid divides an area in nine numbered parts.
+struct VoiceAction {
+    enum Kind { None, Grid, Part, Click, DoubleClick, RightClick, ScrollDown, ScrollUp, Key, Type, Stop } kind = None;
+    int number = 0; // 1 to 9 for Part
+    QString text;   // for Key (name for xdotool) and Type
+};
+VoiceAction voiceAction(const QString &spoken);
+QRect gridPart(const QRect &area, int number);
 
 QWidget *visionCards(QWidget *parent);   // magnifier and pointer theme
 QWidget *keyboardCards(QWidget *parent); // filter, bounce and mouse keys
@@ -55,4 +68,47 @@ private:
     QPointer<QProcess> m_recorder;
     std::shared_ptr<QTemporaryDir> m_dir;
     bool m_busy = false;
+};
+
+// Spraaktoegang: listens in short pieces and carries out what is asked
+class VoiceAccessBar : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit VoiceAccessBar(QWidget *parent = nullptr);
+    void setActive(bool on);
+
+signals:
+    void toastRequested(const QString &title, const QString &message);
+
+private:
+    void listen();
+    void carryOut(const QString &spoken);
+    void showGrid(const QRect &area);
+
+    QLabel *m_text = nullptr;
+    QPointer<QWidget> m_grid;
+    QRect m_area;
+    bool m_active = false;
+    int m_round = 0; // a new number stops the pieces that are still being handled
+};
+
+// Runs in the desktop: Spraaktoegang, locating the pointer with Ctrl, and the controller settings
+class AccessWatcher : public QObject
+{
+    Q_OBJECT
+public:
+    explicit AccessWatcher(QObject *parent = nullptr);
+
+signals:
+    void toastRequested(const QString &title, const QString &message);
+
+private:
+    void check();
+    void pollControlKey();
+
+    QTimer *m_keys = nullptr;
+    QPointer<VoiceAccessBar> m_voice;
+    bool m_controlDown = false;
+    bool m_controlAlone = false;
 };

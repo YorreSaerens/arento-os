@@ -118,7 +118,9 @@ MediaPlayerApp::MediaPlayerApp(const QString &initialFile, QWidget *parent)
                 if (m_files.contains(item.filePath))
                     continue;
                 m_files << item.filePath;
-                m_playlist->addItem(item.title);
+                auto *row = new QListWidgetItem(item.title, m_playlist);
+                if (!item.albumArtPath.isEmpty())
+                    row->setIcon(QIcon(item.albumArtPath));
                 ++added;
             }
             m_nowPlaying->setText(QString("%1 nummers en video's toegevoegd").arg(added));
@@ -159,9 +161,9 @@ MediaPlayerApp::MediaPlayerApp(const QString &initialFile, QWidget *parent)
     // Transport controls
     auto *ctrl = new QHBoxLayout();
     auto *prevBtn = new QPushButton("\u23EE", this);
-    m_playPauseBtn = new QPushButton("\u25B6 Afspelen", this);
+    m_playPauseBtn = new QPushButton("Afspelen", this);
     m_playPauseBtn->setObjectName("primaryBtn");
-    auto *stopBtn = new QPushButton("\u23F9 Stop", this);
+    auto *stopBtn = new QPushButton("Stop", this);
     auto *nextBtn = new QPushButton("\u23ED", this);
     prevBtn->setAccessibleName("Vorige nummer");
     m_playPauseBtn->setAccessibleName("Afspelen of pauzeren");
@@ -335,7 +337,7 @@ void MediaPlayerApp::stopPlayback()
         m_ipcSocket.clear();
     }
     m_paused = false;
-    if (m_playPauseBtn) m_playPauseBtn->setText("\u25B6 Afspelen");
+    if (m_playPauseBtn) m_playPauseBtn->setText("Afspelen");
     if (m_videoOverlay) m_videoOverlay->show();
 }
 
@@ -353,7 +355,7 @@ void MediaPlayerApp::togglePause()
     } else if (m_playerProc->processId() > 0) {
         ::kill(static_cast<pid_t>(m_playerProc->processId()), m_paused ? SIGSTOP : SIGCONT);
     }
-    m_playPauseBtn->setText(m_paused ? "\u25B6 Hervatten" : "\u23F8 Pauze");
+    m_playPauseBtn->setText(m_paused ? "Hervatten" : "Pauze");
 }
 
 void MediaPlayerApp::playIndex(int idx)
@@ -407,12 +409,12 @@ void MediaPlayerApp::playIndex(int idx)
         m_playerProc->start("vlc", {"--play-and-exit", "--", file});
     }
 
-    m_playPauseBtn->setText("\u23F8 Pauze");
+    m_playPauseBtn->setText("Pauze");
     m_nowPlaying->setText("Nu afspelen: " + QFileInfo(file).fileName());
     connect(m_playerProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this](int code, QProcess::ExitStatus status) {
         if (status != QProcess::NormalExit || code != 0) {
-            m_playPauseBtn->setText("\u25B6 Afspelen");
+            m_playPauseBtn->setText("Afspelen");
             m_videoOverlay->show();
             m_nowPlaying->setText(QString("Afspelen mislukt (foutcode %1).").arg(code));
             return;
@@ -422,7 +424,7 @@ void MediaPlayerApp::playIndex(int idx)
         } else if (m_curIdx + 1 < m_files.size()) {
             playIndex(m_curIdx + 1);
         } else {
-            m_playPauseBtn->setText("\u25B6 Afspelen");
+            m_playPauseBtn->setText("Afspelen");
             m_videoOverlay->show();
             m_nowPlaying->setText("Afspelen voltooid.");
         }
@@ -1087,7 +1089,7 @@ FeedbackHubApp::FeedbackHubApp(QWidget *parent)
     m_descEdit->setPlaceholderText("Beschrijf de stappen om het probleem te reproduceren of je idee...");
     vl->addWidget(m_descEdit, 1);
 
-    m_attachLogs = new QCheckBox("Systeeminfo & laatste 20 journalctl-regels automatisch bijvoegen", this);
+    m_attachLogs = new QCheckBox("Systeeminfo en laatste 20 journalctl-regels automatisch bijvoegen", this);
     m_attachLogs->setChecked(true);
     vl->addWidget(m_attachLogs);
 

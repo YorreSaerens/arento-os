@@ -49,6 +49,30 @@ Een bestand of map kun je vanuit Verkenner aan Start vastmaken. De mappen naast 
 - **Vergrendelscherm** toont mediabediening en van welke apps er meldingen zijn, nooit de tekst. Beide kunnen uit. De schermbeveiliging stel je op dezelfde pagina in; die vergrendelt niet.
 - **Telefoonkoppeling** toont meldingen en bestanden van je telefoon via KDE Connect. Het telefoonscherm vereist `scrcpy`, dat in Debian alleen via backports (contrib) te krijgen is.
 
+## Meer uit de apps halen
+
+- **Foto's:** in het menu Bewerken staan Rode ogen corrigeren en Achtergrond (verwijderen, vervagen of wit). Voor de achtergrond is `rembg` nodig, voor RAW-foto's het pakket `libraw-bin`.
+- **Knipprogramma:** onder "…" staan Gevoelige tekst afdekken en Schermopname inkorten. Kijk na het afdekken altijd zelf na of er niets is gemist.
+- **Geluidsrecorder:** klik rechts op een opname om die uit te schrijven of in een ander formaat op te slaan.
+- **Terminal:** Ctrl + klik opent een webadres.
+- **Klok:** Tijden vergelijken schuift alle klokken mee met een tijdstip dat je kiest.
+- **Contacten:** Ophalen van een server leest een CardDAV-adresboek. Wijzigingen gaan niet terug naar de server.
+- **Plaknotities:** onder "…" kies je een map die je cloudprogramma deelt tussen je computers.
+- **Store:** een download kan pauzeren. Voor een kinderaccount geldt de leeftijd uit Gezin en schermtijd.
+
+## Spraaktoegang
+
+Zet het aan bij Instellingen, Toegankelijkheid. Er is een taalmodel voor spraakherkenning nodig. Alles blijft op je pc. Je kunt zeggen:
+
+- "toon nummers", en daarna een cijfer van 1 tot 9 om verder in te zoomen
+- "klik", "dubbelklik", "rechtsklik" of "klik op vijf"
+- "scroll omlaag", "scroll omhoog", "druk op enter", "typ hallo"
+- "stop met luisteren"
+
+## Arento Gaming
+
+Met `gamescope` en Steam geïnstalleerd staat "Arento Gaming" op het aanmeldscherm. Steam opent dan op het hele scherm. Sluit Steam af om terug te gaan.
+
 ## Hardware-compatibiliteit
 - **x86_64 (amd64)**: Volledig ondersteund op Debian 12/13 (Intel, AMD, NVIDIA met MOK-signing wizard).
 - **ARM64 (aarch64)**: Ondersteunde buildprofielen voor Raspberry Pi 5, Apple Silicon (Asahi) en Snapdragon X laptops.

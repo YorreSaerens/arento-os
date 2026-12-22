@@ -66,6 +66,9 @@
 #include "systemtools.h"
 #include "assist.h"
 #include "shellextras.h"
+#include "devicesettings.h"
+#include "accesssettings.h"
+#include "appconnect.h"
 #include <QTimeZone>
 #include "systemdepth.h"
 #include "settingspro.h"
@@ -698,6 +701,9 @@ int main(int argc, char *argv[])
             "\"weather\":[{\"date\":\"2026-12-06\",\"mintempC\":\"11\",\"maxtempC\":\"20\",\"sunHour\":\"8.5\"}]}");
         ARENTO_ASSERT(wSum.tempC == "19" && wSum.condition == "Zonnig" && wSum.dailyLines.size() == 1,
                       "WeatherApp::parseWttrJson parses wttr.in forecast JSON");
+
+        ARENTO_ASSERT(WeatherApp::parseWttrJson("{\"current_condition\":[{\"weatherCode\":\"176\",\"weatherDesc\":[{\"value\":\"Patchy rain nearby\"}]}]}").condition == "Buien",
+                      "Weer: Nederlandse omschrijving");
 
         const QString vcf = ContactsApp::toVCard({"Yorre", "yorre@arento-os.org", "+32400000000", "Dev"});
         ARENTO_ASSERT(vcf.contains("BEGIN:VCARD") && vcf.contains("FN:Yorre") && vcf.contains("END:VCARD"),
@@ -6136,6 +6142,124 @@ int main(int argc, char *argv[])
         tabEx.navigateToPath(tabTmp.filePath("twee"));
         press(QKeySequence(Qt::Key_Backspace));
         ARENTO_ASSERT(tabEx.currentPath() == tabTmp.filePath("een"), "Verkenner: Backspace gaat naar de vorige map");
+    }
+
+    // ---- Apparaten: Thunderbolt, pen, sensoren, versleutelde stations ----
+    {
+        using namespace DeviceSettings;
+        const auto docks = parseBoltctl(" \u25CF Dock van werk\n   \u251C\u2500 type:          peripheral\n   \u251C\u2500 name:          Dock van werk\n"
+                                        "   \u251C\u2500 uuid:          c6010000-0070\n   \u251C\u2500 status:        connected\n   \u2502  \u251C\u2500 domain:     x\n"
+                                        " \u25CB Zonder id\n");
+        ARENTO_ASSERT(docks.size() == 1 && docks.first().uuid == "c6010000-0070" && docks.first().status == "connected"
+                          && docks.first().name == "Dock van werk", "Thunderbolt: apparaten lezen");
+        ARENTO_ASSERT(penCurve(1.0) == QStringList({"0", "0", "100", "100"}) && penCurve(0.5) == QStringList({"0", "50", "50", "100"})
+                          && penCurve(2.0) == QStringList({"50", "0", "100", "50"}), "Pen: drukcurve");
+        ARENTO_ASSERT(parsePens("Wacom S Pad pad  \tid: 11\ttype: PAD\nWacom S Pen stylus  \tid: 12\ttype: STYLUS\n") == QStringList{"Wacom S Pen stylus"}, "Pen: pennen vinden");
+        ARENTO_ASSERT(brightnessForLux(0) == 15 && brightnessForLux(1000) == 100 && brightnessForLux(30) > brightnessForLux(10), "Lichtsensor naar helderheid");
+        ARENTO_ASSERT(xrandrRotation("bottom-up") == "inverted" && xrandrRotation("undefined").isEmpty() && isConvertible(31) && !isConvertible(10), "Schermrotatie");
+        ARENTO_ASSERT(spatialSoundConfig().count('{') == spatialSoundConfig().count('}') && spatialSoundConfig().count('[') == spatialSoundConfig().count(']'),
+                      "Ruimtelijk geluid: geldige configuratie");
+        ARENTO_ASSERT(ExplorerExtras::lockedVolumes(R"({"blockdevices":[{"path":"/dev/sda","fstype":null,"children":[)"
+                                                    R"({"path":"/dev/sda1","fstype":"crypto_LUKS"},)"
+                                                    R"({"path":"/dev/sda2","fstype":"crypto_LUKS","children":[{"path":"/dev/mapper/x","fstype":"ext4"}]}]}]})")
+                          == QStringList{"/dev/sda1"}, "Versleutelde stations: alleen de gesloten");
+    }
+
+    // ---- Aanmelden, schermtijd, VPN en scripts van de beheerder ----
+    {
+        using namespace AccessSettings;
+        const auto rules = parseScreenTime("# uitleg\nkind 60 8 19 12\n../x 1 2 3 4\nte weinig\n");
+        ARENTO_ASSERT(rules.size() == 1 && rules.first().user == "kind" && rules.first().minutes == 60 && rules.first().until == 19 && rules.first().age == 12, "Schermtijd lezen");
+        ARENTO_ASSERT(parseScreenTime(screenTimeFile(rules)).size() == 1 && parseScreenTime(screenTimeFile({ScreenTime{}})).isEmpty(), "Schermtijd bewaren");
+        ARENTO_ASSERT(isValidSignInPin("482913") && !isValidSignInPin("111111") && !isValidSignInPin("12345") && !isValidSignInPin("12345a"), "Pincode bij het aanmelden");
+        ARENTO_ASSERT(isValidWebAddress("https://voorbeeld.be/a.pac") && !isValidWebAddress("https://x.be/'; rm") && !isValidWebAddress("file:///etc/passwd"), "Webadres voor kiosk en proxyscript");
+        ARENTO_ASSERT(vpnArguments("strongswan", "Werk", "vpn.werk.be", "jan").last().contains("password-flags = 2")
+                          && vpnArguments("l2tp", "Werk", "vpn.werk.be", "jan, x = y").isEmpty() && vpnArguments("onbekend", "W", "a.be", "jan").isEmpty(), "VPN toevoegen");
+        // The programs that run as administrator are at least valid for their interpreter
+        QTemporaryDir scripts;
+        const auto valid = [&scripts](const QString &text, const QString &program, const QStringList &args) {
+            QFile f(scripts.filePath("script"));
+            if (!f.open(QIODevice::WriteOnly) || f.write(text.toUtf8()) <= 0)
+                return false;
+            f.close();
+            return QProcess::execute(program, args + QStringList{f.fileName()}) == 0;
+        };
+        const QStringList python{"-I", "-c", "import sys; compile(open(sys.argv[1]).read(), 'x', 'exec')"};
+        ARENTO_ASSERT(valid(pinCheckScript(), "python3", python) && valid(screenTimeScript(), "python3", python), "Beheerdersscripts: Python");
+        ARENTO_ASSERT(valid(kioskScript(), "sh", {"-n"}) && valid(safeModeScript(), "sh", {"-n"}), "Beheerdersscripts: shell");
+        // update-grub (and so every kernel update) stops at the first script that fails
+        QFile menu(scripts.filePath("menu"));
+        ARENTO_ASSERT(menu.open(QIODevice::WriteOnly) && menu.write(safeModeScript().toUtf8()) > 0, "Veilige modus: script bewaren");
+        menu.close();
+        ARENTO_ASSERT(QProcess::execute("sh", {menu.fileName()}) == 0, "Veilige modus: het startmenu mislukt nooit door dit script");
+        const QString limits = "import sys, datetime as d\nns = {'__name__': 'x'}\nexec(sys.argv[1], ns)\nv = ns['verdict']\nt = lambda h, m: d.datetime(2026, 1, 1, h, m)\n"
+                               "sys.exit(0 if (v(0, 8, 19, 1, t(18, 55)), v(0, 8, 19, 1, t(19, 0)), v(60, 0, 0, 59, t(1, 1)), v(0, 20, 6, 1, t(23, 0)), v(0, 0, 0, 9, t(1, 1))) == (5, 0, 1, 420, None) else 1)";
+        ARENTO_ASSERT(QProcess::execute("python3", {"-I", "-c", limits, screenTimeScript()}) == 0, "Schermtijd: minuten die over zijn");
+    }
+
+    // ---- Functies van de apps ----
+    {
+        using namespace AppConnect;
+        const auto word = [](int line, int number, int left, const QString &text) {
+            return QString("5\t1\t1\t1\t%1\t%2\t%3\t%4\t50\t20\t90\t%5\n").arg(line).arg(number).arg(left).arg(line * 10).arg(text);
+        };
+        const QString tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n" + word(1, 1, 0, "Mail") + word(1, 2, 60, "jan@voorbeeld.be")
+                            + word(2, 1, 0, "Bel") + word(2, 2, 60, "0470") + word(2, 3, 120, "12") + word(2, 4, 180, "34") + word(2, 5, 240, "56") + word(3, 1, 0, "Kamer") + word(3, 2, 60, "12");
+        ARENTO_ASSERT(sensitiveRects(tsv).size() == 5 && sensitiveRects(tsv).first() == QRect(57, 7, 56, 26), "Gevoelige tekst: adres en telefoonnummer, geen kamernummer");
+        ARENTO_ASSERT(urlAt("zie https://arento.example/a. Klaar", 6) == "https://arento.example/a" && urlAt("zie https://arento.example/a. Klaar", 1).isEmpty()
+                          && urlAt("zie https://arento.example/a. Klaar", 28).isEmpty(), "Terminal: webadres onder de aanwijzer");
+        const auto cards = parseVCards("BEGIN:VCARD\r\nFN:Jan Pe\r\n eters\r\nitem1.EMAIL;TYPE=home:jan@voorbeeld.be\r\nTEL:+32 1\r\nEND:VCARD\r\nBEGIN:VCARD\r\nTEL:1\r\nEND:VCARD\r\n");
+        ARENTO_ASSERT(cards.size() == 1 && cards.first().name == "Jan Peeters" && cards.first().email == "jan@voorbeeld.be" && cards.first().phone == "+32 1", "Contacten: vCard lezen");
+        ARENTO_ASSERT(cardDavText("<d:m xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:carddav\"><c:address-data>BEGIN:VCARD\nFN:A\nEND:VCARD</c:address-data></d:m>").contains("FN:A"), "Contacten: CardDAV lezen");
+        const FrameLog log = parseMangoHudLog("os,cpu\nDebian,x\nfps,frametime,cpu_load\n100,10,1\n100,10,1\n50,20,1\n");
+        ARENTO_ASSERT(qRound(log.average) == 75 && qRound(log.low) == 50 && parseMangoHudLog("leeg").average == 0, "Games: gemiddelde en laagste 1 procent");
+        ARENTO_ASSERT(airQualityText(R"({"current":{"european_aqi":35,"grass_pollen":60,"birch_pollen":0}})") == "Luchtkwaliteit: 35 (redelijk)  •  Pollen: gras (veel)"
+                          && airQualityText("{}").isEmpty() && uvText(7).contains("hoog"), "Weer: lucht, pollen en uv");
+        const QByteArray rated = R"({"content_rating_details":{"en_US":{"categories":[{"id":"social","level":"intense"},{"id":"violence","level":"moderate"},{"id":"drugs","level":"none"}]}}})";
+        ARENTO_ASSERT(strongestContent(rated) == "moderate" && strongestContent("{}").isNull(), "Store: leeftijd uit Flathub");
+        ARENTO_ASSERT(steamCover("/geen", "../x").isEmpty() && isRawPhoto("/a/foto.CR2") && !isRawPhoto("/a/foto.jpg"), "Hoezen en RAW-foto's");
+        QImage photo(40, 40, QImage::Format_ARGB32), cut(40, 40, QImage::Format_ARGB32);
+        photo.fill(Qt::blue);
+        cut.fill(Qt::transparent);
+        cut.setPixelColor(5, 5, Qt::red);
+        const QImage white = composeBackdrop(photo, cut, Backdrop::White), soft = composeBackdrop(photo, cut, Backdrop::Blurred);
+        ARENTO_ASSERT(white.pixelColor(20, 20) == QColor(Qt::white) && white.pixelColor(5, 5) == QColor(Qt::red) && soft.pixelColor(20, 20).blue() > 240, "Foto's: achtergrond vervangen");
+
+        using Assist::VoiceAction;
+        ARENTO_ASSERT(Assist::voiceAction("Toon nummers.").kind == VoiceAction::Grid && Assist::voiceAction("Vijf").number == 5 && Assist::voiceAction("klik op 3").text == "click"
+                          && Assist::voiceAction("Typ Hallo daar").text == "Hallo daar" && Assist::voiceAction("druk op enter").text == "Return"
+                          && Assist::voiceAction("mooi weer vandaag").kind == VoiceAction::None, "Spraaktoegang: opdrachten");
+        ARENTO_ASSERT(Assist::gridPart(QRect(0, 0, 100, 100), 1).topLeft() == QPoint(0, 0) && Assist::gridPart(QRect(0, 0, 100, 100), 9).bottomRight() == QPoint(99, 99), "Spraaktoegang: raster");
+    }
+
+    // ---- Leesbare kleuren in het donkere thema ----
+    {
+        const bool wasDark = FluentChrome::isDarkTheme();
+        FluentChrome::setDarkTheme(true);
+        QWidget window;
+        auto *box = new QVBoxLayout(&window);
+        auto *grey = new QLabel("<span style='color:#71717a;'>Uitleg</span>", &window);
+        grey->setStyleSheet("font-size: 11px; color: #0067c0;");
+        auto *badge = new QLabel("Nieuw", &window);
+        auto *clear = new QLabel("Tip", &window);
+        clear->setStyleSheet("color: #71717a; border: none; background: transparent;");
+        badge->setStyleSheet("background: #e0f2fe; color: #0067c0;");
+        auto *next = new QPushButton(QString(QChar(0x23ED)), &window);
+        next->setToolTip("Volgende");
+        for (QWidget *w : {static_cast<QWidget *>(grey), static_cast<QWidget *>(badge), static_cast<QWidget *>(clear), static_cast<QWidget *>(next)})
+            box->addWidget(w);
+        window.show();
+        ARENTO_ASSERT(!grey->text().contains("#71717a") && !grey->styleSheet().contains("#0067c0"), "Donker thema: grijze en blauwe tekst wordt lichter");
+        ARENTO_ASSERT(!clear->styleSheet().contains("#71717a"), "Donker thema: een doorzichtige achtergrond telt niet als eigen achtergrond");
+        ARENTO_ASSERT(badge->styleSheet().contains("color: #0067c0"), "Donker thema: tekst op een eigen lichte achtergrond blijft");
+        ARENTO_ASSERT(next->text().isEmpty() && !next->icon().isNull() && next->accessibleName() == "Volgende", "Mediaknop: getekend pictogram met een naam");
+        FluentChrome::setDarkTheme(false);
+        ARENTO_ASSERT(grey->text().contains("#71717a") && grey->styleSheet().contains("#0067c0"), "Licht thema: de gewone kleuren komen terug");
+        FluentChrome::setDarkTheme(wasDark);
+        SearchPopup search;
+        search.setDarkTheme(false);
+        const QImage picture = search.grab().toImage();
+        ARENTO_ASSERT(picture.pixelColor(picture.width() / 3, picture.height() - 40).alpha() > 200, "Zoeken: geen gat in het venster");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

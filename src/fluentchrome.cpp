@@ -19,10 +19,105 @@
 #include <QProcess>
 #include <QStandardPaths>
 #include <QSettings>
+#include <QAbstractButton>
+#include <QPixmap>
+#include <QPolygonF>
+#include <QIcon>
+#include <QRegularExpression>
 
 namespace {
 
 bool g_darkTheme = false;
+
+// Text colours that were chosen for a light window, and the same colour for a dark one
+struct InkPair { const char *light; const char *dark; };
+constexpr InkPair kInks[] = {
+    {"#71717a", "#a9a9b1"}, {"#52525b", "#b9b9c1"}, {"#64748b", "#a3b1c5"},
+    {"#0067c0", "#62cbfe"}, {"#16a34a", "#5fd08a"}, {"#dc2626", "#ff9a98"},
+};
+
+QString inkFor(QString text, bool dark)
+{
+    for (const InkPair &ink : kInks) {
+        const QString from = QLatin1String(dark ? ink.light : ink.dark), to = QLatin1String(dark ? ink.dark : ink.light);
+        if (text.contains(from)) // "color:", not "background-color:"
+            text.replace(QRegularExpression("(?<![-\\w])color:\\s*" + from), "color: " + to);
+    }
+    return text;
+}
+
+// The media symbols are missing in the interface font, and an emoji font draws them in colour
+QIcon mediaIcon(QChar symbol, const QColor &ink)
+{
+    QPixmap pm(32, 32);
+    pm.setDevicePixelRatio(2);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(ink);
+    const auto triangle = [&p](qreal x, qreal w) { p.drawPolygon(QPolygonF() << QPointF(x, 3) << QPointF(x + w, 8) << QPointF(x, 13)); };
+    switch (symbol.unicode()) {
+    case 0x23EE: // previous
+        p.translate(16, 0);
+        p.scale(-1, 1);
+        [[fallthrough]];
+    case 0x23ED: // next
+        triangle(3, 8);
+        p.drawRect(QRectF(11.5, 3, 1.7, 10));
+        break;
+    case 0x23EF: // play or pause
+        triangle(1.5, 6.5);
+        p.drawRect(QRectF(10, 3, 1.7, 10));
+        p.drawRect(QRectF(13, 3, 1.7, 10));
+        break;
+    case 0x23F9: // stop
+        p.drawRoundedRect(QRectF(3.5, 3.5, 9, 9), 1, 1);
+        break;
+    default:
+        return {};
+    }
+    p.end();
+    return QIcon(pm);
+}
+
+void adaptInk(QWidget *w, bool dark)
+{
+    auto *label = qobject_cast<QLabel *>(w);
+    auto *button = qobject_cast<QAbstractButton *>(w);
+    if (!label && !button)
+        return;
+    static const QRegularExpression ownBackground(QStringLiteral("background(-color)?:\\s*+(?!transparent|none|rgba)"));
+    const QString sheet = w->styleSheet();
+    if (!sheet.isEmpty() && !sheet.contains(ownBackground)) {
+        const QString fixed = inkFor(sheet, dark);
+        if (fixed != sheet)
+            w->setStyleSheet(fixed);
+    }
+    if (label && label->textFormat() != Qt::PlainText && label->text().contains(QLatin1String("color:"))) {
+        const QString fixed = inkFor(label->text(), dark);
+        if (fixed != label->text())
+            label->setText(fixed);
+    }
+    if (!button)
+        return;
+    QChar symbol(button->property("arentoMediaSymbol").toUInt());
+    if (symbol.isNull() && button->text().size() == 1) {
+        const QChar first = button->text().at(0);
+        if (mediaIcon(first, Qt::black).isNull())
+            return;
+        symbol = first;
+        button->setProperty("arentoMediaSymbol", uint(first.unicode()));
+        if (button->accessibleName().isEmpty())
+            button->setAccessibleName(button->toolTip());
+        button->setText(QString());
+    }
+    if (!symbol.isNull()) {
+        const bool onDark = dark || sheet.contains(QLatin1String("color: white"));
+        button->setIcon(mediaIcon(symbol, onDark ? QColor("#f3f3f3") : QColor("#1a1a1a")));
+        button->setIconSize(QSize(16, 16));
+    }
+}
 
 class FluentDialogTitleBar : public QWidget
 {
@@ -184,6 +279,8 @@ protected:
                     Acrylic::enableCompositorBlur(menu, 8);
             } else if (auto *dlg = qobject_cast<QDialog *>(watched)) {
                 FluentChrome::decorateDialog(dlg, g_darkTheme);
+            } else if (auto *w = qobject_cast<QWidget *>(watched)) {
+                adaptInk(w, g_darkTheme);
             }
         }
         return QObject::eventFilter(watched, event);
@@ -212,7 +309,59 @@ void install(QApplication *app)
 
 void setDarkTheme(bool dark)
 {
+    const bool changed = g_darkTheme != dark;
     g_darkTheme = dark;
+    if (changed && qApp && globalFilter()) {
+        for (QWidget *w : QApplication::allWidgets())
+            adaptInk(w, dark);
+    }
+}
+
+QString controlQss(bool dark, const QColor &accent)
+{
+    // The arrow and the check mark are small pictures: a style sheet can only point at a file
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + QStringLiteral("/arento");
+    const auto picture = [&dir](const QString &name, const QPolygonF &line, const QColor &ink) {
+        const QString path = dir + '/' + name + ink.name().mid(1) + QStringLiteral(".png");
+        if (!QFile::exists(path)) {
+            QDir().mkpath(dir);
+            QPixmap pm(24, 24);
+            pm.fill(Qt::transparent);
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(QPen(ink, 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.drawPolyline(line);
+            p.end();
+            if (!pm.save(path, "PNG"))
+                return QString();
+        }
+        return path;
+    };
+    const QString arrow = picture("control-arrow-", QPolygonF() << QPointF(5, 9) << QPointF(12, 16) << QPointF(19, 9), dark ? QColor("#cfcfcf") : QColor("#5f5f5f"));
+    const QString check = picture("control-check-", QPolygonF() << QPointF(5, 12) << QPointF(10, 17) << QPointF(19, 7), accent.lightness() > 140 ? QColor("#000000") : QColor("#ffffff"));
+    QString qss = QStringLiteral(
+        "QSlider:horizontal { min-height: 22px; }"
+        "QSlider:vertical { min-width: 22px; }"
+        "QSlider::groove:horizontal { height: 4px; border-radius: 2px; background: %2; }"
+        "QSlider::groove:vertical { width: 4px; border-radius: 2px; background: %2; }"
+        "QSlider::sub-page:horizontal, QSlider::add-page:vertical { border-radius: 2px; background: %1; }"
+        "QSlider::sub-page:disabled, QSlider::add-page:vertical:disabled { background: %2; }"
+        "QSlider::handle { background: %1; border: 4px solid %3; border-radius: 9px; width: 10px; height: 10px; }"
+        "QSlider::handle:horizontal { margin: -7px 0; }"
+        "QSlider::handle:vertical { margin: 0 -7px; }"
+        "QSlider::handle:disabled { background: %2; }"
+        "QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 22px; border: none; background: transparent; }"
+        "QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid %4; border-radius: 4px; background: %5; }"
+        "QCheckBox::indicator:checked { background: %1; border-color: %1; }"
+        "QCheckBox::indicator:disabled { border-color: %2; }"
+        "QPushButton#secondaryBtn { background: %6; border: 1px solid %7; border-radius: 4px; padding: 6px 12px; }")
+        .arg(accent.name(), dark ? "#8a8a8a" : "#9a9a9a", dark ? "#454545" : "#ffffff", dark ? "#9a9a9a" : "#868686",
+             dark ? "#272727" : "#f6f6f6", dark ? "#2d2d2d" : "#fbfbfb", dark ? "#404040" : "#d6d6d6");
+    if (!arrow.isEmpty())
+        qss += QStringLiteral("QComboBox::down-arrow { image: url(\"%1\"); width: 12px; height: 12px; }").arg(arrow);
+    if (!check.isEmpty())
+        qss += QStringLiteral("QCheckBox::indicator:checked { image: url(\"%1\"); }").arg(check);
+    return qss;
 }
 
 bool isDarkTheme()

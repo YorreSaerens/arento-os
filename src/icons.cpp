@@ -708,6 +708,7 @@ static QIcon snipScissors(int size, const QColor &ink)
 
 QIcon forAppId(const QString &id, int sz)
 {
+    const QColor blue("#2b8fe0"); // readable on a light and on a dark taskbar
     if (id == "settings") return settings(sz);
     if (id == "taskmgr") return taskManager(sz);
     if (id == "explorer") return explorer(sz);
@@ -718,22 +719,21 @@ QIcon forAppId(const QString &id, int sz)
     if (id == "paint") return paint(sz);
     if (id == "store") return store(sz);
     if (id == "onlyoffice") return fileDoc(sz);
-    if (id == "photos") return fluentGlyph("image", sz, QColor("#0067c0"));
-    if (id == "clock") return fluentGlyph("clock", sz, QColor("#0067c0"));
-    if (id == "snip") return snipScissors(sz, QColor("#0067c0"));
+    if (id == "photos") return fluentGlyph("image", sz, blue);
+    if (id == "clock") return fluentGlyph("clock", sz, blue);
+    if (id == "snip") return snipScissors(sz, blue);
     if (id == "recorder") return fluentGlyph("mic", sz, QColor("#dc2626"));
     if (id == "disks") return diskDrive(sz);
-    if (id == "devicemanager") return fluentGlyph("usb", sz, QColor("#0067c0"));
-    if (id == "winver") return fluentGlyph("info", sz, QColor("#0067c0"));
-    if (id == "eventviewer") return fluentGlyph("clipboard", sz, QColor("#0067c0"));
+    if (id == "devicemanager") return fluentGlyph("usb", sz, blue);
+    if (id == "winver") return fluentGlyph("info", sz, blue);
+    if (id == "eventviewer") return fluentGlyph("clipboard", sz, blue);
     if (id == "thispc") return thisPc(sz);
-    if (id == "camera") return fluentGlyph("camera", sz, QColor("#0067c0"));
+    if (id == "camera") return fluentGlyph("camera", sz, blue);
     if (id == "trash") return trash(sz);
     if (id == "gaming") return gaming(sz);
     if (id == "security") return privacyShield(sz);
     if (id == "weather") return weather(sz);
     if (id == "contacts") return account(sz);
-    const QColor blue("#0067c0");
     if (id == "drivers") return fluentGlyph("properties", sz, blue);
     if (id == "ai") return fluentGlyph("star", sz, QColor("#7c3aed"));
     if (id == "mediaplayer") return fluentGlyph("run", sz, QColor("#ea580c"));
@@ -742,9 +742,10 @@ QIcon forAppId(const QString &id, int sz)
     if (id == "phonelink") return fluentGlyph("phone", sz, blue);
     if (id == "rdp") return fluentGlyph("cast", sz, blue);
     if (id == "eventviewer") return fluentGlyph("details", sz, blue);
-    if (id == "services") return fluentGlyph("settings", sz, QColor("#52525b"));
+    if (id == "services") return fluentGlyph("settings", sz, QColor("#7a7a84"));
     if (id == "crashes") return fluentGlyph("info", sz, QColor("#dc2626"));
     if (id == "feedback") return fluentGlyph("edit", sz, blue);
+    if (id == "recovery") return fluentGlyph("clock", sz, QColor("#0d9488"));
     if (id == "tips") return fluentGlyph("apps", sz, QColor("#ca8a04"));
     return folder(sz);
 }

@@ -1,4 +1,5 @@
 #include "gaming.h"
+#include "appconnect.h"
 #include <memory>
 #include "asyncproc.h"
 #include "acrylic.h"
@@ -183,7 +184,7 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
         sub->setStyleSheet("font-size: 11px; color: #71717a;");
         vl->addWidget(sub);
 
-        auto *chkDxvk = new QCheckBox("DXVK / VKD3D (DirectX \u2192 Vulkan) & Esync/Fsync inschakelen", &dlg);
+        auto *chkDxvk = new QCheckBox("DXVK / VKD3D (DirectX \u2192 Vulkan) en Esync/Fsync inschakelen", &dlg);
         chkDxvk->setChecked(useDxvk);
         const StackStatus st = probeGamingStack();
         auto *chkProton = new QCheckBox(
@@ -200,7 +201,7 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
         vl->addWidget(chkShortcut);
 
         if (st.hasWinetricks) {
-            auto *wtBtn = new QPushButton("Winetricks: DXVK, VKD3D, VC++ & Corefonts installeren", &dlg);
+            auto *wtBtn = new QPushButton("Winetricks: DXVK, VKD3D, VC++ en Corefonts installeren", &dlg);
             wtBtn->setStyleSheet("QPushButton { background: #27272a; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 6px; padding: 6px 10px; font-size: 11px; }");
             QObject::connect(wtBtn, &QPushButton::clicked, &dlg, [prefixDir, wtBtn] {
                 wtBtn->setEnabled(false);
@@ -303,7 +304,10 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
             program = "gamescope";
         }
     }
-    if (useMh) {
+    const bool measure = cfg.value("gaming/fpsLog", false).toBool() && !QStandardPaths::findExecutable("mangohud").isEmpty();
+    if (measure && QDir().mkpath(AppConnect::frameLogFolder()))
+        env.insert("MANGOHUD_CONFIG", "read_cfg,autostart_log=5,output_folder=" + AppConnect::frameLogFolder() + (useMh ? "" : ",no_display"));
+    if (useMh || measure) {
         args.prepend(program);
         program = "mangohud";
     }

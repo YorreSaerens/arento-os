@@ -85,6 +85,9 @@ struct GvfsMountInfo {
     QString scheme;
 };
 QStringList supportedGvfsSchemes();
+
+// Encrypted partitions without an opened volume, from "lsblk -J -o NAME,PATH,FSTYPE"
+QStringList lockedVolumes(const QByteArray &lsblkJson);
 // The user name belongs in the URI: gio takes it from there
 QString gvfsUriWithUser(const QString &uri, const QString &user);
 // Runs `gio mount`, answering its prompts with user and password; done(mounted) reports the result

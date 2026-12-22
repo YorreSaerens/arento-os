@@ -51,6 +51,8 @@ protected:
 
 private:
     void renderImage();
+    void showPhoto(const QString &path, const QPixmap &pm);
+    void editBackground(int backdrop); // AppConnect::Backdrop
     void stepImage(int delta);
     void deleteCurrent();
     void showEmptyState();

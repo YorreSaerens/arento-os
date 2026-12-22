@@ -51,9 +51,9 @@ lightdm-gtk-greeter
 plymouth
 plymouth-themes
 shim-signed
-grub-efi-amd64
+grub-efi-amd64-bin
+grub2-common
 grub-efi-amd64-signed
-grub-pc
 grub-pc-bin
 efibootmgr
 os-prober
@@ -89,7 +89,9 @@ install -d -m 755 config/includes.chroot/usr/local/bin \
          config/includes.chroot/etc/xdg/arento/labwc \
          config/includes.chroot/etc/lightdm/lightdm.conf.d
 install -m 755 "${REPO_DIR}/session/arento-wayland-session" config/includes.chroot/usr/local/bin/arento-wayland-session
+install -m 755 "${REPO_DIR}/session/arento-game-session" config/includes.chroot/usr/local/bin/arento-game-session
 install -m 644 "${REPO_DIR}/session/arento-wayland.desktop" config/includes.chroot/usr/share/wayland-sessions/arento-wayland.desktop
+install -m 644 "${REPO_DIR}/session/arento-gaming.desktop" config/includes.chroot/usr/share/wayland-sessions/arento-gaming.desktop
 install -m 644 "${REPO_DIR}/session/labwc-rc.xml" config/includes.chroot/etc/xdg/arento/labwc/rc.xml
 
 install -m 755 "${REPO_DIR}/build-iso-bin/arento" config/includes.chroot/usr/local/bin/arento

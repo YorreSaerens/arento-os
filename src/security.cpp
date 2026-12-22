@@ -427,7 +427,7 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
 
     // Card 4: Disk Encryption (LUKS2 / TPM 2.0 + Recovery Key via systemd-cryptenroll)
     grid->addWidget(makeSecCard("\U0001F512", "Apparaatversleuteling (LUKS2 / TPM2)", m_encStatus,
-        "TPM2 & Herstelsleutel beheren...", [this] {
+        "TPM2 en herstelsleutel beheren...", [this] {
             // The volumes come from the last status refresh: no waiting on lsblk here, and no
             // callback that could open a dialog after the window has been closed
             if (!m_luksDevs.isEmpty() && !QFileInfo::exists(m_luksDevs.first()))

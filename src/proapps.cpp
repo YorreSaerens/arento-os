@@ -1,11 +1,16 @@
 #include "proapps.h"
+#include <algorithm>
 #include "asyncproc.h"
+#include "appconnect.h"
 #include "appextras.h"
+#include <QDialog>
+#include <QDialogButtonBox>
 #include "proapps2.h"
 #include <QComboBox>
 #include <QLocale>
 #include <QSplitter>
 #include <QVBoxLayout>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
 #include <QLineEdit>
@@ -80,7 +85,7 @@ WeatherApp::WeatherApp(QWidget *parent) : QWidget(parent)
     m_daysList = new QListWidget(this);
     vl->addWidget(m_daysList, 1);
 
-    m_status = new QLabel("Bron: wttr.in (zonder trackers)", this);
+    m_status = new QLabel("Bron: wttr.in en open-meteo.com (zonder trackers)", this);
     m_status->setStyleSheet("font-size: 11px; color: #71717a;");
     vl->addWidget(m_status);
 
@@ -91,6 +96,27 @@ WeatherApp::WeatherApp(QWidget *parent) : QWidget(parent)
 }
 
 void WeatherApp::setDarkTheme(bool dark) { m_dark = dark; setStyleSheet(proAppQss("WeatherApp", dark)); }
+
+static QString weatherCodeToDutch(int code)
+{
+    switch (code) {
+    case 113: return "Zonnig";
+    case 116: return "Licht bewolkt";
+    case 119: case 122: return "Bewolkt";
+    case 143: case 248: case 260: return "Mistig";
+    case 176: case 353: case 356: case 359: return "Buien";
+    case 263: case 266: return "Motregen";
+    case 293: case 296: return "Lichte regen";
+    case 299: case 302: return "Regen";
+    case 305: case 308: return "Zware regen";
+    case 185: case 281: case 284: case 311: case 314: return "IJzel";
+    case 182: case 317: case 320: case 362: case 365: return "Natte sneeuw";
+    case 179: case 227: case 230: case 323: case 326: case 329: case 332: case 335: case 338: case 368: case 371: return "Sneeuw";
+    case 350: case 374: case 377: return "Hagel";
+    case 200: case 386: case 389: case 392: case 395: return "Onweer";
+    default: return {};
+    }
+}
 
 WeatherApp::ForecastSummary WeatherApp::parseWttrJson(const QByteArray &json)
 {
@@ -105,7 +131,16 @@ WeatherApp::ForecastSummary WeatherApp::parseWttrJson(const QByteArray &json)
         fs.windKmph   = c.value("windspeedKmph").toString("--");
         const QJsonArray desc = c.value("weatherDesc").toArray();
         if (!desc.isEmpty()) fs.condition = desc.first().toObject().value("value").toString();
+        // The description is English; the number next to it says the same thing
+        const QString dutch = weatherCodeToDutch(c.value("weatherCode").toString().toInt());
+        if (!dutch.isEmpty()) fs.condition = dutch;
+        bool ok = false;
+        const int uv = c.value("uvIndex").toString().toInt(&ok);
+        fs.uvIndex = ok ? uv : -1;
     }
+    const QJsonObject area = root.value("nearest_area").toArray().first().toObject();
+    fs.latitude = area.value("latitude").toString();
+    fs.longitude = area.value("longitude").toString();
     for (const auto &v : root.value("weather").toArray()) {
         const QJsonObject d = v.toObject();
         fs.dailyLines << QString("%1   •   Min %2°C / Max %3°C   •   Zonuren: %4u")
@@ -131,7 +166,21 @@ void WeatherApp::fetchWeather()
         }
         const auto fs = parseWttrJson(out.toUtf8());
         self->m_bigTemp->setText(QString("<b style='font-size:36px;'>%1°C</b>  <span style='font-size:16px;'>%2</span>").arg(fs.tempC, fs.condition.toHtmlEscaped()));
-        self->m_details->setText(QString("Gevoelstemperatuur: %1°C  •  Luchtvochtigheid: %2%  •  Wind: %3 km/u").arg(fs.feelsLikeC, fs.humidity, fs.windKmph));
+        const QString details = QString("Gevoelstemperatuur: %1°C  •  Luchtvochtigheid: %2%  •  Wind: %3 km/u").arg(fs.feelsLikeC, fs.humidity, fs.windKmph)
+                                + (fs.uvIndex < 0 ? QString() : "  •  " + AppConnect::uvText(fs.uvIndex));
+        self->m_details->setText(details);
+        bool lat = false, lon = false;
+        const double y = fs.latitude.toDouble(&lat), x = fs.longitude.toDouble(&lon);
+        if (lat && lon) {
+            AsyncProc::run("curl", {"-fsSL", "--proto", "=https", "--max-time", "10",
+                                    QString("https://air-quality-api.open-meteo.com/v1/air-quality?latitude=%1&longitude=%2"
+                                            "&current=european_aqi,grass_pollen,birch_pollen,alder_pollen,mugwort_pollen").arg(y, 0, 'f', 2).arg(x, 0, 'f', 2)},
+                           self, [self, details, city](int airCode, const QString &json, const QString &) {
+                const QString air = airCode == 0 ? AppConnect::airQualityText(json.toUtf8()) : QString();
+                if (self && !air.isEmpty() && self->m_details->text() == details) // no newer place meanwhile
+                    self->m_details->setText(details + "\n" + air);
+            });
+        }
         self->m_daysList->clear();
         self->m_daysList->addItems(fs.dailyLines);
         self->m_status->setText("Bijgewerkt voor " + city);
@@ -170,13 +219,22 @@ ContactsApp::ContactsApp(QWidget *parent) : QWidget(parent)
     form->addRow("Notities:", m_notes);
     right->addLayout(form);
 
-    auto *btns = new QHBoxLayout();
-    auto *saveBtn = new QPushButton("Opslaan / Toevoegen", this);
+    auto *btns = new QGridLayout(); // two rows: four buttons do not fit next to each other
+    auto *saveBtn = new QPushButton("Opslaan", this);
     saveBtn->setObjectName("primaryBtn");
-    auto *vcfBtn = new QPushButton("Exporteer .vcf", this);
-    btns->addWidget(saveBtn);
-    btns->addWidget(vcfBtn);
-    btns->addStretch();
+    auto *vcfBtn = new QPushButton("Exporteren…", this);
+    btns->addWidget(saveBtn, 0, 0);
+    btns->addWidget(vcfBtn, 1, 0);
+    auto *importBtn = new QPushButton("Importeren…", this);
+    btns->addWidget(importBtn, 1, 1);
+    connect(importBtn, &QPushButton::clicked, this, [this] {
+        QFile f(QFileDialog::getOpenFileName(this, "Contacten importeren", QDir::homePath(), "vCard (*.vcf)"));
+        if (!f.fileName().isEmpty() && f.open(QIODevice::ReadOnly))
+            importCards(QString::fromUtf8(f.readAll()));
+    });
+    auto *davBtn = new QPushButton("Ophalen van een server…", this);
+    btns->addWidget(davBtn, 0, 1);
+    connect(davBtn, &QPushButton::clicked, this, &ContactsApp::fetchCardDav);
     right->addLayout(btns);
 
     m_status = new QLabel("Lokaal opgeslagen in ~/.local/share/arento/contacts.json", this);
@@ -265,6 +323,72 @@ void ContactsApp::saveContacts()
     QDir().mkpath(dir);
     QFile f(dir + "/contacts.json");
     if (f.open(QIODevice::WriteOnly)) f.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
+}
+
+void ContactsApp::importCards(const QString &vcards)
+{
+    int added = 0, changed = 0;
+    for (const auto &card : AppConnect::parseVCards(vcards)) {
+        auto same = std::find_if(m_contacts.begin(), m_contacts.end(), [&card](const Contact &c) { return c.name.compare(card.name, Qt::CaseInsensitive) == 0; });
+        if (same == m_contacts.end()) {
+            m_contacts.append({card.name, card.email, card.phone, QString()});
+            ++added;
+        } else if ((!card.email.isEmpty() && same->email != card.email) || (!card.phone.isEmpty() && same->phone != card.phone)) {
+            if (!card.email.isEmpty())
+                same->email = card.email;
+            if (!card.phone.isEmpty())
+                same->phone = card.phone;
+            ++changed;
+        }
+    }
+    saveContacts();
+    refreshList();
+    m_status->setText(QString("%1 contacten toegevoegd, %2 bijgewerkt").arg(added).arg(changed));
+}
+
+void ContactsApp::fetchCardDav()
+{
+    QSettings cfg("Arento", "ArentoOS");
+    QDialog dlg(this);
+    dlg.setWindowTitle("Contacten ophalen (CardDAV)");
+    auto *form = new QFormLayout(&dlg);
+    auto *url = new QLineEdit(cfg.value("contacts/davUrl").toString(), &dlg);
+    url->setPlaceholderText("https://cloud.voorbeeld.be/remote.php/dav/addressbooks/users/naam/contacts/");
+    url->setMinimumWidth(420);
+    auto *user = new QLineEdit(cfg.value("contacts/davUser").toString(), &dlg);
+    auto *password = new QLineEdit(&dlg);
+    password->setEchoMode(QLineEdit::Password);
+    form->addRow("Adres van het adresboek", url);
+    form->addRow("Gebruikersnaam", user);
+    form->addRow("Wachtwoord", password);
+    form->addRow(new QLabel("Gebruik een app-wachtwoord. Het wordt niet bewaard. Contacten worden alleen opgehaald, niet teruggestuurd.", &dlg));
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    form->addRow(buttons);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    const QUrl address(url->text().trimmed(), QUrl::StrictMode);
+    if (!address.isValid() || address.scheme() != QLatin1String("https") || address.host().isEmpty()) {
+        m_status->setText("Het adres moet met https:// beginnen.");
+        return;
+    }
+    cfg.setValue("contacts/davUrl", address.toString());
+    cfg.setValue("contacts/davUser", user->text());
+    // The password goes through stdin, so it is not visible in the list of processes
+    QString login = user->text() + ':' + password->text();
+    login.replace('\\', "\\\\").replace('"', "\\\"").remove('\n').remove('\r');
+    m_status->setText("Contacten ophalen...");
+    AsyncProc::run("curl", {"-fsS", "--proto", "=https", "--max-time", "30", "-K", "-", "-X", "REPORT", "-H", "Depth: 1", "-H", "Content-Type: application/xml; charset=utf-8",
+                            "--data", "<?xml version=\"1.0\"?><c:addressbook-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:carddav\"><d:prop><c:address-data/></d:prop></c:addressbook-query>",
+                            "--", address.toString(QUrl::FullyEncoded)},
+                   this, [this](int code, const QString &xml, const QString &) {
+        const QString cards = code == 0 ? AppConnect::cardDavText(xml.toUtf8()) : QString();
+        if (cards.isEmpty())
+            m_status->setText(code == 0 ? "Er staan geen contacten op dit adres." : "Ophalen is niet gelukt. Controleer het adres, de naam en het wachtwoord.");
+        else
+            importCards(cards);
+    }, 35000, "user = \"" + login.toUtf8() + "\"\n");
 }
 
 void ContactsApp::refreshList()

@@ -24,6 +24,8 @@ public:
         QString humidity;
         QString windKmph;
         QStringList dailyLines;
+        int uvIndex = -1;
+        QString latitude, longitude; // of the place that was found
     };
     static ForecastSummary parseWttrJson(const QByteArray &json);
 
@@ -58,6 +60,8 @@ private:
     void loadContacts();
     void saveContacts();
     void refreshList();
+    void importCards(const QString &vcards);
+    void fetchCardDav();
 
     QLineEdit *m_search = nullptr;
     QListWidget *m_list = nullptr;

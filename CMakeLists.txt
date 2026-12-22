@@ -38,6 +38,9 @@ add_library(arento_core STATIC
     src/systemtools.cpp
     src/assist.cpp
     src/shellextras.cpp
+    src/devicesettings.cpp
+    src/accesssettings.cpp
+    src/appconnect.cpp
     src/settings.h
     src/systemdepth.cpp
     src/systemdepth.h

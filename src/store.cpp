@@ -1,5 +1,8 @@
 #include "store.h"
 #include "storepro.h"
+#include "accesssettings.h"
+#include "appconnect.h"
+#include "uxoobe.h"
 #include <memory>
 #include "icons.h"
 #include "asyncproc.h"
@@ -192,7 +195,7 @@ StoreAppV2::StoreAppV2(QWidget *parent)
         bl->setSpacing(3);
         auto *ic = new QLabel(b);
         ic->setAlignment(Qt::AlignCenter);
-        ic->setPixmap(WinIcons::fluentGlyph(items[i].iconKey, 20, QColor("#0067c0")).pixmap(20, 20));
+        ic->setPixmap(WinIcons::fluentGlyph(items[i].iconKey, 20, QColor("#2b8fe0")).pixmap(20, 20));
         ic->setAttribute(Qt::WA_TransparentForMouseEvents);
         auto *tx = new QLabel(items[i].label, b);
         tx->setAlignment(Qt::AlignCenter);
@@ -274,8 +277,28 @@ StoreAppV2::StoreAppV2(QWidget *parent)
     qbl->addWidget(m_queueBar);
     auto *cancelBtn = new QPushButton("Annuleren", m_queueBanner);
     cancelBtn->setStyleSheet("QPushButton { background: rgba(255,255,255,40); color: white; border: none; border-radius: 4px; padding: 5px 12px; }");
+    m_pauseBtn = new QPushButton("Pauzeren", m_queueBanner);
+    m_pauseBtn->setStyleSheet(cancelBtn->styleSheet());
+    connect(m_pauseBtn, &QPushButton::clicked, this, [this] {
+        if (m_queuePaused && !m_queueRunning) {
+            m_queuePaused = false;
+            processQueueNext();
+        } else if (m_queueProc && !m_queuePaused) {
+            m_queuePaused = true;
+            m_pauseBtn->setEnabled(false); // until the running program has stopped
+            m_queueProc->terminate();
+        }
+    });
+    qbl->addWidget(m_pauseBtn);
     connect(cancelBtn, &QPushButton::clicked, this, [this] {
         m_queue.clear();
+        if (m_queuePaused) {
+            m_queuePaused = false;
+            if (!m_queueRunning) {
+                m_queueBanner->hide();
+                return;
+            }
+        }
         m_queueCancelled = true;
         if (m_queueProc)
             m_queueProc->terminate(); // what is already downloaded is used the next time
@@ -437,8 +460,39 @@ void StoreAppV2::launchEntry(const StoreEntry &e)
         QProcess::startDetached(e.bin, {});
 }
 
+void StoreAppV2::checkAge(const StoreEntry &e, const std::function<void()> &ok)
+{
+    const int age = AccessSettings::childAge();
+    if (age <= 0 || !StorePro::isValidFlatpakId(e.flatpakId) || m_ageOk.contains(e.flatpakId)) {
+        ok();
+        return;
+    }
+    AsyncProc::run("curl", {"-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "8", "--", "https://flathub.org/api/v2/appstream/" + e.flatpakId}, this,
+                   [this, e, age, ok](int code, const QString &json, const QString &) {
+        const QString content = code == 0 ? AppConnect::strongestContent(json.toUtf8()) : QString();
+        if (content.isNull()) {
+            emit toastRequested("Arento Store", QString("De leeftijdsgrens van %1 is niet bekend. Vraag een ouder om de app te installeren.").arg(e.name));
+        } else if (StorePro::isAppBlockedForChild(content, age)) {
+            emit toastRequested("Arento Store", QString("%1 is voor %2 jaar en ouder.").arg(e.name).arg(StorePro::oarsMinimumAge(content)));
+        } else {
+            m_ageOk.insert(e.flatpakId);
+            ok();
+        }
+    });
+}
+
 void StoreAppV2::installEntry(const StoreEntry &e, QProgressBar *bar, QLabel *statusLbl, QPushButton *actionBtn)
 {
+    if (AccessSettings::childAge() > 0 && StorePro::isValidFlatpakId(e.flatpakId) && !m_ageOk.contains(e.flatpakId)) {
+        const QPointer<QProgressBar> b(bar);
+        const QPointer<QLabel> l(statusLbl);
+        const QPointer<QPushButton> a(actionBtn);
+        checkAge(e, [this, e, b, l, a] {
+            if (b && l && a)
+                installEntry(e, b, l, a);
+        });
+        return;
+    }
     if (!e.flatpakId.isEmpty()) {
         // Real in-app Flatpak installation with live progress bar — no ugly terminal!
         bar->setRange(0, 0); // indeterminate pulse
@@ -817,6 +871,14 @@ void StoreAppV2::showGamingPage()
         scl->addWidget(new QLabel(QString("<b>Jouw verenigde gamebibliotheek (%1)</b>").arg(games.size()), stackCard));
         for (const auto &g : games) {
             auto *grow = new QHBoxLayout();
+            if (g.source == "Steam") {
+                const QPixmap cover(AppConnect::steamCover(g.prefixPath, g.id.section(':', 1)));
+                if (!cover.isNull()) {
+                    auto *art = new QLabel(stackCard);
+                    art->setPixmap(cover.scaled(48, 72, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                    grow->addWidget(art);
+                }
+            }
             grow->addWidget(new QLabel(QString("<b>%1</b>  <span style='color:#71717a;'>[%2]</span>").arg(g.name.toHtmlEscaped(), g.source), stackCard), 1);
             auto *playBtn = new QPushButton(g.source == "Wine" ? "Prefix openen" : "Spelen", stackCard);
             playBtn->setObjectName("primaryBtn");
@@ -1179,6 +1241,9 @@ void StoreAppV2::showDetailPage(const StoreEntry &entry)
     auto *sLoad = new QLabel("Schermafbeeldingen ophalen van Flathub...", shotsRow);
     sLoad->setObjectName("muted");
     srl->addWidget(sLoad);
+    auto *shimmer = new UxOobe::ShimmerSkeletonWidget(4, shotsRow);
+    shimmer->setMinimumWidth(280);
+    srl->addWidget(shimmer);
     srl->addStretch();
     shotsScroll->setWidget(shotsRow);
     scl->addWidget(shotsScroll);
@@ -1315,6 +1380,10 @@ void StoreAppV2::loadPermissionsAsync(const QString &fid, const QList<QCheckBox 
 
 void StoreAppV2::enqueueInstall(const StoreEntry &e)
 {
+    if (AccessSettings::childAge() > 0 && StorePro::isValidFlatpakId(e.flatpakId) && !m_ageOk.contains(e.flatpakId)) {
+        checkAge(e, [this, e] { enqueueInstall(e); });
+        return;
+    }
     // The Flatpak is the identity: a catalog entry and a live Flathub result can be the same app
     const auto keyOf = [](const StoreEntry &s) { return s.flatpakId.isEmpty() ? s.id : s.flatpakId; };
     if (m_queueRunning && m_runningId == keyOf(e)) {
@@ -1326,9 +1395,9 @@ void StoreAppV2::enqueueInstall(const StoreEntry &e)
     }
     m_queue.append(e);
     emit toastRequested("Downloadwachtrij", QString("%1 toegevoegd aan de wachtrij (%2 in totaal).").arg(e.name).arg(m_queue.size()));
-    if (!m_queueRunning)
+    if (!m_queueRunning && !m_queuePaused)
         processQueueNext();
-    else if (m_queueLbl)
+    else if (m_queueLbl && !m_queuePaused)
         m_queueLbl->setText(QString("Installeren... (%1 app(s) in wachtrij)").arg(m_queue.size()));
 }
 
@@ -1343,10 +1412,14 @@ void StoreAppV2::processQueueNext()
     }
     m_queueRunning = true;
     m_queueCancelled = false;
+    m_queuePaused = false;
     const StoreEntry cur = m_queue.takeFirst();
     m_runningId = cur.flatpakId.isEmpty() ? cur.id : cur.flatpakId;
     if (m_queueBanner && m_queueLbl) {
         m_queueLbl->setText(QString("Installeren: %1  (nog %2 in wachtrij)").arg(cur.name).arg(m_queue.size()));
+        m_queueBar->setRange(0, 0);
+        m_pauseBtn->setText("Pauzeren");
+        m_pauseBtn->setEnabled(true);
         m_queueBanner->show();
     }
     auto *proc = new QProcess(this);
@@ -1363,12 +1436,24 @@ void StoreAppV2::processQueueNext()
         refreshInstalledCache();
         if (st == QProcess::NormalExit && code == 0) {
             emit toastRequested("Arento Store", QString("%1 is geïnstalleerd!").arg(cur.name));
+        } else if (m_queuePaused) {
+            m_queue.prepend(cur); // what is already downloaded is used when it continues
         } else if (m_queueCancelled) {
             emit toastRequested("Arento Store", QString("Installatie van %1 is geannuleerd.").arg(cur.name));
         } else {
             const QString why = QString::fromUtf8(proc->readAllStandardError()).trimmed().section('\n', -1);
             emit toastRequested("Arento Store", QString("Installatie van %1 is mislukt. %2").arg(cur.name, why).trimmed());
         }
+        if (m_queuePaused && !m_queue.isEmpty()) {
+            m_queueRunning = false;
+            m_runningId.clear();
+            m_queueLbl->setText(QString("Gepauzeerd (%1 app(s) in wachtrij)").arg(m_queue.size()));
+            m_queueBar->setRange(0, 1);
+            m_pauseBtn->setText("Hervatten");
+            m_pauseBtn->setEnabled(true);
+            return;
+        }
+        m_queuePaused = false;
         processQueueNext();
     });
     if (!StorePro::isValidFlatpakId(cur.flatpakId)) {
@@ -1479,6 +1564,7 @@ void StoreAppV2::loadRemoteDetailsAsync(const StoreEntry &e, QLabel *metaLbl, QL
     // 2. Fetch screenshots & release notes from Flathub API v2
     auto setShotsPlaceholder = [](const QPointer<QWidget> &shotsW, const QString &text) {
         if (!shotsW) return;
+        qDeleteAll(shotsW->findChildren<UxOobe::ShimmerSkeletonWidget *>());
         auto *hl = qobject_cast<QHBoxLayout *>(shotsW->layout());
         if (!hl || hl->count() < 1) return;
         if (auto *lbl = qobject_cast<QLabel *>(hl->itemAt(0)->widget())) {
@@ -1573,6 +1659,7 @@ void StoreAppV2::loadRemoteDetailsAsync(const StoreEntry &e, QLabel *metaLbl, QL
                         [dl, pShots, localFile, loadedShots, onDlDone](int dc, QProcess::ExitStatus) {
                     dl->deleteLater();
                     if (dc == 0 && pShots && QFile::exists(localFile)) {
+                        qDeleteAll(pShots->findChildren<UxOobe::ShimmerSkeletonWidget *>());
                         auto *hl = qobject_cast<QHBoxLayout *>(pShots->layout());
                         if (hl) {
                             if (hl->count() >= 1 && qobject_cast<QLabel *>(hl->itemAt(0)->widget())

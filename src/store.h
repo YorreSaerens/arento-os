@@ -79,6 +79,11 @@ private:
     QList<StoreEntry> m_queue;
     bool m_queueRunning = false;
     QPointer<QProcess> m_queueProc;
+    bool m_queuePaused = false;
+    QPushButton *m_pauseBtn = nullptr;
+    // For a child account: runs ok only when the app fits the age (Gezin en schermtijd)
+    void checkAge(const StoreEntry &e, const std::function<void()> &ok);
+    QSet<QString> m_ageOk;
     bool m_queueCancelled = false;
     QString m_liveSearchQuery; // last query searched live on Flathub
     QString m_runningId; // queue entry being installed right now

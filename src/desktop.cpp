@@ -19,6 +19,7 @@
 #include "popups.h"
 #include "icons.h"
 #include "x11tracker.h"
+#include "appconnect.h"
 #include "taskmanager.h"
 #include "apps.h"
 #include "store.h"
@@ -45,6 +46,7 @@
 #include "systemtools.h"
 #include "assist.h"
 #include "shellextras.h"
+#include "devicesettings.h"
 #include "settingspro.h"
 #include "a11yi18n.h"
 #include "idlelock.h"
@@ -296,6 +298,15 @@ Desktop::Desktop(QWidget *parent)
     connect(m_toastTimer, &QTimer::timeout, m_toast, &QWidget::hide);
 
     // Track clipboard history v2 (Win+V — Text & Images/Screenshots)
+    connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [] {
+        if (!QSettings("Arento", "ArentoOS").value("clipboard/shareWithPhone", false).toBool())
+            return;
+        const QMimeData *data = QApplication::clipboard()->mimeData();
+        // Password managers mark what they copy
+        if (!data || !data->hasText() || data->data("x-kde-passwordManagerHint") == "secret")
+            return;
+        QProcess::startDetached("sh", {"-c", "kdeconnect-cli -a --id-only | while read -r id; do kdeconnect-cli -d \"$id\" --send-clipboard; done"});
+    });
     connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [this] {
         if (!QSettings("Arento", "ArentoOS").value("clipboard/historyEnabled", true).toBool())
             return; // Instellingen > Systeem > Klembord: geschiedenis uitgeschakeld
@@ -895,6 +906,8 @@ Desktop::Desktop(QWidget *parent)
     auto *maintenance = new BackgroundMaintenance(this);
     connect(maintenance, &BackgroundMaintenance::toastRequested, this, &Desktop::showToast);
     connect(new SystemGuard(this), &SystemGuard::toastRequested, this, &Desktop::showToast);
+    connect(new DeviceWatcher(this), &DeviceWatcher::toastRequested, this, &Desktop::showToast);
+    connect(new AccessWatcher(this), &AccessWatcher::toastRequested, this, &Desktop::showToast);
     auto *schedule = new PersonalSchedule(this);
     connect(schedule, &PersonalSchedule::wallpaperWanted, this, &Desktop::setWallpaper);
     connect(schedule, &PersonalSchedule::lockWanted, this, &Desktop::lockScreen);
@@ -911,7 +924,13 @@ Desktop::Desktop(QWidget *parent)
     }
 
     // Opstart-apps, once the taskbar and tray are there to receive them
-    QTimer::singleShot(3000, this, [] { Autostart::startForSession(); });
+    QTimer::singleShot(3000, this, [this] {
+        QFile cmdline("/proc/cmdline");
+        if (cmdline.open(QIODevice::ReadOnly) && cmdline.readAll().contains("arento.safemode=1"))
+            showToast("Veilige modus", "Apps die vanzelf starten zijn nu uit. Start de pc opnieuw op om terug te gaan.");
+        else
+            Autostart::startForSession();
+    });
 }
 
 Desktop::~Desktop()
@@ -4830,7 +4849,7 @@ void Desktop::syncExternalThemes(bool dark)
         if (in.open(QIODevice::ReadOnly | QIODevice::Text)) {
             QString xml = QString::fromUtf8(in.readAll());
             in.close();
-            const QString targetTheme = dark ? "Arento-Dark" : "Arento-Light";
+            const QString targetTheme = AppConnect::windowThemeName(dark);
             xml.replace(QRegularExpression("<theme>\\s*<name>[^<]*</name>"),
                         QString("<theme>\n    <name>%1</name>").arg(targetTheme));
             // Win11 title bar order: app icon + title left, minimise/maximise/close right

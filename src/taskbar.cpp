@@ -82,7 +82,9 @@ static QIcon iconForInternalApp(const QString &appId, const QString &title)
     static const QStringList kKnown = {
         "settings", "taskmgr", "explorer", "browser", "terminal", "calculator", "notepad", "sticky",
         "paint", "store", "onlyoffice", "photos", "clock", "snip", "recorder", "disks", "thispc",
-        "camera", "trash", "gaming", "devicemanager", "eventviewer", "winver"};
+        "camera", "trash", "gaming", "devicemanager", "eventviewer", "winver", "security", "recovery", "weather",
+        "contacts", "drivers", "ai", "mediaplayer", "maps", "mail", "phonelink", "rdp", "services", "crashes",
+        "feedback", "tips"};
     if (kKnown.contains(appId))
         return WinIcons::forAppId(appId, sz);
     if (appId == "settings" || appId == "taskmgr") return WinIcons::settings(sz);
@@ -936,8 +938,8 @@ void Taskbar::fetchLiveWeather()
             if (cur.contains("temperature")) {
                 const int temp = qRound(cur.value("temperature").toDouble());
                 const QString desc = wmoCodeToDutch(cur.value("weathercode").toInt());
-                m_weatherText->setText(QString("<b>%1°C</b><br><span style='color:#71717a;font-size:10px;'>%2</span>")
-                                           .arg(temp).arg(desc));
+                m_weatherText->setText(QString("<b>%1°C</b><br><span style='color:%3;font-size:10px;'>%2</span>")
+                                           .arg(temp).arg(desc, QLatin1String(m_dark ? "#a9a9b1" : "#71717a")));
             }
         }
     });

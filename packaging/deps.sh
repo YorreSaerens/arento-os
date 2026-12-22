@@ -127,6 +127,17 @@ ARENTO_SUGGESTS=(
     "argyll"
     "xcalib"
     "mokutil"
+    # Sensors (rotation, light), Thunderbolt approval and pen settings
+    "iio-sensor-proxy"
+    "bolt"
+    "xserver-xorg-input-wacom"
+    # Password-locked folder and company VPNs
+    "gocryptfs"
+    "network-manager-strongswan"
+    "network-manager-l2tp"
+    # Controller dead zone and RAW photos
+    "joystick"
+    "libraw-bin"
 )
 
 # Join an array into a Debian control field value: "a, b | c, d".

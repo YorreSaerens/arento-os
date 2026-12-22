@@ -75,8 +75,10 @@ if [ -d build/translations ]; then
 fi
 sudo install -m 755 session/arento-session /usr/local/bin/arento-session
 sudo install -m 755 session/arento-wayland-session /usr/local/bin/arento-wayland-session
+sudo install -m 755 session/arento-game-session /usr/local/bin/arento-game-session
 sudo install -m 644 session/arento.desktop /usr/share/xsessions/arento.desktop
 sudo install -m 644 session/arento-wayland.desktop /usr/share/wayland-sessions/arento-wayland.desktop
+sudo install -m 644 session/arento-gaming.desktop /usr/share/wayland-sessions/arento-gaming.desktop
 sudo install -m 644 assets/wallpaper.jpg /usr/local/share/arento/wallpaper.jpg
 # Blurred, darkened copy of the wallpaper for the LightDM greeter (Windows 11
 # sign-in look). ImageMagick when it is available, otherwise a plain copy.

@@ -23,6 +23,9 @@
 #include "systemtools.h"
 #include "assist.h"
 #include "shellextras.h"
+#include "devicesettings.h"
+#include "accesssettings.h"
+#include "appconnect.h"
 #include "settingspro.h"
 #include "taskbar.h"
 #include "displaybackend.h"
@@ -1695,6 +1698,7 @@ QWidget *SettingsApp::createSystemPage()
             [minsOf](const QString &v) { QSettings("Arento", "ArentoOS").setValue("security/lockAfterMinutes", minsOf(v)); }));
         vl->addWidget(SettingsExtra::powerCards(sub));
         vl->addWidget(SystemTools::batteryCards(sub));
+        vl->addWidget(DeviceSettings::wakeCards(sub));
         vl->addWidget(makeToggleRow("power", "Energiebesparingsmodus (animaties & achtergrondsync beperken)",
             "Schakelt UI-animaties uit en activeert het energiebesparingsprofiel voor langere accuduur",
             cfg.value("power/saverMode", false).toBool(), m_dark, sub, [](bool on) {
@@ -1774,6 +1778,14 @@ QWidget *SettingsApp::createSystemPage()
             QSettings("Arento", "ArentoOS").value("clipboard/historyEnabled", true).toBool(), m_dark, sub, [](bool on) {
                 QSettings("Arento", "ArentoOS").setValue("clipboard/historyEnabled", on);
             }));
+        const bool phone = !QStandardPaths::findExecutable("kdeconnect-cli").isEmpty();
+        auto *share = makeToggleRow("", "Klembord delen met je telefoon",
+            phone ? "Wat je kopieert, staat ook op je gekoppelde telefoon. Wachtwoorden uit een wachtwoordbeheerder niet." : "Hiervoor is KDE Connect nodig (Telefoonkoppeling)",
+            QSettings("Arento", "ArentoOS").value("clipboard/shareWithPhone", false).toBool(), m_dark, sub, [](bool on) {
+                QSettings("Arento", "ArentoOS").setValue("clipboard/shareWithPhone", on);
+            });
+        share->setEnabled(phone);
+        vl->addWidget(share);
         vl->addStretch();
         pushSubpage("Klembord", sub);
     }));
@@ -2089,6 +2101,7 @@ QWidget *SettingsApp::createDisplaySubpage()
         sl->addStretch();
         pushSubpage("Multi-Monitor-opstelling", sub);
     }));
+    vl->addWidget(DeviceSettings::sensorCards(page));
     vl->addStretch();
     return page;
 }
@@ -2295,6 +2308,7 @@ QWidget *SettingsApp::createSoundSubpage()
     mxl->setSpacing(6);
     auto *mxHint = new QLabel("Actieve audiostreams ophalen...", mixerCard);
     mxHint->setStyleSheet("font-size: 11px; color: #71717a;");
+    mxHint->setWordWrap(true);
     mxl->addWidget(mxHint);
     QPointer<QWidget> safeMxCard(mixerCard);
     QPointer<QLabel> safeMxHint(mxHint);
@@ -2343,6 +2357,9 @@ QWidget *SettingsApp::createSoundSubpage()
             SystemDepth::applyPipeWireVoiceClarity(SystemDepth::isRnnoiseEnabled(), on);
         }));
 
+    vl->addWidget(makeSectionLabel("Ruimtelijk geluid en delen", page));
+    vl->addWidget(DeviceSettings::soundCards(page));
+
     vl->addWidget(makeSectionLabel("Balans & luidsprekertest", page));
     auto *balCard = new QWidget(page);
     balCard->setObjectName("card");
@@ -2365,15 +2382,16 @@ QWidget *SettingsApp::createSoundSubpage()
     balRow->addWidget(new QLabel("R", balCard));
     bl->addLayout(balRow);
 
-    auto *testRow = new QHBoxLayout();
-    testRow->addWidget(new QLabel("Luidsprekertest per kanaal:", balCard));
-    for (const QString &ch : QStringList{"Left", "Right", "Center", "LFE", "RearLeft", "RearRight"}) {
-        auto *tb = new QPushButton(ch, balCard);
+    bl->addWidget(new QLabel("Luidsprekertest per kanaal:", balCard));
+    auto *testRow = new QGridLayout();
+    const QList<QPair<QString, QString>> speakers{{"Left", "Links"}, {"Right", "Rechts"}, {"Center", "Midden"},
+                                                  {"LFE", "Subwoofer"}, {"RearLeft", "Linksachter"}, {"RearRight", "Rechtsachter"}};
+    for (int i = 0; i < speakers.size(); ++i) {
+        auto *tb = new QPushButton(speakers.at(i).second, balCard);
         tb->setObjectName("secondaryBtn");
-        connect(tb, &QPushButton::clicked, balCard, [ch] { SystemDepth::testSpeakerChannel(ch); });
-        testRow->addWidget(tb);
+        connect(tb, &QPushButton::clicked, balCard, [ch = speakers.at(i).first] { SystemDepth::testSpeakerChannel(ch); });
+        testRow->addWidget(tb, i / 3, i % 3);
     }
-    testRow->addStretch();
     bl->addLayout(testRow);
     vl->addWidget(balCard);
 
@@ -2400,7 +2418,9 @@ QWidget *SettingsApp::createSoundSubpage()
         const auto &inDevs = audio.inDevs;
         const auto &appStreams = audio.appStreams;
         if (appStreams.isEmpty()) {
-            rl->addWidget(new QLabel("Geen actieve app-audiostreams gevonden. Start bijv. een game of Discord om per app een uitvoer-/invoerapparaat te kiezen.", routeCard));
+            auto *none = new QLabel("Er speelt nu geen app geluid af. Start een game of muziek om per app een apparaat te kiezen.", routeCard);
+            none->setWordWrap(true);
+            rl->addWidget(none);
         } else {
             for (const auto &st : appStreams) {
                 auto *row = new QHBoxLayout();
@@ -2472,7 +2492,7 @@ QWidget *SettingsApp::createStorageSubpage()
             senseLbl->setText(QString("Op te ruimen (miniatuurcache + Prullenbak): %1 MB").arg(mb, 0, 'f', 1));
     });
     senseLbl->setStyleSheet("font-size: 11px; color: #71717a;");
-    auto *cleanBtn = new QPushButton("Tijdelijke bestanden & Prullenbak nu opschonen", senseCard);
+    auto *cleanBtn = new QPushButton("Tijdelijke bestanden en Prullenbak nu opschonen", senseCard);
     cleanBtn->setObjectName("actionBtn");
     connect(cleanBtn, &QPushButton::clicked, this, [this, senseLbl, calcReclaimMb, senseGeneration] {
         if (QMessageBox::warning(this, "Prullenbak & cache legen",
@@ -2526,6 +2546,7 @@ QWidget *SettingsApp::createStorageSubpage()
 
     vl->addWidget(makeNavRow("storage", "Stations controleren en optimaliseren", "Gezondheid van schijven en TRIM voor SSD's", page,
         [this] { pushSubpage("Stations controleren en optimaliseren", SettingsExtra::driveHealthPage()); }));
+    vl->addWidget(makeInfoCard("Een usb-station versleutelen", "Klik in Verkenner met rechts op het station, kies Formatteren en dan Versleuteld met een wachtwoord", page));
     // Disk Usage by Category (Apps, Documenten, Afbeeldingen, Video's, Tijdelijke bestanden, Systeem)
     vl->addWidget(makeSectionLabel("Schijfgebruik per categorie", page));
     // Scans the home folder: on a worker thread, the bar and cards appear when it is done
@@ -2696,6 +2717,7 @@ QWidget *SettingsApp::createBluetoothPage()
         btCodecs, curCodecIdx, m_dark, page, [](const QString &codec) {
             SystemDepth::setPreferredBluetoothCodec(codec);
         }));
+    vl->addWidget(DeviceSettings::bluetoothCards(page));
     vl->addWidget(makeNavRow("printer", "Printers en scanners", "Voorkeuren, problemen oplossen (CUPS actief)", page,
         [this] { pushSubpage("Printers en scanners", createPrintersSubpage()); }));
     vl->addWidget(makeNavRow("camera", "Camera's", "Verbonden camera's en videoapparaten (/dev/video*)", page,
@@ -2706,6 +2728,10 @@ QWidget *SettingsApp::createBluetoothPage()
         [this] { pushSubpage("Typen", createTypingSubpage()); }));
     vl->addWidget(makeNavRow("usb", "USB", "Verbonden USB-apparaten weergeven (lsusb)", page,
         [this] { pushSubpage("USB", createUsbSubpage()); }));
+    vl->addWidget(makeNavRow("usb", "Docks en firmware", "Thunderbolt, externe grafische kaart en updates voor hardware", page,
+        [this] { pushSubpage("Docks en firmware", DeviceSettings::connectedPage()); }));
+    vl->addWidget(makeNavRow("mouse", "Pen en tekentablet", "Pendruk, penknoppen en het scherm waar het tablet bij hoort", page,
+        [this] { pushSubpage("Pen en tekentablet", DeviceSettings::penPage()); }));
     vl->addWidget(makeNavRow("mouse", "Touchpad (libinput)", "Tikken om te klikken, tweevinger-rechterklik, natuurlijk scrollen & muisdetectie", page, [this] {
         auto *sub = new QWidget;
         auto *sl = new QVBoxLayout(sub);
@@ -2817,7 +2843,7 @@ QWidget *SettingsApp::createNetworkPage()
             connBox->addWidget(portalBtn);
         }
     });
-    QWidget *wifiRow = makeToggleRow("bluetooth", "Wi-Fi", "Verbinding maken met draadloze netwerken", true, m_dark, page, [](bool on) {
+    QWidget *wifiRow = makeToggleRow("wifi", "Wi-Fi", "Verbinding maken met draadloze netwerken", true, m_dark, page, [](bool on) {
         QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"});
     });
     vl->addWidget(wifiRow);
@@ -2849,7 +2875,7 @@ QWidget *SettingsApp::createNetworkPage()
         [this] { pushSubpage("IP-adres en DNS", SettingsExtra::connectionsPage()); }));
     vl->addWidget(makeNavRow("wifi", "Bedrijfs- en schoolnetwerk", "Wi-Fi met gebruikersnaam en wachtwoord, zoals eduroam", page,
         [this] { pushSubpage("Bedrijfs- en schoolnetwerk", SettingsExtra::enterpriseWifiPage()); }));
-    vl->addWidget(makeNavRow("lock", "VPN (WireGuard & OpenVPN)", "Importeer .conf / .ovpn profielen met 1 klik", page,
+    vl->addWidget(makeNavRow("lock", "VPN", "WireGuard, OpenVPN, IKEv2, L2TP en SSTP", page,
         [this] { pushSubpage("VPN", Network::createVpnSubpage(m_dark)); }));
     vl->addWidget(makeNavRow("hotspot", "Mobiele hotspot & QR-code", "Deel je internetverbinding met scanbare Wi-Fi QR-code", page,
         [this] { pushSubpage("Mobiele hotspot", Network::createHotspotSubpage(m_dark)); }));
@@ -2857,6 +2883,8 @@ QWidget *SettingsApp::createNetworkPage()
         [this] { pushSubpage("Extern Bureaublad", Network::createRemoteDesktopSubpage(m_dark)); }));
     vl->addWidget(makeNavRow("proxy", "Proxy", "Proxyserver voor Wi-Fi- en Ethernet-verbindingen", page,
         [this] { pushSubpage("Proxy", createProxySubpage()); }));
+    vl->addWidget(AccessSettings::mobileCard(page));
+    vl->addWidget(AccessSettings::trustCards(page));
     vl->addStretch();
     return page;
 }
@@ -3116,6 +3144,8 @@ QWidget *SettingsApp::createColorsSubpage()
             s.setValue("ui/accent", hex);
             s.setValue("theme/accent", hex);
             ArentoTheme::applyAppTheme(qApp, m_dark);
+            if (s.value("ui/accentBorders", false).toBool())
+                AppConnect::applyWindowTheme(m_dark);
         });
         acl->addWidget(sw);
     }
@@ -3129,9 +3159,12 @@ QWidget *SettingsApp::createColorsSubpage()
         s.setValue("ui/accent", c.name());
         s.setValue("theme/accent", c.name());
         ArentoTheme::applyAppTheme(qApp, m_dark);
+        if (s.value("ui/accentBorders", false).toBool())
+            AppConnect::applyWindowTheme(m_dark);
     });
     acl->addWidget(ownAccent);
     vl->addWidget(accCard);
+    vl->addWidget(AppConnect::windowBorderCard(page, m_dark));
     vl->addStretch();
     return page;
 }
@@ -3535,7 +3568,7 @@ QWidget *SettingsApp::createAccountsPage()
         [this] { pushSubpage("Uw info", createUserInfoSubpage()); }));
     vl->addWidget(makeNavRow("key", "Aanmeldingsopties", "Pincode voor vergrendelingsscherm (Win + L)", page,
         [this] { pushSubpage("Aanmeldingsopties", createSignInOptionsSubpage()); }));
-    vl->addWidget(makeNavRow("user", "Andere gebruikers", "Lokale gebruikers op deze pc bekijken", page,
+    vl->addWidget(makeNavRow("user", "Andere gebruikers", "Gebruikers, schermtijd voor kinderen, gastaccount en kioskmodus", page,
         [this] { pushSubpage("Andere gebruikers", createOtherUsersSubpage()); }));
     vl->addStretch();
     return page;
@@ -3609,6 +3642,7 @@ QWidget *SettingsApp::createSignInOptionsSubpage()
     pl->addWidget(setPinBtn);
     pl->addWidget(clrPinBtn);
     vl->addWidget(pinCard);
+    vl->addWidget(AccessSettings::signInPinCard(page));
 
     // Fingerprint Enrollment (fprintd)
     auto *fpCard = new QWidget(page);
@@ -3807,6 +3841,8 @@ QWidget *SettingsApp::createGamingPage()
 
     vl->addWidget(makeSectionLabel("Opnamen", page));
     vl->addWidget(Gaming::captureCards(page));
+    vl->addWidget(makeSectionLabel("Meten, controller en volledig scherm", page));
+    vl->addWidget(AppConnect::gamingCards(page));
 
     vl->addWidget(makeSectionLabel("Gaming-stack & Hardware", page));
     auto *gpuCard = makeInfoCard("Grafische kaart (GPU)", st.gpuName, page);
@@ -3961,6 +3997,7 @@ QWidget *SettingsApp::createPrivacyPage()
         sec->setDarkTheme(m_dark);
         pushSubpage("Arento Beveiliging", sec);
     }));
+    vl->addWidget(AccessSettings::vaultCard(page));
 
     auto *fwCard = new QWidget(page);
     fwCard->setObjectName("card");
@@ -4201,6 +4238,9 @@ QWidget *SettingsApp::createUpdatePage()
     vl->addWidget(SystemTools::fileHistoryCard(page));
     vl->addWidget(SystemTools::transferCard(page));
     vl->addWidget(SystemTools::advancedStartCard(page));
+    vl->addWidget(AccessSettings::safeModeCards(page));
+    vl->addWidget(makeNavRow("info", "Naast Windows installeren", "Wat je eerst doet als Windows BitLocker gebruikt", page,
+        [this] { pushSubpage("Naast Windows installeren", AccessSettings::windowsNextDoorPage()); }));
     vl->addStretch();
     return page;
 }
@@ -4240,6 +4280,12 @@ void SettingsApp::showSearchResults(const QString &query)
         {"IP-adres en DNS", "ip adres dns vast statisch gateway dhcp netwerk opnieuw instellen", "globe", [this] { showSection(3); pushSubpage("IP-adres en DNS", SettingsExtra::connectionsPage()); }},
         {"Bedrijfs- en schoolnetwerk", "eduroam 802.1x bedrijf school wifi wpa enterprise", "wifi", [this] { showSection(3); pushSubpage("Bedrijfs- en schoolnetwerk", SettingsExtra::enterpriseWifiPage()); }},
         {"Firewallregels", "firewall regel poort ufw blokkeren toestaan", "shield", [this] { showSection(10); pushSubpage("Firewallregels", SettingsExtra::firewallRulesPage()); }},
+        {"Pincode bij het aanmelden", "pincode aanmeldscherm inloggen beheerder pam", "key", [this] { showSection(6); pushSubpage("Aanmeldingsopties", createSignInOptionsSubpage()); }},
+        {"Schermtijd, gastaccount en kioskmodus", "kind gezin schermtijd ouderlijk toezicht gast kiosk gebruikers", "user", [this] { showSection(6); pushSubpage("Andere gebruikers", createOtherUsersSubpage()); }},
+        {"Kluis", "kluis map versleutelen wachtwoord efs", "lock", [this] { showSection(10); }},
+        {"Veilige modus", "veilige modus herstel opstarten grub safe mode", "power", [this] { showSection(11); }},
+        {"Docks en firmware", "thunderbolt usb4 dock firmware uefi bios bijwerken egpu", "usb", [this] { showSection(2); pushSubpage("Docks en firmware", DeviceSettings::connectedPage()); }},
+        {"Pen en tekentablet", "pen stylus wacom tekentablet druk", "mouse", [this] { showSection(2); pushSubpage("Pen en tekentablet", DeviceSettings::penPage()); }},
         {"Scannen", "scanner scannen document sane", "printer", [this] { showSection(2); pushSubpage("Scannen", SettingsExtra::scannerPage()); }},
         {"Stations controleren", "schijf gezondheid smart trim ssd optimaliseren defragmenteren", "storage", [this] { showSection(1); pushSubpage("Stations", SettingsExtra::driveHealthPage()); }},
         {"Proxy", "proxy http server", "proxy", [this] { showSection(3); pushSubpage("Proxy", createProxySubpage()); }},
@@ -4542,6 +4588,7 @@ QWidget *SettingsApp::createProxySubpage()
     cl->addWidget(saveBtn);
     vl->addWidget(card);
     vl->addWidget(status);
+    vl->addWidget(AccessSettings::proxyScriptCard(page));
     vl->addStretch();
     return page;
 }
@@ -4742,6 +4789,7 @@ QWidget *SettingsApp::createOtherUsersSubpage()
     accBox->setContentsMargins(0, 0, 0, 0);
     accBox->setSpacing(8);
     vl->addWidget(accHost);
+    vl->addWidget(AccessSettings::otherPeopleCards(page));
     runBackground<QList<SysBackends::SystemUser>>(accHost, [] { return SysBackends::listAccountsServiceUsers(); },
         [this, accHost, accBox](const QList<SysBackends::SystemUser> &accUsers) {
         if (!accUsers.isEmpty()) {

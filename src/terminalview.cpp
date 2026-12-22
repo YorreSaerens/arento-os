@@ -1,4 +1,7 @@
 #include "terminalview.h"
+#include "appconnect.h"
+#include <QDesktopServices>
+#include <QUrl>
 #include <QApplication>
 #include <QClipboard>
 #include <QFontDatabase>
@@ -705,6 +708,24 @@ void TerminalView::copySelection()
 void TerminalView::mousePressEvent(QMouseEvent *e)
 {
     setFocus();
+    if (e->button() == Qt::LeftButton && (e->modifiers() & Qt::ControlModifier)) {
+        // Ctrl + click opens a web address
+        const QPoint cell = cellAt(e->position().toPoint());
+        QString text;
+        int position = -1;
+        const VtLine &cells = m_screen.line(cell.y());
+        for (int i = 0; i < cells.size(); ++i) {
+            if (i == cell.x())
+                position = int(text.size());
+            if (!(cells.at(i).attrs & VtCell::WideTail))
+                text += QString::fromUcs4(&cells.at(i).ch, 1);
+        }
+        const QString url = AppConnect::urlAt(text, position);
+        if (!url.isEmpty()) {
+            QDesktopServices::openUrl(QUrl(url));
+            return;
+        }
+    }
     if (e->button() == Qt::LeftButton) {
         clearSelection();
         m_selAnchor = m_selEnd = cellAt(e->position().toPoint());
