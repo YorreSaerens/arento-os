@@ -2978,6 +2978,8 @@ QWidget *SettingsApp::createPersonalizationPage()
     }));
     vl->addWidget(makeNavRow("palette", "Kleuren", "Licht of Donker modus voor het hele systeem", page,
         [this] { pushSubpage("Kleuren", createColorsSubpage()); }));
+    vl->addWidget(makeNavRow("display", "Bureaubladpictogrammen", "Kies welke pictogrammen op het bureaublad staan", page,
+        [this] { pushSubpage("Bureaubladpictogrammen", SettingsExtra::desktopIconsPage()); }));
     vl->addWidget(makeNavRow("lock", "Vergrendelingsscherm", "Afbeeldingen op vergrendelingsscherm, klok en status (Win+L)", page,
         [this] { pushSubpage("Vergrendelingsscherm", createLockScreenSubpage()); }));
     vl->addWidget(makeNavRow("start", "Start", "Recente apps en items, mappen", page, [this] {
@@ -2985,6 +2987,15 @@ QWidget *SettingsApp::createPersonalizationPage()
         auto *sl = new QVBoxLayout(sub);
         sl->setContentsMargins(0, 4, 0, 0);
         QSettings cfg("Arento", "ArentoOS");
+        static const QStringList sizes{"auto", "small", "large"};
+        static const QStringList sizeNames{"Automatisch", "Klein", "Groot"};
+        sl->addWidget(makeComboRow("start", "Grootte van Start", "", sizeNames, qMax(0, int(sizes.indexOf(cfg.value("startmenu/size").toString()))),
+                                   m_dark, sub, [](const QString &name) {
+            QSettings("Arento", "ArentoOS").setValue("startmenu/size", sizes.value(int(sizeNames.indexOf(name)), "auto"));
+        }));
+        sl->addWidget(makeToggleRow("apps", "Meest gebruikte apps weergeven", "Bovenaan in Alle apps", cfg.value("startmenu/showMostUsed", true).toBool(), m_dark, sub, [](bool on) {
+            QSettings("Arento", "ArentoOS").setValue("startmenu/showMostUsed", on);
+        }));
         sl->addWidget(makeToggleRow("apps", "Recent geopende items weergeven in Start", "", cfg.value("startmenu/showRecent", true).toBool(), m_dark, sub, [](bool on) {
             QSettings("Arento", "ArentoOS").setValue("startmenu/showRecent", on);
         }));
@@ -3088,8 +3099,8 @@ QWidget *SettingsApp::createBackgroundSubpage()
     row->addWidget(spotBtn);
     row->addStretch();
     vl->addLayout(row);
-    static const QStringList fits{"fill", "fit", "stretch", "tile", "center"};
-    static const QStringList fitNames{"Vullen", "Passend", "Uitrekken", "Naast elkaar", "Centreren"};
+    static const QStringList fits{"fill", "fit", "stretch", "tile", "center", "span"};
+    static const QStringList fitNames{"Vullen", "Passend", "Uitrekken", "Naast elkaar", "Centreren", "Over alle schermen"};
     vl->addWidget(makeComboRow("", "Een passende grootte kiezen voor je bureaubladafbeelding", "", fitNames,
         qMax(0, int(fits.indexOf(QSettings("Arento", "ArentoOS").value("desktop/wallpaperFit").toString()))), m_dark, page, [this](const QString &name) {
             QSettings cfg("Arento", "ArentoOS");
@@ -3097,6 +3108,8 @@ QWidget *SettingsApp::createBackgroundSubpage()
             cfg.sync();
             emit wallpaperChanged(cfg.value("desktop/wallpaper", "/usr/local/share/arento/wallpaper.jpg").toString());
         }));
+    if (auto *perScreen = SettingsExtra::screenWallpaperCard(page))
+        vl->addWidget(perScreen);
     vl->addWidget(SettingsExtra::slideshowCard(page));
     vl->addStretch();
     return page;

@@ -344,6 +344,17 @@ QMenu *buildMenu(QWidget *parent, const QString &sizeKey, const QString &sortKey
     ContextMenu::addChoice(view, QStringLiteral("Normale pictogrammen"), sizeKey == QLatin1String("medium"), size(QStringLiteral("medium")));
     ContextMenu::addChoice(view, QStringLiteral("Kleine pictogrammen"), sizeKey == QLatin1String("small"), size(QStringLiteral("small")));
     view->addSeparator();
+    const auto toggle = [view](const QString &text, bool on, const std::function<void(bool)> &changed) {
+        if (!changed)
+            return;
+        QAction *a = view->addAction(text);
+        a->setCheckable(true);
+        a->setChecked(on);
+        QObject::connect(a, &QAction::toggled, view, changed);
+    };
+    toggle(QStringLiteral("Pictogrammen automatisch schikken"), h.autoArrange, h.setAutoArrange);
+    toggle(QStringLiteral("Pictogrammen uitlijnen op raster"), h.alignToGrid, h.setAlignToGrid);
+    view->addSeparator();
     QAction *showIcons = view->addAction(QStringLiteral("Bureaubladpictogrammen weergeven"));
     showIcons->setCheckable(true);
     showIcons->setChecked(iconsShown);
@@ -357,6 +368,8 @@ QMenu *buildMenu(QWidget *parent, const QString &sizeKey, const QString &sortKey
     ContextMenu::addChoice(sort, QStringLiteral("Datum gewijzigd"), sortKey == QLatin1String("date"), sortBy(QStringLiteral("date")));
 
     ContextMenu::addItem(menu, QStringLiteral("refresh"), QStringLiteral("Vernieuwen"), h.refresh);
+    if (h.paste)
+        ContextMenu::addItem(menu, QStringLiteral("paste"), QStringLiteral("Plakken"), h.paste, QStringLiteral("Ctrl+V"));
     if (h.nextBackground)
         ContextMenu::addItem(menu, QStringLiteral("next"), QStringLiteral("Volgende bureaubladachtergrond"), h.nextBackground);
     menu->addSeparator();

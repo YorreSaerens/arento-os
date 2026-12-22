@@ -14,6 +14,7 @@ DESK="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
 [ -n "$DESK" ] && [ "$DESK" != "$HOME" ] || DESK="$HOME/Desktop"
 mkdir -p "$DESK"
 echo "Een brief" > "$DESK/Brief.txt"
+mkdir -p "$DESK/Vakantie" "$HOME/Documenten/Werk"
 
 Xvfb "$DISPLAY" -screen 0 1600x900x24 >/dev/null 2>&1 &
 XVFB=$!
@@ -56,7 +57,10 @@ keys() { # name, key combination
 for theme in licht donker; do
     dark=false
     [ "$theme" = donker ] && dark=true
-    printf '[theme]\ndark=%s\n[taskbar]\nbatteryPercent=true\n[calendar]\nweekNumbers=true\n' "$dark" > "$HOME/.config/Arento/ArentoOS.conf"
+    # A coloured folder on a place of its own
+    printf '[explorer]\nfolderLooks="{\\"%s\\":\\"#0078d4\\"}"\nshowLibraries=true\n' "$DESK/Vakantie" > "$HOME/.config/Arento/ArentoOS.conf"
+    printf '[desktop]\niconPlaces="{\\"Vakantie\\":[3,2]}"\n[startmenu]\nlaunches="{\\"calculator\\":5,\\"notepad\\":4}"\n' >> "$HOME/.config/Arento/ArentoOS.conf"
+    printf '[theme]\ndark=%s\n[taskbar]\nbatteryPercent=true\n[calendar]\nweekNumbers=true\n' "$dark" >> "$HOME/.config/Arento/ArentoOS.conf"
     /usr/local/bin/arento-session > "$OUT/log-sessie-$theme.txt" 2>&1 &
     SESSION=$!
     sleep 10
@@ -64,13 +68,25 @@ for theme in licht donker; do
     shot "$theme-01-bureaublad"
     keys "$theme-02-start" Super_L
     keys "$theme-02-zoeken" super+s
+    # Alle apps: names, letters, categories, grid
+    xdotool key Super_L; sleep 2; xdotool mousemove 1048 206 click 1; sleep 1; shot "$theme-02-alle-apps"
+    xdotool mousemove 560 240 click 1; sleep 1; shot "$theme-02-letters"
+    xdotool key Escape; sleep 1; xdotool key Escape; sleep 1; xdotool key Super_L; sleep 2; xdotool mousemove 1048 206 click 1; sleep 1
+    xdotool mousemove 950 206 click 1; sleep 1; xdotool mousemove 950 206 click 1; sleep 1; shot "$theme-02-raster"
+    xdotool key Escape; sleep 1; xdotool key Escape; sleep 1
+    # Drag an icon to a free place and name it there
+    xdotool mousemove 67 675 mousedown 1; sleep 0.3; xdotool mousemove 90 660; sleep 0.3; xdotool mousemove 400 560; sleep 0.3; xdotool mousemove 600 460; sleep 0.5; xdotool mouseup 1; sleep 2
+    shot "$theme-06-verplaatst"
+    xdotool key F2; sleep 1; shot "$theme-06-naam-wijzigen"; xdotool key Escape; sleep 1
     keys "$theme-03-snelle-instellingen" super+a
     keys "$theme-04-meldingen" super+n
     keys "$theme-05-widgets" super+w
     xdotool mousemove 800 300 click 3; sleep 2; shot "$theme-06-snelmenu"; xdotool key Escape; sleep 1
-    xdotool mousemove 67 675 click 3; sleep 2; shot "$theme-07-bestandsmenu"; xdotool key Escape; sleep 1
+    xdotool mousemove 627 467 click 3; sleep 2; shot "$theme-07-bestandsmenu"; xdotool key Escape; sleep 1
     app "$theme-10-verkenner" explorer
     app "$theme-11-verkenner-afbeeldingen" explorer "--dir=$HOME/Afbeeldingen"
+    app "$theme-12-bibliotheek" explorer "--dir=bibliotheek://Afbeeldingen"
+    app "$theme-12-gekleurde-map" explorer "--dir=$DESK"
     app "$theme-20-instellingen" settings
     for page in display sound network personalization taskbar accounts accessibility about; do
         app "$theme-21-instellingen-$page" settings "--dir=$page"

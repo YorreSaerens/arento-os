@@ -23,6 +23,8 @@ QWidget *firewallRulesPage();
 QWidget *dynamicLockCard(QWidget *parent);
 QWidget *passwordCard(QWidget *parent);
 QWidget *slideshowCard(QWidget *parent);
+QWidget *desktopIconsPage();                  // which system icons, and their pictures
+QWidget *screenWallpaperCard(QWidget *parent); // only with more than one screen, else null
 QWidget *themeScheduleCard(QWidget *parent);
 QWidget *fontInstallCard(QWidget *parent);
 QWidget *regionCard(QWidget *parent);

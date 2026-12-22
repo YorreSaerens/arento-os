@@ -2,6 +2,7 @@
 #include "asyncproc.h"
 #include "asynctask.h"
 #include "appextras.h"
+#include "folderlook.h"
 #include <QSaveFile>
 #include <QTemporaryDir>
 #include <QCoreApplication>
@@ -612,6 +613,11 @@ int ExplorerFsModel::columnCount(const QModelIndex &parent) const
 QVariant ExplorerFsModel::data(const QModelIndex &index, int role) const
 {
     if (index.isValid() && index.column() == 0 && role == Qt::DecorationRole) {
+        if (isDir(index)) {
+            const QIcon own = FolderLook::icon(filePath(index), 128);
+            if (!own.isNull())
+                return own;
+        }
         const QIcon small = thumbnail(fileInfo(index));
         if (!small.isNull())
             return small;

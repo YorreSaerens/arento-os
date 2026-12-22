@@ -11,6 +11,7 @@
 #include <QSet>
 #include <QPointer>
 #include <QElapsedTimer>
+#include "winparity.h"
 #include "newfile.h"
 #include "powertoys.h"
 #include "windowsnap.h"
@@ -69,6 +70,9 @@ protected:
     void paintEvent(QPaintEvent *e) override;
     void resizeEvent(QResizeEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
+    void dragEnterEvent(QDragEnterEvent *e) override;
+    void dragMoveEvent(QDragMoveEvent *e) override;
+    void dropEvent(QDropEvent *e) override;
     void mouseMoveEvent(QMouseEvent *e) override;
     void mouseReleaseEvent(QMouseEvent *e) override;
     void contextMenuEvent(QContextMenuEvent *e) override;
@@ -78,10 +82,20 @@ protected:
 private:
     bool handleIconKey(QKeyEvent *e); // arrows, letters, F2, Delete and Ctrl+C on the icons
     void selectDesktopIcon(int index);
+    // Free places of the icons (off: "Automatisch schikken")
+    void loadIconPlaces();
+    void saveIconPlaces() const;
+    void startIconDrag(QToolButton *icon, const QPoint &hotSpot);
+    void moveDraggedIcons(const QPoint &dropAt);
+    // Copies or moves into a folder, then shows the desktop again
+    void transferFiles(const QStringList &paths, const QString &dir, bool move);
+    void pasteDesktopFiles();
+    // Picture on the other screens
+    void syncBackdrops();
     void showDesktopFileMenu(const QStringList &paths, const QPoint &at);
     void renameDesktopFile(const QString &path);
     void trashDesktopFiles(const QStringList &paths);
-    void copyDesktopFiles(const QStringList &paths);
+    void copyDesktopFiles(const QStringList &paths, bool cut = false);
     QStringList selectedDesktopPaths() const;
     void toggleStartMenu();
     void toggleSearchPopup();
@@ -278,6 +292,11 @@ private:
     QWidget *m_iconArea;
     QList<QToolButton *> m_desktopIcons;
     QToolButton *m_moreDesktopIcons = nullptr;
+    QMap<QString, QPointF> m_iconPlaces; // icon key -> place in cells
+    WinParity::IconGrid m_iconGrid;
+    QString m_draggedIcon; // key of the icon under the pointer during a drag
+    QPoint m_dragHotSpot;
+    QMap<QScreen *, QWidget *> m_backdrops;
     int m_desktopItemCount = 0; // also the items without a button of their own
     struct ExternalSnap {
         WinWindow::SnapZone zone = WinWindow::SnapNone;
@@ -377,7 +396,6 @@ private:
     QPixmap m_wallpaper;
     QString m_wallpaperFit;
     PersonalSchedule *m_schedule = nullptr;
-    int m_iconRows = 1;
     QString m_typedName; // letters typed to find an icon
     QElapsedTimer m_typedAt;
     QPixmap m_defaultWallpaper;

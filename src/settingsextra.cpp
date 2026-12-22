@@ -3,6 +3,7 @@
 #include "aienterprise.h"
 #include "asyncproc.h"
 #include "asynctask.h"
+#include "shellipc.h"
 #include "winparity.h"
 #include <QRandomGenerator>
 #include "hardwarepro.h"
@@ -21,6 +22,7 @@
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -30,6 +32,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScreen>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimeEdit>
@@ -652,6 +655,91 @@ QWidget *slideshowCard(QWidget *parent)
     shuffle->setAccessibleName("Willekeurige volgorde");
     shuffleRow->addWidget(shuffle);
     QObject::connect(shuffle, &QCheckBox::toggled, box, [](bool on) { settings().setValue("desktop/slideshowShuffle", on); });
+    return box;
+}
+
+namespace {
+void desktopSettingChanged(const QString &key, const QVariant &value)
+{
+    QSettings cfg = settings();
+    if (value.isValid())
+        cfg.setValue(key, value);
+    else
+        cfg.remove(key);
+    cfg.sync(); // the desktop is another process
+    ShellIpc::sendSetting(QStringLiteral("desktopIcons"), {});
+}
+const QString kPictures = QStringLiteral("Afbeeldingen (*.png *.jpg *.jpeg *.bmp *.webp *.svg *.ico)");
+} // namespace
+
+QWidget *desktopIconsPage()
+{
+    auto *page = new QWidget;
+    auto *list = stack(page);
+    const QSettings cfg = settings();
+    struct Icon { const char *id; const char *name; };
+    static const Icon icons[] = {{"thispc", "Deze pc"}, {"trash", "Prullenbak"}, {"network", "Netwerk"}, {"explorer", "Verkenner"},
+                                 {"browser", "Browser"}, {"settings", "Instellingen"}, {"store", "Arento Store"}};
+    for (const Icon &icon : icons) {
+        const QString id = QString::fromLatin1(icon.id);
+        const QString name = QString::fromUtf8(icon.name);
+        const QString fileKey = "desktop/iconFile_" + id;
+        QLabel *status = nullptr;
+        const QString own = cfg.value(fileKey).toString();
+        auto *row = addCard(page, name, own.isEmpty() ? QString("Gewoon pictogram") : own, &status);
+        auto *standard = addButton(row, "Standaard");
+        standard->setEnabled(!own.isEmpty());
+        auto *choose = addButton(row, "Ander pictogram");
+        auto *shown = new QCheckBox("Weergeven", page);
+        shown->setObjectName("deskIcon_" + id);
+        shown->setAccessibleName(name + " op het bureaublad weergeven");
+        shown->setChecked(cfg.value("desktop/icon_" + id, id != QLatin1String("network")).toBool());
+        row->addWidget(shown);
+        QObject::connect(shown, &QCheckBox::toggled, page, [id](bool on) { desktopSettingChanged("desktop/icon_" + id, on); });
+        QObject::connect(choose, &QPushButton::clicked, page, [page, status, standard, fileKey] {
+            const QString file = QFileDialog::getOpenFileName(page->window(), "Pictogram kiezen", QStandardPaths::writableLocation(QStandardPaths::PicturesLocation), kPictures);
+            if (file.isEmpty())
+                return;
+            desktopSettingChanged(fileKey, file);
+            status->setText(file);
+            standard->setEnabled(true);
+        });
+        QObject::connect(standard, &QPushButton::clicked, page, [status, standard, fileKey] {
+            desktopSettingChanged(fileKey, QVariant());
+            status->setText("Gewoon pictogram");
+            standard->setEnabled(false);
+        });
+    }
+    list->addStretch();
+    return page;
+}
+
+QWidget *screenWallpaperCard(QWidget *parent)
+{
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    if (screens.size() < 2)
+        return nullptr;
+    auto *box = new QWidget(parent);
+    stack(box);
+    for (const QScreen *screen : screens) {
+        if (screen == QGuiApplication::primaryScreen())
+            continue; // that one has the ordinary background
+        const QString key = "desktop/screenWallpaper_" + screen->name();
+        const QString own = settings().value(key).toString();
+        QLabel *status = nullptr;
+        auto *row = addCard(box, "Achtergrond op scherm " + screen->name(), own.isEmpty() ? QString("Hetzelfde als op het hoofdscherm") : own, &status);
+        QObject::connect(addButton(row, "Hetzelfde"), &QPushButton::clicked, box, [key, status] {
+            desktopSettingChanged(key, QVariant());
+            status->setText("Hetzelfde als op het hoofdscherm");
+        });
+        QObject::connect(addButton(row, "Afbeelding kiezen"), &QPushButton::clicked, box, [box, key, status] {
+            const QString file = QFileDialog::getOpenFileName(box->window(), "Achtergrond kiezen", QStandardPaths::writableLocation(QStandardPaths::PicturesLocation), kPictures);
+            if (file.isEmpty())
+                return;
+            desktopSettingChanged(key, file);
+            status->setText(file);
+        });
+    }
     return box;
 }
 
