@@ -5120,7 +5120,7 @@ void Explorer::showProperties()
 
     QDialog dlg(this);
     dlg.setWindowTitle(QString("Eigenschappen van %1").arg(fi.fileName().isEmpty() ? path : fi.fileName()));
-    dlg.setFixedSize(440, 410);
+    dlg.setFixedSize(520, 430);
     auto *vl = new QVBoxLayout(&dlg);
     vl->setContentsMargins(14, 12, 14, 12);
 

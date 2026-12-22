@@ -1203,6 +1203,7 @@ void StartMenu::updatePages()
     if (m_homePage) m_homePage->setVisible(!searching && !m_allAppsShown);
     if (m_allAppsPage) m_allAppsPage->setVisible(!searching && m_allAppsShown);
     if (m_searchPage) m_searchPage->setVisible(searching);
+    update(); // the whole panel: a part on its own can show another blur than the edge around it
 }
 
 void StartMenu::showAllApps(bool visible)

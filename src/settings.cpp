@@ -2979,7 +2979,7 @@ QWidget *SettingsApp::createPersonalizationPage()
     vl->addWidget(makeNavRow("palette", "Kleuren", "Licht of Donker modus voor het hele systeem", page,
         [this] { pushSubpage("Kleuren", createColorsSubpage()); }));
     vl->addWidget(makeNavRow("display", "Bureaubladpictogrammen", "Kies welke pictogrammen op het bureaublad staan", page,
-        [this] { pushSubpage("Bureaubladpictogrammen", SettingsExtra::desktopIconsPage()); }));
+        [this] { pushSubpage("Pictogrammen", SettingsExtra::desktopIconsPage()); }));
     vl->addWidget(makeNavRow("lock", "Vergrendelingsscherm", "Afbeeldingen op vergrendelingsscherm, klok en status (Win+L)", page,
         [this] { pushSubpage("Vergrendelingsscherm", createLockScreenSubpage()); }));
     vl->addWidget(makeNavRow("start", "Start", "Recente apps en items, mappen", page, [this] {
