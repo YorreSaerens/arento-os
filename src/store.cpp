@@ -195,7 +195,7 @@ StoreAppV2::StoreAppV2(QWidget *parent)
         bl->setSpacing(3);
         auto *ic = new QLabel(b);
         ic->setAlignment(Qt::AlignCenter);
-        ic->setPixmap(WinIcons::fluentGlyph(items[i].iconKey, 20, QColor("#0067c0")).pixmap(20, 20));
+        ic->setPixmap(WinIcons::fluentGlyph(items[i].iconKey, 20, QColor("#2b8fe0")).pixmap(20, 20));
         ic->setAttribute(Qt::WA_TransparentForMouseEvents);
         auto *tx = new QLabel(items[i].label, b);
         tx->setAlignment(Qt::AlignCenter);

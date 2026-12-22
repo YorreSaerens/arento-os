@@ -97,6 +97,27 @@ WeatherApp::WeatherApp(QWidget *parent) : QWidget(parent)
 
 void WeatherApp::setDarkTheme(bool dark) { m_dark = dark; setStyleSheet(proAppQss("WeatherApp", dark)); }
 
+static QString weatherCodeToDutch(int code)
+{
+    switch (code) {
+    case 113: return "Zonnig";
+    case 116: return "Licht bewolkt";
+    case 119: case 122: return "Bewolkt";
+    case 143: case 248: case 260: return "Mistig";
+    case 176: case 353: case 356: case 359: return "Buien";
+    case 263: case 266: return "Motregen";
+    case 293: case 296: return "Lichte regen";
+    case 299: case 302: return "Regen";
+    case 305: case 308: return "Zware regen";
+    case 185: case 281: case 284: case 311: case 314: return "IJzel";
+    case 182: case 317: case 320: case 362: case 365: return "Natte sneeuw";
+    case 179: case 227: case 230: case 323: case 326: case 329: case 332: case 335: case 338: case 368: case 371: return "Sneeuw";
+    case 350: case 374: case 377: return "Hagel";
+    case 200: case 386: case 389: case 392: case 395: return "Onweer";
+    default: return {};
+    }
+}
+
 WeatherApp::ForecastSummary WeatherApp::parseWttrJson(const QByteArray &json)
 {
     ForecastSummary fs;
@@ -108,10 +129,11 @@ WeatherApp::ForecastSummary WeatherApp::parseWttrJson(const QByteArray &json)
         fs.feelsLikeC = c.value("FeelsLikeC").toString("--");
         fs.humidity   = c.value("humidity").toString("--");
         fs.windKmph   = c.value("windspeedKmph").toString("--");
-        QJsonArray desc = c.value("lang_nl").toArray(); // only when the answer has Dutch texts
-        if (desc.isEmpty())
-            desc = c.value("weatherDesc").toArray();
+        const QJsonArray desc = c.value("weatherDesc").toArray();
         if (!desc.isEmpty()) fs.condition = desc.first().toObject().value("value").toString();
+        // The description is English; the number next to it says the same thing
+        const QString dutch = weatherCodeToDutch(c.value("weatherCode").toString().toInt());
+        if (!dutch.isEmpty()) fs.condition = dutch;
         bool ok = false;
         const int uv = c.value("uvIndex").toString().toInt(&ok);
         fs.uvIndex = ok ? uv : -1;
@@ -135,7 +157,7 @@ void WeatherApp::fetchWeather()
     QSettings("Arento", "ArentoOS").setValue("weather/city", city);
     m_status->setText("Weer ophalen voor " + city + "...");
     QPointer<WeatherApp> self(this);
-    AsyncProc::run("curl", {"-fsSL", "--max-time", "10", QString("https://wttr.in/%1?format=j1&lang=nl").arg(QString::fromUtf8(QUrl::toPercentEncoding(city)))},
+    AsyncProc::run("curl", {"-fsSL", "--max-time", "10", QString("https://wttr.in/%1?format=j1").arg(QString::fromUtf8(QUrl::toPercentEncoding(city)))},
                    this, [self, city](int code, const QString &out, const QString &) {
         if (!self) return;
         if (code != 0 || out.isEmpty()) {

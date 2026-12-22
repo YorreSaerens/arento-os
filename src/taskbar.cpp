@@ -938,8 +938,8 @@ void Taskbar::fetchLiveWeather()
             if (cur.contains("temperature")) {
                 const int temp = qRound(cur.value("temperature").toDouble());
                 const QString desc = wmoCodeToDutch(cur.value("weathercode").toInt());
-                m_weatherText->setText(QString("<b>%1°C</b><br><span style='color:#71717a;font-size:10px;'>%2</span>")
-                                           .arg(temp).arg(desc));
+                m_weatherText->setText(QString("<b>%1°C</b><br><span style='color:%3;font-size:10px;'>%2</span>")
+                                           .arg(temp).arg(desc, QLatin1String(m_dark ? "#a9a9b1" : "#71717a")));
             }
         }
     });

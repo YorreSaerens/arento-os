@@ -702,6 +702,9 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(wSum.tempC == "19" && wSum.condition == "Zonnig" && wSum.dailyLines.size() == 1,
                       "WeatherApp::parseWttrJson parses wttr.in forecast JSON");
 
+        ARENTO_ASSERT(WeatherApp::parseWttrJson("{\"current_condition\":[{\"weatherCode\":\"176\",\"weatherDesc\":[{\"value\":\"Patchy rain nearby\"}]}]}").condition == "Buien",
+                      "Weer: Nederlandse omschrijving");
+
         const QString vcf = ContactsApp::toVCard({"Yorre", "yorre@arento-os.org", "+32400000000", "Dev"});
         ARENTO_ASSERT(vcf.contains("BEGIN:VCARD") && vcf.contains("FN:Yorre") && vcf.contains("END:VCARD"),
                       "ContactsApp::toVCard generates valid vCard 3.0 output");
@@ -6238,13 +6241,16 @@ int main(int argc, char *argv[])
         auto *grey = new QLabel("<span style='color:#71717a;'>Uitleg</span>", &window);
         grey->setStyleSheet("font-size: 11px; color: #0067c0;");
         auto *badge = new QLabel("Nieuw", &window);
+        auto *clear = new QLabel("Tip", &window);
+        clear->setStyleSheet("color: #71717a; border: none; background: transparent;");
         badge->setStyleSheet("background: #e0f2fe; color: #0067c0;");
         auto *next = new QPushButton(QString(QChar(0x23ED)), &window);
         next->setToolTip("Volgende");
-        for (QWidget *w : {static_cast<QWidget *>(grey), static_cast<QWidget *>(badge), static_cast<QWidget *>(next)})
+        for (QWidget *w : {static_cast<QWidget *>(grey), static_cast<QWidget *>(badge), static_cast<QWidget *>(clear), static_cast<QWidget *>(next)})
             box->addWidget(w);
         window.show();
         ARENTO_ASSERT(!grey->text().contains("#71717a") && !grey->styleSheet().contains("#0067c0"), "Donker thema: grijze en blauwe tekst wordt lichter");
+        ARENTO_ASSERT(!clear->styleSheet().contains("#71717a"), "Donker thema: een doorzichtige achtergrond telt niet als eigen achtergrond");
         ARENTO_ASSERT(badge->styleSheet().contains("color: #0067c0"), "Donker thema: tekst op een eigen lichte achtergrond blijft");
         ARENTO_ASSERT(next->text().isEmpty() && !next->icon().isNull() && next->accessibleName() == "Volgende", "Mediaknop: getekend pictogram met een naam");
         FluentChrome::setDarkTheme(false);

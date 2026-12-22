@@ -708,7 +708,7 @@ static QIcon snipScissors(int size, const QColor &ink)
 
 QIcon forAppId(const QString &id, int sz)
 {
-    const QColor blue("#1a80d4"); // readable on a light and on a dark taskbar
+    const QColor blue("#2b8fe0"); // readable on a light and on a dark taskbar
     if (id == "settings") return settings(sz);
     if (id == "taskmgr") return taskManager(sz);
     if (id == "explorer") return explorer(sz);

@@ -87,7 +87,7 @@ void adaptInk(QWidget *w, bool dark)
     auto *button = qobject_cast<QAbstractButton *>(w);
     if (!label && !button)
         return;
-    static const QRegularExpression ownBackground(QStringLiteral("background(-color)?:\\s*(?!transparent|none|rgba)"));
+    static const QRegularExpression ownBackground(QStringLiteral("background(-color)?:\\s*+(?!transparent|none|rgba)"));
     const QString sheet = w->styleSheet();
     if (!sheet.isEmpty() && !sheet.contains(ownBackground)) {
         const QString fixed = inkFor(sheet, dark);
