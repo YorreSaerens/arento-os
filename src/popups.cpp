@@ -1,4 +1,6 @@
 #include "popups.h"
+#include "uitranslate.h"
+#include "systemdepth.h"
 #include "displaybackend.h"
 #include "fluentfont.h"
 #include "devicesettings.h"
@@ -44,6 +46,7 @@
 #include <QDate>
 #include <QTime>
 #include <QLocale>
+#include <QStyleOption>
 #include <QStyle>
 #include <QInputDialog>
 #include <QPointer>
@@ -207,7 +210,7 @@ void makeFloating(QWidget *w, QObject *owner, const Options &opts)
     if (!opts.keyboard)
         flags |= Qt::WindowDoesNotAcceptFocus;
     w->setWindowFlags(flags);
-    if (opts.translucent)
+    if (opts.translucent || qobject_cast<QDialog *>(w)) // FluentChrome paints the rounded card of a dialog
         w->setAttribute(Qt::WA_TranslucentBackground, true);
     w->setAttribute(Qt::WA_ShowWithoutActivating, !opts.keyboard);
     if (auto *dlg = qobject_cast<QDialog *>(w))
@@ -1025,7 +1028,9 @@ QWidget *QuickSettingsPopup::buildMainPage()
     mhl->addLayout(mInfo, 1);
 
     auto makeMediaBtn = [&](const QString &sym, const QString &method) {
-        auto *b = new QPushButton(sym, m_mediaCard);
+        auto *b = new QPushButton(m_mediaCard);
+        b->setIcon(WinIcons::fluentGlyph(sym, 16, palette().color(QPalette::ButtonText)));
+        b->setAccessibleName(method == "Previous" ? "Vorige" : method == "Next" ? "Volgende" : "Afspelen of pauzeren");
         b->setFixedSize(28, 28);
         b->setFocusPolicy(Qt::NoFocus);
         b->setStyleSheet("QPushButton { background: transparent; border: none; border-radius: 6px; font-size: 13px; }"
@@ -1040,9 +1045,9 @@ QWidget *QuickSettingsPopup::buildMainPage()
         });
         return b;
     };
-    mhl->addWidget(makeMediaBtn("\u23EE", "Previous"));
-    mhl->addWidget(makeMediaBtn("\u23EF", "PlayPause"));
-    mhl->addWidget(makeMediaBtn("\u23ED", "Next"));
+    mhl->addWidget(makeMediaBtn("previous", "Previous"));
+    mhl->addWidget(makeMediaBtn("play", "PlayPause"));
+    mhl->addWidget(makeMediaBtn("next", "Next"));
     m_mediaCard->hide();
     bl->addWidget(m_mediaCard);
 
@@ -1098,6 +1103,8 @@ QWidget *QuickSettingsPopup::buildMainPage()
     brSlider->setRange(15, 100);
     brSlider->setValue(QSettings("Arento", "ArentoOS").value("display/brightness", 100).toInt());
     brSlider->setAccessibleName("Schermhelderheid");
+    if (!SysBackends::hasBacklight())
+        brSlider->setToolTip("Dit scherm regelt zijn lamp zelf. De schuifregelaar maakt het beeld donkerder.");
     connect(brSlider, &QSlider::valueChanged, this, [](int v) {
         QSettings("Arento", "ArentoOS").setValue("display/brightness", v);
         SysBackends::setBacklightBrightness(v);
@@ -1238,7 +1245,8 @@ void QuickSettingsPopup::syncSystemState()
         const bool wifiFresh = gen.value("wifi") == m_actionGen.value("wifi");
         if (wifiFresh)
             setTileState("wifi", wifi);
-        if (wifiFresh && gen.value("airplane") == m_actionGen.value("airplane"))
+        if (wifiFresh && gen.value("airplane") == m_actionGen.value("airplane")
+            && (SysBackends::radioHardwarePresent("wifi") || SysBackends::radioHardwarePresent("bluetooth")))
             setTileState("airplane", !wifi && !wwan);
     }, 3000);
     AsyncProc::run("env", {"LC_ALL=C", "bluetoothctl", "show"}, this,
@@ -1725,7 +1733,7 @@ void QuickSettingsPopup::refreshSoundMixer()
     ml->addSpacing(6);
     const QPointer<QWidget> streamBox = addSection("<b>Volumemixer per app</b>");
 
-    AsyncProc::run("pactl", {"list", "short", "sinks"}, this,
+    AsyncProc::run("env", {"LC_ALL=C", "pactl", "list", "sinks"}, this,
                    [this, sinkBox](int, const QString &out, const QString &) {
         if (sinkBox) fillSinkList(sinkBox, out);
     }, 3000);
@@ -1740,14 +1748,13 @@ void QuickSettingsPopup::fillSinkList(QWidget *box, const QString &pactlOutput)
     auto *bl = qobject_cast<QVBoxLayout *>(box->layout());
     if (!bl) return;
     clearRows(bl);
-    QStringList sinks;
-    for (const QString &ln : pactlOutput.split('\n', Qt::SkipEmptyParts)) {
-        const QString name = ln.section('\t', 1, 1).trimmed();
-        if (!name.isEmpty()) sinks << name;
-    }
-    if (sinks.isEmpty()) sinks << "Standaard geluidsapparaat (PulseAudio / PipeWire)";
-    for (const QString &sink : sinks) {
-        auto *b = new QPushButton(sink, box);
+    auto sinks = SystemDepth::parseAudioDevices(pactlOutput, false);
+    if (sinks.isEmpty())
+        sinks << SystemDepth::AudioDeviceInfo{QString(), "Geen geluidsapparaat gevonden", false};
+    for (const auto &device : sinks) {
+        const QString sink = device.id;
+        auto *b = new QPushButton(QString(device.description).replace('&', "&&"), box);
+        b->setEnabled(!sink.isEmpty() && sink != QLatin1String("auto_null"));
         b->setObjectName("qsSink");
         b->setStyleSheet("QPushButton { background: rgba(128,128,128,22); border: 1px solid rgba(128,128,128,45); border-left: 3px solid #0067c0; border-radius: 6px; padding: 8px 10px; text-align: left; font-size: 11px; }"
                          "QPushButton:hover { background: rgba(0,103,192,35); }");
@@ -1872,7 +1879,19 @@ void QuickSettingsPopup::rebuildScrollableTiles()
             }
         };
         applyState(on);
-        m_tileApply.insert(id, applyState);
+        if ((id == QLatin1String("wifi") || id == QLatin1String("bluetooth")) && !SysBackends::radioHardwarePresent(id)) {
+            // Nothing to switch on: say so instead of showing a switch that does nothing
+            applyState(false);
+            btn->setEnabled(false);
+            if (arr)
+                arr->setEnabled(false);
+            const QString why = QStringLiteral("Deze computer heeft geen %1").arg(caption);
+            btn->setToolTip(why);
+            btn->setAccessibleDescription(why);
+            wrap->setToolTip(why);
+        } else {
+            m_tileApply.insert(id, applyState);
+        }
         // Tiles without an on/off state: they run an action or open their page
         const bool momentary = id == QLatin1String("share") || id == QLatin1String("project")
                                || id == QLatin1String("accessibility");
@@ -1916,10 +1935,10 @@ void QuickSettingsPopup::rebuildScrollableTiles()
         int subPage = 0;
         std::function<void(bool)> onToggle;
         if (id == "wifi") {
-            iconFn = WinIcons::network; caption = "Wi-Fi"; defaultOn = true; subPage = 1;
+            iconFn = WinIcons::network; caption = "Wi-Fi"; subPage = 1;
             onToggle = [](bool on) { QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"}); };
         } else if (id == "bluetooth") {
-            iconFn = WinIcons::bluetooth; caption = "Bluetooth"; defaultOn = true; subPage = 2;
+            iconFn = WinIcons::bluetooth; caption = "Bluetooth"; subPage = 2;
             onToggle = [](bool on) { QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"}); };
         } else if (id == "airplane") {
             iconFn = WinIcons::airplane; caption = "Vliegtuigstand";
@@ -2280,11 +2299,11 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     auto *cl = new QVBoxLayout(calInner);
     cl->setContentsMargins(14, 10, 14, 8);
     cl->setSpacing(4);
-    QLocale nlLoc(QLocale::Dutch, QLocale::Netherlands);
+    const QLocale uiLocale = UiTranslate::locale();
     // Windows 11: "donderdag 10 december" with a chevron that collapses the month view
     auto *headRow = new QHBoxLayout;
     headRow->setContentsMargins(0, 0, 0, 0);
-    auto *dateHead = new QLabel(nlLoc.toString(QDate::currentDate(), "dddd d MMMM"), calInner);
+    auto *dateHead = new QLabel(uiLocale.toString(QDate::currentDate(), "dddd d MMMM"), calInner);
     dateHead->setObjectName("dateHead");
     auto *collapseBtn = new QPushButton(calInner);
     collapseBtn->setObjectName("calCollapseBtn");
@@ -2315,7 +2334,7 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
     connect(agendaTimer, &QTimer::timeout, this, &NotificationCalendarPopup::refreshAgendaAndClocks);
     m_calendar->setToday(QDate::currentDate()); // remember "today" so the timer can see the day change
     // The popup may stay alive past midnight: keep the date heading and "today" in step
-    connect(agendaTimer, &QTimer::timeout, this, [this, dateHead, nlLoc] {
+    connect(agendaTimer, &QTimer::timeout, this, [this, dateHead, uiLocale] {
         const QDate today = QDate::currentDate();
         if (m_calendar && m_calendar->today() != today) {
             const bool followed = m_calendar->selectedDate() == m_calendar->today();
@@ -2323,7 +2342,7 @@ NotificationCalendarPopup::NotificationCalendarPopup(QWidget *parent)
             if (followed)
                 m_calendar->setSelectedDate(today);
         }
-        dateHead->setText(nlLoc.toString(today, "dddd d MMMM"));
+        dateHead->setText(uiLocale.toString(today, "dddd d MMMM"));
     });
     agendaTimer->start(30000);
     refreshAgendaAndClocks();
@@ -2798,34 +2817,21 @@ SearchPopup::SearchPopup(QWidget *parent)
     hdr->setStyleSheet("font-size: 13px;");
     vl->addWidget(hdr);
 
-    struct Entry { const char *name; const char *sub; const char *app; QIcon icon; };
-    const Entry entries[] = {
-        {"Verkenner",    "Systeem", "explorer",   WinIcons::forAppId("explorer", 24)},
-        {"Instellingen", "App",     "settings",   WinIcons::forAppId("settings", 24)},
-        {"Arento Store", "App",     "store",      WinIcons::forAppId("store", 24)},
-        {"Zen Browser",  "App",     "browser",    WinIcons::forAppId("browser", 24)},
-        {"ONLYOFFICE",   "App",     "onlyoffice", WinIcons::forAppId("onlyoffice", 24)},
-        {"Terminal",     "App",     "terminal",   WinIcons::forAppId("terminal", 24)},
-        {"Kladblok",        "App",     "notepad",    WinIcons::forAppId("notepad", 24)},
-        {"Rekenmachine",    "App",     "calculator", WinIcons::forAppId("calculator", 24)},
-        {"Knipprogramma",   "App",     "snip",       WinIcons::forAppId("snip", 24)},
-        {"Plaknotities",    "App",     "sticky",     WinIcons::forAppId("sticky", 24)},
-        {"Geluidsrecorder", "App",     "recorder",   WinIcons::forAppId("recorder", 24)},
-        {"Schijfbeheer",        "Systeem", "disks",      WinIcons::forAppId("disks", 24)},
-        {"Stuurprogramma's",    "Systeem", "drivers",    WinIcons::settings(24)},
-        {"Arento Beveiliging",  "Systeem", "security",   WinIcons::settings(24)},
-        {"Camera",              "App",     "camera",     WinIcons::forAppId("camera", 24)},
-        {"Taakbeheer",      "Systeem", "taskmgr",    WinIcons::forAppId("taskmgr", 24)},
-        {"Deze pc",      "Systeem", "thispc",     WinIcons::forAppId("thispc", 24)},
-        {"Prullenbak",   "Systeem", "trash",      WinIcons::forAppId("trash", 24)},
-    };
-    for (const auto &e : entries) {
-        auto *b = new QPushButton(QString("   %1   —   %2").arg(e.name, e.sub), this);
+    // The same apps and search words as the search box of Start
+    QStringList order = {"explorer", "settings", "store", "browser", "terminal", "notepad", "calculator", "snip"};
+    QList<BuiltinAppEntry> entries = AppIndex::builtinApps();
+    std::stable_sort(entries.begin(), entries.end(), [&order](const BuiltinAppEntry &a, const BuiltinAppEntry &b) {
+        const auto rank = [&order](const QString &id) { const int i = int(order.indexOf(id)); return i < 0 ? order.size() : i; };
+        return rank(a.id) < rank(b.id);
+    });
+    for (const BuiltinAppEntry &e : std::as_const(entries)) {
+        auto *b = new QPushButton(QString("   %1   —   %2").arg(QString(e.name).replace('&', "&&"), e.category), this);
         b->setObjectName("sItem");
-        b->setIcon(e.icon);
+        b->setProperty("searchWords", QString(e.name + ' ' + e.keywords).toLower());
+        b->setIcon(WinIcons::forAppId(e.id, 24));
         b->setIconSize(QSize(22, 22));
         b->setFocusPolicy(Qt::NoFocus);
-        const QString appId = e.app;
+        const QString appId = e.id;
         connect(b, &QPushButton::clicked, this, [this, appId] {
             hide();
             emit openAppRequested(appId);
@@ -2914,9 +2920,9 @@ void SearchPopup::updateResults(const QString &t)
     // 2. Filter apps
     int shownApps = 0;
     for (auto *b : m_appBtns) {
-        const bool match = ql.isEmpty() || b->text().toLower().contains(ql);
-        b->setVisible(match && (ql.isEmpty() ? shownApps < 8 : true));
-        if (b->isVisible()) ++shownApps;
+        const bool match = ql.isEmpty() || b->property("searchWords").toString().contains(ql);
+        b->setVisible(match && shownApps < (ql.isEmpty() ? 8 : 5));
+        if (!b->isHidden()) ++shownApps;
     }
 
     // 3. System Actions + External .desktop Apps + Instant Indexed Files
@@ -2948,11 +2954,11 @@ void SearchPopup::updateResults(const QString &t)
                 addInlineToggle("Donkere modus", QSettings("Arento", "ArentoOS").value("theme/dark", false).toBool(),
                                 [this](bool on) { emit systemActionRequested(on ? "dark_on" : "dark_off"); });
             }
-            if (ql.contains("bluetooth") || ql.contains("bt")) {
-                addInlineToggle("Bluetooth", true, [](bool on) { QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"}); });
+            if ((ql.contains("bluetooth") || ql == "bt") && SysBackends::radioHardwarePresent("bluetooth")) {
+                addInlineToggle("Bluetooth", m_radioOn.value("bluetooth"), [](bool on) { QProcess::startDetached("bluetoothctl", {"power", on ? "on" : "off"}); });
             }
-            if (ql.contains("wifi") || ql.contains("wi-fi")) {
-                addInlineToggle("Wi-Fi", true, [](bool on) { QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"}); });
+            if ((ql.contains("wifi") || ql.contains("wi-fi")) && SysBackends::radioHardwarePresent("wifi")) {
+                addInlineToggle("Wi-Fi", m_radioOn.value("wifi"), [](bool on) { QProcess::startDetached("nmcli", {"radio", "wifi", on ? "on" : "off"}); });
             }
             if (ql.contains("storen") || ql.contains("dnd")) {
                 addInlineToggle("Niet storen", QSettings("Arento", "ArentoOS").value("notifications/dnd", false).toBool(),
@@ -2963,8 +2969,9 @@ void SearchPopup::updateResults(const QString &t)
             const auto ftHits = AppIndex::searchFullText(q, 3);
             for (const auto &hit : ftHits) {
                 const QFileInfo fi(hit.filePath);
-                auto *fb = new QPushButton(QString("   \U0001F4C4  %1  —  %2").arg(fi.fileName(), hit.snippet.left(42)), m_fileResultsBox);
-                fb->setObjectName("sItem");
+                auto *fb = new QPushButton(QString("%1  —  %2").arg(fi.fileName(), hit.snippet.left(42)), m_fileResultsBox);
+                fb->setIcon(WinIcons::fluentGlyph("document", 16, palette().color(QPalette::ButtonText)));
+                    fb->setObjectName("sItem");
                 fb->setFocusPolicy(Qt::NoFocus);
                 connect(fb, &QPushButton::clicked, this, [this, fi, snip = hit.snippet] {
                     m_prevPath = fi.absoluteFilePath();
@@ -2983,8 +2990,9 @@ void SearchPopup::updateResults(const QString &t)
             // 3.0 Instant Calculator & Unit Conversion
             const QString mathRes = AppIndex::evaluateQuickMath(q);
             if (!mathRes.isEmpty()) {
-                auto *mb = new QPushButton(QString("   \U0001F5A9  %1   \u2192   %2   (klik om te kopiëren)").arg(q, mathRes), m_fileResultsBox);
-                mb->setObjectName("sItem");
+                auto *mb = new QPushButton(QString("%1   \u2192   %2   (klik om te kopiëren)").arg(q, mathRes), m_fileResultsBox);
+                mb->setIcon(WinIcons::fluentGlyph("apps", 16, palette().color(QPalette::ButtonText)));
+                    mb->setObjectName("sItem");
                 mb->setFocusPolicy(Qt::NoFocus);
                 connect(mb, &QPushButton::clicked, this, [this, mathRes] {
                     QApplication::clipboard()->setText(mathRes.startsWith("= ") ? mathRes.mid(2) : mathRes);
@@ -2997,8 +3005,9 @@ void SearchPopup::updateResults(const QString &t)
             // 3.1 Plug-in Search Providers
             const auto plugRes = ArentoPlugin::Registry::instance().querySearch(q, 3);
             for (const auto &pr : plugRes) {
-                auto *pb = new QPushButton("   \U0001F9E9  " + pr.title + "   —   " + pr.subtitle, m_fileResultsBox);
-                pb->setObjectName("sItem");
+                auto *pb = new QPushButton(pr.title + "   —   " + pr.subtitle, m_fileResultsBox);
+                pb->setIcon(WinIcons::fluentGlyph("app", 16, palette().color(QPalette::ButtonText)));
+                    pb->setObjectName("sItem");
                 pb->setFocusPolicy(Qt::NoFocus);
                 connect(pb, &QPushButton::clicked, this, [this, fn = pr.onActivate] {
                     hide();
@@ -3015,7 +3024,8 @@ void SearchPopup::updateResults(const QString &t)
                 ah->setStyleSheet("font-size: 12px; margin-top: 4px;");
                 fvl->addWidget(ah);
                 for (const auto &act : actions) {
-                    auto *ab = new QPushButton("   ⚡  " + act.title + "   —   " + act.subtitle, m_fileResultsBox);
+                    auto *ab = new QPushButton(act.title + "   —   " + act.subtitle, m_fileResultsBox);
+                    ab->setIcon(WinIcons::fluentGlyph("run", 16, palette().color(QPalette::ButtonText)));
                     ab->setObjectName("sItem");
                     ab->setFocusPolicy(Qt::NoFocus);
                     const QString aid = act.id;
@@ -3031,7 +3041,7 @@ void SearchPopup::updateResults(const QString &t)
             // 3b. Installed Linux / Flatpak .desktop Apps
             const auto extApps = AppIndex::searchApps(q, 4);
             if (!extApps.isEmpty()) {
-                auto *eh = new QLabel("<b>Geïnstalleerde apps (.desktop / Flatpak)</b>", m_fileResultsBox);
+                auto *eh = new QLabel("<b>Geïnstalleerde apps</b>", m_fileResultsBox);
                 eh->setStyleSheet("font-size: 12px; margin-top: 4px;");
                 fvl->addWidget(eh);
                 for (const auto &app : extApps) {
@@ -3089,6 +3099,13 @@ void SearchPopup::focusInput()
     m_input->clear();
     updateResults(QString());
     m_input->setFocus();
+    // For the switches between the results
+    AsyncProc::run("nmcli", {"-t", "-f", "WIFI", "radio"}, this, [this](int code, const QString &out, const QString &) {
+        m_radioOn["wifi"] = code == 0 && out.trimmed() == QLatin1String("enabled");
+    }, 3000);
+    AsyncProc::run("env", {"LC_ALL=C", "bluetoothctl", "show"}, this, [this](int code, const QString &out, const QString &) {
+        m_radioOn["bluetooth"] = code == 0 && out.contains(QLatin1String("Powered: yes"));
+    }, 3000);
 }
 
 // ============================================================================
@@ -3153,7 +3170,7 @@ KeyboardPopup::KeyboardPopup(QWidget *parent)
     }
     {
         // Highlight the layout that is really active (saved by Settings or this popup)
-        const QString saved = SysBackends::savedKeyboardLayout();
+        const QString saved = SysBackends::activeKeyboardLayout();
         int active = 0;
         for (int i = 0; i < idx; ++i)
             if (kbs[i].xkb == saved) active = i;
@@ -3178,7 +3195,7 @@ KeyboardPopup::KeyboardPopup(QWidget *parent)
 void KeyboardPopup::syncActiveLayout()
 {
     // The layout may have been changed in Settings since the last time
-    const QString saved = SysBackends::savedKeyboardLayout();
+    const QString saved = SysBackends::activeKeyboardLayout();
     for (int i = 0; i < m_items.size(); ++i)
         if (m_items[i]->property("xkb").toString() == saved)
             setActiveIndex(i);
@@ -3311,7 +3328,7 @@ WidgetsPopup::WidgetsPopup(QWidget *parent)
     rl->setContentsMargins(6, 16, 6, 14);
     rl->setSpacing(10);
     auto *rWid = new QPushButton("Widgets", rail);
-    rWid->setStyleSheet("QPushButton { color: #0067c0; background: #ffffff; border: 1px solid #d4d4dc; border-radius: 6px; padding: 8px 2px; font-size: 10px; font-weight: bold; }");
+    rWid->setObjectName("railTab");
     auto *rGear = new QPushButton(rail);
     rGear->setIcon(WinIcons::settings(20));
     rGear->setIconSize(QSize(20, 20));
@@ -3369,10 +3386,8 @@ WidgetsPopup::WidgetsPopup(QWidget *parent)
             m_pomoRunning = false;
             m_pomoTimer->stop();
             if (m_pomoLbl && m_pomoLbl->parentWidget()) {
-                for (auto *b : m_pomoLbl->parentWidget()->findChildren<QPushButton *>()) {
-                    if (b->text() == "Pauze")
-                        b->setText("Start");
-                }
+                if (auto *b = m_pomoLbl->parentWidget()->findChild<QPushButton *>("pomoStart"))
+                    b->setText("Start");
             }
         }
         if (m_pomoLbl)
@@ -3516,12 +3531,12 @@ QWidget *WidgetsPopup::buildWidgetCard(const QString &id, QWidget *parent)
         applyWeatherLabels();
     } else if (id == "media") {
         auto *medRow = new QHBoxLayout;
-        auto *bPrev = new QPushButton("\u23EE", card); bPrev->setFixedSize(30, 26);
-        auto *bPlay = new QPushButton("\u23EF", card); bPlay->setFixedSize(32, 26);
-        auto *bNext = new QPushButton("\u23ED", card); bNext->setFixedSize(30, 26);
-        bPrev->setToolTip("Vorige (playerctl)");
-        bPlay->setToolTip("Afspelen/pauzeren (playerctl)");
-        bNext->setToolTip("Volgende (playerctl)");
+        auto *bPrev = new QPushButton(card); bPrev->setIcon(WinIcons::fluentGlyph("previous", 16, palette().color(QPalette::ButtonText))); bPrev->setFixedSize(30, 26);
+        auto *bPlay = new QPushButton(card); bPlay->setIcon(WinIcons::fluentGlyph("play", 16, palette().color(QPalette::ButtonText))); bPlay->setFixedSize(32, 26);
+        auto *bNext = new QPushButton(card); bNext->setIcon(WinIcons::fluentGlyph("next", 16, palette().color(QPalette::ButtonText))); bNext->setFixedSize(30, 26);
+        bPrev->setToolTip("Vorige");
+        bPlay->setToolTip("Afspelen/pauzeren");
+        bNext->setToolTip("Volgende");
         connect(bPrev, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"previous"}); });
         connect(bPlay, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"play-pause"}); });
         connect(bNext, &QPushButton::clicked, this, [] { QProcess::startDetached("playerctl", {"next"}); });
@@ -3586,6 +3601,7 @@ QWidget *WidgetsPopup::buildWidgetCard(const QString &id, QWidget *parent)
         m_pomoLbl->setStyleSheet("font-size: 20px; color: #0067c0;");
         auto *pr = new QHBoxLayout;
         auto *startB = new QPushButton(m_pomoRunning ? "Pauze" : "Start", card);
+        startB->setObjectName("pomoStart");
         auto *rstB = new QPushButton("Reset", card);
         connect(startB, &QPushButton::clicked, this, [this, startB] {
             if (!m_pomoRunning && m_pomoSeconds == 0) {
@@ -3815,6 +3831,15 @@ void KeyboardPopup::setDarkTheme(bool dark)
     }
 }
 
+void TrayOverflowPopup::paintEvent(QPaintEvent *)
+{
+    // The window is see-through for its round corners: Qt leaves the background out then
+    QPainter p(this);
+    QStyleOption opt;
+    opt.initFrom(this);
+    style()->drawPrimitive(QStyle::PE_Widget, &opt, &p, this);
+}
+
 void TrayOverflowPopup::setDarkTheme(bool dark)
 {
     if (dark) {
@@ -3889,6 +3914,7 @@ QString widgetsPopupStyle(bool dark)
         return QStringLiteral(
             "WidgetsPopup { background-color: transparent; border: none; border-radius: 12px; }"
             "QWidget#rail { background: #1e1e22; border-right: 1px solid #303036; border-top-left-radius: 12px; border-bottom-left-radius: 12px; }"
+            "QPushButton#railTab { color: #62cbfe; background: #28282e; border: 1px solid #3a3a42; border-radius: 6px; padding: 8px 2px; font-size: 10px; font-weight: bold; }"
             "QWidget#wCard { background: #28282e; border: 1px solid #3a3a42; border-radius: 10px; }"
             "QLabel { color: #f3f3f3; background: transparent; }"
             "QWidget#wCard QPushButton { background: #34343c; color: #f3f3f3; border: 1px solid #4a4a54; border-radius: 6px; padding: 3px 10px; font-size: 12px; }"
@@ -3901,6 +3927,7 @@ QString widgetsPopupStyle(bool dark)
     return QStringLiteral(
         "WidgetsPopup { background-color: transparent; border: none; border-radius: 12px; }"
         "QWidget#rail { background: #e8e8ee; border-right: 1px solid #d4d4dc; border-top-left-radius: 12px; border-bottom-left-radius: 12px; }"
+        "QPushButton#railTab { color: #0067c0; background: #ffffff; border: 1px solid #d4d4dc; border-radius: 6px; padding: 8px 2px; font-size: 10px; font-weight: bold; }"
         "QWidget#wCard { background: #ffffff; border: 1px solid #e0e0e6; border-radius: 10px; }"
         "QLabel { color: #1a1a1a; background: transparent; }"
         "QWidget#wCard QPushButton { background: #f4f4f6; color: #1a1a1a; border: 1px solid #d4d4dc; border-radius: 6px; padding: 3px 10px; font-size: 12px; }"

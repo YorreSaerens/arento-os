@@ -1,4 +1,6 @@
 #include "settingspro.h"
+#include <QStorageInfo>
+#include <QPainterPath>
 #include <QMimeDatabase>
 #include <QDateTime>
 #include <QDir>
@@ -89,6 +91,29 @@ QList<DefaultAppMapping> searchDefaultAppMappings(const QString &query)
             out << m;
     }
     return out;
+}
+
+QString builtinDesktopName(const QString &desktopId)
+{
+    static const QHash<QString, QString> names{{"arento-photos.desktop", "Foto's"}, {"arento-mediaplayer.desktop", "Mediaspeler"},
+        {"arento-notepad.desktop", "Kladblok"}, {"arento-paint.desktop", "Paint"}, {"arento-mail.desktop", "Mail"}};
+    return names.value(desktopId);
+}
+
+QString installedAppFor(const DefaultAppMapping &mapping, const QList<DesktopAppEntry> &installed)
+{
+    for (const DesktopAppEntry &app : installed)
+        if (QFileInfo(app.desktopFile).fileName() == mapping.desktopId)
+            return mapping.desktopId;
+    if (!builtinDesktopName(mapping.desktopId).isEmpty())
+        return mapping.desktopId;
+    const QString type = mimeTypeForDefaultAppKey(mapping.key);
+    const auto able = AppIndex::appsForMimeType(type, installed);
+    if (!able.isEmpty())
+        return QFileInfo(able.first().desktopFile).fileName();
+    if (type.startsWith("video/") || type.startsWith("audio/"))
+        return QStringLiteral("arento-mediaplayer.desktop");
+    return type.startsWith("text/") ? QStringLiteral("arento-notepad.desktop") : QString();
 }
 
 void setDefaultAppForKey(const QString &key, const QString &desktopId)
@@ -238,14 +263,20 @@ static qint64 dirSizeCapped(const QString &path, int maxFiles = 2000000)
 QList<DiskCategoryUsage> scanDiskUsageByCategory(const QString &homeDir)
 {
     const QString h = homeDir.isEmpty() ? QDir::homePath() : homeDir;
-    return {
+    QList<DiskCategoryUsage> list{
         {"Apps",                 dirSizeCapped(h + "/.local/share/flatpak"), "#0067c0"},
         {"Documenten",           dirSizeCapped(h + "/Documents") + dirSizeCapped(h + "/Documenten"), "#10b981"},
         {"Afbeeldingen",         dirSizeCapped(h + "/Pictures") + dirSizeCapped(h + "/Afbeeldingen"), "#f59e0b"},
         {"Video's",              dirSizeCapped(h + "/Videos") + dirSizeCapped(h + "/Video's"), "#8b5cf6"},
-        {"Tijdelijke bestanden", dirSizeCapped(h + "/.cache"), "#ef4444"},
-        {"Systeem",              dirSizeCapped(h + "/.config"), "#64748b"}
+        {"Tijdelijke bestanden", dirSizeCapped(h + "/.cache"), "#14b8a6"},
+        {"Downloads",            dirSizeCapped(h + "/Downloads"), "#db2777"}
     };
+    // Everything else in use on the drive: Arento OS itself, apps for all users and other files
+    qint64 found = 0;
+    for (const auto &c : list) found += c.bytes;
+    const QStorageInfo drive(h);
+    list << DiskCategoryUsage{"Systeem en overige", qMax<qint64>(0, drive.bytesTotal() - drive.bytesFree() - found), "#64748b"};
+    return list;
 }
 
 DiskCategoryBarWidget::DiskCategoryBarWidget(const QList<DiskCategoryUsage> &cats, QWidget *parent)
@@ -259,11 +290,13 @@ void DiskCategoryBarWidget::paintEvent(QPaintEvent *)
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setPen(Qt::NoPen);
-    p.setBrush(QColor(128, 128, 128, 40));
-    p.drawRoundedRect(rect(), 6, 6);
-
+    QPainterPath shape;
+    shape.addRoundedRect(QRectF(rect()), 6, 6);
+    p.setClipPath(shape);
+    p.fillRect(rect(), QColor(128, 128, 128, 40)); // what stays grey is free
     qint64 total = 0;
     for (const auto &c : m_cats) total += c.bytes;
+    total = qMax(total, QStorageInfo::root().bytesTotal());
     if (total <= 0) return;
 
     double x = 0.0;

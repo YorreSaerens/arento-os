@@ -1,4 +1,5 @@
 #include "winapps.h"
+#include "uitranslate.h"
 #include "terminalview.h"
 #include "appconnect.h"
 #include "appextras.h"
@@ -417,12 +418,14 @@ void SnipOverlay::paintEvent(QPaintEvent *)
         p.drawText(pill, Qt::AlignCenter, dim);
     } else {
         // Top instruction pill
-        const QRect topPill((width() - 420) / 2, 18, 420, 38);
+        const QString hint = QStringLiteral("Sleep een gebied om te knippen  •  Enter = Volledig scherm  •  Esc = Annuleren");
+        const int pillWidth = qMin(width() - 16, p.fontMetrics().horizontalAdvance(hint) + 40);
+        const QRect topPill((width() - pillWidth) / 2, 18, pillWidth, 38);
         p.setBrush(QColor(28, 28, 32, 232));
         p.setPen(QPen(QColor(255, 255, 255, 45), 1));
         p.drawRoundedRect(topPill, 10, 10);
         p.setPen(Qt::white);
-        p.drawText(topPill, Qt::AlignCenter, "Sleep een gebied om te knippen  •  Enter = Volledig scherm  •  Esc = Annuleren");
+        p.drawText(topPill, Qt::AlignCenter, hint);
     }
 }
 
@@ -497,7 +500,7 @@ protected:
             p.setFont(f);
             p.setPen(m_dark ? QColor("#c5c5c5") : QColor("#5f5f5f"));
             p.drawText(rect().adjusted(24, 0, -24, 0), int(Qt::AlignCenter) | int(Qt::TextWordWrap),
-                       QStringLiteral("Druk op Win + Shift + S om een knipsel te maken."));
+                       UiTranslate::text("Druk op Win + Shift + S om een knipsel te maken."));
             return;
         }
         m_drawRect = targetRect();
@@ -1359,6 +1362,17 @@ NotepadAppV2::NotepadAppV2(QWidget *parent)
     vl->addWidget(m_statusBar);
 
     connect(btnCloseFind, &QPushButton::clicked, m_findBar, &QWidget::hide);
+    // Every match lights up while you type
+    m_findBar->installEventFilter(this);
+    connect(m_findEdit, &QLineEdit::textChanged, this, &NotepadAppV2::highlightMatches);
+    connect(m_findCase, &QCheckBox::toggled, this, &NotepadAppV2::highlightMatches);
+    connect(m_findRegex, &QCheckBox::toggled, this, &NotepadAppV2::highlightMatches);
+    connect(m_pages, &QStackedWidget::currentChanged, this, &NotepadAppV2::highlightMatches);
+    // Unsaved text survives a crash or a power cut
+    m_autoSave = new QTimer(this);
+    m_autoSave->setSingleShot(true);
+    m_autoSave->setInterval(2000);
+    connect(m_autoSave, &QTimer::timeout, this, &NotepadAppV2::saveSession);
     connect(btnNext, &QPushButton::clicked, this, [this] { findInCurrent(false); });
     connect(btnPrev, &QPushButton::clicked, this, [this] { findInCurrent(true); });
     connect(m_findEdit, &QLineEdit::returnPressed, this, [this] { findInCurrent(false); });
@@ -1389,7 +1403,7 @@ NotepadAppV2::NotepadAppV2(QWidget *parent)
 
     loadSession();
     if (tabCount() == 0)
-        addNewTab("Welkom.md", "# Kladblok v2 in Arento OS\n\n- **Tabbladen** (`Ctrl+T` / `Ctrl+W`)\n- **Automatisch opslaan** van je sessie\n- **Zoeken & Vervangen** (`Ctrl+F` / `Ctrl+H`)\n- **Markdown-voorbeeld** (Weergeven > Markdown-voorbeeld)\n");
+        addNewTab("Welkom.md", "# Kladblok\n\n- **Tabbladen** (`Ctrl+T` / `Ctrl+W`)\n- **Automatisch opslaan** van je sessie\n- **Zoeken & Vervangen** (`Ctrl+F` / `Ctrl+H`)\n- **Markdown-voorbeeld** (Weergeven > Markdown-voorbeeld)\n");
     setDarkTheme(false);
 }
 
@@ -1638,8 +1652,13 @@ void NotepadAppV2::addNewTab(const QString &title, const QString &content, const
     connect(ed, &QPlainTextEdit::textChanged, this, [this, ed, preview] {
         if (m_mdPreview)
             preview->setMarkdown(ed->toPlainText());
-        if (ed == currentEditor())
+        if (!m_autoSave->isActive()) // not restarted: somebody who keeps typing is saved as well
+            m_autoSave->start();
+        if (ed == currentEditor()) {
             updateStatusBar();
+            if (m_findBar->isVisible())
+                highlightMatches();
+        }
     });
     connect(ed, &QPlainTextEdit::cursorPositionChanged, this, [this, ed] {
         if (ed == currentEditor())
@@ -2106,6 +2125,41 @@ void NotepadAppV2::findInCurrent(bool backward)
     ed->find(expr, flags);
 }
 
+int NotepadAppV2::highlightMatches()
+{
+    QPlainTextEdit *ed = currentEditor();
+    if (!ed)
+        return 0;
+    QList<QTextEdit::ExtraSelection> marks;
+    const QRegularExpression expr = findExpression();
+    if (!m_findBar->isHidden() && !m_findEdit->text().isEmpty() && expr.isValid()) {
+        QTextCharFormat look;
+        look.setBackground(m_dark ? QColor("#6b5900") : QColor("#ffe58a"));
+        const QString text = ed->toPlainText();
+        auto it = expr.globalMatch(text);
+        while (it.hasNext() && marks.size() < 2000) {
+            const auto m = it.next();
+            if (m.capturedLength() == 0)
+                continue;
+            QTextEdit::ExtraSelection mark;
+            mark.format = look;
+            mark.cursor = QTextCursor(ed->document());
+            mark.cursor.setPosition(int(m.capturedStart()));
+            mark.cursor.setPosition(int(m.capturedEnd()), QTextCursor::KeepAnchor);
+            marks << mark;
+        }
+    }
+    ed->setExtraSelections(marks);
+    return int(marks.size());
+}
+
+bool NotepadAppV2::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_findBar && (event->type() == QEvent::Show || event->type() == QEvent::Hide))
+        highlightMatches();
+    return QWidget::eventFilter(watched, event);
+}
+
 QRegularExpression NotepadAppV2::findExpression() const
 {
     const QString text = m_findEdit->text();
@@ -2331,9 +2385,12 @@ void NotepadAppV2::setDarkTheme(bool dark)
 // ============================================================================
 namespace {
 // Dutch number formatting for the calculator display (decimal comma)
-QString calcFormat(double v, int precision = 12)
+QString calcFormat(double v)
 {
-    QString s = QString::number(v, 'g', precision);
+    // 15 digits: 0,1 + 0,2 is 0,3 and not 0,30000000000000004
+    QString s = QString::number(v, 'g', 15);
+    if (std::isfinite(v) && std::abs(v) < 1e16 && v != 0 && v == std::floor(v))
+        s = QString::number(v, 'f', 0); // whole numbers keep all their digits
     s.replace(QLatin1Char('.'), QLatin1Char(','));
     return s;
 }
@@ -2617,22 +2674,22 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
                 *err = true;
             };
             // Shows a result, or an error when it is not a finite number
-            auto show = [&](double v, int precision) {
+            auto show = [&](double v) {
                 if (std::isnan(v)) fail(QStringLiteral("Ongeldige invoer"));
                 else if (std::isinf(v)) fail(QStringLiteral("Overloop"));
-                else { disp->setText(calcFormat(v, precision)); *fresh = true; }
+                else { disp->setText(calcFormat(v)); *fresh = true; }
             };
             if (t == "%") {
                 // Like Windows: a percentage of the left operand for + and −,
                 // a plain fraction (cur / 100) for ×, ÷ and xʸ
                 const bool additive = *op == "+" || *op == minus;
-                show(additive ? *acc * cur / 100.0 : cur / 100.0, 10);
+                show(additive ? *acc * cur / 100.0 : cur / 100.0);
                 return;
             }
             if (t == "1/x") {
                 // Only an exact zero has no inverse; tiny values such as 1e-13 are valid
                 if (cur == 0.0) fail(QStringLiteral("Kan niet delen door nul"));
-                else show(1.0 / cur, 10);
+                else show(1.0 / cur);
                 return;
             }
             if (t == "+/-") {
@@ -2641,15 +2698,15 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
                 disp->setText(s.startsWith('-') ? s.mid(1) : "-" + s);
                 return;
             }
-            if (t == "sin") { show(std::sin(cur * M_PI / 180.0), 10); return; }
-            if (t == "cos") { show(std::cos(cur * M_PI / 180.0), 10); return; }
-            if (t == "tan") { show(std::tan(cur * M_PI / 180.0), 10); return; }
-            if (t == "²√x") { if (cur < 0) fail(QStringLiteral("Ongeldige invoer")); else show(std::sqrt(cur), 10); return; }
-            if (t == "x²") { show(cur * cur, 10); return; }
-            if (t == "log") { if (cur > 0) show(std::log10(cur), 10); else fail(QStringLiteral("Ongeldige invoer")); return; }
-            if (t == "ln") { if (cur > 0) show(std::log(cur), 10); else fail(QStringLiteral("Ongeldige invoer")); return; }
-            if (t == "10ˣ") { show(std::pow(10.0, cur), 10); return; }
-            if (t == "π") { show(M_PI, 10); return; }
+            if (t == "sin") { show(std::sin(cur * M_PI / 180.0)); return; }
+            if (t == "cos") { show(std::cos(cur * M_PI / 180.0)); return; }
+            if (t == "tan") { show(std::tan(cur * M_PI / 180.0)); return; }
+            if (t == "²√x") { if (cur < 0) fail(QStringLiteral("Ongeldige invoer")); else show(std::sqrt(cur)); return; }
+            if (t == "x²") { show(cur * cur); return; }
+            if (t == "log") { if (cur > 0) show(std::log10(cur)); else fail(QStringLiteral("Ongeldige invoer")); return; }
+            if (t == "ln") { if (cur > 0) show(std::log(cur)); else fail(QStringLiteral("Ongeldige invoer")); return; }
+            if (t == "10ˣ") { show(std::pow(10.0, cur)); return; }
+            if (t == "π") { show(M_PI); return; }
             if (isOpKey) {
                 if (!op->isEmpty() && *opJustSet) {
                     *op = t;
@@ -2665,7 +2722,7 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
                         if (cur == 0.0) { fail(QStringLiteral("Kan niet delen door nul")); return; }
                         nextAcc = *acc / cur;
                     } else if (*op == "xʸ") nextAcc = std::pow(*acc, cur);
-                    show(nextAcc, 12);
+                    show(nextAcc);
                     if (*err) return;
                 }
                 *acc = nextAcc; *op = t; *fresh = true; *opJustSet = true;
@@ -2685,7 +2742,7 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
                 expr->setText(line);
                 // A failed calculation shows an error and is not added to the history
                 if (divByZero) { fail(QStringLiteral("Kan niet delen door nul")); return; }
-                show(res, 12);
+                show(res);
                 if (*err) return;
                 if (hist) {
                     hist->insertItem(0, line + "\n" + disp->text());
@@ -2731,6 +2788,22 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
         }
     }
     vl->addLayout(grid, 1);
+
+    // The keyboard presses the same buttons
+    const QHash<QString, QStringList> keys = {
+        {"⌫", {"Backspace"}}, {"C", {"Escape"}}, {"CE", {"Delete"}}, {"%", {"%"}}, {"÷", {"/"}},
+        {"×", {"*"}}, {minus, {"-"}}, {"+", {"+"}}, {",", {",", "."}}, {"+/-", {"F9"}},
+        {"=", {"Return", "Enter", "="}}, {"²√x", {"@"}}, {"1/x", {"R"}}, {"x²", {"Q"}}, {"xʸ", {"^", "Y"}}, {"π", {"P"}},
+        {"sin", {"S"}}, {"cos", {"O"}}, {"tan", {"T"}}, {"log", {"L"}}, {"ln", {"N"}}};
+    for (QPushButton *b : w->findChildren<QPushButton *>()) {
+        QStringList mine = keys.value(b->text());
+        if (b->text().size() == 1 && b->text().at(0).isDigit())
+            mine << b->text();
+        for (const QString &key : std::as_const(mine)) {
+            auto *sc = new QShortcut(QKeySequence(key), w);
+            connect(sc, &QShortcut::activated, b, &QPushButton::click);
+        }
+    }
     return w;
 }
 
@@ -2894,7 +2967,7 @@ QWidget *CalculatorAppV2::buildConverterPage()
     sum->setStyleSheet("font-size: 14px; font-weight: bold;");
     const auto addDays = [from, parts, sum] {
         const QDate day = from->date().addYears(int(parts.at(0)->value())).addMonths(int(parts.at(1)->value())).addDays(qint64(parts.at(2)->value()));
-        sum->setText(QLocale(QLocale::Dutch).toString(day, "dddd d MMMM yyyy"));
+        sum->setText(UiTranslate::locale().toString(day, "dddd d MMMM yyyy"));
     };
     connect(from, &QDateEdit::dateChanged, w, addDays);
     for (QDoubleSpinBox *box : std::as_const(parts))
@@ -3342,11 +3415,14 @@ void StickyNotesApp::setDarkTheme(bool dark)
                       "StickyNotesApp { background: %1; color: %2; }"
                       "QScrollArea, QWidget#stickyNotesBox { background: transparent; }"
                       "QLabel#stickyTitle { color: %2; font-size: 14px; font-weight: 600; }"
-                      "QToolButton#stickyAddNote { background: transparent; border: none; border-radius: 4px; color: %2; }"
-                      "QToolButton#stickyAddNote:hover { background: %3; }")
+                      "QToolButton#stickyAddNote, QToolButton#stickySync { background: transparent; border: none; border-radius: 4px; color: %2; }"
+                      "QToolButton#stickySync::menu-indicator { image: none; width: 0px; }"
+                      "QToolButton#stickyAddNote:hover, QToolButton#stickySync:hover { background: %3; }")
                       .arg(dark ? QStringLiteral("#202020") : QStringLiteral("#f3f3f3"),
                            dark ? QStringLiteral("#ffffff") : QStringLiteral("#1a1a1a"),
                            dark ? QStringLiteral("rgba(255,255,255,15)") : QStringLiteral("rgba(0,0,0,10)")));
+    if (auto *sync = findChild<QToolButton *>("stickySync", Qt::FindDirectChildrenOnly))
+        sync->setIcon(WinIcons::fluentGlyph("more", 16, dark ? QColor("#ffffff") : QColor("#1a1a1a")));
     if (auto *add = findChild<QToolButton *>("stickyAddNote", Qt::FindDirectChildrenOnly))
         FluentFont::retint(add, dark);
     for (QFrame *card : m_notesBox->findChildren<QFrame *>("stickyNote", Qt::FindDirectChildrenOnly))
@@ -3687,6 +3763,99 @@ void SoundRecorderApp::setDarkTheme(bool dark)
 // ============================================================================
 // 7. DiskManagerApp (Schijfbeheer: lsblk partities + USB formatteren)
 // ============================================================================
+static qint64 jsonBytes(const QJsonValue &v)
+{
+    return v.isString() ? v.toString().toLongLong() : qint64(v.toDouble());
+}
+
+static QString diskSize(qint64 bytes)
+{
+    return QLocale().formattedDataSize(bytes, bytes >= 1024LL * 1024 * 1024 ? 1 : 0, QLocale::DataSizeTraditionalFormat);
+}
+
+QList<DiskPart> diskParts(const QJsonObject &disk)
+{
+    const qint64 total = jsonBytes(disk["size"]);
+    QList<QPair<qint64, DiskPart>> parts; // by first byte
+    const auto children = disk["children"].toArray();
+    for (const auto &value : children) {
+        const QJsonObject c = value.toObject();
+        const QString mount = c["mountpoint"].toString();
+        const QString fs = c["fstype"].toString();
+        const DiskPart::Kind kind = mount == "/" ? DiskPart::System : fs == "swap" ? DiskPart::Swap : DiskPart::Data;
+        parts.append({jsonBytes(c["start"]) * 512, {c["name"].toString(), jsonBytes(c["size"]), kind}});
+    }
+    std::stable_sort(parts.begin(), parts.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    QList<DiskPart> out;
+    constexpr qint64 kHole = 16LL * 1024 * 1024; // smaller gaps are alignment
+    if (parts.isEmpty() && (!disk["fstype"].toString().isEmpty() || !disk["mountpoint"].toString().isEmpty())) // a disk without partitions, in use as a whole
+        return {DiskPart{disk["name"].toString(), total, disk["mountpoint"].toString() == "/" ? DiskPart::System : DiskPart::Data}};
+    qint64 at = 0, used = 0;
+    for (const auto &[start, part] : std::as_const(parts)) {
+        if (start > 0 && start - at > kHole) {
+            out << DiskPart{"Niet toegewezen", start - at, DiskPart::Free};
+            used += start - at;
+        }
+        out << part;
+        used += part.bytes;
+        at = qMax(at, start + part.bytes);
+    }
+    if (total - used > kHole || out.isEmpty())
+        out << DiskPart{"Niet toegewezen", total - used, DiskPart::Free};
+    return out;
+}
+
+// The layout of a disk, in proportion
+class DiskBar : public QWidget
+{
+public:
+    DiskBar(const QList<DiskPart> &parts, QWidget *parent) : QWidget(parent), m_parts(parts)
+    {
+        setFixedHeight(48);
+        QStringList text;
+        for (const DiskPart &p : parts)
+            text << QString("%1, %2").arg(p.name, diskSize(p.bytes));
+        setAccessibleName("Indeling: " + text.join("; "));
+        setToolTip(text.join('\n'));
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        double total = 0;
+        for (const DiskPart &part : m_parts)
+            total += double(part.bytes);
+        constexpr int gap = 2, least = 28; // a small partition stays visible
+        const double room = qMax(1.0, width() - double(gap + least) * m_parts.size() + gap);
+        double x = 0;
+        for (const DiskPart &part : m_parts) {
+            const QRectF r(x, 0, least + (total > 0 ? room * double(part.bytes) / total : 0), height());
+            x += r.width() + gap;
+            const bool dark = palette().color(QPalette::Window).lightness() < 128;
+            const QColor color = part.kind == DiskPart::System ? QColor("#0067c0") : part.kind == DiskPart::Swap ? QColor("#8764b8")
+                               : part.kind == DiskPart::Data ? QColor("#0f7b6c") : QColor(128, 128, 128, 50);
+            p.setPen(Qt::NoPen);
+            p.setBrush(color);
+            p.drawRoundedRect(r, 4, 4);
+            p.setPen(part.kind != DiskPart::Free || dark ? Qt::white : QColor("#1a1a1a"));
+            QFont f = font();
+            f.setPixelSize(12);
+            p.setFont(f);
+            const QRectF inner = r.adjusted(6, 4, -4, -4);
+            const QFontMetrics fm(f);
+            const QString size = diskSize(part.bytes);
+            if (inner.width() >= fm.horizontalAdvance(size))
+                p.drawText(inner, Qt::AlignLeft | Qt::AlignVCenter,
+                           fm.elidedText(part.name, Qt::ElideRight, int(inner.width())) + '\n' + size);
+        }
+    }
+
+private:
+    QList<DiskPart> m_parts;
+};
+
 DiskManagerApp::DiskManagerApp(QWidget *parent)
     : QWidget(parent)
 {
@@ -3736,7 +3905,7 @@ void DiskManagerApp::refreshDisks()
     setProperty("disksGen", generation);
     auto *note = new QLabel("Schijven laden...", m_listBox);
     vl->addWidget(note);
-    AsyncProc::run("lsblk", {"-J", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL,TYPE,RM,HOTPLUG"}, this,
+    AsyncProc::run("lsblk", {"-J", "-b", "-o", "NAME,SIZE,FSTYPE,MOUNTPOINT,MODEL,TYPE,RM,HOTPLUG,START"}, this,
                    [this, generation, note = QPointer<QLabel>(note), vl = QPointer<QVBoxLayout>(vl)](int code, const QString &lsblkOut, const QString &) {
         if (!vl || property("disksGen").toInt() != generation)
             return;
@@ -3760,7 +3929,8 @@ void DiskManagerApp::refreshDisks()
             const auto devs = doc.object().value("blockdevices").toArray();
             for (const auto &dv : devs) {
                 const auto d = dv.toObject();
-                if (d["type"].toString() == "loop") continue;
+                // Not disks: disk images, compressed memory and empty card readers
+                if (d["type"].toString() == "loop" || d["name"].toString().startsWith("zram") || jsonBytes(d["size"]) <= 0) continue;
                 const bool diskRemovable = jsonBool(d["rm"]) || jsonBool(d["hotplug"]);
                 auto *card = new QWidget(m_listBox);
                 card->setObjectName("diskCard");
@@ -3770,13 +3940,14 @@ void DiskManagerApp::refreshDisks()
 
                 const QString model = d["model"].toString().trimmed();
                 cl->addWidget(new QLabel(QString("<b>/dev/%1</b>  •  %2  %3")
-                    .arg(d["name"].toString(), d["size"].toString(), model.isEmpty() ? "" : "(" + model + ")"), card));
+                    .arg(d["name"].toString(), diskSize(jsonBytes(d["size"])), model.isEmpty() ? QString() : "(" + model.toHtmlEscaped() + ")"), card));
+                cl->addWidget(new DiskBar(diskParts(d), card));
 
                 auto *partRow = new QHBoxLayout();
                 partRow->setSpacing(6);
                 const auto children = d["children"].toArray();
                 if (children.isEmpty()) {
-                    auto *b = new QLabel(QString("Niet-gepartitioneerd / %1").arg(d["size"].toString()), card);
+                    auto *b = new QLabel(QString("Geen partities (%1)").arg(diskSize(jsonBytes(d["size"]))), card);
                     b->setStyleSheet("background: rgba(128,128,128,28); padding: 8px 12px; border-radius: 6px; font-size: 11px;");
                     partRow->addWidget(b, 1);
                 } else {
@@ -3785,7 +3956,7 @@ void DiskManagerApp::refreshDisks()
                         const QString mnt = c["mountpoint"].toString();
                         const QString fs = c["fstype"].toString("raw");
                         auto *pb = new QLabel(QString("<b>/dev/%1</b><br>%2 • %3%4")
-                            .arg(c["name"].toString(), c["size"].toString(), fs, mnt.isEmpty() ? "" : "<br>" + mnt), card);
+                            .arg(c["name"].toString(), diskSize(jsonBytes(c["size"])), fs, mnt.isEmpty() ? "" : "<br>" + mnt), card);
                         pb->setStyleSheet(mnt == "/"
                             ? "background: rgba(0,103,192,32); border: 1px solid #0067c0; border-radius: 6px; padding: 8px 10px; font-size: 11px;"
                             : "background: rgba(22,163,74,24); border: 1px solid #16a34a; border-radius: 6px; padding: 8px 10px; font-size: 11px;");
@@ -3883,6 +4054,7 @@ ArentoTerminalApp::ArentoTerminalApp(const QString &startDir, QWidget *parent)
     , m_startDir(startDir.isEmpty() ? QDir::homePath() : startDir)
 {
     setWindowTitle("Arento Terminal");
+    setProperty("arentoFrameColor", QColor(0x0c, 0x0c, 0x0c)); // no light line around the black
     resize(840, 520);
     auto *vl = new QVBoxLayout(this);
     vl->setContentsMargins(0, 0, 0, 0);
@@ -4406,7 +4578,7 @@ CameraApp::CameraApp(QWidget *parent)
     m_devCombo->setObjectName("camDevice");
     m_devCombo->setFocusPolicy(Qt::NoFocus);
     m_devCombo->setToolTip("Camera");
-    m_preview = new QLabel("Geen camera gedetecteerd (/dev/video*).\nSluit een USB-webcam aan in VirtualBox om foto's te maken.", view);
+    m_preview = new QLabel("Er is geen camera gevonden.\nSluit een webcam aan om foto's te maken.", view);
     m_preview->setObjectName("camPreview");
     m_preview->setAlignment(Qt::AlignCenter);
     m_preview->setMinimumSize(320, 240);
@@ -4460,6 +4632,7 @@ CameraApp::CameraApp(QWidget *parent)
     blurAct->setCheckable(true);
     connect(blurAct, &QAction::toggled, this, [this](bool on) { m_blurBackground = on; });
     optionsBtn->setMenu(options);
+    optionsBtn->setStyleSheet("QToolButton::menu-indicator { image: none; width: 0px; }");
 
     svl->addWidget(switchBtn, 0, Qt::AlignHCenter);
     svl->addWidget(optionsBtn, 0, Qt::AlignHCenter);

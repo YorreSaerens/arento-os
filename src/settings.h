@@ -92,6 +92,7 @@ private:
     QWidget *createHomePage();
     QWidget *createSystemPage();
     QWidget *createBluetoothPage();
+    QWidget *createAddDeviceSubpage();
     QWidget *createNetworkPage();
     QWidget *createPersonalizationPage();
     QWidget *createAppsPage();

@@ -1,0 +1,32 @@
+#!/bin/sh
+# Live ISO only. Writes one line per check to the serial port, so iso/qemu-boot-test.sh knows that
+# the session runs instead of guessing it from a picture.
+OUT="${1:-/dev/ttyS0}"
+WAIT="${ARENTO_REPORT_WAIT:-600}"
+say() { printf 'ARENTO %s\r\n' "$1" >> "$OUT" 2>/dev/null; }
+
+say "BOOTED"
+waited=0
+# The same shell process has to survive for 15 seconds: a crash loop is no desktop
+pid=""
+alive=0
+while [ "$waited" -lt "$WAIT" ]; do
+    now="$(pgrep -o -x arento 2>/dev/null)"
+    if [ -n "$now" ] && [ "$now" = "$pid" ]; then
+        alive=$((alive + 3))
+    else
+        pid="$now"
+        alive=0
+    fi
+    if [ "$alive" -ge 15 ]; then
+        for program in openbox picom; do
+            if pgrep -x "$program" >/dev/null 2>&1; then say "OK $program"; else say "MISSING $program"; fi
+        done
+        say "DESKTOP_READY"
+        exit 0
+    fi
+    sleep 3
+    waited=$((waited + 3))
+done
+say "NO_DESKTOP"
+exit 1

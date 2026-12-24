@@ -1,4 +1,5 @@
 #include "appextras.h"
+#include "uitranslate.h"
 #include "asyncproc.h"
 #include "proapps2.h"
 #include "proapps3.h"
@@ -680,6 +681,7 @@ void showEqualizer(QWidget *parent, const std::function<void(const QString &)> &
         for (int b = 0; i > 0 && b < sliders.size(); ++b)
             sliders.at(b)->setValue(known.at(i - 1).second.at(b));
     });
+    dlg->ensurePolished(); // the title bar and round corners come before the window
     dlg->show();
 }
 
@@ -825,6 +827,10 @@ void SlippyMap::paintEvent(QPaintEvent *)
         p.drawPath(pin);
         p.setBrush(Qt::white);
         p.drawEllipse(c + QPointF(0, -23), 3.5, 3.5);
+    }
+    if (!m_failed.isEmpty() && m_tiles.isEmpty()) {
+        p.setPen(QColor("#5f5f5f"));
+        p.drawText(rect(), Qt::AlignCenter, UiTranslate::text("De kaart kan niet worden geladen.\nControleer je internetverbinding."));
     }
     const QString credit = QStringLiteral("© OpenStreetMap-bijdragers");
     const QRectF box(width() - fontMetrics().horizontalAdvance(credit) - 12, height() - 20, fontMetrics().horizontalAdvance(credit) + 12, 20);

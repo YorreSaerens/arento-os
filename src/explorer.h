@@ -293,6 +293,7 @@ private:
     QTreeView *m_treeView = nullptr;
     bool m_initialFocusDone = false;
     void focusFileView();
+    void forgetSearch();
     QScrollArea *m_thisPcPage = nullptr;
     QScrollArea *m_galleryPage = nullptr;
     QScrollArea *m_networkPage = nullptr;

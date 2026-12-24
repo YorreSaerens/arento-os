@@ -86,9 +86,8 @@ QStringList supportedArm64Targets(); // Raspberry Pi 5, Apple Silicon (Asahi), S
 // Windows 11-style first-run setup (OOBE): illustration on the left, a 28 px
 // question title with rounded list rows on the right, accent "Ja"/"Volgende"
 // button bottom right and "Overslaan" where Windows offers it. Covers the same
-// steps as the classic OobeWizard (region/language, keyboard, network,
-// personalisation, app packs, privacy, summary) plus setup type and name, and
-// emits the same signals so it can replace it 1:1.
+// steps (region/language, keyboard, network,
+// personalisation, app packs, privacy, summary) plus setup type and name.
 // ----------------------------------------------------------------------------
 class OobeIllustration;
 
@@ -132,6 +131,8 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
 
 private:
     QWidget *buildRegionPage();

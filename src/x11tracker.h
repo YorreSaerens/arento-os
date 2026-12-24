@@ -17,12 +17,13 @@ struct ExternalWindow
     QRect nativeGeometry; // Raw native X11 root-space geometry (exact mixed-DPI overlap)
     bool minimized = false;
     bool demandsAttention = false;
+    int desktop = -1; // virtual desktop, counted from 0; -1 = on every desktop
 
     bool operator==(const ExternalWindow &o) const
     {
         return xid == o.xid && title == o.title && wmClass == o.wmClass
             && geometry == o.geometry && nativeGeometry == o.nativeGeometry
-            && minimized == o.minimized && demandsAttention == o.demandsAttention;
+            && minimized == o.minimized && demandsAttention == o.demandsAttention && desktop == o.desktop;
     }
 };
 
@@ -58,7 +59,20 @@ public:
     // compositor runs), only return the cached preview
     void setLiveCaptureAllowed(bool allowed) { m_liveCaptureAllowed = allowed; }
     unsigned long activeWindowXid() const { return m_lastActive; }
-    QList<ExternalWindow> windows() const { return m_lastWindows; }
+    // The windows of the current virtual desktop; allWindows() also has those of the others
+    QList<ExternalWindow> windows() const;
+    QList<ExternalWindow> allWindows() const { return m_lastWindows; }
+    // Virtual desktops, kept by the window manager so that windows of every program follow them
+    int currentDesktop() const { return m_currentDesktop; }
+    int desktopCount() const;
+    void setDesktops(int count, int current);
+    void setWindowDesktop(unsigned long xid, int desktop); // -1 = on every desktop
+    // For following a window that is dragged with the mouse; both ask the X server directly
+    bool primaryButtonDown() const;
+    unsigned long queryActiveWindow() const;
+    QRect liveFrameGeometry(unsigned long xid) const;
+    // Adds the title bar and borders to the position of the window contents
+    QRect withFrame(unsigned long xid, const QRect &client) const;
     // True when xid is a tracked (taskbar-eligible) external client window
     bool isTrackedWindow(unsigned long xid) const;
     // Client windows from bottom to top (_NET_CLIENT_LIST_STACKING); empty when unknown
@@ -81,4 +95,5 @@ private:
     bool m_liveCaptureAllowed = true;
     QImage grabClientImage(unsigned long xid) const;
     unsigned long m_lastActive = 0;
+    int m_currentDesktop = 0;
 };

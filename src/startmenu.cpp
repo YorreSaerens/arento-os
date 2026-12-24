@@ -304,6 +304,9 @@ StartMenu::StartMenu(QWidget *parent)
     for (const auto &a : kDefaultStartApps)
         m_pinnedIds << QString::fromLatin1(a.id);
     loadPinnedState();
+    const auto builtins = AppIndex::builtinApps();
+    if (std::none_of(builtins.cbegin(), builtins.cend(), [](const BuiltinAppEntry &b) { return b.id == QLatin1String("onlyoffice"); }))
+        m_pinnedIds.removeAll(QStringLiteral("onlyoffice")); // not installed (yet)
     int storedMode = QSettings("Arento", "ArentoOS").value("startmenu/layoutMode", 0).toInt();
     if (storedMode < 0 || storedMode > static_cast<int>(LayoutMode::NoRecommendations))
         storedMode = 0;
@@ -676,7 +679,7 @@ StartMenu::StartMenu(QWidget *parent)
     pl->addWidget(phTitle);
     pl->addSpacing(8);
 
-    for (const char *feat : {"\U0001F4AC  Berichten", "\U0001F4DE  Oproepen", "\U0001F4C4  Bestanden verzenden"}) {
+    for (const char *feat : {"Berichten", "Oproepen", "Bestanden verzenden"}) {
         auto *flbl = new QLabel(feat, phonePanel);
         flbl->setStyleSheet("color: #3f3f46; font-size: 12px;");
         pl->addWidget(flbl);

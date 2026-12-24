@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include <QDateTime>
 #include <QWidget>
 #include <QHash>
 #include <QMap>
@@ -11,6 +12,7 @@
 #include <QSet>
 #include <QPointer>
 #include <QElapsedTimer>
+#include "x11tracker.h"
 #include "winparity.h"
 #include "newfile.h"
 #include "powertoys.h"
@@ -31,6 +33,7 @@ class SnapPreviewOverlay;
 class SnapBarOverlay;
 class SnapAssistOverlay;
 class ExternalSnapFlyout;
+class ToastStack;
 class SnapDividerHandle;
 class DesktopSwitchHud;
 class TaskViewOverlay;
@@ -207,6 +210,7 @@ private:
     void openTerminal(const QString &dir = QString());
     void openSnippingTool(const QPixmap &initialSnip = QPixmap(), const QString &snipFile = QString());
     void openOobeWizard();
+    QPointer<QWidget> m_setupWizard;
     void lockScreen();
     void openRunDialog();
     void openAboutDialog(); // winver
@@ -227,6 +231,8 @@ private:
     void showProjectMenu();
     // Win+Space
     void nextKeyboardLayout();
+    void connectWirelessDisplay();
+    void restartGraphics();
     // Win+Ctrl+Enter
     void toggleScreenReader();
     // Win+Shift+T: select a region and put the text in it on the clipboard
@@ -307,6 +313,20 @@ private:
     };
     // State of an external window: just after a shortcut what that did, else read from its position
     ExternalSnap externalSnap(unsigned long xid) const;
+    ExternalSnap externalSnapAt(unsigned long xid, const QRect &frame) const;
+    void snapExternalTo(unsigned long xid, ExternalSnap state, const QRect &area, WinWindow::SnapZone zone);
+    // A program's window that is moved with the mouse, from pressing the button to letting go
+    struct ExternalDrag {
+        bool buttonDown = false;
+        QList<ExternalWindow> before; // where the windows were when the button went down
+        unsigned long xid = 0;        // 0 until one of them turns out to move along
+        ExternalSnap state;
+    } m_extDrag;
+    QTimer *m_extDragTimer = nullptr;
+    void followExternalDrag();
+    void toggleSnapPicker();
+    void syncWindowManagerDesktops();
+    QPixmap desktopPreview(int index);
     QHash<unsigned long, ExternalSnap> m_extSnaps;
     QMap<int, WinWindow *> m_windows;
     QMap<int, QString> m_windowAppIds;
@@ -321,7 +341,7 @@ private:
     QSet<int> m_showDesktopHidden;
     bool m_switchingDesktopWallpaper = false;
     int m_currentDesktop = 0;
-    int m_desktopCount = 2;
+    int m_desktopCount = 1;
     QString m_lastTopologySig;
     GestureEngine *m_gestures = nullptr;
     ScreenShareBorderOverlay *m_shareOverlay = nullptr;
@@ -350,6 +370,10 @@ private:
     IdleWatcher *m_idle = nullptr;
     SnapPreviewOverlay *m_snapPreview = nullptr;
     SnapBarOverlay *m_snapBar = nullptr;
+    SnapBarOverlay *m_snapPicker = nullptr;      // Win+Z
+    unsigned long m_snapPickerXid = 0;
+    unsigned long m_beforeTaskbarXid = 0; // gets the keyboard back after Win+B or Win+T
+    SnapPreviewOverlay *m_extSnapPreview = nullptr; // above the windows of programs
     SnapAssistOverlay *m_snapAssist = nullptr;
     ExternalSnapFlyout *m_extSnapFlyout = nullptr;
     SnapDividerHandle *m_snapDivider = nullptr;
@@ -374,6 +398,7 @@ private:
     void startSnapAssist(WinWindow::SnapZone zone, int winId, unsigned long xid);
     void offerNextSnapZone();
     QList<WinWindow::SnapZone> m_assistZones;
+    unsigned long m_assistOwnerXid = 0;
     QSet<int> m_assistUsed;
     QSet<unsigned long> m_assistUsedExt;
     void peekDesktop(); // Win + comma, as long as the Windows key is down
@@ -407,12 +432,11 @@ private:
 
     // Clipboard history v2 (text + images + pinning) & Always-on-Top windows
     QList<ClipboardEntry> m_clipHistory;
+    qint64 m_clipClearedAt = QDateTime::currentMSecsSinceEpoch();
+    void trimClipboardHistory();
+    void applyClipboardClear();
     QSet<int> m_pinnedOnTop;
-    QWidget *m_toast = nullptr;
-    QLabel *m_toastTitle = nullptr;
-    QLabel *m_toastBody = nullptr;
-    QWidget *m_toastButtons = nullptr;
-    QTimer *m_toastTimer = nullptr;
+    ToastStack *m_toasts = nullptr;
     // Knipprogramma windows in the shell that are hidden while their capture runs
     QList<QPointer<SnippingToolApp>> m_snipRequesters;
     // One capture at a time: a request in the same mode joins it and one in the other mode

@@ -1,4 +1,6 @@
 #include "builtinapps.h"
+#include "taskmanager.h"
+#include "icons.h"
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
@@ -160,11 +162,15 @@ MediaPlayerApp::MediaPlayerApp(const QString &initialFile, QWidget *parent)
 
     // Transport controls
     auto *ctrl = new QHBoxLayout();
-    auto *prevBtn = new QPushButton("\u23EE", this);
+    auto *prevBtn = new QPushButton(this);
+    prevBtn->setObjectName("mediaPrevious");
+    prevBtn->setToolTip("Vorige");
     m_playPauseBtn = new QPushButton("Afspelen", this);
     m_playPauseBtn->setObjectName("primaryBtn");
     auto *stopBtn = new QPushButton("Stop", this);
-    auto *nextBtn = new QPushButton("\u23ED", this);
+    auto *nextBtn = new QPushButton(this);
+    nextBtn->setObjectName("mediaNext");
+    nextBtn->setToolTip("Volgende");
     prevBtn->setAccessibleName("Vorige nummer");
     m_playPauseBtn->setAccessibleName("Afspelen of pauzeren");
     stopBtn->setAccessibleName("Stoppen");
@@ -249,6 +255,11 @@ void MediaPlayerApp::setDarkTheme(bool dark)
 {
     m_dark = dark;
     setStyleSheet(commonAppQss("MediaPlayerApp", dark));
+    const QColor ink(dark ? "#f3f3f3" : "#1a1a1a");
+    if (auto *b = findChild<QPushButton *>("mediaPrevious"))
+        b->setIcon(WinIcons::fluentGlyph("previous", 18, ink));
+    if (auto *b = findChild<QPushButton *>("mediaNext"))
+        b->setIcon(WinIcons::fluentGlyph("next", 18, ink));
 }
 
 void MediaPlayerApp::openMediaFile(const QString &path)
@@ -473,7 +484,7 @@ ServicesApp::ServicesApp(QWidget *parent)
     vl->addLayout(actRow);
 
     m_table = new QTableWidget(0, 4, this);
-    m_table->setHorizontalHeaderLabels({"Service", "Status", "Substatus", "Beschrijving"});
+    m_table->setHorizontalHeaderLabels({"Service", "Status", "Opstarttype", "Beschrijving"});
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -530,6 +541,14 @@ QList<ServicesApp::ServiceUnit> ServicesApp::parseSystemctlUnits(const QString &
     return out;
 }
 
+QString ServicesApp::startTypeLabel(const QString &state)
+{
+    if (state.startsWith("enabled")) return "Automatisch";
+    if (state == "disabled" || state == "static" || state == "indirect" || state == "generated" || state == "transient") return "Handmatig";
+    if (state.startsWith("masked")) return "Uitgeschakeld";
+    return QString();
+}
+
 void ServicesApp::refreshServices()
 {
     m_status->setText("Services ophalen...");
@@ -537,8 +556,21 @@ void ServicesApp::refreshServices()
     AsyncProc::run("systemctl", {"list-units", "--type=service", "--all", "--no-pager", "--no-legend"}, this,
                    [self](int, const QString &out, const QString &) {
         if (!self) return;
-        self->m_units = parseSystemctlUnits(out);
-        self->applyFilter();
+        const QList<ServiceUnit> units = parseSystemctlUnits(out);
+        AsyncProc::run("systemctl", {"list-unit-files", "--type=service", "--no-pager", "--no-legend"}, self, [self, units](int, const QString &files, const QString &) {
+            if (!self) return;
+            QHash<QString, QString> types;
+            for (const QString &line : files.split('\n', Qt::SkipEmptyParts)) {
+                const QStringList parts = line.simplified().split(' ');
+                types.insert(parts.value(0), parts.value(1));
+            }
+            self->m_units = units;
+            for (ServiceUnit &u : self->m_units) {
+                const qsizetype at = u.name.indexOf('@'); // getty@tty1.service comes from getty@.service
+                u.startType = types.value(u.name, at < 0 ? QString() : types.value(u.name.left(at) + "@.service"));
+            }
+            self->applyFilter();
+        });
     });
 }
 
@@ -557,11 +589,11 @@ void ServicesApp::applyFilter()
         const int row = m_table->rowCount();
         m_table->insertRow(row);
         m_table->setItem(row, 0, new QTableWidgetItem(u.name));
-        auto *stItem = new QTableWidgetItem(u.activeState);
+        auto *stItem = new QTableWidgetItem(TaskManager::serviceStatusLabel(u.activeState, u.subState));
         if (u.activeState == "active") stItem->setForeground(QColor("#16a34a"));
         else if (u.activeState == "failed") stItem->setForeground(QColor("#ef4444"));
         m_table->setItem(row, 1, stItem);
-        m_table->setItem(row, 2, new QTableWidgetItem(u.subState));
+        m_table->setItem(row, 2, new QTableWidgetItem(startTypeLabel(u.startType)));
         m_table->setItem(row, 3, new QTableWidgetItem(u.description));
         ++shown;
     }

@@ -1,4 +1,6 @@
 #include "security.h"
+#include "icons.h"
+#include "theme.h"
 #include "asyncproc.h"
 #include "powersecurity.h"
 #include <QVBoxLayout>
@@ -47,8 +49,9 @@ UacDialog::UacDialog(const QString &actionTitle, const QString &commandPreview, 
     hdr->setObjectName("uacHdr");
     auto *hl = new QHBoxLayout(hdr);
     hl->setContentsMargins(20, 16, 20, 16);
-    auto *shield = new QLabel("\U0001F6E1", hdr);
-    shield->setStyleSheet("font-size: 28px; background: transparent;");
+    auto *shield = new QLabel(hdr);
+    shield->setPixmap(WinIcons::privacyShield(32).pixmap(32, 32));
+    shield->setStyleSheet("background: transparent;");
     auto *ht = new QLabel(QString("<b style='font-size:15px;'>Wilt u toestaan dat deze app wijzigingen aanbrengt?</b><br>"
                                   "<span style='font-size:12px; color:#e0f2fe;'>%1</span>").arg(actionTitle.toHtmlEscaped()), hdr);
     ht->setWordWrap(true);
@@ -322,8 +325,8 @@ bool generateLuksRecoveryKey(const QString &luksDev, QWidget *parent)
 
     const QString key = out.trimmed().isEmpty() ? "(Er is geen herstelsleutel ontvangen)" : out.trimmed();
     QMessageBox box(parent);
-    box.setWindowTitle("LUKS2-herstelsleutel (Bewaar veilig!)");
-    box.setText("<b>Je nieuwe LUKS2-herstelsleutel voor " + luksDev.toHtmlEscaped() + ":</b>\n\n" + key);
+    box.setWindowTitle("Herstelsleutel (bewaar deze veilig)");
+    box.setText("<b>Je nieuwe herstelsleutel voor " + luksDev.toHtmlEscaped() + ":</b>\n\n" + key);
     auto *copyBtn = box.addButton("Kopiëren", QMessageBox::ActionRole);
     auto *saveBtn = box.addButton("Opslaan als .txt...", QMessageBox::ActionRole);
     box.addButton(QMessageBox::Ok);
@@ -360,7 +363,10 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
     vl->setSpacing(14);
 
     auto *hdr = new QHBoxLayout();
-    hdr->addWidget(new QLabel("<b style='font-size:22px;'>\U0001F6E1  Arento Beveiliging</b>", this));
+    auto *hdrIcon = new QLabel(this);
+    hdrIcon->setPixmap(WinIcons::privacyShield(28).pixmap(28, 28));
+    hdr->addWidget(hdrIcon);
+    hdr->addWidget(new QLabel("<b style='font-size:22px;'>Arento Beveiliging</b>", this));
     hdr->addStretch();
     auto *refBtn = new QPushButton("Status vernieuwen", this);
     refBtn->setFocusPolicy(Qt::NoFocus);
@@ -378,7 +384,14 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
         auto *cl = new QVBoxLayout(card);
         cl->setContentsMargins(18, 16, 18, 16);
         cl->setSpacing(8);
-        cl->addWidget(new QLabel(QString("<span style='font-size:20px;'>%1</span>  <b style='font-size:14px;'>%2</b>").arg(icon, title), card));
+        auto *head = new QHBoxLayout();
+        head->setSpacing(10);
+        auto *glyph = new QLabel(card);
+        glyph->setPixmap(WinIcons::fluentGlyph(icon, 22, ArentoTheme::tokens(m_dark).accent).pixmap(22, 22));
+        auto *name = new QLabel(QString("<b style='font-size:14px;'>%1</b>").arg(title), card);
+        head->addWidget(glyph);
+        head->addWidget(name, 1);
+        cl->addLayout(head);
         statusLbl = new QLabel("Controleren...", card);
         statusLbl->setWordWrap(true);
         statusLbl->setStyleSheet("font-size: 12px; color: #71717a;");
@@ -392,8 +405,8 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
     };
 
     // Card 1: Firewall (UFW) via UAC
-    grid->addWidget(makeSecCard("\U0001F525", "Firewall & Netwerkbeveiliging", m_fwStatus,
-        "Firewall in-/uitschakelen (UAC)", [this] {
+    grid->addWidget(makeSecCard("globe", "Firewall & Netwerkbeveiliging", m_fwStatus,
+        "Firewall in- of uitschakelen", [this] {
             QString out;
             const QStringList ufwArgs = m_ufwActive
                 ? QStringList{"disable"}
@@ -408,7 +421,7 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
         }), 0, 0);
 
     // Card 2: Malware Scanner (ClamAV)
-    grid->addWidget(makeSecCard("\U0001F50D", "Virus- & Bedreigingsbeveiliging", m_avStatus,
+    grid->addWidget(makeSecCard("search", "Virus- & Bedreigingsbeveiliging", m_avStatus,
         "Snelle scan (Downloads)", [this] {
             m_scanBar->show();
             m_scanLog->setText("Downloads scannen met ClamAV...");
@@ -420,14 +433,14 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
         }), 0, 1);
 
     // Card 3: App Sandboxing (AppArmor + Flatpak)
-    grid->addWidget(makeSecCard("\U0001F4E6", "App-beveiliging & Sandboxing", m_sbStatus,
+    grid->addWidget(makeSecCard("apps", "App-beveiliging & Sandboxing", m_sbStatus,
         "Flatpak-permissies beheren", [this] {
             m_scanLog->setText("Tip: beheer Flatpak-permissies per app direct op elke detailpagina in Arento Store v3.");
         }), 1, 0);
 
     // Card 4: Disk Encryption (LUKS2 / TPM 2.0 + Recovery Key via systemd-cryptenroll)
-    grid->addWidget(makeSecCard("\U0001F512", "Apparaatversleuteling (LUKS2 / TPM2)", m_encStatus,
-        "TPM2 en herstelsleutel beheren...", [this] {
+    grid->addWidget(makeSecCard("lock", "Apparaatversleuteling", m_encStatus,
+        "Versleuteling beheren...", [this] {
             // The volumes come from the last status refresh: no waiting on lsblk here, and no
             // callback that could open a dialog after the window has been closed
             if (!m_luksDevs.isEmpty() && !QFileInfo::exists(m_luksDevs.first()))
@@ -447,16 +460,16 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
                     }
                     m_luksDevs = Security::parseLuksDevices(out);
                     m_scanLog->setText(m_luksDevs.isEmpty()
-                        ? QStringLiteral("Geen LUKS2-versleutelde partitie gedetecteerd. Kies bij installatie in Calamares voor 'Schijf versleutelen'.")
+                        ? QStringLiteral("Deze schijf is niet versleuteld. Kies bij de installatie voor 'Schijf versleutelen'.")
                         : "Versleuteld volume gevonden: " + m_luksDevs.first() + ". Klik nogmaals om het te beheren.");
                 }, 5000);
                 return;
             }
             const QString dev = m_luksDevs.first();
             QMessageBox dlg(this);
-            dlg.setWindowTitle("LUKS2 + TPM2 Beheer (" + dev + ")");
+            dlg.setWindowTitle("Apparaatversleuteling (" + dev + ")");
             dlg.setText("Kies een actie voor versleuteld volume <b>" + dev + "</b>:");
-            auto *tpmBtn = dlg.addButton("TPM2 auto-unlock registreren", QMessageBox::ActionRole);
+            auto *tpmBtn = dlg.addButton("Automatisch ontgrendelen instellen", QMessageBox::ActionRole);
             auto *keyBtn = dlg.addButton("Herstelsleutel aanmaken...", QMessageBox::ActionRole);
             dlg.addButton(QMessageBox::Cancel);
             dlg.exec();
@@ -472,7 +485,7 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
     m_scanBar->setFixedHeight(6);
     m_scanBar->setTextVisible(false);
     m_scanBar->hide();
-    m_scanLog = new QLabel("Uw apparaat wordt beschermd door Arento Beveiliging (geen telemetrie, 100% lokaal).", this);
+    m_scanLog = new QLabel("Alles wordt op deze computer gecontroleerd. Er wordt niets verzonden.", this);
     m_scanLog->setStyleSheet("font-size: 12px; color: #71717a;");
     vl->addWidget(m_scanBar);
     vl->addWidget(m_scanLog);
@@ -504,8 +517,8 @@ void SecurityCenterApp::refreshStatus()
         }
         m_ufwActive = enabled;
         m_fwStatus->setText(m_ufwActive
-            ? "\u2705 Ingeschakeld (opstartconfiguratie — UFW)"
-            : "\u26A0 Uitgeschakeld — Klik om in te schakelen");
+            ? "Ingeschakeld (opstartconfiguratie — UFW)"
+            : "Uitgeschakeld. Zet de firewall aan om verbindingen van buitenaf te blokkeren.");
     } else {
         m_ufwActive = false;
         m_fwStatus->setText("UFW-firewall nog niet geïnstalleerd (beschikbaar via APT).");
@@ -513,14 +526,14 @@ void SecurityCenterApp::refreshStatus()
 
     // 2. ClamAV status
     m_avStatus->setText(QStandardPaths::findExecutable("clamscan").isEmpty()
-        ? "On-demand scanner (ClamAV) optioneel beschikbaar — klik op 'Snelle scan' om te installeren."
-        : QString("\u2705 ClamAV-scanner gereed — %1 bestand(en) in quarantaine.")
+        ? "Er is nog geen virusscanner. Kies 'Snelle scan' om ClamAV te installeren."
+        : QString("ClamAV staat klaar. %1 bestand(en) in quarantaine.")
               .arg(PowerSecurity::QuarantineManager::entries().size()));
 
     // 3. AppArmor + Flatpak Sandbox
     const bool aa = QDir("/sys/kernel/security/apparmor").exists();
-    m_sbStatus->setText(QString("%1 AppArmor Kernel-beveiliging  •  \u2705 Flatpak App-sandboxing actief")
-        .arg(aa ? "\u2705" : "\u2139"));
+    m_sbStatus->setText(QString("%1 AppArmor Kernel-beveiliging  •  Flatpak App-sandboxing actief")
+        .arg(aa ? "Actief:" : "Niet actief:"));
 
     // 4. LUKS2 & TPM 2.0
     // lsblk is asked without blocking; the TPM check is only a file test
@@ -538,9 +551,9 @@ void SecurityCenterApp::refreshStatus()
         bool hasLuks = false; // an opened volume: TYPE (last column) is "crypt"
         for (const QString &ln : out.split('\n', Qt::SkipEmptyParts))
             hasLuks = hasLuks || ln.simplified().section(' ', -1) == QLatin1String("crypt");
-        m_encStatus->setText(QString("LUKS2-schijfversleuteling: %1\nTPM 2.0-chip: %2")
-            .arg(hasLuks ? "\u2705 Actief" : "Niet versleuteld (beschikbaar bij installatie via Calamares)",
-                 hasTpm ? "\u2705 Gedetecteerd" : "Niet gedetecteerd (virtuele machine)"));
+        m_encStatus->setText(QString("Schijfversleuteling: %1\nBeveiligingschip (TPM): %2")
+            .arg(hasLuks ? "Actief" : "Niet versleuteld (beschikbaar bij installatie via Calamares)",
+                 hasTpm ? "Gedetecteerd" : "Niet gedetecteerd (virtuele machine)"));
     }, 3000);
 }
 

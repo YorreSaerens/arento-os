@@ -349,12 +349,21 @@ bool createSystemUser(const QString &userName, const QString &realName, bool isA
 // ============================================================================
 // 4. NetworkManager D-Bus + Captive Portal + Inline Wi-Fi + Samba Sharing
 // ============================================================================
+// 0 (unknown) without NetworkManager. No QDBusInterface: its constructor introspects the service
+// synchronously, and Qt loses some memory each time.
+static uint nmProperty(const char *name)
+{
+    QDBusMessage get = QDBusMessage::createMethodCall("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
+                                                      "org.freedesktop.DBus.Properties", "Get");
+    get.setArguments({QStringLiteral("org.freedesktop.NetworkManager"), QString::fromLatin1(name)});
+    get.setAutoStartService(false);
+    const QDBusReply<QVariant> reply = QDBusConnection::systemBus().call(get, QDBus::Block, 2000);
+    return reply.isValid() ? reply.value().toUInt() : 0;
+}
+
 ConnectivityState queryNmConnectivity()
 {
-    QDBusInterface nm("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
-                      "org.freedesktop.NetworkManager", QDBusConnection::systemBus());
-    if (!nm.isValid()) return ConnectivityState::Unknown;
-    const uint c = nm.property("Connectivity").toUInt();
+    const uint c = nmProperty("Connectivity");
     // NMConnectivityState: 0=UNKNOWN, 1=NONE, 2=PORTAL, 3=LIMITED, 4=FULL
     switch (c) {
     case 1: return ConnectivityState::None;
@@ -367,10 +376,7 @@ ConnectivityState queryNmConnectivity()
 
 bool isMeteredConnection()
 {
-    QDBusInterface nm("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
-                      "org.freedesktop.NetworkManager", QDBusConnection::systemBus());
-    if (!nm.isValid()) return false;
-    const uint m = nm.property("Metered").toUInt();
+    const uint m = nmProperty("Metered");
     // NMMetered: 1 = YES, 3 = GUESS_YES
     return (m == 1 || m == 3);
 }
@@ -552,6 +558,51 @@ bool isValidKeyboardLayout(const QString &xkb)
 QString savedKeyboardLayout()
 {
     return QSettings("Arento", "ArentoOS").value("input/keyboard").toString();
+}
+
+QString activeKeyboardLayout()
+{
+    QString layout = savedKeyboardLayout();
+    if (!layout.isEmpty())
+        return layout;
+    // Nothing chosen in Arento yet: what the installer wrote down
+    QFile f(QStringLiteral("/etc/default/keyboard"));
+    if (f.open(QIODevice::ReadOnly)) {
+        for (const QString &line : QString::fromUtf8(f.readAll()).split('\n')) {
+            if (line.startsWith(QLatin1String("XKBLAYOUT=")))
+                layout = line.section('=', 1).remove('"').section(',', 0, 0).trimmed();
+        }
+    }
+    return layout.isEmpty() ? QStringLiteral("us") : layout;
+}
+
+QString keyboardLayoutLabel(const QString &xkb)
+{
+    static const QHash<QString, QString> labels = {{"be", "NLD\nBEP"}, {"nl", "NLD\nNL"}, {"us", "ENG\nVS"},
+        {"gb", "ENG\nVK"}, {"fr", "FRA\nFR"}, {"de", "DEU\nDE"}};
+    return labels.value(xkb, xkb.left(3).toUpper());
+}
+
+static std::optional<bool> s_radioForTests;
+void setRadioHardwareForTests(bool present) { s_radioForTests = present; }
+
+bool radioHardwarePresent(const QString &kind)
+{
+    if (s_radioForTests)
+        return *s_radioForTests;
+    if (kind == QLatin1String("bluetooth"))
+        return !QDir("/sys/class/bluetooth").entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty();
+    const QDir net("/sys/class/net");
+    for (const QString &name : net.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (QFileInfo::exists(net.filePath(name + "/wireless")) || QFileInfo::exists(net.filePath(name + "/phy80211")))
+            return true;
+    }
+    return false;
+}
+
+bool hasBacklight()
+{
+    return !QDir("/sys/class/backlight").entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty();
 }
 
 bool applyKeyboardLayout(const QString &xkb)

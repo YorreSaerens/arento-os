@@ -1,4 +1,5 @@
 #include "gaming.h"
+#include "icons.h"
 #include "appconnect.h"
 #include <memory>
 #include "asyncproc.h"
@@ -559,7 +560,7 @@ GameBarOverlay::GameBarOverlay(QWidget *parent)
     : QWidget(parent)
     , m_timer(new QTimer(this))
 {
-    setFixedSize(760, 290);
+    setFixedSize(760, 330);
     setFocusPolicy(Qt::StrongFocus);
     hide();
 
@@ -569,12 +570,14 @@ GameBarOverlay::GameBarOverlay(QWidget *parent)
 
     // Top bar
     auto *hdr = new QHBoxLayout();
-    auto *title = new QLabel("<b style='font-size:16px; color:white;'>Arento Game Bar</b>  <span style='font-size:11px; color:#60cdff;'>Win + G</span>", this);
+    auto *title = new QLabel("<span style='font-size:14px; font-weight:600; color:white;'>Game Bar</span>", this);
     title->setStyleSheet("background: transparent;");
-    auto *closeBtn = new QPushButton("\u2715", this);
-    closeBtn->setFixedSize(28, 28);
+    auto *closeBtn = new QPushButton(this);
+    closeBtn->setIcon(WinIcons::fluentGlyph("close", 14, Qt::white));
+    closeBtn->setAccessibleName("Game Bar sluiten");
+    closeBtn->setFixedSize(32, 28);
     closeBtn->setFocusPolicy(Qt::NoFocus);
-    closeBtn->setStyleSheet("QPushButton { background: rgba(255,255,255,18); color: white; border: none; border-radius: 6px; }"
+    closeBtn->setStyleSheet("QPushButton { background: transparent; color: white; border: none; border-radius: 4px; }"
                             "QPushButton:hover { background: #c42b1c; }");
     connect(closeBtn, &QPushButton::clicked, this, &QWidget::hide);
     hdr->addWidget(title);
@@ -588,43 +591,43 @@ GameBarOverlay::GameBarOverlay(QWidget *parent)
 
     auto makeCard = [&](const QString &heading) {
         auto *c = new QWidget(this);
-        c->setStyleSheet("QWidget { background: rgba(255,255,255,14); border: 1px solid rgba(255,255,255,26); border-radius: 10px; }"
+        c->setStyleSheet("QWidget { background: rgba(255,255,255,12); border: 1px solid rgba(255,255,255,20); border-radius: 8px; }"
                          "QLabel { color: #f4f4f5; background: transparent; border: none; }"
-                         "QPushButton { background: rgba(255,255,255,18); color: white; border: 1px solid rgba(255,255,255,28); border-radius: 6px; padding: 6px 10px; font-size: 11px; }"
-                         "QPushButton:hover { background: #0067c0; border-color: #60cdff; }"
-                         "QPushButton:checked { background: #16a34a; border-color: #22c55e; font-weight: bold; }");
+                         "QPushButton { background: rgba(255,255,255,18); color: white; border: 1px solid rgba(255,255,255,20); border-radius: 4px; padding: 6px 10px; font-size: 12px; text-align: left; }"
+                         "QPushButton:hover { background: rgba(255,255,255,30); }"
+                         "QPushButton:checked { background: #60cdff; color: black; border-color: #60cdff; }");
         auto *cl = new QVBoxLayout(c);
         cl->setContentsMargins(14, 12, 14, 12);
         cl->setSpacing(8);
-        auto *hl = new QLabel("<b>" + heading + "</b>", c);
-        hl->setStyleSheet("font-size: 13px; color: #60cdff;");
+        auto *hl = new QLabel(heading, c);
+        hl->setStyleSheet("font-size: 13px; font-weight: 600; color: white;");
         cl->addWidget(hl);
         return c;
     };
 
     // Card 1: Live Performance + GameMode + MangoHud
-    auto *perfCard = makeCard("Prestaties & Game Mode");
+    auto *perfCard = makeCard("Prestaties");
     auto *pl = qobject_cast<QVBoxLayout *>(perfCard->layout());
-    m_cpuLbl = new QLabel("CPU: meten...", perfCard);
-    m_ramLbl = new QLabel("RAM: meten...", perfCard);
+    m_cpuLbl = new QLabel("Processor: meten...", perfCard);
+    m_ramLbl = new QLabel("Geheugen: meten...", perfCard);
     m_ctrlLbl = new QLabel("Controllers: scannen...", perfCard);
     m_ctrlLbl->setStyleSheet("font-size: 11px; color: #a1a1aa;");
 
     QSettings cfg("Arento", "ArentoOS");
-    m_gmBtn = new QPushButton("Game Mode: AAN", perfCard);
+    m_gmBtn = new QPushButton("Gamemodus: aan", perfCard);
     m_gmBtn->setCheckable(true);
     m_gmBtn->setChecked(cfg.value("gaming/gamemode", true).toBool());
-    m_gmBtn->setText(m_gmBtn->isChecked() ? "Game Mode: AAN" : "Game Mode: UIT");
+    m_gmBtn->setText(m_gmBtn->isChecked() ? "Gamemodus: aan" : "Gamemodus: uit");
     connect(m_gmBtn, &QPushButton::toggled, this, [this](bool on) {
         QSettings("Arento", "ArentoOS").setValue("gaming/gamemode", on);
         QSettings("Arento", "ArentoOS").setValue("notifications/dnd", on);
-        m_gmBtn->setText(on ? "Game Mode: AAN" : "Game Mode: UIT");
+        m_gmBtn->setText(on ? "Gamemodus: aan" : "Gamemodus: uit");
         if (on) QProcess::startDetached("pkill", {"-x", "picom"});
         else QProcess::startDetached("picom", {"--config", "/etc/xdg/arento/picom.conf", "--backend", "xrender", "--blur-method", "none", "-b"});
-        emit toastRequested("Game Mode", on ? "Game Mode actief (Niet storen + lage latentie)." : "Game Mode uitgeschakeld.");
+        emit toastRequested("Gamemodus", on ? "Gamemodus staat aan. Meldingen wachten tot je klaar bent." : "Gamemodus staat uit.");
     });
 
-    m_mhBtn = new QPushButton("FPS Overlay (MangoHud)", perfCard);
+    m_mhBtn = new QPushButton("Beelden per seconde tonen", perfCard);
     m_mhBtn->setCheckable(true);
     m_mhBtn->setChecked(cfg.value("gaming/mangohud", false).toBool());
     connect(m_mhBtn, &QPushButton::toggled, this, [](bool on) {
@@ -639,21 +642,21 @@ GameBarOverlay::GameBarOverlay(QWidget *parent)
     pl->addStretch();
 
     // Card 2: Capture & Audio
-    auto *capCard = makeCard("Opnemen & Audio");
+    auto *capCard = makeCard("Opnemen en geluid");
     auto *cl2 = qobject_cast<QVBoxLayout *>(capCard->layout());
-    auto *shotBtn = new QPushButton("\U0001F4F7  Screenshot maken", capCard);
+    auto *shotBtn = new QPushButton(WinIcons::fluentGlyph("camera", 16, Qt::white), "Schermafbeelding", capCard);
     connect(shotBtn, &QPushButton::clicked, this, [this] {
         hide();
         emit screenshotRequested();
     });
-    m_recBtn = new QPushButton("\u23FA  Gameplay opnemen (MP4)", capCard);
+    m_recBtn = new QPushButton("Opname starten", capCard);
     connect(m_recBtn, &QPushButton::clicked, this, &GameBarOverlay::toggleRecording);
-    m_replayBtn = new QPushButton("\u21BA  Herhaling: UIT", capCard);
+    m_replayBtn = new QPushButton("Herhaling: uit", capCard);
     connect(m_replayBtn, &QPushButton::clicked, this, &GameBarOverlay::toggleReplayBuffer);
     auto *saveReplayBtn = new QPushButton("Herhaling opslaan", capCard);
     connect(saveReplayBtn, &QPushButton::clicked, this, &GameBarOverlay::saveReplayClip);
 
-    auto *volLbl = new QLabel("Master volume", capCard);
+    auto *volLbl = new QLabel("Volume", capCard);
     auto *volSl = new QSlider(Qt::Horizontal, capCard);
     volSl->setRange(0, 100);
     // Real default-sink volume (pactl / wpctl); disabled with a hint when neither exists
@@ -661,10 +664,10 @@ GameBarOverlay::GameBarOverlay(QWidget *parent)
     volLbl->setObjectName("gameBarVolumeLabel");
     SystemVolume::bindSlider(volSl);
     connect(volSl, &QSlider::valueChanged, this, [volLbl](int v) {
-        volLbl->setText(QString("Master volume: %1%").arg(v));
+        volLbl->setText(QString("Volume: %1%").arg(v));
     });
     if (SystemVolume::availableTool() == SystemVolume::Tool::None)
-        volLbl->setText("Master volume (installeer pulseaudio-utils)");
+        volLbl->setText("Volume (geen geluid gevonden)");
     cl2->addWidget(shotBtn);
     cl2->addWidget(m_recBtn);
     cl2->addWidget(m_replayBtn);
@@ -675,21 +678,21 @@ GameBarOverlay::GameBarOverlay(QWidget *parent)
     cl2->addStretch();
 
     // Card 3: Quick Game Launchers & .exe Runner
-    auto *launchCard = makeCard("Games & Windows .exe");
+    auto *launchCard = makeCard("Spelen");
     auto *ll = qobject_cast<QVBoxLayout *>(launchCard->layout());
-    auto *exeBtn = new QPushButton("Windows .exe / .msi starten...", launchCard);
+    auto *exeBtn = new QPushButton("Een Windows-spel openen...", launchCard);
     connect(exeBtn, &QPushButton::clicked, this, [this] {
         hide();
         const QString p = QFileDialog::getOpenFileName(this, "Windows-app of game kiezen",
             QDir::homePath(), "Windows-bestanden (*.exe *.msi)");
         if (!p.isEmpty()) Gaming::launchWindowsBinary(p, parentWidget());
     });
-    auto *bottlesBtn = new QPushButton("Bottles (Windows prefixes)", launchCard);
+    auto *bottlesBtn = new QPushButton("Bottles", launchCard);
     connect(bottlesBtn, &QPushButton::clicked, this, [this] {
         hide();
         QProcess::startDetached("flatpak", {"run", "com.usebottles.bottles"});
     });
-    auto *steamBtn = new QPushButton("Steam / Heroic (Store)", launchCard);
+    auto *steamBtn = new QPushButton("Games in de Arento Store", launchCard);
     connect(steamBtn, &QPushButton::clicked, this, [this] {
         hide();
         emit openStoreGamingRequested();
@@ -774,7 +777,7 @@ void GameBarOverlay::showEvent(QShowEvent *e)
         slider->setEnabled(true);
         slider->setToolTip(QString("Volume: %1%").arg(pct));
         if (label)
-            label->setText(QString("Master volume: %1%").arg(slider->value()));
+            label->setText(QString("Volume: %1%").arg(slider->value()));
     });
 }
 
@@ -818,7 +821,7 @@ void GameBarOverlay::toggleRecording()
         QProcess *proc = m_recProc;
         m_recProc = nullptr;
         proc->disconnect(this);
-        m_recBtn->setText("\u23F3  Opname afronden...");
+        m_recBtn->setText("Opname afronden...");
         m_recBtn->setEnabled(false);
         const int graceMs = proc->program().contains("ffmpeg") ? 5000 : 3000;
         Gaming::stopRecorderAsync(proc, graceMs, [this, proc, path = m_recPath] {
@@ -826,9 +829,9 @@ void GameBarOverlay::toggleRecording()
                             && QFileInfo(path).size() > 0;
             proc->deleteLater();
             m_recBtn->setEnabled(true);
-            m_recBtn->setText("\u23FA  Gameplay opnemen (MP4)");
-            emit toastRequested("Arento Game Bar", ok ? "Gameplay-opname opgeslagen in Video's."
-                                                      : "Gameplay-opname afgebroken of mislukt.");
+            m_recBtn->setText("Opname starten");
+            emit toastRequested("Game Bar", ok ? "Opname opgeslagen in Video's."
+                                                      : "Opname afgebroken of mislukt.");
         });
         return;
     }
@@ -836,7 +839,7 @@ void GameBarOverlay::toggleRecording()
     const bool hasWfRec = !QStandardPaths::findExecutable("wf-recorder").isEmpty();
     const bool hasFfmpeg = !QStandardPaths::findExecutable("ffmpeg").isEmpty();
     if (!(isWayland && hasWfRec) && !hasFfmpeg) {
-        emit toastRequested("Arento Game Bar", "Installeer ffmpeg (of wf-recorder op Wayland) voor gameplay-opnames.");
+        emit toastRequested("Game Bar", "Installeer ffmpeg (of wf-recorder op Wayland) voor gameplay-opnames.");
         return;
     }
     const QString vdir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
@@ -848,19 +851,19 @@ void GameBarOverlay::toggleRecording()
         if (err != QProcess::FailedToStart || m_recProc != proc) return;
         m_recProc = nullptr;
         proc->deleteLater();
-        m_recBtn->setText("\u23FA  Gameplay opnemen (MP4)");
-        emit toastRequested("Arento Game Bar", "Gameplay-opname kon niet worden gestart.");
+        m_recBtn->setText("Opname starten");
+        emit toastRequested("Game Bar", "Opname kon niet worden gestart.");
     });
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, proc](int code, QProcess::ExitStatus st) {
         if (m_recProc != proc) return;
         m_recProc = nullptr;
         proc->deleteLater();
-        m_recBtn->setText("\u23FA  Gameplay opnemen (MP4)");
-        emit toastRequested("Arento Game Bar",
+        m_recBtn->setText("Opname starten");
+        emit toastRequested("Game Bar",
                             (st == QProcess::NormalExit && code == 0 && QFileInfo(m_recPath).size() > 0)
-                                ? "Gameplay-opname opgeslagen in Video's."
-                                : QString("Gameplay-opname onverwacht gestopt (foutcode %1).").arg(code));
+                                ? "Opname opgeslagen in Video's."
+                                : QString("Opname onverwacht gestopt (foutcode %1).").arg(code));
     });
     QScreen *scr = QGuiApplication::primaryScreen();
     if (isWayland && hasWfRec) {
@@ -877,8 +880,8 @@ void GameBarOverlay::toggleRecording()
         const QString dispIn = QString("%1+%2,%3").arg(disp).arg(sg.x()).arg(sg.y());
         m_recProc->start("ffmpeg", Gaming::captureArgs(Gaming::captureOptions(), sz, dispIn) + QStringList{m_recPath});
     }
-    m_recBtn->setText("\u23F9  Opname stoppen");
-    emit toastRequested("Arento Game Bar", "Gameplay-opname gestart!");
+    m_recBtn->setText("Opname stoppen");
+    emit toastRequested("Game Bar", "De opname loopt.");
 }
 
 void GameBarOverlay::toggleReplayBuffer()
@@ -888,12 +891,12 @@ void GameBarOverlay::toggleReplayBuffer()
         m_replayProc = nullptr;
         m_replayStopping = proc;
         Gaming::stopRecorderAsync(proc, 3000, [proc] { proc->deleteLater(); });
-        m_replayBtn->setText("\u21BA  Herhaling: UIT");
-        emit toastRequested("Arento Game Bar", "De herhaling is gestopt.");
+        m_replayBtn->setText("Herhaling: uit");
+        emit toastRequested("Game Bar", "De herhaling is gestopt.");
         return;
     }
     if (QStandardPaths::findExecutable("ffmpeg").isEmpty()) {
-        emit toastRequested("Arento Game Bar", "Installeer ffmpeg voor de Replay Buffer.");
+        emit toastRequested("Game Bar", "Installeer ffmpeg voor de Replay Buffer.");
         return;
     }
     if (m_replayStopping && m_replayStopping->state() != QProcess::NotRunning) {
@@ -915,7 +918,7 @@ void GameBarOverlay::toggleReplayBuffer()
             if (err == QProcess::FailedToStart)
                 restart();
         });
-        emit toastRequested("Arento Game Bar", "Vorige Replay Buffer wordt afgerond...");
+        emit toastRequested("Game Bar", "Vorige Replay Buffer wordt afgerond...");
         return;
     }
     const QString runtimeBase = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
@@ -939,8 +942,8 @@ void GameBarOverlay::toggleReplayBuffer()
     m_replayProc->start("ffmpeg", Gaming::captureArgs(options, sz, dispIn)
         + QStringList{"-g", QString::number(options.fps * 5), "-f", "segment", "-segment_time", "5", "-segment_wrap",
                       QString::number(options.replaySeconds / 5 + 1), "-reset_timestamps", "1", ringDir + "/seg_%03d.mp4"});
-    m_replayBtn->setText(QString("\u21BA  Herhaling (%1 s): AAN").arg(options.replaySeconds));
-    emit toastRequested("Arento Game Bar", QString("De laatste %1 seconden worden steeds bewaard.").arg(options.replaySeconds));
+    m_replayBtn->setText(QString("Herhaling: aan (%1 s)").arg(options.replaySeconds));
+    emit toastRequested("Game Bar", QString("De laatste %1 seconden worden steeds bewaard.").arg(options.replaySeconds));
 }
 
 void GameBarOverlay::saveReplayClip()
@@ -957,7 +960,7 @@ void GameBarOverlay::saveReplayClip()
     if (writing && !segs.isEmpty())
         segs.removeLast();
     if (segs.isEmpty()) {
-        emit toastRequested("Arento Game Bar", "Geen voltooide replay-segmenten gevonden.");
+        emit toastRequested("Game Bar", "Geen voltooide replay-segmenten gevonden.");
         return;
     }
 
@@ -974,14 +977,14 @@ void GameBarOverlay::saveReplayClip()
     QDir().mkpath(outDir);
     const QString out = QDir(outDir).filePath("ArentoReplay_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".mp4");
     QProcess::startDetached("ffmpeg", {"-y", "-f", "concat", "-i", "list.txt", "-c", "copy", out}, ringDir);
-    emit toastRequested("Arento Game Bar", "De herhaling is opgeslagen als " + QFileInfo(out).fileName());
+    emit toastRequested("Game Bar", "De herhaling is opgeslagen als " + QFileInfo(out).fileName());
 }
 
 void GameBarOverlay::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     // Game Bar is always sleek dark frosted Acrylic HUD like Windows 11 Xbox Game Bar
-    Acrylic::paintSurface(p, this, rect(), 14, true, false);
+    Acrylic::paintSurface(p, this, rect(), 8, true, false);
 }
 
 void GameBarOverlay::keyPressEvent(QKeyEvent *e)

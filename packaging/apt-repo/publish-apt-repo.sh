@@ -25,7 +25,7 @@ apt-ftparchive \
     -o APT::FTPArchive::Release::Codename="bookworm" \
     -o APT::FTPArchive::Release::Architectures="amd64" \
     -o APT::FTPArchive::Release::Components="main" \
-    -o APT::FTPArchive::Release::Description="Official Arento OS Debian 12 packages" \
+    -o APT::FTPArchive::Release::Description="Official Arento OS Debian 13 packages" \
     release dists/bookworm > "${TMP_REL}"
 chmod 0644 "${TMP_REL}"
 mv "${TMP_REL}" dists/bookworm/Release

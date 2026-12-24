@@ -30,6 +30,8 @@ bool canHibernate();
 // Arguments for `xset r rate`: delay in ms and repeats per second, kept within sane limits
 QStringList keyRepeatArgs(int delayMs, int perSecond);
 // Pointer speed, buttons, key repeat, scrolling and double click. X11 forgets them at every login.
+QStringList pointerSpeedArgs(int speed, bool acceleration);
+void applyPointerSpeed(); // mouse/speed and mouse/acceleration
 void applyInputSettings(bool x11);
 QWidget *keyboardCards(QWidget *parent);
 QWidget *mouseCards(QWidget *parent);

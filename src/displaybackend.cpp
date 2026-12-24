@@ -92,6 +92,7 @@ struct WlrLayerClient {
     bool hasColorManagementV1 = false;
     QHash<QWidget *, zwlr_layer_surface_v1 *> surfaces;
     QHash<QWidget *, QPair<wl_surface *, wl_output *>> boundTo;
+    QSet<QWidget *> watched;
 
     static WlrLayerClient &instance()
     {
@@ -173,6 +174,13 @@ struct WlrLayerClient {
             qw->setScreen(cfg.screen);
 
         auto *wlSurf = static_cast<wl_surface *>(pni->nativeResourceForWindow("surface", qw));
+        if (!wlSurf && !qw->isVisible()) {
+            // Hiding a window throws its wl_surface away, and Qt makes the next one only while it
+            // shows the window: too late, the role has to be there before the first picture
+            qw->destroy();
+            qw->create();
+            wlSurf = static_cast<wl_surface *>(pni->nativeResourceForWindow("surface", qw));
+        }
         if (!wlSurf) return false;
 
         wl_output *wlOut = nullptr;
@@ -180,14 +188,12 @@ struct WlrLayerClient {
         if (scr)
             wlOut = static_cast<wl_output *>(pni->nativeResourceForScreen("output", scr));
 
+        bool created = false;
         zwlr_layer_surface_v1 *ls = surfaces.value(w, nullptr);
         // A layer surface belongs to the wl_surface and output it was created with: hiding a
         // widget replaces the former, and the latter cannot be changed afterwards
         if (ls && boundTo.value(w) != qMakePair(wlSurf, wlOut)) {
-            wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 7, nullptr,
-                                   wl_proxy_get_version(reinterpret_cast<wl_proxy *>(ls)),
-                                   WL_MARSHAL_FLAG_DESTROY);
-            surfaces.remove(w);
+            dropSurface(w);
             ls = nullptr;
         }
         if (!ls) {
@@ -203,12 +209,18 @@ struct WlrLayerClient {
                                   w);
             surfaces.insert(w, ls);
             boundTo.insert(w, qMakePair(wlSurf, wlOut));
-            QObject::connect(w, &QObject::destroyed, [w]() {
-                if (auto *old = WlrLayerClient::instance().surfaces.take(w)) {
-                    wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(old), 7, nullptr,
-                                           wl_proxy_get_version(reinterpret_cast<wl_proxy *>(old)),
-                                           WL_MARSHAL_FLAG_DESTROY);
-                }
+            created = true;
+            if (!watched.contains(w)) {
+                watched.insert(w);
+                QObject::connect(w, &QObject::destroyed, [w] {
+                    instance().dropSurface(w);
+                    instance().watched.remove(w);
+                });
+            }
+            // The role has to go before the wl_surface it belongs to; visibleChanged comes first
+            QObject::connect(qw, &QWindow::visibleChanged, w, [w](bool visible) {
+                if (!visible)
+                    instance().dropSurface(w);
             });
         }
 
@@ -239,8 +251,22 @@ struct WlrLayerClient {
             kbMode = 1u;
         wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(ls), 4, nullptr, ver, 0, kbMode);
         wl_surface_commit(wlSurf);
-        wl_display_flush(display);
+        if (created)
+            wl_display_roundtrip(display); // the compositor answers with the size; only then may Qt draw
+        else
+            wl_display_flush(display);
         return true;
+    }
+
+    void dropSurface(QWidget *w)
+    {
+        boundTo.remove(w);
+        if (auto *old = surfaces.take(w)) {
+            wl_proxy_marshal_flags(reinterpret_cast<wl_proxy *>(old), 7, nullptr,
+                                   wl_proxy_get_version(reinterpret_cast<wl_proxy *>(old)),
+                                   WL_MARSHAL_FLAG_DESTROY);
+            wl_display_flush(display);
+        }
     }
 
     bool setPlacement(QWidget *w, const QMargins &margins)
@@ -687,6 +713,16 @@ bool applyOutputConfig(const OutputConfig &cfg)
     return QProcess::startDetached(tool, args);
 }
 
+void useOwnLayerSurfaces()
+{
+#if !defined(ARENTO_HAS_LAYERSHELLQT) && defined(ARENTO_HAS_WLR_LAYER_SHELL)
+    // Qt makes every window a normal one (xdg_surface). A surface can have one role only, so for the
+    // desktop, the taskbar and the flyouts Qt has to leave that to us, or the compositor ends the
+    // session with a protocol error. This makes Qt do so for windows with BypassWindowManagerHint.
+    qputenv("QT_WAYLAND_USE_BYPASSWINDOWMANAGERHINT", "1");
+#endif
+}
+
 bool configureLayerSurface(QWidget *w, const LayerSurfaceConfig &cfg)
 {
     if (!w) return false;
@@ -699,6 +735,10 @@ bool configureLayerSurface(QWidget *w, const LayerSurfaceConfig &cfg)
     } else {
         flags |= Qt::WindowStaysOnTopHint | Qt::Tool;
     }
+#if !defined(ARENTO_HAS_LAYERSHELLQT) && defined(ARENTO_HAS_WLR_LAYER_SHELL)
+    if (isWayland())
+        flags |= Qt::BypassWindowManagerHint; // see useOwnLayerSurfaces()
+#endif
     w->setWindowFlags(flags);
 
     // Persist layer-shell metadata on widget so updateExclusiveZone() works dynamically

@@ -3,6 +3,7 @@
 #include "theme.h"
 #include <QApplication>
 #include <QDialog>
+#include <QMessageBox>
 #include <QMenu>
 #include <QWidget>
 #include <QLabel>
@@ -18,12 +19,16 @@
 #include <QSaveFile>
 #include <QProcess>
 #include <QStandardPaths>
+#include <QStyle>
+#include <QStyleOption>
+#include <QAction>
 #include <QSettings>
 #include <QAbstractButton>
 #include <QPixmap>
 #include <QPolygonF>
 #include <QIcon>
 #include <QRegularExpression>
+#include <utility>
 
 namespace {
 
@@ -44,6 +49,44 @@ QString inkFor(QString text, bool dark)
             text.replace(QRegularExpression("(?<![-\\w])color:\\s*" + from), "color: " + to);
     }
     return text;
+}
+
+// Qt draws the icons of a message box in the style of Windows 95
+QPixmap messageIcon(QMessageBox::Icon icon, const QColor &accent)
+{
+    const ArentoTheme::Tokens theme = ArentoTheme::tokens(false); // the same amber and red in both themes
+    QPixmap pm(64, 64);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.scale(2, 2);
+    const bool warning = icon == QMessageBox::Warning;
+    const QColor fill = warning ? theme.warning : icon == QMessageBox::Critical ? theme.danger : accent;
+    const QColor ink = fill.lightness() > 140 || warning ? QColor(Qt::black) : QColor(Qt::white);
+    p.setPen(QPen(fill, 4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(fill);
+    if (warning)
+        p.drawPolygon(QPolygonF() << QPointF(16, 5) << QPointF(28, 26) << QPointF(4, 26));
+    else
+        p.drawEllipse(QRectF(4, 4, 24, 24));
+    p.setPen(QPen(ink, 2.4, Qt::SolidLine, Qt::RoundCap));
+    if (warning) {
+        p.drawLine(QPointF(16, 11), QPointF(16, 18));
+        p.drawPoint(QPointF(16, 23));
+    } else if (icon == QMessageBox::Critical) {
+        p.drawLine(QPointF(12, 12), QPointF(20, 20));
+        p.drawLine(QPointF(20, 12), QPointF(12, 20));
+    } else if (icon == QMessageBox::Information) {
+        p.drawPoint(QPointF(16, 10));
+        p.drawLine(QPointF(16, 15), QPointF(16, 22));
+    } else {
+        QFont f = QApplication::font();
+        f.setPixelSize(18);
+        f.setBold(true);
+        p.setFont(f);
+        p.drawText(QRectF(4, 4, 24, 24), Qt::AlignCenter, QStringLiteral("?"));
+    }
+    return pm;
 }
 
 // The media symbols are missing in the interface font, and an emoji font draws them in colour
@@ -81,6 +124,12 @@ QIcon mediaIcon(QChar symbol, const QColor &ink)
     return QIcon(pm);
 }
 
+// "Netwerk & internet" on a button: Qt would read the & as "underline the next character"
+QString plainAmpersand(QString text)
+{
+    return text.replace(QLatin1String(" & "), QLatin1String(" && "));
+}
+
 void adaptInk(QWidget *w, bool dark)
 {
     auto *label = qobject_cast<QLabel *>(w);
@@ -94,6 +143,8 @@ void adaptInk(QWidget *w, bool dark)
         if (fixed != sheet)
             w->setStyleSheet(fixed);
     }
+    if (button && button->text().contains(QLatin1String(" & ")))
+        button->setText(plainAmpersand(button->text()));
     if (label && label->textFormat() != Qt::PlainText && label->text().contains(QLatin1String("color:"))) {
         const QString fixed = inkFor(label->text(), dark);
         if (fixed != label->text())
@@ -117,6 +168,13 @@ void adaptInk(QWidget *w, bool dark)
         button->setIcon(mediaIcon(symbol, onDark ? QColor("#f3f3f3") : QColor("#1a1a1a")));
         button->setIconSize(QSize(16, 16));
     }
+}
+
+void paintSheetBackground(QPainter &p, QWidget *w)
+{
+    QStyleOption opt;
+    opt.initFrom(w);
+    w->style()->drawPrimitive(QStyle::PE_Widget, &opt, &p, w);
 }
 
 class FluentDialogTitleBar : public QWidget
@@ -238,6 +296,11 @@ public:
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
+        if (watched == m_dlg && event->type() == QEvent::Paint && m_dlg->testAttribute(Qt::WA_TranslucentBackground)) {
+            // Qt skips the style sheet background of a see-through window
+            QPainter p(m_dlg);
+            paintSheetBackground(p, m_dlg);
+        }
         if (watched == m_dlg && (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
             if (m_bar) {
                 m_bar->setGeometry(1, 1, qMax(100, m_dlg->width() - 2), 34);
@@ -260,7 +323,15 @@ public:
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
-        if (event->type() == QEvent::Polish) {
+        if (event->type() == QEvent::ChildAdded) {
+            // QDialog::exec() can create the window before the dialog is polished, so choose its
+            // kind as soon as the first control is put in it
+            if (auto *dlg = qobject_cast<QDialog *>(watched); dlg && dlg->isWindow() && !dlg->testAttribute(Qt::WA_WState_Created)
+                && !dlg->testAttribute(Qt::WA_TranslucentBackground)) {
+                dlg->overrideWindowFlags(dlg->windowFlags() | Qt::FramelessWindowHint);
+                dlg->setAttribute(Qt::WA_TranslucentBackground, true);
+            }
+        } else if (event->type() == QEvent::Polish) {
             // QMenu::popup()/exec(), QDialog::exec() and sizeHint() polish the widget before its
             // native window exists: the only moment window flags and
             // WA_TranslucentBackground (ARGB visual on X11) can still be set.
@@ -268,8 +339,25 @@ protected:
                 FluentChrome::decorateMenu(menu, g_darkTheme);
             else if (auto *dlg = qobject_cast<QDialog *>(watched))
                 FluentChrome::decorateDialog(dlg, g_darkTheme);
+        } else if (event->type() == QEvent::FocusIn) {
+            // The focus ring is for people who use the keyboard. Windows does not draw it for a
+            // click or for the first button of a window that just opened.
+            if (auto *button = qobject_cast<QAbstractButton *>(watched)) {
+                const auto reason = static_cast<QFocusEvent *>(event)->reason();
+                const bool quiet = reason != Qt::TabFocusReason && reason != Qt::BacktabFocusReason
+                                   && reason != Qt::ShortcutFocusReason;
+                if (button->property("quietFocus").toBool() != quiet) {
+                    button->setProperty("quietFocus", quiet);
+                    button->style()->unpolish(button);
+                    button->style()->polish(button);
+                }
+            }
         } else if (event->type() == QEvent::Show) {
             if (auto *menu = qobject_cast<QMenu *>(watched)) {
+                for (QAction *action : menu->actions()) {
+                    if (action->text().contains(QLatin1String(" & ")))
+                        action->setText(plainAmpersand(action->text()));
+                }
                 // Safe this late: decorateMenu() never touches the flags of a
                 // menu whose window already exists.
                 FluentChrome::decorateMenu(menu, g_darkTheme);
@@ -317,6 +405,17 @@ void setDarkTheme(bool dark)
     }
 }
 
+QString dialogButtonQss(bool dark, const QColor &accent)
+{
+    return QStringLiteral(
+        "QDialogButtonBox QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 4px; padding: 6px 16px; min-width: 76px; min-height: 18px; }"
+        "QDialogButtonBox QPushButton:hover { background: %4; }"
+        "QDialogButtonBox QPushButton:default { background: %5; color: %6; border-color: %5; }"
+        "QDialogButtonBox QPushButton:disabled { color: %7; }")
+        .arg(dark ? "#2d2d2d" : "#fbfbfb", dark ? "#ffffff" : "#1a1a1a", dark ? "#404040" : "#d6d6d6", dark ? "#383838" : "#f3f3f3",
+             accent.name(), accent.lightness() > 140 ? "#000000" : "#ffffff", dark ? "#8a8a8a" : "#9a9a9a");
+}
+
 QString controlQss(bool dark, const QColor &accent)
 {
     // The arrow and the check mark are small pictures: a style sheet can only point at a file
@@ -354,14 +453,29 @@ QString controlQss(bool dark, const QColor &accent)
         "QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid %4; border-radius: 4px; background: %5; }"
         "QCheckBox::indicator:checked { background: %1; border-color: %1; }"
         "QCheckBox::indicator:disabled { border-color: %2; }"
+        "QCheckBox::indicator:unchecked:hover { border-color: %1; }"
+        "QComboBox { background: %6; color: %8; border: 1px solid %7; border-radius: 4px; padding: 5px 8px; min-height: 18px; }"
+        "QComboBox:hover { background: %9; }"
+        "QComboBox:disabled { color: %2; }"
+        "QComboBox:editable { background: %5; }"
+        "QComboBox QAbstractItemView { background: %5; color: %8; border: 1px solid %7; outline: none; }"
+        "QDialogButtonBox { dialogbuttonbox-buttons-have-icons: 0; }"
+        "QPushButton[quietFocus=\"true\"], QToolButton[quietFocus=\"true\"] { outline: none; }"
         "QPushButton#secondaryBtn { background: %6; border: 1px solid %7; border-radius: 4px; padding: 6px 12px; }")
         .arg(accent.name(), dark ? "#8a8a8a" : "#9a9a9a", dark ? "#454545" : "#ffffff", dark ? "#9a9a9a" : "#868686",
-             dark ? "#272727" : "#f6f6f6", dark ? "#2d2d2d" : "#fbfbfb", dark ? "#404040" : "#d6d6d6");
+             dark ? "#272727" : "#f6f6f6", dark ? "#2d2d2d" : "#fbfbfb", dark ? "#404040" : "#d6d6d6")
+        .arg(dark ? "#ffffff" : "#1a1a1a", dark ? "#383838" : "#f3f3f3");
     if (!arrow.isEmpty())
         qss += QStringLiteral("QComboBox::down-arrow { image: url(\"%1\"); width: 12px; height: 12px; }").arg(arrow);
     if (!check.isEmpty())
         qss += QStringLiteral("QCheckBox::indicator:checked { image: url(\"%1\"); }").arg(check);
-    return qss;
+    for (const auto &[icon, name] : {std::pair(QMessageBox::Warning, "warning"), std::pair(QMessageBox::Critical, "critical"),
+                                     std::pair(QMessageBox::Information, "information"), std::pair(QMessageBox::Question, "question")}) {
+        const QString path = dir + QStringLiteral("/message-%1-%2.png").arg(QLatin1String(name), accent.name().mid(1));
+        if (QFile::exists(path) || messageIcon(icon, accent).save(path, "PNG"))
+            qss += QStringLiteral("QMessageBox { messagebox-%1-icon: url(\"%2\"); }").arg(QLatin1String(name), path);
+    }
+    return qss + dialogButtonQss(dark, accent);
 }
 
 bool isDarkTheme()
@@ -386,6 +500,8 @@ bool decorateDialog(QDialog *dlg, bool dark)
     if (!dlg->testAttribute(Qt::WA_WState_Created) && !(dlg->windowFlags() & Qt::FramelessWindowHint)) {
         dlg->setWindowFlags(dlg->windowFlags() | Qt::FramelessWindowHint);
     }
+    if (!dlg->testAttribute(Qt::WA_WState_Created))
+        dlg->setAttribute(Qt::WA_TranslucentBackground, true); // or the rounded corners would be black
 
     // Reserve 34px at the top of the dialog for our Fluent titlebar without breaking QMessageBox/QFileDialog layouts
     QMargins curMargins = dlg->contentsMargins();
@@ -405,7 +521,13 @@ bool decorateDialog(QDialog *dlg, bool dark)
     if (dlg->styleSheet().isEmpty()) {
         dlg->setStyleSheet(QString("QDialog { background: %1; border: 1px solid %2; border-radius: 8px; }")
                                .arg(bg, border));
+    } else if (dlg->styleSheet().contains('{')) {
+        dlg->setStyleSheet(dlg->styleSheet() + QString("QDialog { border: 1px solid %1; border-radius: 8px; }").arg(border));
     }
+    // A style sheet of the window behind it (flat toolbar buttons) also reaches this dialog
+    const ArentoTheme::Tokens theme = ArentoTheme::tokens(dark);
+    if (dlg->styleSheet().contains('{'))
+        dlg->setStyleSheet(dlg->styleSheet() + dialogButtonQss(dark, theme.accent));
     return true;
 }
 

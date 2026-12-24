@@ -260,6 +260,9 @@ QColor WinWindow::titleBarColor() const
 
 QColor WinWindow::clientAreaColor() const
 {
+    // An app with a colour of its own up to the edge, such as the Terminal
+    if (const QColor own = m_content ? m_content->property("arentoFrameColor").value<QColor>() : QColor(); own.isValid())
+        return own;
     return m_dark ? QColor(0x27, 0x27, 0x27) : QColor(0xf9, 0xf9, 0xf9);
 }
 

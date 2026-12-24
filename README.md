@@ -25,7 +25,7 @@
 
 Many people want to leave behind expensive licenses, forced Microsoft accounts, ads in the Start Menu, and background telemetry — without giving up the clean, familiar desktop workflow they already love.
 
-**Arento OS** is an independent, **100% open-source (GPLv3)** desktop shell written natively in **C++17 / Qt6** on top of **Debian 12 Linux**, with original custom-drawn Fluent vector icons, real Acrylic/Mica translucency, and deep native Linux hardware integration.
+**Arento OS** is an independent, **100% open-source (GPLv3)** desktop shell written natively in **C++17 / Qt6** on top of **Debian 13 Linux**, with original custom-drawn Fluent vector icons, real Acrylic/Mica translucency, and deep native Linux hardware integration.
 
 ---
 
@@ -161,7 +161,7 @@ reports from real desktops and virtual machines are especially valuable.
 
 ---
 
-## 🛠️ Quick Install & Build (Debian 12 / Ubuntu)
+## 🛠️ Quick Install & Build (Debian 13 / Ubuntu 24.04)
 
 ### Build & Run Locally
 ```bash
@@ -184,8 +184,8 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 ### Build an OTA `.deb` Package
 ```bash
 chmod +x packaging/build-deb.sh
-./packaging/build-deb.sh 24.2.0 amd64
-sudo apt install ./arento-os_24.2.0_amd64.deb
+./packaging/build-deb.sh 0.21.0 amd64
+sudo apt install ./arento-os_0.21.0_amd64.deb
 ```
 
 ### Build a Bootable UEFI Secure Boot Live ISO

@@ -1,4 +1,5 @@
 #include "network.h"
+#include "icons.h"
 #include "asyncproc.h"
 #include "terminalview.h"
 #include "sysbackends.h"
@@ -79,6 +80,7 @@ QDialog *startRdpTerminal(const QStringList &command, const QString &host)
         delete dlg;
         return nullptr;
     }
+    dlg->ensurePolished(); // the title bar and round corners come before the window
     dlg->show();
     view->setFocus();
     return dlg;
@@ -338,8 +340,9 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
             if (p.size() >= 3 && !p[1].trimmed().isEmpty()) {
                 const bool inUse = (p[0] == "*");
                 const QString sec = p.size() >= 4 && !p[3].isEmpty() ? p[3] : "Open";
-                auto *it = new QListWidgetItem(QString("%1  %2   (%3%  •  %4)")
-                    .arg(inUse ? "✓" : "📶", p[1], p[2], sec));
+                auto *it = new QListWidgetItem(QString("%1   %2%  •  %3%4")
+                    .arg(p[1], p[2], sec, inUse ? "  •  Verbonden" : ""));
+                it->setIcon(WinIcons::fluentGlyph(inUse ? "check" : "wifi", 16, wifiList->palette().color(QPalette::Text)));
                 it->setData(Qt::UserRole, p[1]);
                 it->setData(Qt::UserRole + 1, sec);
                 wifiList->addItem(it);
@@ -473,8 +476,8 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
         else if (idx == 2) dns = withSni("9.9.9.9 149.112.112.112", "dns.quad9.net");
         else if (idx == 3) dns = withSni("94.140.14.14 94.140.15.15", "dns.adguard.com");
         const QString done = dns.isEmpty()
-            ? QStringLiteral("✓ DNS teruggezet op Automatisch (DHCP) en toegepast.")
-            : QString("✓ DNS ingesteld op %1 %2 en toegepast.").arg(dns, dot ? "(DNS-over-TLS)" : "");
+            ? QStringLiteral("DNS teruggezet op Automatisch (DHCP) en toegepast.")
+            : QString("DNS ingesteld op %1 %2 en toegepast.").arg(dns, dot ? "(DNS-over-TLS)" : "");
         dnsMsg->setText("DNS toepassen…");
         dnsChangeRunning = true;
         // qApp as context: closing the page must not kill the change half-way. The connection is
@@ -639,7 +642,7 @@ QWidget *createHotspotSubpage(bool dark, QWidget *parent)
         st2.setValue("hotspot/ssid", s);
         st2.remove("hotspot/password");
         QProcess::startDetached("nmcli", {"dev", "wifi", "hotspot", "ssid", s, "password", p});
-        statusLbl->setText(QString("<span style='color:#16a34a;'>✓ Hotspot '%1' gestart — scan de QR-code om te verbinden.</span>").arg(s));
+        statusLbl->setText(QString("<span style='color:#16a34a;'>Hotspot '%1' gestart — scan de QR-code om te verbinden.</span>").arg(s));
     });
     QObject::connect(stopBtn, &QPushButton::clicked, card, [card, statusLbl]() {
         // The profile name is NetworkManager's choice: look for the active hotspot profile (AP or shared ad-hoc)
@@ -728,8 +731,9 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
             const QStringList p = SysBackends::splitNmcliTerse(ln);
             if (p.size() >= 2 && (p[1] == "vpn" || p[1] == "wireguard")) {
                 const bool on = activeSet.contains(p[0]);
-                auto *it = new QListWidgetItem(QString("%1  %2   [%3 — %4]")
-                    .arg(on ? "🟢" : "🔒", p[0], p[1].toUpper(), on ? "Verbonden" : "Uitgeschakeld"));
+                auto *it = new QListWidgetItem(QString("%1   %2, %3")
+                    .arg(p[0], p[1].toUpper(), on ? "verbonden" : "niet verbonden"));
+                it->setIcon(WinIcons::fluentGlyph(on ? "check" : "lock", 16, vpnList->palette().color(QPalette::Text)));
                 it->setData(Qt::UserRole, p[0]);
                 vpnList->addItem(it);
             }
@@ -780,7 +784,7 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
             if (!alive)
                 return;
             if (code == 0) {
-                statusLbl->setText(QString("<span style='color:#16a34a;'>✓ %1-profiel '%2' geïmporteerd!</span>")
+                statusLbl->setText(QString("<span style='color:#16a34a;'>%1-profiel '%2' geïmporteerd!</span>")
                     .arg(type.toUpper(), QFileInfo(path).fileName()));
             } else {
                 statusLbl->setText(QString("<span style='color:#dc2626;'>Import mislukt: %1</span>").arg(err.isEmpty() ? "controleer wireguard-tools / network-manager-openvpn" : err.left(90)));
@@ -903,7 +907,7 @@ QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
             });
             if (client == "remmina") {
                 QProcess::startDetached("remmina", {"-c", "rdp://" + host});
-                clientStatus->setText("<span style='color:#16a34a;'>✓ Remmina RDP gestart naar " + host + ".</span>");
+                clientStatus->setText("<span style='color:#16a34a;'>Remmina RDP gestart naar " + host + ".</span>");
             } else if (!client.isEmpty()) {
                 QStringList args = {"/v:" + host, "/dynamic-resolution", "+clipboard"};
                 if (!userEdit->text().trimmed().isEmpty())
@@ -918,7 +922,7 @@ QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
         } else {
             if (!runCmd("which", {"remmina"}).isEmpty()) {
                 QProcess::startDetached("remmina", {"-c", "vnc://" + host});
-                clientStatus->setText("<span style='color:#16a34a;'>✓ VNC-sessie gestart naar " + host + ".</span>");
+                clientStatus->setText("<span style='color:#16a34a;'>VNC-sessie gestart naar " + host + ".</span>");
             } else {
                 clientStatus->setText("Installeer 'remmina' of 'tigervnc-viewer' voor VNC-verbindingen.");
             }
@@ -981,7 +985,7 @@ QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
             const QString disp = qEnvironmentVariable("DISPLAY", ":0");
             // Bind to localhost by default (use SSH tunnel / Tailscale) instead of exposing unencrypted VNC on 0.0.0.0.
             QProcess::startDetached("x11vnc", {"-display", disp, "-localhost", "-forever", "-shared", "-passwdfile", pwFile});
-            hostStatus->setText("<span style='color:#16a34a;'>✓ Lokale VNC-schermdeling actief op 127.0.0.1:5900 (gebruik SSH-tunnel)</span>");
+            hostStatus->setText("<span style='color:#16a34a;'>Lokale VNC-schermdeling actief op 127.0.0.1:5900 (gebruik SSH-tunnel)</span>");
         }
     });
     QObject::connect(vncStopBtn, &QPushButton::clicked, hostCard, [hostStatus]() {
@@ -992,7 +996,7 @@ QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
     QObject::connect(rustBtn, &QPushButton::clicked, hostCard, [hostStatus]() {
         if (!runCmd("which", {"rustdesk"}).isEmpty()) {
             QProcess::startDetached("rustdesk", {});
-            hostStatus->setText("✓ RustDesk geopend.");
+            hostStatus->setText("RustDesk geopend.");
         } else {
             QProcess::startDetached("flatpak", {"run", "com.rustdesk.RustDesk"});
             hostStatus->setText("RustDesk starten (installeer via Arento Store / Flathub indien nog niet aanwezig).");

@@ -20,7 +20,6 @@ struct StoreEntry {
     QString publisher;
     QString category;   // Internet, Hulpmiddelen, Media, Creatief, Kantoor, Ontwikkeling, Gaming
     QString license;    // MPL 2.0, GPLv3, Apache 2.0, MIT, AGPLv3, Proprietary
-    QString rating;     // e.g. "4,9"
     QString shortDesc;
     QString longDesc;
     QString colorHex;
@@ -64,6 +63,8 @@ private:
     void setContentWidget(QWidget *w);
 
     QWidget *makeAppCard(const StoreEntry &e, QWidget *parent);
+    void fetchMissingIcons();
+    QMultiHash<QString, QPointer<QLabel>> m_waitingBadges;
     QLabel *makeAppIconBadge(const StoreEntry &e, int size, QWidget *parent);
 
     QList<StoreEntry> m_catalog;

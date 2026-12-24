@@ -158,7 +158,20 @@ QString copyNameInSameFolder(const QString &srcPath, bool isDir,
     return uniqueConflictName(candidate, isDir, ex);
 }
 
-Qt::DropAction dropActionForModifiers(Qt::KeyboardModifiers mods)
+bool onSameDrive(const QStringList &paths, const QString &targetDir)
+{
+    struct stat target;
+    if (paths.isEmpty() || ::stat(QFile::encodeName(targetDir).constData(), &target) != 0)
+        return false;
+    for (const QString &p : paths) {
+        struct stat st;
+        if (::lstat(QFile::encodeName(p).constData(), &st) != 0 || st.st_dev != target.st_dev)
+            return false;
+    }
+    return true;
+}
+
+Qt::DropAction dropActionForModifiers(Qt::KeyboardModifiers mods, bool sameDrive)
 {
     if (mods & Qt::ControlModifier)
         return Qt::CopyAction;
@@ -166,7 +179,7 @@ Qt::DropAction dropActionForModifiers(Qt::KeyboardModifiers mods)
         return Qt::MoveAction;
     if (mods & Qt::AltModifier)
         return Qt::LinkAction; // a shortcut
-    return Qt::CopyAction;
+    return sameDrive ? Qt::MoveAction : Qt::CopyAction;
 }
 
 bool isInsideDir(const QString &path, const QString &dir)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build a bootable Arento OS Live ISO (Debian 12 amd64 + Openbox + Wine + Arento OS)
+# Build a bootable Arento OS Live ISO (Debian 13 amd64 + Openbox + Wine + Arento OS)
 if [ "$(id -u)" -ne 0 ]; then
     echo "Run as root: sudo ./iso/build-iso.sh"
     exit 1
@@ -18,7 +18,8 @@ umask 022
 
 echo "=== 1/4 Installing build tools (live-build, cmake, qt6) ==="
 apt-get update
-apt-get install -y live-build build-essential cmake pkg-config qt6-base-dev libx11-dev libgl-dev
+apt-get install -y live-build build-essential cmake pkg-config \
+    qt6-base-dev qt6-base-private-dev qt6-tools-dev qt6-l10n-tools libx11-dev libwayland-dev libgl-dev
 
 echo "=== 2/4 Building Arento OS binary ==="
 cmake -S "${REPO_DIR}" -B "${REPO_DIR}/build-iso-bin" -DCMAKE_BUILD_TYPE=Release
@@ -78,7 +79,7 @@ EOF
     arento_pkg_names "${ARENTO_DEPENDS[@]}"
     arento_pkg_names "${ARENTO_RECOMMENDS[@]}"
     # Suggests shipped on the live ISO
-    printf '%s\n' wine winetricks mangohud vulkan-tools kdeconnect x11vnc freerdp3-x11 orca
+    printf '%s\n' wine winetricks mangohud vulkan-tools kdeconnect x11vnc freerdp3-x11 orca clamav
 } >> config/package-lists/arento.list.chroot
 
 # Include Arento binary, wallpaper, session and LightDM defaults
@@ -204,6 +205,31 @@ cat <<'EOF' > config/includes.chroot/etc/skel/.config/Arento/ArentoOS.conf
 [oobe]
 completed=false
 EOF
+
+# Firewall on from the first start: everything out, nothing in (the ufw defaults). Only on the ISO:
+# switching it on in an existing installation could cut off a remote connection. The KDE Connect
+# ports stay open for the phone link, on the local network only.
+cat <<'EOF' > config/hooks/normal/0120-arento-firewall.hook.chroot
+#!/bin/sh
+set -e
+command -v ufw >/dev/null 2>&1 || exit 0
+for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+    for proto in tcp udp; do
+        ufw allow proto "$proto" from "$net" to any port 1714:1764 >/dev/null || true
+    done
+done
+# `ufw enable` needs a running kernel firewall, which a build has not: start it at boot instead
+sed -i 's/^ENABLED=.*/ENABLED=yes/' /etc/ufw/ufw.conf
+systemctl enable ufw.service
+EOF
+chmod +x config/hooks/normal/0120-arento-firewall.hook.chroot
+
+# Tells the boot test (iso/qemu-boot-test.sh) over the serial port that the desktop runs.
+# Does nothing on an installed system or without a serial port.
+install -D -m 755 "${REPO_DIR}/iso/arento-boot-report" config/includes.chroot/usr/local/libexec/arento-boot-report
+install -D -m 644 "${REPO_DIR}/iso/arento-boot-report.service" config/includes.chroot/etc/systemd/system/arento-boot-report.service
+install -d -m 755 config/includes.chroot/etc/systemd/system/graphical.target.wants
+ln -sfn ../arento-boot-report.service config/includes.chroot/etc/systemd/system/graphical.target.wants/arento-boot-report.service
 
 # Default session only. NO autologin here: includes.chroot ends up in the
 # squashfs that Calamares copies to the installed system, so an autologin line

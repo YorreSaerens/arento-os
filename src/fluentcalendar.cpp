@@ -1,4 +1,5 @@
 #include "fluentcalendar.h"
+#include "uitranslate.h"
 #include "fluentfont.h"
 
 #include <QHBoxLayout>
@@ -22,7 +23,7 @@ constexpr int kCell = 40;           // Windows 11 day cell
 constexpr int kRows = 6;
 constexpr int kCols = 7;
 
-QLocale dutch() { return QLocale(QLocale::Dutch, QLocale::Netherlands); }
+QLocale interfaceLocale() { return UiTranslate::locale(); }
 } // namespace
 
 namespace {
@@ -142,7 +143,7 @@ void FluentCalendar::showPreviousMonth() { showMonth(m_month.addMonths(-1)); }
 QString FluentCalendar::monthTitle() const
 {
     // Windows NL: "december 2026" (lower case month)
-    return dutch().toString(m_month, QStringLiteral("MMMM yyyy"));
+    return interfaceLocale().toString(m_month, QStringLiteral("MMMM yyyy"));
 }
 
 void FluentCalendar::setToday(const QDate &today)
@@ -284,7 +285,7 @@ QAccessibleInterface *calendarAccessibleFactory(const QString &className, QObjec
 
 QString FluentCalendar::accessibleDateName(const QDate &date)
 {
-    return QLocale(QLocale::Dutch, QLocale::Netherlands).toString(date, QStringLiteral("dddd d MMMM yyyy"));
+    return UiTranslate::locale().toString(date, QStringLiteral("dddd d MMMM yyyy"));
 }
 
 int FluentCalendar::indexOfDate(const QDate &date) const
@@ -374,7 +375,7 @@ void FluentCalendar::paintEvent(QPaintEvent *)
     p.setPen(text);
     const QRect g = gridRect();
     for (int c = 0; c < kCols; ++c) {
-        const QString name = dutch().dayName(c + 1, QLocale::ShortFormat).left(2);
+        const QString name = interfaceLocale().dayName(c + 1, QLocale::ShortFormat).left(2);
         p.drawText(QRect(g.x() + c * kCell, kHeaderHeight, kCell, kWeekdayHeight), Qt::AlignCenter, name);
     }
 

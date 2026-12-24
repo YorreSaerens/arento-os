@@ -46,6 +46,8 @@ QIcon castScreen(int size = 20, const QColor &ink = QColor("#1a1a1a"));
 QIcon project(int size = 20, const QColor &ink = QColor("#1a1a1a"));
 QIcon taskView(int size = 24, const QColor &ink = QColor("#1a1a1a"));
 QIcon chevronUp(int size = 16, const QColor &ink = QColor("#1a1a1a"));
+// How full the battery is; charging adds a small bolt
+QIcon batteryLevel(int size, const QColor &ink, int percent, bool charging);
 QIcon battery(int size = 20, const QColor &ink = QColor("#1a1a1a"));
 QIcon bell(int size = 18, const QColor &ink = QColor("#1a1a1a"));
 QIcon performance(int size = 20, const QColor &ink = QColor("#0067c0"));

@@ -59,8 +59,10 @@ if [ -d "$LABWC_CFG" ] && mkdir -p "$USER_LABWC"; then
     done
     LABWC_CFG="$USER_LABWC"
 fi
-if [ -d "$LABWC_CFG" ]; then
-    exec labwc -C "$LABWC_CFG" -S /usr/local/bin/arento
-else
-    exec labwc -S /usr/local/bin/arento
+set --
+[ -d "$LABWC_CFG" ] && set -- -C "$LABWC_CFG"
+if labwc --help 2>&1 | grep -q -- "--session"; then
+    exec labwc "$@" -S /usr/local/bin/arento
 fi
+# labwc before 0.8 (Ubuntu 24.04) has no -S: end the compositor when the shell ends
+exec labwc "$@" -s "sh -c '/usr/local/bin/arento; labwc --exit'"

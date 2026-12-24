@@ -1,4 +1,5 @@
 #include "desktop.h"
+#include "uxoobe.h"
 #include "a11yi18n.h"
 #include "appindex.h"
 #include "autostart.h"
@@ -33,6 +34,7 @@
 #include "aiassistant.h"
 #include "builtinapps.h"
 #include "proapps.h"
+#include "mailbox.h"
 #include "theme.h"
 #include "gaming.h"
 #include "hardware.h"
@@ -81,6 +83,7 @@
 #include <QContextMenuEvent>
 #include <QApplication>
 #include "taskview.h"
+#include "toaststack.h"
 #include "powermenus.h"
 #include "contextmenu.h"
 #include <QComboBox>
@@ -314,12 +317,21 @@ protected:
 };
 } // namespace
 
+static QIcon notificationIcon(const ActiveNotification &n)
+{
+    // Only an existing absolute path is a file, everything else an icon name
+    QString file = n.icon;
+    if (file.startsWith("file://"))
+        file = QUrl(file).toLocalFile();
+    const QIcon icon = QDir::isAbsolutePath(file) ? QIcon(file) : QIcon::fromTheme(file);
+    return icon.isNull() ? QIcon::fromTheme(n.desktopEntry) : icon;
+}
+
 Desktop::Desktop(QWidget *parent)
     : QWidget(parent)
     , m_taskbar(new Taskbar(this))
     , m_startMenu(new StartMenu(this))
     , m_iconArea(new QWidget(this))
-    , m_toastTimer(new QTimer(this))
 {
     setAttribute(Qt::WA_StyledBackground, true);
     setAttribute(Qt::WA_AcceptTouchEvents, true);
@@ -383,33 +395,19 @@ Desktop::Desktop(QWidget *parent)
     createTrayPopups();
     SysBackends::restoreNightLight();
 
-    // Floating Windows 11 Toast notification widget
-    m_toast = new QWidget(this);
-    m_toast->setObjectName("toastCard");
-    m_toast->setFixedWidth(330);
-    m_toast->setStyleSheet(
-        "QWidget#toastCard { background: rgba(248, 249, 251, 248); border: 1px solid #d4d4d8; border-radius: 10px; }");
-    auto *tl = new QVBoxLayout(m_toast);
-    tl->setContentsMargins(14, 12, 14, 12);
-    tl->setSpacing(4);
-    m_toastTitle = new QLabel(m_toast);
-    m_toastTitle->setStyleSheet("font-size: 13px; font-weight: bold; color: #1a1a1a;");
-    m_toastBody = new QLabel(m_toast);
-    m_toastBody->setWordWrap(true);
-    m_toastBody->setStyleSheet("font-size: 12px; color: #52525b;");
-    tl->addWidget(m_toastTitle);
-    tl->addWidget(m_toastBody);
-    m_toastButtons = new QWidget(m_toast);
-    auto *toastRow = new QHBoxLayout(m_toastButtons);
-    toastRow->setContentsMargins(0, 6, 0, 0);
-    toastRow->setSpacing(6);
-    m_toastButtons->hide();
-    tl->addWidget(m_toastButtons);
-    m_toast->hide();
-
-    m_toastTimer->setSingleShot(true);
-    m_toastTimer->setInterval(4000);
-    connect(m_toastTimer, &QTimer::timeout, m_toast, &QWidget::hide);
+    m_toasts = new ToastStack(this);
+    m_toasts->area = [this] { return QRect(0, 0, width(), height() - (m_taskbar ? m_taskbar->height() : 0)); };
+    connect(m_toasts, &ToastStack::activated, this, &Desktop::activateNotification);
+    connect(m_toasts, &ToastStack::actionInvoked, this, [this](uint id, const QString &key) {
+        if (m_dbusNotify)
+            m_dbusNotify->invokeAction(id, key);
+    });
+    connect(m_toasts, &ToastStack::dismissed, this, [this](uint id) {
+        if (m_calendarPopup)
+            m_calendarPopup->removeNotification(id);
+        if (m_dbusNotify)
+            m_dbusNotify->dismissNotification(id);
+    });
 
     // Track clipboard history v2 (Win+V — Text & Images/Screenshots)
     connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [] {
@@ -422,6 +420,7 @@ Desktop::Desktop(QWidget *parent)
         QProcess::startDetached("sh", {"-c", "kdeconnect-cli -a --id-only | while read -r id; do kdeconnect-cli -d \"$id\" --send-clipboard; done"});
     });
     connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [this] {
+        applyClipboardClear();
         if (!QSettings("Arento", "ArentoOS").value("clipboard/historyEnabled", true).toBool())
             return; // Instellingen > Systeem > Klembord: geschiedenis uitgeschakeld
         const auto *cb = QApplication::clipboard();
@@ -431,7 +430,7 @@ Desktop::Desktop(QWidget *parent)
             entry.isImage = true;
             entry.image = pm;
             m_clipHistory.prepend(entry);
-            while (m_clipHistory.size() > 25) m_clipHistory.removeLast();
+            trimClipboardHistory();
             return;
         }
         const QString txt = cb->text().trimmed();
@@ -447,11 +446,15 @@ Desktop::Desktop(QWidget *parent)
             entry.isImage = false;
             entry.text = txt;
             m_clipHistory.prepend(entry);
-            while (m_clipHistory.size() > 25) m_clipHistory.removeLast();
+            trimClipboardHistory();
         }
     });
 
     connect(m_taskbar, &Taskbar::widgetsClicked, this, &Desktop::toggleWidgets);
+    connect(m_taskbar, &Taskbar::keyboardLeft, this, [this] {
+        if (m_x11 && m_x11->isTrackedWindow(m_beforeTaskbarXid))
+            m_x11->activateWindow(m_beforeTaskbarXid);
+    });
     connect(m_taskbar, &Taskbar::startClicked, this, &Desktop::toggleStartMenu);
     connect(m_taskbar, &Taskbar::startContextMenuRequested, this, &Desktop::showWinXMenu);
     connect(m_taskbar, &Taskbar::searchClicked, this, &Desktop::toggleSearchPopup);
@@ -519,7 +522,7 @@ Desktop::Desktop(QWidget *parent)
         }
         if (asAdmin) {
             QProcess::startDetached("pkexec", {"/usr/local/bin/arento", "--app=" + appId});
-            showToast("Als beheerder uitvoeren", QString("%1 wordt gestart met beheerdersrechten (pkexec).").arg(appId));
+            showToast("Als beheerder uitvoeren", QString("%1 wordt gestart met beheerdersrechten.").arg(appId));
             return;
         }
         launchPinnedApp(appId);
@@ -547,9 +550,7 @@ Desktop::Desktop(QWidget *parent)
         for (int i = m_focusHistory.size() - 1; i >= 0; --i) {
             if (!m_focusHistory[i].startsWith("x:")) continue;
             const unsigned long hx = m_focusHistory[i].mid(2).toULong();
-            bool alive = false;
-            for (const auto &ew : wins) { if (ew.xid == hx) { alive = true; break; } }
-            if (!alive) m_focusHistory.removeAt(i);
+            if (!m_x11->isTrackedWindow(hx)) m_focusHistory.removeAt(i);
         }
         for (const auto &ew : wins) {
             if (ew.xid == activeXid && !ew.minimized) { touchFocusHistory(QString("x:%1").arg(activeXid)); break; }
@@ -558,6 +559,9 @@ Desktop::Desktop(QWidget *parent)
         for (auto *tb : m_secondaryTaskbars)
             tb->setExternalWindows(wins, activeXid);
     });
+    // After a restart of the shell the window manager still has the desktops and their windows
+    m_desktopCount = qMax(m_desktopCount, m_x11->desktopCount());
+    m_currentDesktop = qBound(0, m_x11->currentDesktop(), m_desktopCount - 1);
     connect(qGuiApp, &QGuiApplication::screenAdded, this, [this](QScreen *) { syncMonitorTaskbars(); });
     connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this](QScreen *) { syncMonitorTaskbars(); });
     syncMonitorTaskbars();
@@ -602,36 +606,26 @@ Desktop::Desktop(QWidget *parent)
     // Snap Layouts Top Bar, Preview, Snap Assist & Virtual Desktop HUD
     m_snapPreview = new SnapPreviewOverlay(this);
     m_snapBar = new SnapBarOverlay(this);
+    // Win+Z has a bar of its own: it takes the keyboard, the one for dragging must not
+    m_snapPicker = new SnapBarOverlay(this);
+    // Created with that attribute, its window would refuse all input, keys included
+    m_snapPicker->setAttribute(Qt::WA_TransparentForMouseEvents, false);
+    if (DisplayBackend::isX11()) {
+        m_extSnapPreview = new SnapPreviewOverlay(this);
+        PopupHost::makeFloating(m_extSnapPreview, this, PopupHost::Options{true, false, false});
+    }
+    connect(m_snapPicker, &SnapBarOverlay::zoneClicked, this, [this](WinWindow::SnapZone zone) {
+        if (m_snapPickerXid != 0)
+            onExternalWindowSnapped(m_snapPickerXid, int(zone));
+        else if (auto *win = m_windows.value(m_activeWindowId, nullptr))
+            win->snapTo(zone);
+    });
     m_snapAssist = new SnapAssistOverlay(this);
     connect(m_snapBar, &SnapBarOverlay::zoneClicked, this, [this](WinWindow::SnapZone zone) {
-        const QRect workArea(0, 0, width(), height() - m_taskbar->height());
-        auto zoneToRect = [&](WinWindow::SnapZone z) -> QRect {
-            const int w = workArea.width(), h = workArea.height();
-            switch (z) {
-            case WinWindow::SnapLeft:        return QRect(0, 0, w / 2, h);
-            case WinWindow::SnapRight:       return QRect(w / 2, 0, w - w / 2, h);
-            case WinWindow::SnapTopLeft:     return QRect(0, 0, w / 2, h / 2);
-            case WinWindow::SnapTopRight:    return QRect(w / 2, 0, w - w / 2, h / 2);
-            case WinWindow::SnapBottomLeft:  return QRect(0, h / 2, w / 2, h - h / 2);
-            case WinWindow::SnapBottomRight: return QRect(w / 2, h / 2, w - w / 2, h - h / 2);
-            case WinWindow::SnapLeftTwoThirds: return QRect(0, 0, (w * 2) / 3, h);
-            case WinWindow::SnapRightOneThird: return QRect((w * 2) / 3, 0, w - (w * 2) / 3, h);
-            case WinWindow::SnapLeftThird:     return QRect(0, 0, w / 3, h);
-            case WinWindow::SnapCenterThird:   return QRect(w / 3, 0, w / 3, h);
-            case WinWindow::SnapRightThird:    return QRect((w * 2) / 3, 0, w - (w * 2) / 3, h);
-            default:                           return workArea;
-            }
-        };
         if (m_windows.contains(m_activeWindowId)) {
             m_windows[m_activeWindowId]->snapTo(zone);
         } else if (m_x11 && m_x11->activeWindowXid() != 0) {
-            const unsigned long xid = m_x11->activeWindowXid();
-            m_x11->snapWindow(xid, zoneToRect(zone).translated(mapToGlobal(QPoint(0, 0))));
-            if (m_lastSnappedExtXid != 0 && m_lastSnappedExtXid != xid) {
-                m_extSnapGroups.insert(xid, m_lastSnappedExtXid);
-                m_extSnapGroups.insert(m_lastSnappedExtXid, xid);
-            }
-            m_lastSnappedExtXid = xid;
+            onExternalWindowSnapped(m_x11->activeWindowXid(), int(zone));
         }
     });
     m_desktopHud = new DesktopSwitchHud(this);
@@ -639,14 +633,15 @@ Desktop::Desktop(QWidget *parent)
     m_osd = new OsdPopup(this);
     m_osd->setDarkTheme(m_dark);
     if (DisplayBackend::isX11() || DisplayBackend::isWayland()) {
-        PopupHost::makeFloating(m_gameBar, this, PopupHost::Options{false, false});
+        PopupHost::makeFloating(m_gameBar, this, PopupHost::Options{true, false});
         // Passive overlays never take the keyboard; Snap Assist is driven with it
-        for (QWidget *ov : {static_cast<QWidget *>(m_toast), static_cast<QWidget *>(m_osd),
+        for (QWidget *ov : {static_cast<QWidget *>(m_osd),
                             static_cast<QWidget *>(m_desktopHud), static_cast<QWidget *>(m_snapBar)}) {
-            if (ov) PopupHost::makeFloating(ov, this, PopupHost::Options{false, true, false});
+            if (ov) PopupHost::makeFloating(ov, this, PopupHost::Options{true, true, false});
         }
         if (m_snapAssist)
             PopupHost::makeFloating(m_snapAssist, this, PopupHost::Options{false, true});
+        PopupHost::makeFloating(m_snapPicker, this, PopupHost::Options{true, true, true});
     }
     m_magnifier = new MagnifierOverlay(this);
     m_osk = new OnScreenKeyboard(this);
@@ -660,6 +655,7 @@ Desktop::Desktop(QWidget *parent)
     connect(m_gameBar, &GameBarOverlay::toastRequested, this, &Desktop::showToast);
     connect(m_gameBar, &GameBarOverlay::openStoreGamingRequested, this, &Desktop::openArentoStore);
     m_snapBar->setDarkTheme(m_dark);
+    m_snapPicker->setDarkTheme(m_dark);
     m_snapAssist->setDarkTheme(m_dark);
     m_desktopHud->setDarkTheme(m_dark);
 
@@ -687,6 +683,13 @@ Desktop::Desktop(QWidget *parent)
     m_extHoverTimer->setInterval(180);
     connect(m_extHoverTimer, &QTimer::timeout, this, &Desktop::pollExternalMaximizeHover);
     connect(m_extHoverTimer, &QTimer::timeout, this, &Desktop::updateFloatingSnapDivider);
+    m_extDragTimer = new QTimer(this);
+    m_extDragTimer->setInterval(30);
+    connect(m_extDragTimer, &QTimer::timeout, this, &Desktop::followExternalDrag);
+    connect(m_extHoverTimer, &QTimer::timeout, this, [this] {
+        if (!m_extDrag.buttonDown)
+            followExternalDrag();
+    });
     m_extHoverTimer->start();
 
     // Touchpad & Touchscreen Gesture Engine (4-finger 1:1 desktop swipe, 3-finger & edge swipes)
@@ -808,24 +811,15 @@ Desktop::Desktop(QWidget *parent)
             [this](uint id, const QString &app, const QString &summary, const QString &body, int) {
         const ActiveNotification n = m_dbusNotify->notification(id);
         if (m_calendarPopup) {
-            // Only an existing absolute path is a file, everything else an icon name
-            QString file = n.icon;
-            if (file.startsWith("file://"))
-                file = QUrl(file).toLocalFile();
-            QIcon icon = QDir::isAbsolutePath(file) ? QIcon(file) : QIcon::fromTheme(file);
-            if (icon.isNull())
-                icon = QIcon::fromTheme(n.desktopEntry);
-            m_calendarPopup->addNotification(app, summary, body, id, DbusNotificationServer::buttons(n), icon);
+            m_calendarPopup->addNotification(app, summary, body, id, DbusNotificationServer::buttons(n), notificationIcon(n));
         }
         showNotificationToast(summary, body.isEmpty() ? app : body, id);
     });
     connect(m_dbusNotify, &DbusNotificationServer::NotificationClosed, this, [this](uint id, uint reason) {
         if (reason != 1 && m_calendarPopup) // 1: only its time on screen is over
             m_calendarPopup->removeNotification(id);
-        if (m_toast && m_toast->isVisible() && m_toast->property("dbusNotifId").toUInt() == id) {
-            m_toast->setProperty("dbusNotifId", 0u);
-            m_toast->hide();
-        }
+        if (m_toasts && reason != 1)
+            m_toasts->remove(id);
     });
     if (m_calendarPopup) {
         connect(m_calendarPopup, &NotificationCalendarPopup::notificationDismissed,
@@ -948,10 +942,7 @@ Desktop::Desktop(QWidget *parent)
             if (m_osd) m_osd->showLevel("\u2600", "Helderheid", m_osdBright, size());
             break;
         case GlobalHotkeyManager::ActSnapLayouts:
-            if (m_snapBar && QSettings("Arento", "ArentoOS").value("multitasking/snapLayouts", true).toBool()) {
-                if (m_snapBar->isVisible()) m_snapBar->hideAnimated();
-                else m_snapBar->showInteractive(width());
-            }
+            toggleSnapPicker();
             break;
         case GlobalHotkeyManager::ActSnapLeft:     snapActiveWindow(WindowSnap::Direction::Left); break;
         case GlobalHotkeyManager::ActSnapRight:    snapActiveWindow(WindowSnap::Direction::Right); break;
@@ -1240,6 +1231,7 @@ void Desktop::createTrayPopups()
     });
 
     m_langPopup = new KeyboardPopup(this);
+    m_taskbar->setLanguageLabel(SysBackends::keyboardLayoutLabel(SysBackends::activeKeyboardLayout()));
     m_langPopup->hide();
     connect(m_langPopup, &KeyboardPopup::layoutSelected, this, [this](const QString &lbl, const QString &) {
         m_taskbar->setLanguageLabel(lbl);
@@ -1302,6 +1294,7 @@ void Desktop::applyGlobalTheme(bool dark)
     if (m_quickSettings) m_quickSettings->setDarkTheme(dark);
     if (m_calendarPopup) m_calendarPopup->setDarkTheme(dark);
     if (m_snapBar) m_snapBar->setDarkTheme(dark);
+    if (m_snapPicker) m_snapPicker->setDarkTheme(dark);
     if (m_snapAssist) m_snapAssist->setDarkTheme(dark);
     if (m_extSnapFlyout) m_extSnapFlyout->setDarkTheme(dark);
     if (m_snapDivider) m_snapDivider->setDarkTheme(dark);
@@ -1309,15 +1302,7 @@ void Desktop::applyGlobalTheme(bool dark)
     if (m_desktopHud) m_desktopHud->setDarkTheme(dark);
     if (m_osd) m_osd->setDarkTheme(dark);
     syncExternalThemes(dark);
-    if (m_toast) {
-        m_toast->setStyleSheet(dark
-            ? "QWidget#toastCard { background: rgba(34, 34, 38, 248); border: 1px solid #44444a; border-radius: 10px; }"
-            : "QWidget#toastCard { background: rgba(248, 249, 251, 248); border: 1px solid #d4d4d8; border-radius: 10px; }");
-        m_toastTitle->setStyleSheet(dark ? "font-size: 13px; font-weight: bold; color: #ffffff;"
-                                         : "font-size: 13px; font-weight: bold; color: #1a1a1a;");
-        m_toastBody->setStyleSheet(dark ? "font-size: 12px; color: #b4b4b4;"
-                                        : "font-size: 12px; color: #52525b;");
-    }
+    if (m_toasts) m_toasts->setDarkTheme(dark);
     for (auto *win : m_windows) {
         win->setDarkTheme(dark);
         if (auto *ex = qobject_cast<Explorer *>(win->contentWidget()))
@@ -1552,15 +1537,24 @@ void Desktop::openClock()
 
 void Desktop::openOobeWizard()
 {
-    auto *wiz = new OobeWizard;
-    connect(wiz, &OobeWizard::themeSelected, this, &Desktop::applyGlobalTheme);
-    connect(wiz, &OobeWizard::alignmentSelected, m_taskbar, &Taskbar::setCentered);
-    openWindow("oobe", "Welkom bij Arento OS", wiz, QSize(780, 560));
-    const int winId = m_nextWindowId - 1;
-    connect(wiz, &OobeWizard::finishedWizard, this, [this, winId] {
-        closeWindow(winId);
-        showToast("Arento OS", "Eerste configuratie voltooid!");
+    if (m_setupWizard) {
+        m_setupWizard->raise();
+        m_setupWizard->activateWindow();
+        return;
+    }
+    auto *wiz = new UxOobe::SetupWizard;
+    m_setupWizard = wiz;
+    wiz->setAttribute(Qt::WA_DeleteOnClose);
+    wiz->setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
+    connect(wiz, &UxOobe::SetupWizard::themeSelected, this, &Desktop::applyGlobalTheme);
+    connect(wiz, &UxOobe::SetupWizard::alignmentSelected, m_taskbar, &Taskbar::setCentered);
+    connect(this, &QObject::destroyed, wiz, &QObject::deleteLater);
+    connect(wiz, &UxOobe::SetupWizard::finishedWizard, this, [this, wiz] {
+        wiz->close();
+        showToast("Welkom", "Je computer is klaar voor gebruik");
     });
+    wiz->showFullScreen();
+    wiz->activateWindow();
 }
 
 // The picture chosen for the lock screen, empty when it follows the desktop
@@ -1583,10 +1577,8 @@ void Desktop::lockScreen()
 {
     if (!m_lockScreen) return;
     hidePopups();
-    if (m_toast) {
-        m_toastTimer->stop();
-        m_toast->hide();
-    }
+    if (m_toasts)
+        m_toasts->clear();
     // The security screen (Ctrl+Alt+Del) and the shutdown dialog hold a keyboard grab:
     // close them first, otherwise the password cannot be typed on the lock screen.
     if (m_securityScreen && m_securityScreen->isVisible())
@@ -1670,8 +1662,29 @@ QRect floatingPanelRect(const QSize &sz, int taskbarH)
 }
 } // namespace
 
+void Desktop::trimClipboardHistory()
+{
+    const int most = qBound(5, QSettings("Arento", "ArentoOS").value("clipboard/maxItems", 25).toInt(), 100);
+    for (int i = int(m_clipHistory.size()) - 1; i >= 0 && m_clipHistory.size() > most; --i) {
+        if (!m_clipHistory.at(i).pinned)
+            m_clipHistory.removeAt(i);
+    }
+}
+
+// Wissen in Instellingen, which may run as a program of its own
+void Desktop::applyClipboardClear()
+{
+    const qint64 cleared = QSettings("Arento", "ArentoOS").value("clipboard/clearedAt", 0).toLongLong();
+    if (cleared <= m_clipClearedAt)
+        return;
+    m_clipClearedAt = cleared;
+    m_clipHistory.erase(std::remove_if(m_clipHistory.begin(), m_clipHistory.end(),
+                                       [](const ClipboardEntry &entry) { return !entry.pinned; }), m_clipHistory.end());
+}
+
 void Desktop::showClipboardHistory()
 {
+    applyClipboardClear();
     if (!QSettings("Arento", "ArentoOS").value("clipboard/historyEnabled", true).toBool()) {
         showToast("Klembord", "Klembordgeschiedenis is uitgeschakeld. Schakel deze in via Instellingen > Systeem > Klembord.");
         return;
@@ -1682,7 +1695,7 @@ void Desktop::showClipboardHistory()
     PopupHost::makeFloating(dlg, this, PopupHost::Options{false, true});
     connect(dlg, &QDialog::finished, dlg, &QObject::deleteLater);
     connect(dlg, &ClipboardHistoryDialog::entryChosen, this, [this](const QString &msg) {
-        showToast("Klembord v2", msg);
+        showToast("Klembord", msg);
     });
     s_dlg = dlg;
     dlg->setGeometry(floatingPanelRect(dlg->size(), m_taskbar->height()));
@@ -1707,15 +1720,16 @@ void Desktop::openColorPicker()
         if (s_dlg || (m_lockScreen && m_lockScreen->isEngaged())) return;
         // Without a capture the palette still works: report the error and open it anyway
         if (pm.isNull() && !err.isEmpty())
-            showToast("Kleurkiezer (Win+Shift+C)", err);
+            showToast("Kleurkiezer", err);
         auto *dlg = new ColorPickerDialog(pm.toImage(), m_dark, nullptr);
         dlg->setWindowFlag(Qt::WindowStaysOnTopHint, true);
         dlg->setAttribute(Qt::WA_DeleteOnClose, true);
         s_dlg = dlg;
         connect(dlg, &QDialog::accepted, this, [this, dlg] {
             if (!dlg->pickedHex().isEmpty())
-                showToast("Kleurkiezer (Win+Shift+C)", QString("%1 gekopieerd naar klembord.").arg(dlg->pickedHex()));
+                showToast("Kleurkiezer", QString("%1 gekopieerd naar klembord.").arg(dlg->pickedHex()));
         });
+        dlg->ensurePolished(); // the title bar and round corners come before the window
         dlg->show();
         dlg->raise();
         dlg->activateWindow();
@@ -1749,7 +1763,7 @@ void Desktop::showEmojiPicker()
     connect(dlg, &QDialog::finished, dlg, &QObject::deleteLater);
     connect(dlg, &QDialog::accepted, this, [this, dlg] {
         if (!dlg->selectedText().isEmpty())
-            showToast("Gekopieerd (Win + .)", QString("%1 staat op je klembord (Ctrl+V om te plakken).").arg(dlg->selectedText()));
+            showToast("Gekopieerd", QString("%1 staat op je klembord (Ctrl+V om te plakken).").arg(dlg->selectedText()));
     });
     s_dlg = dlg;
     dlg->setGeometry(floatingPanelRect(dlg->size(), m_taskbar->height()));
@@ -2025,6 +2039,31 @@ void Desktop::showProjectMenu()
         m_quickSettings->showProjectPage();
 }
 
+// Win+K
+void Desktop::connectWirelessDisplay()
+{
+    if (!QStandardPaths::findExecutable("gnome-network-displays").isEmpty()) {
+        QProcess::startDetached("gnome-network-displays", {});
+        return;
+    }
+    AsyncProc::run("flatpak", {"info", "org.gnome.NetworkDisplays"}, this, [this](int code, const QString &, const QString &) {
+        if (code == 0)
+            QProcess::startDetached("flatpak", {"run", "org.gnome.NetworkDisplays"});
+        else
+            showToast("Draadloos beeldscherm", "Hiervoor is de gratis app Netwerkschermen nodig. Zoek in de Arento Store naar 'Network Displays'.");
+    }, 4000);
+}
+
+// Win+Ctrl+Shift+B: a frozen or garbled picture is usually the compositor
+void Desktop::restartGraphics()
+{
+    if (!DisplayBackend::isWayland())
+        QProcess::startDetached("pkill", {"-USR1", "-x", "picom"}); // starts all its effects again
+    QApplication::beep();
+    for (QWidget *w : QApplication::topLevelWidgets())
+        w->update();
+}
+
 void Desktop::nextKeyboardLayout()
 {
     const QString name = m_langPopup->activateNext();
@@ -2071,8 +2110,8 @@ void Desktop::showToast(const QString &title, const QString &message)
 void Desktop::activateNotification(uint dbusId, const QString &appName)
 {
     hidePopups();
-    if (m_toast)
-        m_toast->hide();
+    if (m_toasts)
+        m_toasts->remove(dbusId);
     const ActiveNotification n = m_dbusNotify ? m_dbusNotify->notification(dbusId) : ActiveNotification();
     for (int i = 0; i + 1 < n.actions.size(); i += 2) {
         if (n.actions.at(i) == QLatin1String("default")) {
@@ -2109,7 +2148,7 @@ void Desktop::activateNotification(uint dbusId, const QString &appName)
 
 void Desktop::showNotificationToast(const QString &title, const QString &message, uint dbusId)
 {
-    if (!m_toast) return;
+    if (!m_toasts) return;
     // Notification contents must never appear on top of the lock screen
     if (m_lockScreen && m_lockScreen->isEngaged()) {
         if (m_dbusNotify)
@@ -2126,43 +2165,19 @@ void Desktop::showNotificationToast(const QString &title, const QString &message
         return;
     if (A11yI18n::isVisualSoundFlashEnabled())
         Assist::flashScreen();
-    m_toast->setProperty("dbusNotifId", dbusId);
-    // Apps choose these texts: never read them as HTML
-    m_toastTitle->setTextFormat(dbusId > 0 ? Qt::PlainText : Qt::AutoText);
-    m_toastBody->setTextFormat(dbusId > 0 ? Qt::PlainText : Qt::AutoText);
-    m_toastTitle->setText(title);
-    m_toastBody->setText(message);
-    while (QLayoutItem *old = m_toastButtons->layout()->takeAt(0)) {
-        if (old->widget()) {
-            old->widget()->hide();
-            old->widget()->deleteLater();
-        }
-        delete old;
+    ToastInfo info;
+    info.id = dbusId;
+    info.title = title;
+    info.body = message;
+    if (dbusId > 0 && m_dbusNotify) {
+        const ActiveNotification n = m_dbusNotify->notification(dbusId);
+        info.app = n.appName;
+        info.icon = notificationIcon(n);
+        info.buttons = DbusNotificationServer::buttons(n);
+        if (info.body == info.app)
+            info.body.clear(); // the name is already at the top
     }
-    const auto buttons = m_dbusNotify && dbusId > 0 ? DbusNotificationServer::buttons(m_dbusNotify->notification(dbusId))
-                                                    : QList<QPair<QString, QString>>();
-    for (const auto &button : buttons) {
-        auto *btn = new QPushButton(QString(button.second).replace('&', "&&"), m_toastButtons);
-        btn->setStyleSheet(QString("QPushButton { border: 1px solid rgba(128,128,128,70); border-radius: 4px; padding: 5px 8px;"
-                                   " font-size: 12px; background: rgba(128,128,128,28); color: %1; }"
-                                   "QPushButton:hover { background: rgba(128,128,128,56); }").arg(m_dark ? "#ffffff" : "#1a1a1a"));
-        connect(btn, &QPushButton::clicked, this, [this, dbusId, key = button.first] {
-            m_toast->hide();
-            m_dbusNotify->invokeAction(dbusId, key);
-        });
-        m_toastButtons->layout()->addWidget(btn);
-    }
-    m_toastButtons->setVisible(!buttons.isEmpty());
-    m_toast->adjustSize();
-    const QPoint toastLocal(width() - m_toast->width() - 16, height() - m_taskbar->height() - m_toast->height() - 14);
-    m_toast->move(m_toast->isWindow() ? mapToGlobal(toastLocal) : toastLocal);
-    if (m_toast->isWindow())
-        PopupHost::present(m_toast);
-    else {
-        m_toast->show();
-        m_toast->raise();
-    }
-    m_toastTimer->start();
+    m_toasts->add(info);
 }
 
 void Desktop::openNotepad()
@@ -2446,9 +2461,8 @@ bool Desktop::runSystemAction(const QString &act)
     if (act == "dark_on")            applyGlobalTheme(true);
     else if (act == "dark_off")      applyGlobalTheme(false);
     else if (act == "snaplayouts") {
-        if (m_snapBar && QSettings("Arento", "ArentoOS").value("multitasking/snapLayouts", true).toBool()) {
-            if (m_snapBar->isVisible()) m_snapBar->hideAnimated();
-            else m_snapBar->showInteractive(width());
+        {
+            toggleSnapPicker();
         }
     }
     else if (act == "lock")          lockScreen();
@@ -2953,8 +2967,10 @@ void Desktop::raiseOverlays()
         m_quickSettings->raise();
     if (m_calendarPopup && m_calendarPopup->isVisible())
         m_calendarPopup->raise();
-    if (m_toast && m_toast->isVisible())
-        m_toast->raise();
+    if (m_toasts) {
+        for (ToastCard *card : m_toasts->cards())
+            card->raise();
+    }
     if (m_vdeskBar && m_vdeskBar->isVisible() && m_vdeskBar->parentWidget() == this)
         m_vdeskBar->raise();
     if (m_taskView && m_taskView->isVisible())
@@ -3409,13 +3425,18 @@ QRect Desktop::screenWorkArea(QScreen *screen) const
 
 Desktop::ExternalSnap Desktop::externalSnap(unsigned long xid) const
 {
+    return externalSnapAt(xid, m_x11->frameGeometry(xid));
+}
+
+Desktop::ExternalSnap Desktop::externalSnapAt(unsigned long xid, const QRect &frame) const
+{
     ExternalSnap state = m_extSnaps.value(xid);
     if (state.since.isValid() && !state.since.hasExpired(1200))
         return state;
     // Moved, resized or maximized with the mouse meanwhile? The position tells.
     // Terminals and the like stop at whole characters, so a few pixels are allowed to be missing.
     constexpr int kTolerance = 32;
-    state.rect = m_x11->frameGeometry(xid);
+    state.rect = frame;
     const QRect area = screenWorkArea(QGuiApplication::screenAt(state.rect.center()));
     state.zone = WindowSnap::zoneOf(state.rect, area, kTolerance);
     state.maximized = WindowSnap::fills(state.rect, area, kTolerance);
@@ -3426,7 +3447,14 @@ Desktop::ExternalSnap Desktop::externalSnap(unsigned long xid) const
 
 void Desktop::snapActiveWindow(WindowSnap::Direction direction)
 {
-    const unsigned long xid = activeExternalWindow();
+    unsigned long xid = activeExternalWindow();
+    if (m_snapAssist && m_snapAssist->isVisible()) {
+        // Win+Left, then Win+Up: Snap Assist has the keyboard, the arrow is for the window just snapped
+        m_snapAssist->hide();
+        m_assistZones.clear();
+        if (m_assistOwnerXid != 0)
+            xid = m_assistOwnerXid;
+    }
     if (xid == 0) {
         WinWindow *win = m_windows.value(m_activeWindowId, nullptr);
         if (!win || !win->isVisible())
@@ -3474,6 +3502,10 @@ void Desktop::snapActiveWindow(WindowSnap::Direction direction)
     m_x11->snapWindow(xid, state.rect, step.action != WindowSnap::Action::Restore);
     state.since.start();
     m_extSnaps.insert(xid, state);
+    if (step.action == WindowSnap::Action::Snap && area.topLeft() == mapToGlobal(QPoint(0, 0))) {
+        m_lastSnappedExtXid = xid;
+        startSnapAssist(step.zone, -1, xid);
+    }
 }
 
 void Desktop::moveActiveWindowToScreen(int step)
@@ -3536,6 +3568,12 @@ void Desktop::closeCurrentVirtualDesktop()
         else if (it.key() > closed) wps.insert(it.key() - 1, it.value());
     }
     m_desktopWallpapers = wps;
+    if (m_x11) {
+        for (const ExternalWindow &ew : m_x11->allWindows()) {
+            if (ew.desktop >= closed && ew.desktop > 0)
+                m_x11->setWindowDesktop(ew.xid, ew.desktop - 1);
+        }
+    }
     --m_desktopCount;
     m_currentDesktop = -1; // force a full re-show of the target desktop's windows
     switchVirtualDesktop(qMax(0, closed - 1));
@@ -3775,7 +3813,34 @@ void Desktop::updateLiveCapturePolicy()
 
 void Desktop::showSwitchCardMenu(const QString &key, const QPoint &globalPos)
 {
-    // Built-in windows keep the options of the old window chips; app windows have none
+    if (key.startsWith(QLatin1String("x:")) && m_x11) {
+        const unsigned long xid = key.mid(2).toULong();
+        int desk = -1;
+        for (const ExternalWindow &ew : m_x11->allWindows()) {
+            if (ew.xid == xid)
+                desk = ew.desktop;
+        }
+        QMenu m(m_taskView);
+        auto *all = m.addAction(QStringLiteral("Dit venster op alle bureaubladen tonen"));
+        all->setCheckable(true);
+        all->setChecked(desk < 0);
+        connect(all, &QAction::triggered, this, [this, xid, desk] {
+            m_x11->setWindowDesktop(xid, desk < 0 ? m_currentDesktop : -1);
+        });
+        for (int i = 0; i < m_desktopCount; ++i) {
+            if (i != desk)
+                m.addAction(QStringLiteral("Verplaatsen naar Bureaublad %1").arg(i + 1), this,
+                            [this, xid, i] { moveWindowToDesktop(-static_cast<int>(xid), i); });
+        }
+        m.addSeparator();
+        m.addAction(QStringLiteral("Sluiten"), this, [this, key] { emit m_taskView->closeRequested(key); });
+        m.exec(globalPos);
+        if (m_taskView && m_taskView->isVisible()) {
+            m_taskView->grabKeyboard(); // the menu took the keyboard grab
+            refreshTaskViewItems();
+        }
+        return;
+    }
     if (!key.startsWith(QLatin1String("i:")))
         return;
     const int wid = key.mid(2).toInt();
@@ -3896,8 +3961,77 @@ void Desktop::setWallpaperForDesktop(int desktopIndex, const QString &imagePath)
     }
 }
 
+void Desktop::syncWindowManagerDesktops()
+{
+    if (!m_x11 || !DisplayBackend::isX11())
+        return;
+    // The desktop, taskbars and open panels of the shell itself are on every desktop
+    const auto tops = QApplication::topLevelWidgets();
+    for (QWidget *w : tops) {
+        if (w->isVisible() && w->internalWinId())
+            m_x11->setWindowDesktop(static_cast<unsigned long>(w->internalWinId()), -1);
+    }
+    m_x11->setDesktops(m_desktopCount, m_currentDesktop);
+}
+
+QPixmap Desktop::desktopPreview(int index)
+{
+    const QSize full = size();
+    if (full.isEmpty())
+        return QPixmap();
+    const qreal scale = 480.0 / full.width();
+    QPixmap out(QSize(480, qMax(1, qRound(full.height() * scale))));
+    out.fill(QColor(m_bgColor));
+    QPainter p(&out);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    QPixmap wall = index == m_currentDesktop ? m_wallpaper : m_defaultWallpaper;
+    QString own = m_desktopWallpapers.value(index);
+    if (own.isEmpty())
+        own = QSettings("Arento", "ArentoOS").value(QString("desktops/wallpaper_%1").arg(index)).toString();
+    if (index != m_currentDesktop && !own.isEmpty() && QFile::exists(own))
+        wall = QPixmap(own);
+    if (!wall.isNull()) {
+        const QPixmap scaled = wall.scaled(out.size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+        p.drawPixmap((out.width() - scaled.width()) / 2, (out.height() - scaled.height()) / 2, scaled);
+    }
+    auto draw = [&](const QRect &r, const QPixmap &pm) {
+        const QRectF target(r.x() * scale, r.y() * scale, r.width() * scale, r.height() * scale);
+        if (pm.isNull())
+            p.fillRect(target, m_dark ? QColor(0x2b, 0x2b, 0x2b) : QColor(0xf3, 0xf3, 0xf3));
+        else
+            p.drawPixmap(target, pm, QRectF(pm.rect()));
+    };
+    for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
+        const bool here = m_stickyAllDesktops.contains(it.key()) || m_windowDesktop.value(it.key(), 0) == index;
+        const bool minimized = index == m_currentDesktop ? !it.value()->isVisible() : m_vdeskMinimized.contains(it.key());
+        if (here && !minimized)
+            draw(it.value()->geometry(), it.value()->grab());
+    }
+    if (m_x11) {
+        const QPoint origin = mapToGlobal(QPoint(0, 0));
+        const QList<ExternalWindow> all = m_x11->allWindows();
+        const QList<unsigned long> order = m_x11->stackingOrder();
+        for (unsigned long xid : order) {
+            for (const ExternalWindow &ew : all) {
+                if (ew.xid == xid && !ew.minimized && (ew.desktop < 0 || ew.desktop == index))
+                    draw(ew.geometry.translated(-origin), m_x11->captureWindowThumbnail(xid, QSize(480, 300)));
+            }
+        }
+    }
+    return out;
+}
+
 void Desktop::moveWindowToDesktop(int winId, int targetDesktop)
 {
+    if (winId < -1 && m_x11) { // the window of a program: its X11 id with a minus sign
+        m_x11->setWindowDesktop(static_cast<unsigned long>(-static_cast<qint64>(winId)),
+                                qBound(0, targetDesktop, m_desktopCount - 1));
+        if (m_taskView && m_taskView->isVisible()) {
+            rebuildVirtualDesktopBar();
+            refreshTaskViewItems();
+        }
+        return;
+    }
     if (!m_windows.contains(winId))
         return;
     const int dst = qBound(0, targetDesktop, m_desktopCount - 1);
@@ -4053,6 +4187,7 @@ void Desktop::openScreenCastPicker()
                 raiseOverlays();
             }
         });
+        dlg->ensurePolished(); // the title bar and round corners come before the window
         dlg->show();
         dlg->raise();
         dlg->activateWindow();
@@ -4135,6 +4270,7 @@ void Desktop::rebuildVirtualDesktopBar()
             DesktopInfo d;
             d.name = names.value(QString("desktops/name_%1").arg(i), QString("Bureaublad %1").arg(i + 1)).toString();
             d.current = i == m_currentDesktop;
+            d.preview = desktopPreview(i);
             desks.append(d);
         }
         auto *strip = new VirtualDesktopStrip(m_taskView);
@@ -4328,6 +4464,7 @@ void Desktop::switchVirtualDesktop(int desktopIndex)
     }
 
     m_currentDesktop = nextIdx;
+    syncWindowManagerDesktops();
 
     // Load per-desktop custom wallpaper if configured, or restore default wallpaper
     QString wp = m_desktopWallpapers.value(m_currentDesktop);
@@ -4777,9 +4914,12 @@ void Desktop::showAppPreview(const QString &appId, const QPoint &globalTopCenter
                     mprisService, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", method));
             }
         };
-        auto *prevBtn = new QPushButton("\u23EE", m_previewPopup);
-        auto *playBtn = new QPushButton("\u23EF", m_previewPopup);
-        auto *nextBtn = new QPushButton("\u23ED", m_previewPopup);
+        auto *prevBtn = new QPushButton(m_previewPopup);
+        prevBtn->setIcon(WinIcons::fluentGlyph("previous", 16, m_dark ? Qt::white : QColor("#1a1a1a")));
+        auto *playBtn = new QPushButton(m_previewPopup);
+        playBtn->setIcon(WinIcons::fluentGlyph("play", 16, m_dark ? Qt::white : QColor("#1a1a1a")));
+        auto *nextBtn = new QPushButton(m_previewPopup);
+        nextBtn->setIcon(WinIcons::fluentGlyph("next", 16, m_dark ? Qt::white : QColor("#1a1a1a")));
         for (auto *mb : {prevBtn, playBtn, nextBtn}) {
             mb->setFixedSize(34, 26);
             mb->setFocusPolicy(Qt::NoFocus);
@@ -5074,6 +5214,12 @@ void Desktop::syncExternalThemes(bool dark)
     FluentChrome::applyWineDecorations(QString(), dark);
 }
 
+// Switches of Instellingen > Systeem > Multitasking; everything is on until it is switched off
+static bool multitaskingOn(const char *name)
+{
+    return QSettings("Arento", "ArentoOS").value(QStringLiteral("multitasking/") + QLatin1String(name), true).toBool();
+}
+
 void Desktop::onWindowDragMoved(int id, const QPoint &desktopPos)
 {
     auto *win = m_windows.value(id, nullptr);
@@ -5093,7 +5239,9 @@ void Desktop::onWindowDragMoved(int id, const QPoint &desktopPos)
     } else {
         m_snapBar->hideAnimated();
         const QRect workArea(0, 0, width(), height() - m_taskbar->height());
-        if (desktopPos.x() <= 10)
+        if (!multitaskingOn("snapEdges"))
+            m_snapPreview->hidePreview();
+        else if (desktopPos.x() <= 10)
             m_snapPreview->showAt(win->snapRectFor(WinWindow::SnapLeft));
         else if (desktopPos.x() >= workArea.width() - 10)
             m_snapPreview->showAt(win->snapRectFor(WinWindow::SnapRight));
@@ -5129,12 +5277,15 @@ void Desktop::onWindowSnapped(int id, int zoneInt)
 
 void Desktop::startSnapAssist(WinWindow::SnapZone zone, int winId, unsigned long xid)
 {
+    if (!multitaskingOn("snapAssist"))
+        return;
     m_assistUsed.clear();
     m_assistUsedExt.clear();
     if (winId >= 0)
         m_assistUsed.insert(winId);
     if (xid != 0)
         m_assistUsedExt.insert(xid);
+    m_assistOwnerXid = xid;
     m_assistZones = WindowSnap::remaining(zone);
     offerNextSnapZone();
 }
@@ -5196,17 +5347,154 @@ void Desktop::onExternalWindowSnapped(unsigned long xid, int zoneInt)
     if (!m_x11 || xid == 0)
         return;
     const auto zone = static_cast<WinWindow::SnapZone>(zoneInt);
-    const QRect workArea(0, 0, width(), height() - m_taskbar->height());
+    const QRect area = screenWorkArea(QGuiApplication::screenAt(m_x11->frameGeometry(xid).center()));
+    snapExternalTo(xid, externalSnap(xid), area, zone);
+}
 
-    m_x11->snapWindow(xid, WindowSnap::zoneRect(workArea, zone).translated(mapToGlobal(QPoint(0, 0))));
+void Desktop::snapExternalTo(unsigned long xid, ExternalSnap state, const QRect &area, WinWindow::SnapZone zone)
+{
+    // SnapNone here means the whole work area, as dragging to the top edge does
+    state.zone = zone;
+    state.maximized = zone == WinWindow::SnapNone;
+    state.rect = state.maximized ? area : WindowSnap::zoneRect(area, zone);
+    m_x11->snapWindow(xid, state.rect);
+    state.since.start();
+    m_extSnaps.insert(xid, state);
+    if (state.maximized)
+        return;
+    if (m_lastSnappedExtXid != 0 && m_lastSnappedExtXid != xid && m_x11->isTrackedWindow(m_lastSnappedExtXid)) {
+        m_extSnapGroups.insert(xid, m_lastSnappedExtXid);
+        m_extSnapGroups.insert(m_lastSnappedExtXid, xid);
+    }
     m_lastSnappedExtXid = xid;
+    if (area.topLeft() == mapToGlobal(QPoint(0, 0)))
+        startSnapAssist(zone, -1, xid);
+}
 
-    startSnapAssist(zone, -1, xid);
+void Desktop::toggleSnapPicker()
+{
+    if (!m_snapPicker || !QSettings("Arento", "ArentoOS").value("multitasking/snapLayouts", true).toBool())
+        return;
+    if (m_snapPicker->isVisible()) {
+        m_snapPicker->hideAnimated();
+        return;
+    }
+    m_snapPickerXid = activeExternalWindow(); // before the bar itself becomes the active window
+    if (m_snapPickerXid != 0 || m_windows.contains(m_activeWindowId))
+        m_snapPicker->showInteractive(width());
+}
+
+// The window manager moves the windows of programs; following them is the only way to know
+// that one is dragged. Checked 5 times a second, and closely only while the button is down.
+void Desktop::followExternalDrag()
+{
+    if (!m_x11 || !m_snapBar || !m_extSnapPreview)
+        return;
+    const bool down = m_x11->primaryButtonDown();
+    ExternalDrag &drag = m_extDrag;
+    if (!drag.buttonDown) {
+        if (!down)
+            return;
+        drag = ExternalDrag{};
+        drag.buttonDown = true;
+        drag.before = m_x11->windows();
+        m_extDragTimer->start();
+        return;
+    }
+    const QPoint cursor = QCursor::pos();
+    if (down && drag.xid == 0) {
+        const unsigned long active = m_x11->queryActiveWindow();
+        for (const ExternalWindow &ew : std::as_const(drag.before)) {
+            if (ew.xid != active || ew.minimized)
+                continue;
+            const QRect now = m_x11->liveFrameGeometry(active);
+            const QRect old = m_x11->withFrame(active, ew.geometry);
+            if (now.size() == old.size() && (now.topLeft() - old.topLeft()).manhattanLength() > 12
+                && now.adjusted(-40, -40, 40, 40).contains(cursor)) {
+                drag.xid = active;
+                drag.state = externalSnapAt(active, old);
+                if (m_extSnapFlyout)
+                    m_extSnapFlyout->hide();
+            }
+        }
+    }
+    const bool layouts = QSettings("Arento", "ArentoOS").value("multitasking/snapLayouts", true).toBool();
+    QScreen *screen = QGuiApplication::screenAt(cursor);
+    const QRect area = screenWorkArea(screen);
+    WinWindow::SnapZone zone = WinWindow::SnapNone;
+    bool maximize = false;
+    if (drag.xid != 0 && layouts && screen) {
+        const QRect full = screen->geometry();
+        const bool main = screen == QGuiApplication::primaryScreen();
+        const QPoint local = mapFromGlobal(cursor);
+        const bool nearTop = cursor.y() <= full.top() + 16;
+        if (main && (nearTop || (m_snapBar->isVisible() && local.y() <= m_snapBar->height() + 26))) {
+            m_snapBar->showAnimated(width());
+            zone = m_snapBar->hitTest(local);
+        } else {
+            m_snapBar->hideAnimated();
+        }
+        if (zone == WinWindow::SnapNone && multitaskingOn("snapEdges")) {
+            zone = WindowSnap::edgeZone(cursor, full);
+            maximize = zone == WinWindow::SnapNone && cursor.y() <= full.top() + 1;
+        }
+    }
+    if (down) {
+        if (zone != WinWindow::SnapNone || maximize)
+            m_extSnapPreview->showAt(maximize ? area : WindowSnap::zoneRect(area, zone));
+        else
+            m_extSnapPreview->hidePreview();
+        if (m_snapBar->isVisible())
+            m_snapBar->raise();
+        return;
+    }
+
+    // Released
+    m_extDragTimer->stop();
+    m_extSnapPreview->hidePreview();
+    const ExternalDrag done = drag;
+    drag = ExternalDrag{};
+    if (done.xid == 0)
+        return;
+    m_snapBar->hideAnimated();
+    QTimer::singleShot(60, this, [this, done, zone, maximize, area, cursor] { // the window manager lets go first
+        if (zone != WinWindow::SnapNone || maximize) {
+            snapExternalTo(done.xid, done.state, area, zone);
+            return;
+        }
+        m_extSnaps.remove(done.xid);
+        const bool filled = done.state.maximized || done.state.zone != WinWindow::SnapNone;
+        if (!filled || !done.state.normal.isValid())
+            return;
+        // Dragged away from its place: the earlier size again, still under the pointer
+        const QRect now = m_x11->liveFrameGeometry(done.xid);
+        QRect back(now.topLeft(), done.state.normal.size());
+        const qreal along = qreal(cursor.x() - now.left()) / qMax(1, now.width());
+        back.moveLeft(cursor.x() - qRound(along * back.width()));
+        m_x11->snapWindow(done.xid, back, false);
+    });
 }
 
 void Desktop::pollExternalMaximizeHover()
 {
-    if (!m_x11 || !m_extSnapFlyout || m_extSnapFlyout->isVisible())
+    if (!m_x11 || !m_extSnapFlyout)
+        return;
+    if (m_extSnapFlyout->isVisible()) {
+        // The pointer may leave without ever having been over the flyout, and the window can close
+        const QPoint at = QCursor::pos();
+        QRect stay;
+        for (const auto &ew : m_x11->windows()) {
+            if (ew.xid == m_extSnapFlyout->targetXid() && !ew.minimized)
+                stay = m_extSnapFlyout->geometry().united(ExternalSnapFlyout::maximizeButtonHitRect(ew.geometry));
+        }
+        m_extHoverTicks = stay.contains(at) ? 0 : m_extHoverTicks + 1;
+        if (!stay.isValid() || m_extHoverTicks >= 2) {
+            m_extHoverTicks = 0;
+            m_extSnapFlyout->hide();
+        }
+        return;
+    }
+    if (!QSettings("Arento", "ArentoOS").value("multitasking/snapLayouts", true).toBool())
         return;
     const unsigned long activeXid = m_x11->activeWindowXid();
     if (activeXid == 0) {
@@ -5352,6 +5640,8 @@ void Desktop::applySnapSplitRatio(double ratio)
 
 void Desktop::onAeroShake(int id)
 {
+    if (!multitaskingOn("titleShake"))
+        return;
     if (m_aeroShakenIds.isEmpty()) {
         // Minimize all OTHER visible windows on this desktop
         for (auto it = m_windows.cbegin(); it != m_windows.cend(); ++it) {
@@ -5737,7 +6027,7 @@ void Desktop::dropEvent(QDropEvent *e)
         return;
     }
     paths.removeIf([&target](const QString &p) { return p == target || QFileInfo(p).absolutePath() == target; });
-    const bool move = own ? !(e->modifiers() & Qt::ControlModifier) : FileOps::dropActionForModifiers(e->modifiers()) == Qt::MoveAction;
+    const bool move = own ? !(e->modifiers() & Qt::ControlModifier) : FileOps::dropActionForModifiers(e->modifiers(), FileOps::onSameDrive(paths, target)) == Qt::MoveAction;
     QTimer::singleShot(0, this, [this, paths, target, move] { transferFiles(paths, target, move); });
 }
 
@@ -5845,7 +6135,7 @@ void Desktop::fillClassicDesktopMenu(QMenu *menu)
     menu->addAction("Taakbeheer", this, &Desktop::openTaskManager);
     menu->addAction("Arento Store", this, &Desktop::openArentoStore);
     menu->addAction("Vergrendelen (Win + L)", this, &Desktop::lockScreen);
-    menu->addAction("Eerste configuratie (OOBE)", this, &Desktop::openOobeWizard);
+    menu->addAction("Eerste configuratie", this, &Desktop::openOobeWizard);
     menu->addSeparator();
     menu->addAction("Persoonlijke instellingen", this, &Desktop::openSettings);
 }
@@ -5933,16 +6223,6 @@ bool Desktop::eventFilter(QObject *watched, QEvent *event)
 {
     // While the screen is locked the shell must not react to any shortcut, Win-tap or
     // gesture: swallow them so Win+X / Win+R / Alt+Tab / swipes cannot bypass the lock.
-    // (this filter sees every event of the application, so also a click on the toast)
-    if (watched == m_toast && m_toast && event->type() == QEvent::MouseButtonRelease
-        && !(m_lockScreen && m_lockScreen->isEngaged())) {
-        const uint id = m_toast->property("dbusNotifId").toUInt();
-        if (id > 0)
-            activateNotification(id, m_dbusNotify ? m_dbusNotify->notification(id).appName : QString());
-        else
-            m_toast->hide();
-        return true;
-    }
     if (m_lockScreen && m_lockScreen->isEngaged()) {
         switch (event->type()) {
         case QEvent::TouchBegin:
@@ -6070,6 +6350,7 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         else if (e->key() == Qt::Key_O && m_osk) m_osk->toggleOpen(size());
         else if (e->key() == Qt::Key_L && m_captions) m_captions->toggleOpen(size());
         else if (e->key() == Qt::Key_T) toggleAlwaysOnTop();
+        else if (e->key() == Qt::Key_B && (mods & Qt::ShiftModifier)) restartGraphics();
         else if (e->key() == Qt::Key_D) addVirtualDesktop();
         else if (e->key() == Qt::Key_F4) closeCurrentVirtualDesktop();
         else if (e->key() == Qt::Key_C) Accessibility::setColorFilterEnabled(!Accessibility::colorFilterEnabled());
@@ -6107,6 +6388,13 @@ void Desktop::keyPressEvent(QKeyEvent *e)
         else if (e->key() == Qt::Key_Tab) showTaskView();
         else if (e->key() == Qt::Key_S || e->key() == Qt::Key_Q) toggleSearchPopup();
         else if (e->key() == Qt::Key_P) showProjectMenu();
+        else if (e->key() == Qt::Key_K) connectWirelessDisplay();
+        else if (e->key() == Qt::Key_B || e->key() == Qt::Key_T) {
+            if (const unsigned long xid = activeExternalWindow())
+                m_beforeTaskbarXid = xid;
+            if (e->key() == Qt::Key_B) m_taskbar->focusTray();
+            else m_taskbar->focusNextApp();
+        }
         else if (e->key() == Qt::Key_Comma) peekDesktop();
         else if (e->key() == Qt::Key_F) openFeedbackHub();
         else if (e->key() == Qt::Key_C) openAiAssistant();

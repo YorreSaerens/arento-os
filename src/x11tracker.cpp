@@ -142,6 +142,36 @@ long readWindowPid(Display *dpy, Window w, Atom netWmPid)
     return pid;
 }
 
+// 0xFFFFFFFF ("every desktop") comes back as -1
+int readCardinal(Display *dpy, Window w, const char *name, int fallback)
+{
+    Atom actualType = None;
+    int actualFormat = 0;
+    unsigned long nitems = 0, bytesAfter = 0;
+    unsigned char *prop = nullptr;
+    int value = fallback;
+    if (XGetWindowProperty(dpy, w, XInternAtom(dpy, name, False), 0, 1, False, XA_CARDINAL,
+                           &actualType, &actualFormat, &nitems, &bytesAfter, &prop) == Success && prop) {
+        if (nitems >= 1 && actualFormat == 32)
+            value = static_cast<int>(static_cast<quint32>(*reinterpret_cast<unsigned long *>(prop)));
+        XFree(prop);
+    }
+    return value;
+}
+
+void sendRootMessage(Display *dpy, Window root, Window w, const char *type, long l0, long l1 = 0)
+{
+    XEvent ev;
+    std::memset(&ev, 0, sizeof(ev));
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = w;
+    ev.xclient.message_type = XInternAtom(dpy, type, False);
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = l0;
+    ev.xclient.data.l[1] = l1;
+    XSendEvent(dpy, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+}
+
 QString mapClassToAppId(const QString &cls)
 {
     // Built-in apps in their own process (`arento --app=<id>`): WM_CLASS "arento-<id>"
@@ -156,6 +186,39 @@ QString mapClassToAppId(const QString &cls)
     return QString();
 }
 } // namespace
+
+static bool queryGeometry(Display *dpy, Window root, Window w, QRect *native, QRect *logical)
+{
+    Window rootRet = 0, childRet = 0;
+    int x = 0, y = 0, rx = 0, ry = 0;
+    unsigned int ww = 0, wh = 0, bw = 0, depth = 0;
+    if (!XGetGeometry(dpy, w, &rootRet, &x, &y, &ww, &wh, &bw, &depth)
+        || !XTranslateCoordinates(dpy, w, root, 0, 0, &rx, &ry, &childRet))
+        return false;
+    // Qt keeps each QScreen's origin in native pixels and only scales
+    // the screen's logical size by its per-monitor DPR.
+    const QPoint nativeCenter(rx + static_cast<int>(ww) / 2, ry + static_cast<int>(wh) / 2);
+    QScreen *matchScr = nullptr;
+    for (QScreen *scr : QGuiApplication::screens()) {
+        if (!scr) continue;
+        const QRect sg = scr->geometry();
+        const qreal sdpr = qMax<qreal>(1.0, scr->devicePixelRatio());
+        const QRect nativeBounds(sg.topLeft(), QSize(qRound(sg.width() * sdpr), qRound(sg.height() * sdpr)));
+        if (nativeBounds.contains(nativeCenter)) {
+            matchScr = scr;
+            break;
+        }
+    }
+    if (!matchScr)
+        matchScr = QGuiApplication::primaryScreen();
+    const qreal dpr = matchScr ? qMax<qreal>(1.0, matchScr->devicePixelRatio()) : 1.0;
+    const QPoint scrOrigin = matchScr ? matchScr->geometry().topLeft() : QPoint(0, 0);
+    if (native)
+        *native = QRect(rx, ry, static_cast<int>(ww), static_cast<int>(wh));
+    *logical = QRect(scrOrigin.x() + qRound((rx - scrOrigin.x()) / dpr),
+                     scrOrigin.y() + qRound((ry - scrOrigin.y()) / dpr), qRound(ww / dpr), qRound(wh / dpr));
+    return true;
+}
 
 X11WindowTracker::X11WindowTracker(QObject *parent)
     : QObject(parent)
@@ -183,6 +246,8 @@ X11WindowTracker::X11WindowTracker(QObject *parent)
                           "_NET_WM_WINDOW_TYPE_NOTIFICATION", "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU",
                           "_NET_WM_WINDOW_TYPE_POPUP_MENU", "_NET_WM_WINDOW_TYPE_TOOLTIP"})
         d->skipTypes << XInternAtom(d->display, t, False);
+
+    m_currentDesktop = readCardinal(d->display, d->root, "_NET_CURRENT_DESKTOP", 0);
 
     auto *timer = new QTimer(this);
     connect(timer, &QTimer::timeout, this, &X11WindowTracker::poll);
@@ -266,42 +331,9 @@ void X11WindowTracker::poll()
                     ew.title = cls.isEmpty() ? "App" : cls;
                 ew.mappedAppId = mapClassToAppId(cls);
                 ew.minimized = hasAtom(d->display, w, d->netWmState, d->netWmStateHidden);
+                ew.desktop = readCardinal(d->display, w, "_NET_WM_DESKTOP", -1);
                 ew.demandsAttention = hasAtom(d->display, w, d->netWmState, d->netWmStateDemandsAttention);
-                {
-                    Window rootRet = 0, childRet = 0;
-                    int x = 0, y = 0, rx = 0, ry = 0;
-                    unsigned int ww = 0, wh = 0, bw = 0, depth = 0;
-                    if (XGetGeometry(d->display, w, &rootRet, &x, &y, &ww, &wh, &bw, &depth)) {
-                        if (XTranslateCoordinates(d->display, w, d->root, 0, 0, &rx, &ry, &childRet)) {
-                            // Qt keeps each QScreen's origin in native pixels and only scales
-                            // the screen's logical size by its per-monitor DPR.
-                            const QPoint nativeCenter(rx + static_cast<int>(ww) / 2,
-                                                      ry + static_cast<int>(wh) / 2);
-                            QScreen *matchScr = nullptr;
-                            for (QScreen *scr : QGuiApplication::screens()) {
-                                if (!scr) continue;
-                                const QRect sg = scr->geometry();
-                                const qreal sdpr = qMax<qreal>(1.0, scr->devicePixelRatio());
-                                const QRect nativeBounds(sg.topLeft(),
-                                                         QSize(qRound(sg.width() * sdpr),
-                                                               qRound(sg.height() * sdpr)));
-                                if (nativeBounds.contains(nativeCenter)) {
-                                    matchScr = scr;
-                                    break;
-                                }
-                            }
-                            if (!matchScr)
-                                matchScr = QGuiApplication::primaryScreen();
-                            const qreal dpr = matchScr ? qMax<qreal>(1.0, matchScr->devicePixelRatio()) : 1.0;
-                            const QPoint scrOrigin = matchScr ? matchScr->geometry().topLeft() : QPoint(0, 0);
-                            ew.nativeGeometry = QRect(rx, ry, static_cast<int>(ww), static_cast<int>(wh));
-                            ew.geometry = QRect(scrOrigin.x() + qRound((rx - scrOrigin.x()) / dpr),
-                                                scrOrigin.y() + qRound((ry - scrOrigin.y()) / dpr),
-                                                qRound(ww / dpr),
-                                                qRound(wh / dpr));
-                        }
-                    }
-                }
+                queryGeometry(d->display, d->root, w, &ew.nativeGeometry, &ew.geometry);
                 result << ew;
             }
             XFree(prop);
@@ -326,11 +358,103 @@ void X11WindowTracker::poll()
         }
     }
 
-    if (result != m_lastWindows || activeXid != m_lastActive) {
+    const int desktop = readCardinal(d->display, d->root, "_NET_CURRENT_DESKTOP", 0);
+    if (result != m_lastWindows || activeXid != m_lastActive || desktop != m_currentDesktop) {
         m_lastWindows = result;
         m_lastActive = activeXid;
-        emit windowsChanged(result, activeXid);
+        m_currentDesktop = desktop;
+        emit windowsChanged(windows(), activeXid);
     }
+}
+
+QList<ExternalWindow> X11WindowTracker::windows() const
+{
+    QList<ExternalWindow> here;
+    for (const ExternalWindow &ew : m_lastWindows) {
+        if (ew.desktop < 0 || ew.desktop == m_currentDesktop)
+            here << ew;
+    }
+    return here;
+}
+
+int X11WindowTracker::desktopCount() const
+{
+    if (!d->display)
+        return 1;
+    ScopedX11ErrorGuard guard(d->display);
+    return qMax(1, readCardinal(d->display, d->root, "_NET_NUMBER_OF_DESKTOPS", 1));
+}
+
+void X11WindowTracker::setDesktops(int count, int current)
+{
+    if (!d->display)
+        return;
+    // Windows of the desktop we leave are unmapped: keep a preview for Task View
+    if (current != m_currentDesktop) {
+        for (const ExternalWindow &ew : windows()) {
+            if (!ew.minimized)
+                captureWindowThumbnail(ew.xid, QSize(1, 1));
+        }
+    }
+    {
+        ScopedX11ErrorGuard guard(d->display);
+        sendRootMessage(d->display, d->root, d->root, "_NET_NUMBER_OF_DESKTOPS", count);
+        sendRootMessage(d->display, d->root, d->root, "_NET_CURRENT_DESKTOP", current, CurrentTime);
+        XFlush(d->display);
+    }
+    if (current != m_currentDesktop) {
+        m_currentDesktop = current; // the taskbar follows at once, not at the next poll
+        emit windowsChanged(windows(), 0);
+    }
+}
+
+void X11WindowTracker::setWindowDesktop(unsigned long xid, int desktop)
+{
+    if (!d->display || xid == 0)
+        return;
+    {
+        ScopedX11ErrorGuard guard(d->display);
+        sendRootMessage(d->display, d->root, static_cast<Window>(xid), "_NET_WM_DESKTOP",
+                        desktop < 0 ? 0xFFFFFFFFL : desktop, 2);
+        XFlush(d->display);
+    }
+    for (ExternalWindow &ew : m_lastWindows) {
+        if (ew.xid == xid && ew.desktop != desktop) {
+            ew.desktop = desktop;
+            emit windowsChanged(windows(), m_lastActive);
+            break;
+        }
+    }
+}
+
+bool X11WindowTracker::primaryButtonDown() const
+{
+    if (!d->display)
+        return false;
+    ScopedX11ErrorGuard guard(d->display);
+    Window rootRet = 0, childRet = 0;
+    int rx = 0, ry = 0, wx = 0, wy = 0;
+    unsigned int mask = 0;
+    return XQueryPointer(d->display, d->root, &rootRet, &childRet, &rx, &ry, &wx, &wy, &mask)
+           && (mask & Button1Mask);
+}
+
+unsigned long X11WindowTracker::queryActiveWindow() const
+{
+    if (!d->display)
+        return 0;
+    ScopedX11ErrorGuard guard(d->display);
+    Atom actualType = None;
+    int actualFormat = 0;
+    unsigned long nitems = 0, bytesAfter = 0, active = 0;
+    unsigned char *prop = nullptr;
+    if (XGetWindowProperty(d->display, d->root, d->netActiveWindow, 0, 1, False, XA_WINDOW,
+                           &actualType, &actualFormat, &nitems, &bytesAfter, &prop) == Success && prop) {
+        if (nitems >= 1)
+            active = *reinterpret_cast<Window *>(prop);
+        XFree(prop);
+    }
+    return active;
 }
 
 void X11WindowTracker::toggleWindow(unsigned long xid)
@@ -529,18 +653,33 @@ QMargins X11WindowTracker::frameMargins(unsigned long xid) const
     return margins;
 }
 
+QRect X11WindowTracker::withFrame(unsigned long xid, const QRect &client) const
+{
+    const QScreen *scr = QGuiApplication::screenAt(client.center());
+    const qreal dpr = scr ? qMax<qreal>(1.0, scr->devicePixelRatio()) : 1.0;
+    const QMargins m = frameMargins(xid);
+    return client.marginsAdded(QMargins(qRound(m.left() / dpr), qRound(m.top() / dpr),
+                                        qRound(m.right() / dpr), qRound(m.bottom() / dpr)));
+}
+
 QRect X11WindowTracker::frameGeometry(unsigned long xid) const
 {
     for (const auto &ew : m_lastWindows) {
-        if (ew.xid != xid)
-            continue;
-        const QScreen *scr = QGuiApplication::screenAt(ew.geometry.center());
-        const qreal dpr = scr ? qMax<qreal>(1.0, scr->devicePixelRatio()) : 1.0;
-        const QMargins m = frameMargins(xid);
-        return ew.geometry.marginsAdded(QMargins(qRound(m.left() / dpr), qRound(m.top() / dpr),
-                                                 qRound(m.right() / dpr), qRound(m.bottom() / dpr)));
+        if (ew.xid == xid)
+            return withFrame(xid, ew.geometry);
     }
     return QRect();
+}
+
+QRect X11WindowTracker::liveFrameGeometry(unsigned long xid) const
+{
+    if (!d->display || xid == 0)
+        return QRect();
+    ScopedX11ErrorGuard guard(d->display);
+    QRect client;
+    if (!queryGeometry(d->display, d->root, static_cast<Window>(xid), nullptr, &client))
+        return QRect();
+    return withFrame(xid, client);
 }
 
 void X11WindowTracker::unmaximizeWindow(unsigned long xid) const

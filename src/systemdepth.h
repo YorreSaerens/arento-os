@@ -85,6 +85,8 @@ bool applyPipeWireVoiceClarity(bool rnnoiseEnabled, bool echoCancelEnabled);
 bool isRnnoiseEnabled();
 bool isEchoCancelEnabled();
 
+// `pactl list sinks|sources` (LC_ALL=C) -> devices with the name people know them by
+QList<AudioDeviceInfo> parseAudioDevices(const QString &pactlList, bool inputs);
 QList<AudioDeviceInfo> listAudioDevices(bool inputs);
 QList<AudioAppStream> listPerAppAudioStreams();
 bool routeAppAudioStream(int streamId, const QString &targetDevice, bool isInput);
@@ -215,7 +217,8 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
 
 private:
-    struct TzPin { QString id; QString label; double lonFrac; double latFrac; };
+    struct TzPin { QString id; QString label; double lon; double lat; };
+    QPointF pointFor(double lon, double lat) const;
     QList<TzPin> m_pins;
     QString m_selectedTz;
 };

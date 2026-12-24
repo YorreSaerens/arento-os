@@ -1,4 +1,5 @@
 #include "aiassistant.h"
+#include "uitranslate.h"
 #include <QRegularExpression>
 #include "asyncproc.h"
 #include <QVBoxLayout>
@@ -113,11 +114,20 @@ ArentoAiApp::ArentoAiApp(QWidget *parent)
 
     setDarkTheme(false);
     loadModels();
-    appendBubble("Arento AI", "Hallo! Ik draai 100% lokaal op jouw pc zonder telemetrie. Vraag mij om een systeemactie (zoals donkere modus, logboeken, apparaatbeheer of vergrendelen) of stel een vraag via Ollama.", false);
+    appendBubble("Arento AI", UiTranslate::text("Hallo! Ik draai 100% lokaal op jouw pc zonder telemetrie. Vraag mij om een systeemactie (zoals donkere modus, logboeken, apparaatbeheer of vergrendelen) of stel een vraag via Ollama."), false);
 }
 
 void ArentoAiApp::setDarkTheme(bool dark)
 {
+    if (m_dark != dark && m_chat && !m_chat->document()->isEmpty()) {
+        // The bubbles carry their own colours: the same pairs as in appendBubble()
+        static const char *const pairs[][2] = {{"#dbeafe", "#005a9e"}, {"#ececf0", "#2f2f38"}, {"#0f172a", "#ffffff"}, {"#1a1a1a", "#f3f3f3"}};
+        QString html = m_chat->toHtml();
+        for (const auto &pair : pairs)
+            html.replace(QLatin1String(pair[dark ? 0 : 1]), QLatin1String(pair[dark ? 1 : 0]), Qt::CaseInsensitive);
+        m_chat->setHtml(html);
+        m_chat->moveCursor(QTextCursor::End);
+    }
     m_dark = dark;
     if (dark) {
         setStyleSheet(

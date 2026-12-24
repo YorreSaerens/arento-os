@@ -25,6 +25,7 @@ class QVBoxLayout;
 class PaintCanvas;
 class MagnifierOverlay;
 class OnScreenKeyboard;
+class PhotoGallery;
 
 class PhotoViewer : public QWidget
 {
@@ -62,6 +63,7 @@ private:
     void updateInfoPanel();
     void layoutOverlays();
     void updateFilmStrip();
+    void showGallery(bool on);
     void startSlideshow();
     QPixmap buildProcessedPixmap() const;
 
@@ -77,6 +79,8 @@ private:
     QWidget *m_infoPanel = nullptr;
     QListWidget *m_film = nullptr; // small pictures of the folder
     QStringList m_filmPaths;
+    PhotoGallery *m_gallery = nullptr; // start page
+    QList<QWidget *> m_viewerParts;    // everything the start page hides
     QLabel *m_infoText = nullptr;
     QString m_currentPath;
     QStringList m_siblings;
@@ -284,19 +288,4 @@ private:
     QComboBox *m_cmdBox = nullptr;
     QCheckBox *m_adminCheck = nullptr;
     bool m_dark = false;
-};
-
-class OobeWizard : public QWidget
-{
-    Q_OBJECT
-public:
-    explicit OobeWizard(QWidget *parent = nullptr);
-
-signals:
-    void themeSelected(bool dark);
-    void alignmentSelected(bool centered);
-    void finishedWizard();
-
-private:
-    int m_step = 0;
 };

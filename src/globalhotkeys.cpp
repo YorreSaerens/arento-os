@@ -239,6 +239,7 @@ void GlobalHotkeyManager::registerDefaults()
     registerHotkey(ActRun,          XK_r,      Super);
     registerHotkey(ActClipboard,    XK_v,      Super);
     registerHotkey(ActEmoji,        XK_period, Super);
+    registerHotkey(ActEmoji,        XK_semicolon, Super); // without Shift on a Belgian keyboard
     registerHotkey(ActGameBar,      XK_g,      Super);
     registerHotkey(ActSnip,         XK_s,      Super | Shift);
     registerHotkey(ActColorPicker,  XK_c,      Super | Shift);

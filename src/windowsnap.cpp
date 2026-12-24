@@ -105,6 +105,19 @@ QRect zoneRect(const QRect &workArea, WinWindow::SnapZone zone)
     return QRect();
 }
 
+WinWindow::SnapZone edgeZone(const QPoint &cursor, const QRect &screen)
+{
+    const bool left = cursor.x() <= screen.left() + 1;
+    if (!left && cursor.x() < screen.right() - 1)
+        return WinWindow::SnapNone;
+    const int corner = screen.height() / 6;
+    if (cursor.y() < screen.top() + corner)
+        return left ? WinWindow::SnapTopLeft : WinWindow::SnapTopRight;
+    if (cursor.y() > screen.bottom() - corner)
+        return left ? WinWindow::SnapBottomLeft : WinWindow::SnapBottomRight;
+    return left ? WinWindow::SnapLeft : WinWindow::SnapRight;
+}
+
 bool fills(const QRect &rect, const QRect &workArea, int tolerance)
 {
     return rect.isValid() && workArea.isValid()

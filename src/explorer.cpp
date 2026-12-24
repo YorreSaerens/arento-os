@@ -1,4 +1,5 @@
 #include "explorer.h"
+#include "uitranslate.h"
 #include "appprocess.h"
 #include "contextmenu.h"
 #include "explorerextras.h"
@@ -215,7 +216,84 @@ protected:
         else
             Base::startDrag(supportedActions);
     }
+
+    // Qt's own search walks through the whole model, also through folders that are not shown:
+    // Delete or Ctrl+C would then act on an item nobody sees. Only look in the folder on screen.
+    void keyboardSearch(const QString &text) override
+    {
+        if (text.isEmpty() || !this->model())
+            return;
+        if (!m_since.isValid() || m_since.hasExpired(QApplication::keyboardInputInterval()))
+            m_typedText.clear();
+        m_since.start();
+        const bool repeat = m_typedText.size() == 1 && m_typedText.compare(text, Qt::CaseInsensitive) == 0;
+        if (!repeat) // the same letter again: the next item with that letter
+            m_typedText += text;
+        const QModelIndex root = this->rootIndex();
+        const int rows = this->model()->rowCount(root);
+        const QModelIndex current = this->currentIndex();
+        int start = current.isValid() && current.parent() == root ? current.row() : -1;
+        if (start < 0)
+            start = 0;
+        else if (m_typedText.size() == 1)
+            ++start; // a new letter starts after the current item
+        for (int i = 0; i < rows; ++i) {
+            const QModelIndex idx = this->model()->index((start + i) % rows, 0, root);
+            if (idx.data().toString().startsWith(m_typedText, Qt::CaseInsensitive)) {
+                this->selectionModel()->setCurrentIndex(idx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+                this->scrollTo(idx);
+                return;
+            }
+        }
+    }
+
+    bool edit(const QModelIndex &index, QAbstractItemView::EditTrigger trigger, QEvent *event) override
+    {
+        if (!Base::edit(index, trigger, event))
+            return false;
+        // F2 selects the name without the extension, so typing keeps the kind of file
+        const QString name = index.data(Qt::EditRole).toString();
+        const auto *files = qobject_cast<const QFileSystemModel *>(this->model());
+        const int dot = int(name.lastIndexOf('.'));
+        if (dot > 0 && files && !files->isDir(index)) {
+            if (auto *editor = qobject_cast<QLineEdit *>(QApplication::focusWidget()))
+                editor->setSelection(0, dot);
+        }
+        return true;
+    }
+
+private:
+    QString m_typedText;
+    QElapsedTimer m_since;
 };
+
+// Icon views: every name may use the full width of its cell. The view would otherwise give all
+// items the size of the first one, and cut off "foto.png" next to a folder called "map".
+class IconCellDelegate : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        const auto *list = qobject_cast<const QListView *>(option.widget);
+        if (list && list->viewMode() == QListView::IconMode && list->gridSize().width() > 40)
+            return list->gridSize() - QSize(8, 4);
+        return QStyledItemDelegate::sizeHint(option, index);
+    }
+};
+
+// "Afbeeldingen" for ~/Pictures: the folder keeps its own name on disk, as in Windows
+QString shownFolderName(const QString &path)
+{
+    const QString known = ExplorerExtras::knownFolderName(path);
+    return known.isEmpty() ? QFileInfo(path).fileName() : known;
+}
+
+QString itemsPhrase(const QStringList &paths)
+{
+    return paths.size() == 1 ? QString("'%1'").arg(QFileInfo(paths.first()).fileName())
+                             : QString("deze %1 items").arg(paths.size());
+}
 using FileDragListView = FileDragView<QListView>;
 using FileDragTreeView = FileDragView<QTreeView>;
 
@@ -456,6 +534,10 @@ constexpr int kNavChevronPx = 16;
 class NavPaneDelegate : public QStyledItemDelegate
 {
 public:
+    QString displayText(const QVariant &value, const QLocale &locale) const override
+    {
+        return UiTranslate::text(QStyledItemDelegate::displayText(value, locale));
+    }
     explicit NavPaneDelegate(QObject *parent) : QStyledItemDelegate(parent) {}
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
@@ -1026,6 +1108,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_view->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_view->setContextMenuPolicy(Qt::CustomContextMenu);
 
+    m_view->setItemDelegate(new IconCellDelegate(this));
     m_plainDelegate = m_view->itemDelegate();
     m_tileDelegate = new FileTileDelegate(this);
     m_tileDelegate->details = [this](const QModelIndex &index) -> QStringList {
@@ -1045,6 +1128,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_treeView->setModel(m_model);
     m_treeView->setItemsExpandable(false);
     m_treeView->setRootIsDecorated(false);
+    m_treeView->sortByColumn(0, Qt::AscendingOrder); // the view would start with Z to A
     m_treeView->setSortingEnabled(true);
     m_treeView->setObjectName("detailsView");
     // Clicking a column header sorts the model directly: remember it for the grouped view
@@ -1357,6 +1441,7 @@ Explorer::Explorer(const QString &startPath, QWidget *parent)
     m_splitView->installEventFilter(this);
     m_splitView->setItemsExpandable(false);
     m_splitView->setRootIsDecorated(false);
+    m_splitView->sortByColumn(0, Qt::AscendingOrder);
     m_splitView->setSortingEnabled(true);
     m_splitView->setUniformRowHeights(true);
     m_splitView->setIconSize(QSize(20, 20));
@@ -2106,6 +2191,11 @@ bool Explorer::eventFilter(QObject *watched, QEvent *event)
                 return true;
             }
             auto *view = static_cast<QAbstractItemView *>(watched);
+            // This Enter ends a rename: the editor passes it on to the view
+            if (auto *editor = qobject_cast<QLineEdit *>(QApplication::focusWidget())) {
+                if (view->isAncestorOf(editor))
+                    return true;
+            }
             QList<QPersistentModelIndex> selected;
             for (const QModelIndex &i : view->selectionModel()->selectedIndexes()) {
                 if (i.column() == 0) selected << i;
@@ -2300,7 +2390,8 @@ QModelIndexList Explorer::selectedFileIndexes() const
     if (!v || !v->selectionModel())
         return out;
     for (const QModelIndex &i : v->selectionModel()->selectedIndexes()) {
-        if (i.column() == 0)
+        // Only what is in the folder on screen: these items get deleted, moved and copied
+        if (i.column() == 0 && i.parent() == v->rootIndex())
             out << i;
     }
     return out;
@@ -2500,7 +2591,8 @@ void Explorer::rebuildBreadcrumbs(const QString &path)
             for (const QString &part : path.mid(homeCanon.size()).split('/', Qt::SkipEmptyParts)) {
                 acc += '/' + part;
                 addSep();
-                addSeg(part, acc);
+                const QString known = ExplorerExtras::knownFolderName(acc);
+                addSeg(known.isEmpty() ? part : known, acc);
             }
         } else {
             // "Deze pc > Lokale schijf (C:) > usr > share" (the drive instead of a raw mount path)
@@ -2586,7 +2678,7 @@ void Explorer::rebuildThisPcPage()
     auto *hdr2Row = new QHBoxLayout();
     auto *hdr2 = new QLabel("Apparaten en stations", container);
     hdr2->setStyleSheet("font-size: 13px; font-weight: bold; margin-top: 8px;");
-    auto *treemapBtn = new QPushButton("\U0001F4CA Grootste mappen (Schijfruimte-analyser)", container);
+    auto *treemapBtn = new QPushButton("Grootste mappen", container);
     treemapBtn->setObjectName("actionBtn");
     treemapBtn->setFocusPolicy(Qt::NoFocus);
     treemapBtn->setToolTip("Open de snelle treemap-analyser om de grootste mappen op schijf te vinden");
@@ -2859,6 +2951,7 @@ void Explorer::switchTab(int index)
 {
     if (index < 0 || index >= m_tabStates.size())
         return;
+    forgetSearch();
     const auto &st = m_tabStates[index];
     if (st.pos >= 0 && st.pos < st.history.size())
         navigate(st.history[st.pos], false);
@@ -3044,7 +3137,7 @@ void Explorer::showDetailsColumnMenu(const QPoint &pos)
     }
     m.addSeparator();
     const QList<QPair<QString, QString>> extras = {
-        {"rechten", "Rechten (POSIX)"},
+        {"rechten", "Rechten"},
         {"auteur", "Auteur / Eigenaar"},
         {"afmetingen", "Afmetingen"},
         {"duur", "Duur"},
@@ -3453,6 +3546,19 @@ void Explorer::openDiskTreemap(const QString &dirPath)
     dlg.exec();
 }
 
+// A search belongs to the folder and the tab it was typed in
+void Explorer::forgetSearch()
+{
+    if (m_searchEdit->text().isEmpty())
+        return;
+    const QSignalBlocker quiet(m_searchEdit);
+    m_searchEdit->clear();
+    m_typed = {};
+    m_searchQuery.clear();
+    m_contentSearch = false;
+    ++*m_searchGeneration;
+}
+
 void Explorer::navigate(const QString &path, bool addToHistory)
 {
     const int ti = m_tabs->currentIndex();
@@ -3479,6 +3585,8 @@ void Explorer::navigate(const QString &path, bool addToHistory)
         st.pos = st.history.size() - 1;
     }
 
+    if (p != m_currentPath)
+        forgetSearch();
     m_currentPath = p;
     m_showingResults = false;
     m_pathEdit->setText(p);
@@ -3510,6 +3618,11 @@ void Explorer::navigate(const QString &path, bool addToHistory)
         m_viewStack->setCurrentIndex(5);
     } else {
         const QModelIndex rootIdx = m_model->index(p);
+        // Nothing of the previous folder stays selected behind the scenes
+        if (m_view->rootIndex() != rootIdx) {
+            for (QAbstractItemView *view : {static_cast<QAbstractItemView *>(m_view), static_cast<QAbstractItemView *>(m_treeView)})
+                view->selectionModel()->clear();
+        }
         m_view->setRootIndex(rootIdx);
         m_treeView->setRootIndex(rootIdx);
         restoreColumnWidthsForFolder(p);
@@ -3536,7 +3649,7 @@ void Explorer::navigate(const QString &path, bool addToHistory)
         // Drive roots carry their Windows name ("Lokale schijf (C:)", "Gegevens (D:)")
         name = driveNameForMountPoint(p);
         if (name.isEmpty())
-            name = QFileInfo(p).fileName();
+            name = shownFolderName(p);
         if (name.isEmpty())
             name = driveDisplayName(QStringLiteral("/"), QString(), {QStringLiteral("/")});
     }
@@ -4014,9 +4127,13 @@ void Explorer::setDetailsText(const QString &path, const QString &extraMeta)
     const QStringList tags = ExplorerExtras::FileTagStore::tagsForFile(path);
     if (!tags.isEmpty()) meta += "\nTags: " + tags.join(", ");
 
-    const QString sz = fi.isDir() ? "Bestandsmap" : formatSize(fi.size());
+    QString kind = "Bestandsmap";
+    if (!fi.isDir()) {
+        kind = fi.suffix().isEmpty() ? QStringLiteral("Bestand") : fi.suffix().toUpper() + "-bestand";
+        kind += "\nGrootte: " + formatSize(fi.size());
+    }
     m_detMeta->setText(QString("Type: %1%2\nGewijzigd: %3\nPad: %4")
-        .arg(sz, meta, fi.lastModified().toString("dd-MM-yyyy HH:mm"), fi.absolutePath()));
+        .arg(kind, meta, fi.lastModified().toString("dd-MM-yyyy HH:mm"), fi.absolutePath()));
 }
 
 void Explorer::updateStatus()
@@ -4872,7 +4989,8 @@ bool Explorer::handleFileDropEvent(QObject *viewport, QEvent *event)
         if (allInTarget && !link) allowed = false;                 // same folder: Windows does nothing
     }
 
-    Qt::DropAction act = FileOps::dropActionForModifiers(de->modifiers());
+    // Without a key: move on the same drive, copy to another one
+    Qt::DropAction act = FileOps::dropActionForModifiers(de->modifiers(), allowed && !toZip && FileOps::onSameDrive(paths, target));
     if (!(de->possibleActions() & act))
         act = (de->possibleActions() & Qt::CopyAction) ? Qt::CopyAction
             : (de->possibleActions() & Qt::MoveAction) ? Qt::MoveAction : Qt::IgnoreAction;
@@ -4991,7 +5109,7 @@ void Explorer::deleteSelected()
     }
     if (!trashSel.isEmpty() && trashPaths.size() == trashSel.size()) {
         if (QMessageBox::warning(this, "Definitief verwijderen",
-                QString("Weet je zeker dat je %1 item(s) definitief uit de Prullenbak wilt verwijderen?").arg(trashPaths.size()),
+                QString("Weet je zeker dat je %1 definitief uit de Prullenbak wilt verwijderen?").arg(itemsPhrase(trashPaths)),
                 QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
             return;
         int removedCount = 0;
@@ -5034,7 +5152,7 @@ void Explorer::deleteSelected()
     // As in Windows: no question by default, Ctrl+Z brings the items back
     if (QSettings("Arento", "ArentoOS").value("explorer/confirmDelete", false).toBool()
         && QMessageBox::question(this, "Verwijderen",
-            QString("Weet je zeker dat je %1 item(s) naar de Prullenbak wilt verplaatsen?").arg(paths.size()))
+            QString("Weet je zeker dat je %1 naar de Prullenbak wilt verplaatsen?").arg(itemsPhrase(paths)))
         != QMessageBox::Yes)
         return;
 
@@ -5055,8 +5173,8 @@ void Explorer::deleteSelected()
     }
     if (!failedTrash.isEmpty()) {
         if (QMessageBox::warning(this, "Definitief verwijderen",
-                QString("%1 item(s) konden niet naar de Prullenbak worden verplaatst.\nWil je ze definitief verwijderen?")
-                    .arg(failedTrash.size()),
+                QString("Dit past niet in de Prullenbak: %1.\nWil je het definitief verwijderen?")
+                    .arg(itemsPhrase(failedTrash)),
                 QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
             for (const QString &p : failedTrash) {
                 const QFileInfo fi(p);
@@ -5085,8 +5203,7 @@ void Explorer::deletePermanently()
         deleteSelected(); // asks the same question and clears the .trashinfo files as well
         return;
     }
-    const QString what = paths.size() == 1 ? QString("'%1'").arg(QFileInfo(paths.first()).fileName())
-                                           : QString("deze %1 items").arg(paths.size());
+    const QString what = itemsPhrase(paths);
     if (QMessageBox::warning(this, "Definitief verwijderen",
             QString("Weet je zeker dat je %1 definitief wilt verwijderen?\n"
                     "Dit gaat niet naar de Prullenbak en kan niet ongedaan worden gemaakt.").arg(what),
@@ -5172,7 +5289,7 @@ void Explorer::showProperties()
     // Tab 2: Beveiliging (Interactieve bestandsrechten)
     auto *tSec = new QWidget(tabs);
     auto *sl = new QVBoxLayout(tSec);
-    sl->addWidget(new QLabel("<b>Bestandsmachtigingen (POSIX)</b>", tSec));
+    sl->addWidget(new QLabel("<b>Bestandsmachtigingen</b>", tSec));
     const auto p = fi.permissions();
     auto *oR = new QCheckBox("Eigenaar: Lezen", tSec);      oR->setChecked(p.testFlag(QFileDevice::ReadOwner));
     auto *oW = new QCheckBox("Eigenaar: Schrijven", tSec);  oW->setChecked(p.testFlag(QFileDevice::WriteOwner));

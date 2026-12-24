@@ -1019,6 +1019,35 @@ QIcon chevronUp(int size, const QColor &ink)
     return QIcon(pm);
 }
 
+QIcon batteryLevel(int size, const QColor &ink, int percent, bool charging)
+{
+    QPixmap pm = makeCanvas(size);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    const bool low = percent <= 20 && !charging;
+    p.setPen(QPen(ink, qMax(1.1, size * 0.06)));
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(QRectF(size * 0.05, size * 0.27, size * 0.78, size * 0.46), size * 0.13, size * 0.13);
+    p.setPen(Qt::NoPen);
+    p.setBrush(ink);
+    p.drawRoundedRect(QRectF(size * 0.87, size * 0.41, size * 0.07, size * 0.18), 1, 1);
+    p.setBrush(low ? QColor("#e8590c") : ink);
+    const qreal room = size * 0.60;
+    p.drawRoundedRect(QRectF(size * 0.14, size * 0.36, qMax(size * 0.05, room * qBound(0, percent, 100) / 100.0), size * 0.28), 1, 1);
+    if (charging) {
+        const QPolygonF bolt{{size * 0.52, size * 0.08}, {size * 0.28, size * 0.54}, {size * 0.44, size * 0.54},
+                             {size * 0.36, size * 0.92}, {size * 0.62, size * 0.44}, {size * 0.46, size * 0.44}};
+        p.setCompositionMode(QPainter::CompositionMode_Clear);
+        p.setPen(QPen(Qt::black, size * 0.12));
+        p.drawPolygon(bolt);
+        p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        p.setPen(Qt::NoPen);
+        p.setBrush(ink);
+        p.drawPolygon(bolt);
+    }
+    return QIcon(pm);
+}
+
 QIcon battery(int size, const QColor &ink)
 {
     if (QIcon fi = FluentFont::icon(QStringLiteral("battery"), size, ink); !fi.isNull())

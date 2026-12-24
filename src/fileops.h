@@ -47,7 +47,9 @@ QString copyNameInSameFolder(const QString &srcPath, bool isDir = false,
                              const std::function<bool(const QString &)> &exists = {});
 
 // Drag & drop rule (Explorer): copy by default, Shift = move, Ctrl forces copy.
-Qt::DropAction dropActionForModifiers(Qt::KeyboardModifiers mods);
+// sameDrive: what a drag without a key does, move (like Windows) or copy
+Qt::DropAction dropActionForModifiers(Qt::KeyboardModifiers mods, bool sameDrive = false);
+bool onSameDrive(const QStringList &paths, const QString &targetDir);
 
 // freedesktop.org Trash spec: original location from a .trashinfo file ("Path=" key,
 // percent-encoded; relative paths are relative to the directory containing the trash dir).

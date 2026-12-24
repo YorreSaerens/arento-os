@@ -1,5 +1,8 @@
 #include "systemdepth.h"
+#include "theme.h"
 #include "asyncproc.h"
+#include <QTimeZone>
+#include <QPainterPath>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -193,7 +196,7 @@ void MonitorArrangementWidget::paintEvent(QPaintEvent *)
         f.setPointSize(8);
         f.setBold(false);
         p.setFont(f);
-        const QString sub = m_monitors[i].name + (m_monitors[i].primary ? " \u2605" : "");
+        const QString sub = m_monitors[i].name + (m_monitors[i].primary ? " (hoofdscherm)" : "");
         p.drawText(r.adjusted(4, 0, -4, -4), Qt::AlignBottom | Qt::AlignHCenter, sub);
     }
 }
@@ -300,21 +303,37 @@ bool isEchoCancelEnabled()
     return QSettings("Arento", "ArentoOS").value("audio/echoCancel", false).toBool();
 }
 
+QList<AudioDeviceInfo> parseAudioDevices(const QString &pactlList, bool inputs)
+{
+    QList<AudioDeviceInfo> out;
+    QString id;
+    for (const QString &raw : pactlList.split('\n')) {
+        const QString line = raw.trimmed();
+        if (line.startsWith(QLatin1String("Name: "))) {
+            id = line.mid(6);
+        } else if (line.startsWith(QLatin1String("Description: ")) && !id.isEmpty()) {
+            QString name = line.mid(13);
+            if (id == QLatin1String("auto_null")) // stands in when the computer has no sound card
+                name = QStringLiteral("Geen geluidsapparaat gevonden");
+            if (!inputs || !id.endsWith(QLatin1String(".monitor")))
+                out << AudioDeviceInfo{id, name, inputs};
+            id.clear();
+        }
+    }
+    return out;
+}
+
 QList<AudioDeviceInfo> listAudioDevices(bool inputs)
 {
     QList<AudioDeviceInfo> out;
     if (!QStandardPaths::findExecutable("pactl").isEmpty()) {
         QProcess p;
-        p.start("pactl", {"list", "short", inputs ? "sources" : "sinks"});
-        if (p.waitForFinished(1200) && p.exitCode() == 0) {
-            for (const QString &line : QString::fromUtf8(p.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts)) {
-                const QStringList cols = line.split('\t');
-                if (cols.size() >= 2) {
-                    if (inputs && cols[1].contains(".monitor")) continue;
-                    out << AudioDeviceInfo{cols[1], cols[1], inputs};
-                }
-            }
-        }
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("LC_ALL"), QStringLiteral("C"));
+        p.setProcessEnvironment(env);
+        p.start("pactl", {"list", inputs ? "sources" : "sinks"});
+        if (p.waitForFinished(1200) && p.exitCode() == 0)
+            out = parseAudioDevices(QString::fromUtf8(p.readAllStandardOutput()), inputs);
     }
     if (out.isEmpty()) {
         out << AudioDeviceInfo{inputs ? "default_mic" : "default_speakers",
@@ -932,21 +951,58 @@ bool isChildWithinAllowedHours(const ChildAccountConfig &cfg, int currentHour)
 // ============================================================================
 // 12, 13, 14. World Timezone Map, Custom NTP, Regional Formats, IBus/Fcitx5, Live Language Switch
 // ============================================================================
+namespace {
+// Outlines of the continents, lon/lat in whole degrees. Simplified from Natural Earth 1:110m (public domain).
+const QVector<QVector<QPoint>> kLand = {
+    {{-68,-54},{-65,-55},{-69,-55},{-75,-53},{-71,-54},{-69,-53},{-68,-54}},
+    {{173,-41},{174,-41},{173,-44},{169,-47},{167,-46},{173,-41}},
+    {{175,-36},{179,-38},{175,-42},{174,-40},{175,-37},{173,-35},{175,-36}},
+    {{50,-14},{47,-25},{44,-25},{43,-22},{44,-16},{48,-15},{49,-12},{50,-14}},
+    {{144,-14},{145,-15},{146,-19},{153,-26},{153,-31},{150,-37},{146,-39},{141,-38},{138,-34},{137,-35},{138,-33},{136,-35},{131,-31},{118,-35},{115,-34},{116,-32},{113,-26},{114,-26},{114,-22},{121,-20},{126,-14},{130,-15},{132,-11},{136,-12},{135,-15},{140,-18},{142,-11},{144,-14}},
+    {{134,-1},{135,-3},{138,-2},{145,-4},{151,-11},{145,-8},{143,-9},{138,-8},{139,-7},{138,-5},{133,-4},{132,-3},{134,-2},{131,-1},{134,-1}},
+    {{125,1},{120,0},{121,-1},{123,-1},{122,-2},{123,-5},{121,-3},{120,-6},{119,-5},{120,1},{125,1}},
+    {{106,-6},{103,-4},{95,5},{97,5},{104,0},{106,-3},{106,-6}},
+    {{118,2},{119,1},{118,1},{116,-4},{110,-3},{109,0},{110,2},{113,3},{117,7},{119,5},{117,3},{118,2}},
+    {{141,37},{140,35},{136,33},{135,35},{131,34},{132,33},{130,31},{129,33},{139,38},{140,41},{142,40},{141,37}},
+    {{-56,51},{-57,50},{-53,49},{-53,47},{-54,48},{-59,48},{-56,51}},
+    {{-3,59},{-4,58},{-2,58},{-3,56},{2,53},{1,51},{-5,50},{-3,51},{-5,52},{-5,53},{-3,54},{-6,57},{-5,59},{-3,59}},
+    {{-15,66},{-14,65},{-19,63},{-23,64},{-22,64},{-24,65},{-22,65},{-24,66},{-15,66}},
+    {{-180,69},{-174,66},{-170,66},{-173,64},{-179,66},{-180,65},{180,65},{177,65},{179,62},{170,60},{164,60},{162,58},{163,58},{162,55},{157,51},{156,57},{164,63},{160,61},{159,62},{157,61},{154,60},{155,59},{142,59},{135,55},{140,54},{141,52},{138,46},{128,40},{129,35},{126,34},{127,37},{125,38},{125,40},{121,39},{122,41},{118,39},{119,37},{122,37},{119,35},{122,32},{122,28},{116,23},{110,20},{109,22},{106,20},{109,13},{109,12},{105,9},{100,13},{99,9},{103,6},{104,1},{101,3},{98,8},{97,17},{94,16},{94,18},{91,23},{87,21},{80,16},{80,10},{78,8},{74,16},{73,21},{70,21},{66,25},{57,26},{56,27},{55,26},{52,28},{50,30},{48,30},{52,24},{54,24},{56,26},{57,24},{60,22},{55,17},{43,13},{43,17},{35,28},{35,30},{34,28},{32,30},{37,19},{43,12},{45,10},{51,12},{51,11},{48,4},{39,-5},{41,-15},{35,-20},{35,-24},{33,-26},{32,-29},{28,-33},{20,-35},{12,-18},{14,-11},{12,-5},{9,-1},{9,4},{6,4},{4,6},{-9,5},{-17,12},{-18,15},{-16,18},{-17,22},{-6,36},{-2,35},{10,37},{11,37},{10,34},{19,30},{22,33},{34,31},{36,37},{28,37},{26,39},{34,42},{38,41},{42,42},{37,45},{39,47},{35,46},{36,45},{34,44},{32,45},{33,46},{31,47},{28,43},{29,41},{23,40},{24,38},{22,36},{20,42},{13,46},{13,44},{18,40},{17,40},{16,38},{15,40},{9,44},{3,43},{-2,37},{-9,37},{-9,43},{-1,44},{-1,46},{-5,49},{-2,49},{-2,50},{8,54},{9,57},{11,58},{10,55},{11,54},{20,54},{21,55},{22,57},{24,57},{23,59},{29,60},{21,61},{22,63},{25,65},{22,66},{18,63},{17,61},{19,60},{16,56},{13,55},{10,59},{6,59},{6,63},{19,70},{25,71},{40,68},{41,67},{40,66},{33,67},{37,64},{37,65},{40,65},{42,66},{44,66},{43,69},{46,68},{46,67},{54,69},{60,68},{61,70},{69,68},{67,71},{69,73},{73,73},{72,71},{74,68},{71,66},{72,66},{75,68},{73,71},{75,73},{76,71},{78,72},{81,72},{81,74},{104,78},{114,76},{109,74},{127,74},{131,71},{132,72},{140,71},{139,72},{140,73},{159,71},{161,69},{179,69},{-180,69}},
+    {{-91,69},{-87,67},{-86,70},{-83,70},{-81,68},{-86,67},{-93,62},{-95,59},{-92,57},{-82,55},{-80,51},{-79,53},{-80,55},{-77,57},{-79,59},{-77,60},{-78,62},{-74,62},{-70,61},{-69,59},{-68,58},{-65,60},{-62,56},{-57,55},{-56,52},{-60,50},{-66,50},{-71,47},{-65,49},{-64,46},{-62,46},{-61,47},{-60,46},{-65,44},{-66,44},{-64,45},{-67,45},{-71,43},{-70,42},{-76,39},{-76,37},{-76,39},{-76,36},{-81,31},{-80,25},{-84,30},{-94,30},{-97,28},{-98,22},{-96,19},{-92,19},{-90,21},{-87,22},{-89,16},{-83,15},{-84,11},{-81,9},{-77,9},{-72,12},{-72,9},{-70,12},{-68,11},{-62,11},{-62,10},{-57,6},{-51,4},{-50,0},{-45,-2},{-45,-3},{-40,-3},{-36,-5},{-35,-7},{-39,-13},{-41,-22},{-48,-25},{-49,-29},{-54,-34},{-58,-34},{-57,-37},{-59,-39},{-62,-39},{-63,-41},{-65,-41},{-63,-43},{-67,-46},{-66,-48},{-69,-51},{-68,-52},{-71,-54},{-75,-52},{-76,-49},{-74,-47},{-76,-47},{-73,-42},{-74,-43},{-71,-32},{-70,-20},{-71,-17},{-76,-15},{-81,-6},{-80,-3},{-81,-1},{-77,4},{-78,8},{-80,9},{-81,7},{-86,10},{-87,13},{-103,18},{-114,32},{-115,32},{-115,30},{-109,23},{-112,25},{-117,33},{-121,35},{-124,40},{-125,48},{-123,47},{-123,49},{-127,51},{-134,58},{-147,61},{-152,59},{-151,61},{-158,56},{-165,54},{-157,59},{-162,59},{-166,61},{-161,65},{-168,66},{-162,66},{-167,68},{-157,71},{-137,69},{-128,70},{-109,67},{-106,69},{-101,68},{-98,69},{-96,67},{-94,69},{-96,70},{-95,72},{-91,69}},
+    {{-114,73},{-108,72},{-108,73},{-107,73},{-101,70},{-102,69},{-116,69},{-117,70},{-112,70},{-119,72},{-114,73}},
+    {{-87,73},{-82,74},{-81,72},{-72,72},{-68,70},{-67,69},{-69,69},{-62,67},{-64,65},{-68,66},{-65,63},{-69,64},{-66,62},{-75,65},{-78,64},{-78,65},{-74,65},{-73,68},{-79,70},{-89,70},{-90,72},{-87,73}},
+    {{-120,71},{-126,72},{-124,74},{-125,74},{-118,74},{-116,73},{-120,71}},
+    {{-108,76},{-106,76},{-106,75},{-118,75},{-115,76},{-108,76}},
+    {{58,71},{52,71},{56,75},{69,77},{58,74},{55,72},{58,71}},
+    {{-95,77},{-80,75},{-92,75},{-97,77},{-95,77}},
+    {{18,80},{22,79},{16,77},{10,80},{18,80}},
+    {{100,79},{91,80},{96,81},{100,79}},
+    {{-87,80},{-91,78},{-97,80},{-92,81},{-87,80}},
+    {{-68,83},{-62,82},{-77,79},{-75,79},{-81,76},{-89,76},{-88,78},{-85,78},{-88,78},{-85,79},{-87,80},{-82,80},{-92,82},{-68,83}},
+    {{-27,84},{-21,83},{-31,82},{-12,81},{-20,80},{-18,80},{-20,79},{-18,77},{-22,77},{-20,76},{-21,75},{-19,74},{-24,73},{-22,72},{-25,72},{-22,71},{-26,71},{-26,70},{-22,70},{-40,65},{-43,63},{-43,60},{-48,61},{-52,64},{-54,67},{-51,70},{-55,70},{-54,71},{-51,71},{-56,72},{-55,73},{-59,76},{-69,76},{-71,77},{-67,77},{-73,78},{-66,79},{-68,80},{-63,82},{-45,82},{-47,83},{-43,83},{-27,84}},
+};
+constexpr double kMapNorth = 78.0;
+constexpr double kMapSouth = -56.0;
+} // namespace
+
 WorldTimezoneMapWidget::WorldTimezoneMapWidget(const QString &currentTz, QWidget *parent)
     : QWidget(parent), m_selectedTz(currentTz)
 {
-    setMinimumHeight(165);
+    setFixedHeight(300);
     setCursor(Qt::PointingHandCursor);
+    setAccessibleName(QStringLiteral("Wereldkaart om een tijdzone te kiezen"));
     m_pins = {
-        {"America/Los_Angeles", "Los Angeles (UTC-8)", 0.16, 0.42},
-        {"America/New_York",    "New York (UTC-5)",    0.29, 0.40},
-        {"America/Sao_Paulo",   "S\u00E3o Paulo (UTC-3)", 0.36, 0.72},
-        {"Europe/London",       "Londen (UTC+0)",      0.49, 0.32},
-        {"Europe/Brussels",     "Brussel / Amsterdam (UTC+1)", 0.52, 0.34},
-        {"Asia/Dubai",          "Dubai (UTC+4)",       0.65, 0.47},
-        {"Asia/Shanghai",       "Shanghai (UTC+8)",    0.81, 0.43},
-        {"Asia/Tokyo",          "Tokio (UTC+9)",       0.88, 0.41},
-        {"Australia/Sydney",    "Sydney (UTC+10)",     0.91, 0.76}
+        {"America/Los_Angeles", "Los Angeles", -118.2, 34.1},
+        {"America/New_York",    "New York", -74.0, 40.7},
+        {"America/Sao_Paulo",   "S\u00E3o Paulo", -46.6, -23.6},
+        {"Europe/London",       "Londen", -0.1, 51.5},
+        {"Europe/Brussels",     "Brussel / Amsterdam", 4.4, 50.8},
+        {"Africa/Johannesburg", "Johannesburg", 28.0, -26.2},
+        {"Asia/Dubai",          "Dubai", 55.3, 25.2},
+        {"Asia/Kolkata",        "New Delhi", 77.2, 28.6},
+        {"Asia/Shanghai",       "Shanghai", 121.5, 31.2},
+        {"Asia/Tokyo",          "Tokio", 139.7, 35.7},
+        {"Australia/Sydney",    "Sydney", 151.2, -33.9}
     };
 }
 
@@ -956,53 +1012,67 @@ void WorldTimezoneMapWidget::setSelectedTimezone(const QString &tz)
     update();
 }
 
+QPointF WorldTimezoneMapWidget::pointFor(double lon, double lat) const
+{
+    // Same scale both ways, so the continents keep their shape on a wide page
+    const double scale = qMin(width() / 360.0, height() / (kMapNorth - kMapSouth));
+    const double left = (width() - 360.0 * scale) / 2;
+    const double top = (height() - (kMapNorth - kMapSouth) * scale) / 2;
+    return QPointF(left + (lon + 180.0) * scale, top + (kMapNorth - lat) * scale);
+}
+
 void WorldTimezoneMapWidget::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
-    p.fillRect(rect(), QColor("#0f172a"));
+    const bool dark = palette().color(QPalette::Window).lightness() < 128;
+    QPainterPath frame;
+    frame.addRoundedRect(QRectF(rect()), 8, 8);
+    p.setClipPath(frame);
+    p.fillRect(rect(), dark ? QColor("#1b2733") : QColor("#dcebf7"));
 
-    // Draw 24 vertical UTC bands
-    const double bandW = width() / 24.0;
-    for (int i = 0; i < 24; ++i) {
-        if (i % 2 == 0)
-            p.fillRect(QRectF(i * bandW, 0, bandW, height()), QColor(255, 255, 255, 10));
-        p.setPen(QColor(255, 255, 255, 18));
-        p.drawLine(QPointF(i * bandW, 0), QPointF(i * bandW, height()));
-    }
-
-    // Stylized continent silhouettes
-    p.setBrush(QColor("#1e3a5f"));
     p.setPen(Qt::NoPen);
-    p.drawRoundedRect(QRectF(width() * 0.11, height() * 0.22, width() * 0.22, height() * 0.30), 16, 16); // N-America
-    p.drawRoundedRect(QRectF(width() * 0.28, height() * 0.56, width() * 0.11, height() * 0.32), 14, 14); // S-America
-    p.drawRoundedRect(QRectF(width() * 0.46, height() * 0.20, width() * 0.14, height() * 0.24), 12, 12); // Europe
-    p.drawRoundedRect(QRectF(width() * 0.48, height() * 0.46, width() * 0.13, height() * 0.35), 14, 14); // Africa
-    p.drawRoundedRect(QRectF(width() * 0.61, height() * 0.22, width() * 0.29, height() * 0.34), 16, 16); // Asia
-    p.drawRoundedRect(QRectF(width() * 0.82, height() * 0.64, width() * 0.12, height() * 0.22), 12, 12); // Oceania
-
-    // Clickable timezone pins
-    for (const auto &pin : m_pins) {
-        const QPointF pt(pin.lonFrac * width(), pin.latFrac * height());
-        const bool sel = (pin.id == m_selectedTz);
-        if (sel) {
-            p.setBrush(QColor(96, 205, 255, 70));
-            p.setPen(Qt::NoPen);
-            p.drawEllipse(pt, 12, 12);
-        }
-        p.setBrush(sel ? QColor("#60cdff") : QColor("#e2e8f0"));
-        p.setPen(QPen(QColor("#0f172a"), 1.5));
-        p.drawEllipse(pt, sel ? 6 : 4.5, sel ? 6 : 4.5);
-        if (sel) {
-            p.setPen(Qt::white);
-            QFont f = font();
-            f.setPointSize(9);
-            f.setBold(true);
-            p.setFont(f);
-            p.drawText(QRectF(8, height() - 24, width() - 16, 20), Qt::AlignLeft | Qt::AlignVCenter,
-                       "Geselecteerde tijdzone: " + pin.label);
-        }
+    p.setBrush(dark ? QColor("#4b5a68") : QColor("#ffffff"));
+    for (const auto &land : kLand) {
+        QPolygonF outline;
+        for (const QPoint &c : land)
+            outline << pointFor(c.x(), c.y());
+        p.drawPolygon(outline);
     }
+
+    const QColor accent = ArentoTheme::tokens(dark).accent;
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    // The band where it is now the same time as in the chosen zone
+    const QTimeZone zone(m_selectedTz.toUtf8());
+    if (zone.isValid()) {
+        const double middle = zone.offsetFromUtc(now) / 240.0; // four minutes per degree
+        QColor band = accent;
+        band.setAlpha(45);
+        p.fillRect(QRectF(pointFor(middle - 7.5, 90), QPointF(pointFor(middle + 7.5, -90))), band);
+    }
+    for (const auto &pin : m_pins) {
+        const bool sel = pin.id == m_selectedTz;
+        p.setPen(QPen(dark ? QColor("#1b2733") : QColor("#ffffff"), 1.5));
+        p.setBrush(sel ? accent : (dark ? QColor("#e4e4e4") : QColor("#5f6b76")));
+        p.drawEllipse(pointFor(pin.lon, pin.lat), sel ? 7 : 4.5, sel ? 7 : 4.5);
+    }
+    if (!zone.isValid())
+        return;
+    QString place = QString::fromUtf8(zone.id()).section('/', -1).replace('_', ' ');
+    for (const auto &pin : m_pins)
+        if (pin.id == m_selectedTz)
+            place = pin.label;
+    const int minutes = zone.offsetFromUtc(now) / 60;
+    const QString text = QStringLiteral("%1 \u2014 %2 (UTC%3%4)")
+        .arg(place, now.toTimeZone(zone).toString("HH:mm"), minutes < 0 ? QStringLiteral("\u2212") : QStringLiteral("+"),
+             qAbs(minutes) % 60 ? QStringLiteral("%1:%2").arg(qAbs(minutes) / 60).arg(qAbs(minutes) % 60, 2, 10, QLatin1Char('0'))
+                                : QString::number(qAbs(minutes) / 60));
+    QFont f = font();
+    f.setPixelSize(13);
+    f.setBold(true);
+    p.setFont(f);
+    p.setPen(dark ? QColor("#ffffff") : QColor("#1a1a1a"));
+    p.drawText(rect().adjusted(14, 0, -14, -10), Qt::AlignLeft | Qt::AlignBottom, text);
 }
 
 void WorldTimezoneMapWidget::mousePressEvent(QMouseEvent *event)
@@ -1010,8 +1080,7 @@ void WorldTimezoneMapWidget::mousePressEvent(QMouseEvent *event)
     double bestDist = 1e9;
     QString bestTz;
     for (const auto &pin : m_pins) {
-        const QPointF pt(pin.lonFrac * width(), pin.latFrac * height());
-        const double d = QLineF(pt, event->pos()).length();
+        const double d = QLineF(pointFor(pin.lon, pin.lat), event->pos()).length();
         if (d < bestDist) {
             bestDist = d;
             bestTz = pin.id;

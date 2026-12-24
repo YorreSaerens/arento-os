@@ -1,4 +1,5 @@
 #include "snapoverlays.h"
+#include "uitranslate.h"
 #include "acrylic.h"
 #include "popups.h"
 #include "taskview.h"
@@ -226,6 +227,7 @@ SnapBarOverlay::SnapBarOverlay(QWidget *parent)
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setMouseTracking(true);
     setAccessibleName(QStringLiteral("Indelingen vastmaken"));
+    setFocusPolicy(Qt::StrongFocus);
     setFixedSize(2 * kBarPad + kBarLayouts * kBarTplW + (kBarLayouts - 1) * kBarGap, 2 * kBarPad + kBarTplH);
     rebuildTiles();
     hide();
@@ -323,8 +325,53 @@ WinWindow::SnapZone SnapBarOverlay::hitTest(const QPoint &desktopPos)
 void SnapBarOverlay::showInteractive(int desktopWidth)
 {
     setAttribute(Qt::WA_TransparentForMouseEvents, false);
+    m_numbers = true;
+    m_pickedGroup = -1;
     showAnimated(desktopWidth);
     raise();
+    activateWindow();
+    setFocus();
+    // The desktop hands the focus to its icons when it becomes active: take it back after that
+    QTimer::singleShot(80, this, [this] {
+        if (isVisible())
+            setFocus();
+    });
+}
+
+void SnapBarOverlay::hideEvent(QHideEvent *e)
+{
+    // Also when it closed by itself (Esc, a click elsewhere)
+    m_visibleState = false;
+    m_pickedGroup = -1;
+    QWidget::hideEvent(e);
+}
+
+void SnapBarOverlay::keyPressEvent(QKeyEvent *e)
+{
+    int digit = e->key() - Qt::Key_1;
+    // On AZERTY the digit row only gives digits with Shift: look at the key itself (X11 codes 10-18)
+    if ((digit < 0 || digit > 8) && e->nativeScanCode() >= 10 && e->nativeScanCode() <= 18)
+        digit = int(e->nativeScanCode()) - 10;
+    if (e->key() == Qt::Key_Escape) {
+        hideAnimated();
+    } else if (digit < 0 || digit > 8) {
+        QWidget::keyPressEvent(e);
+    } else if (m_pickedGroup < 0) {
+        if (digit < m_groups.size()) {
+            m_pickedGroup = m_hoveredGroup = digit;
+            update();
+        }
+    } else {
+        int nr = 0;
+        for (const SnapLayoutTile &t : std::as_const(m_tiles)) {
+            if (t.group != m_pickedGroup || nr++ != digit)
+                continue;
+            const WinWindow::SnapZone zone = t.zone;
+            hideAnimated();
+            emit zoneClicked(zone);
+            return;
+        }
+    }
 }
 
 void SnapBarOverlay::mouseMoveEvent(QMouseEvent *e)
@@ -351,6 +398,31 @@ void SnapBarOverlay::paintEvent(QPaintEvent *)
     Acrylic::paintSurface(p, this, rect(), 8, m_dark, false);
     p.setRenderHint(QPainter::Antialiasing);
     paintSnapLayouts(p, m_groups, m_tiles, m_hoveredGroup, m_hoveredZone, m_dark);
+    if (!m_numbers)
+        return;
+    QFont f = font();
+    f.setPixelSize(12);
+    f.setBold(true);
+    p.setFont(f);
+    auto badge = [&](const QRect &at, int number) {
+        QRectF box(0, 0, 18, 18);
+        box.moveCenter(QRectF(at).center());
+        p.setPen(Qt::NoPen);
+        p.setBrush(m_dark ? QColor(0x2b, 0x2b, 0x2b) : QColor(Qt::white));
+        p.drawRoundedRect(box, 4, 4);
+        p.setPen(m_dark ? QColor(Qt::white) : QColor(0x1a, 0x1a, 0x1a));
+        p.drawText(box, Qt::AlignCenter, QString::number(number));
+    };
+    if (m_pickedGroup < 0) {
+        for (int i = 0; i < m_groups.size(); ++i)
+            badge(m_groups.at(i), i + 1);
+        return;
+    }
+    int nr = 0;
+    for (const SnapLayoutTile &t : std::as_const(m_tiles)) {
+        if (t.group == m_pickedGroup)
+            badge(t.rect, ++nr);
+    }
 }
 
 // ============================================================================
@@ -608,7 +680,7 @@ void DesktopSwitchHud::paintEvent(QPaintEvent *)
     f.setBold(true);
     p.setFont(f);
     p.drawText(QRect(0, 8, width(), 22), Qt::AlignCenter,
-               QString("Bureaublad %1").arg(m_current + 1));
+               UiTranslate::text(QString("Bureaublad %1").arg(m_current + 1)));
 
     // Indicator dots
     const int dotW = 8;

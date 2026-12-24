@@ -754,6 +754,8 @@ QWidget *themeScheduleCard(QWidget *parent)
     auto makeTime = [&cfg, box](const QString &key, const QTime &fallback, const QString &name) {
         auto *edit = new QTimeEdit(cfg.value(key, fallback).toTime(), box);
         edit->setDisplayFormat("HH:mm");
+        edit->setButtonSymbols(QAbstractSpinBox::NoButtons); // arrow keys and the wheel still work
+        edit->setAlignment(Qt::AlignCenter);
         edit->setAccessibleName(name);
         QObject::connect(edit, &QTimeEdit::timeChanged, box, [key](const QTime &t) { settings().setValue(key, t); });
         return edit;

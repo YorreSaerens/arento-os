@@ -1,5 +1,7 @@
 #pragma once
 #include <QWidget>
+#include <QPushButton>
+#include <QVBoxLayout>
 #include <QDialog>
 #include <QPointer>
 #include <QString>
@@ -48,15 +50,27 @@ public:
     // Deliver keys straight to this widget as Qt key events instead of via xdotool
     // (lock screen: xdotool/XTEST cannot type into a native Wayland window). Keys are
     // dropped while the widget is hidden or disabled. nullptr restores xdotool.
+    static QList<QStringList> letterRows(const QString &layout, bool symbols);
     void setDirectTarget(QWidget *target) { m_target = target; }
 
 protected:
     void mousePressEvent(QMouseEvent *e) override;
     void mouseMoveEvent(QMouseEvent *e) override;
+    void paintEvent(QPaintEvent *e) override;
+    void showEvent(QShowEvent *e) override;
 
 private:
     void sendKey(const QString &text, bool isSpecial = false);
+    void buildKeys();
+    void applyLook();
+    QVBoxLayout *m_rows = nullptr;
+    QPushButton *m_close = nullptr;
+    QPushButton *m_shiftKey = nullptr;
+    QList<QPushButton *> m_keys, m_letters;
+    QString m_layout; // of the real keyboard, so the keys are where you expect them
+    bool m_symbols = false;
     bool m_shift = false;
+    bool m_dark = false;
     QPoint m_dragOffset;
     QPointer<QWidget> m_target;
 };

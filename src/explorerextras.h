@@ -18,6 +18,9 @@
 
 namespace ExplorerExtras {
 
+// "Afbeeldingen" for ~/Pictures and so on; empty for every other folder
+QString knownFolderName(const QString &path);
+
 // 1. Rich Details Pane Metadata (EXIF camera, MP3/FLAC tags, Video codec/FPS, Samba share status)
 struct RichMetadata {
     QString dimensions;
