@@ -349,12 +349,21 @@ bool createSystemUser(const QString &userName, const QString &realName, bool isA
 // ============================================================================
 // 4. NetworkManager D-Bus + Captive Portal + Inline Wi-Fi + Samba Sharing
 // ============================================================================
+// 0 (unknown) without NetworkManager. No QDBusInterface: its constructor introspects the service
+// synchronously, and Qt loses some memory each time.
+static uint nmProperty(const char *name)
+{
+    QDBusMessage get = QDBusMessage::createMethodCall("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
+                                                      "org.freedesktop.DBus.Properties", "Get");
+    get.setArguments({QStringLiteral("org.freedesktop.NetworkManager"), QString::fromLatin1(name)});
+    get.setAutoStartService(false);
+    const QDBusReply<QVariant> reply = QDBusConnection::systemBus().call(get, QDBus::Block, 2000);
+    return reply.isValid() ? reply.value().toUInt() : 0;
+}
+
 ConnectivityState queryNmConnectivity()
 {
-    QDBusInterface nm("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
-                      "org.freedesktop.NetworkManager", QDBusConnection::systemBus());
-    if (!nm.isValid()) return ConnectivityState::Unknown;
-    const uint c = nm.property("Connectivity").toUInt();
+    const uint c = nmProperty("Connectivity");
     // NMConnectivityState: 0=UNKNOWN, 1=NONE, 2=PORTAL, 3=LIMITED, 4=FULL
     switch (c) {
     case 1: return ConnectivityState::None;
@@ -367,10 +376,7 @@ ConnectivityState queryNmConnectivity()
 
 bool isMeteredConnection()
 {
-    QDBusInterface nm("org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
-                      "org.freedesktop.NetworkManager", QDBusConnection::systemBus());
-    if (!nm.isValid()) return false;
-    const uint m = nm.property("Metered").toUInt();
+    const uint m = nmProperty("Metered");
     // NMMetered: 1 = YES, 3 = GUESS_YES
     return (m == 1 || m == 3);
 }

@@ -245,5 +245,6 @@ if(Qt6LinguistTools_FOUND)
     )
     add_custom_target(arento_translations ALL DEPENDS ${ARENTO_QM_FILES})
     add_dependencies(arento arento_translations)
+    add_dependencies(test_arento arento_translations) # one test reads them
     install(FILES ${ARENTO_QM_FILES} DESTINATION share/arento/translations)
 endif()
