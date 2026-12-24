@@ -1,4 +1,5 @@
 #include "taskmanager.h"
+#include "uitranslate.h"
 #include "icons.h"
 #include "theme.h"
 #include "winwindow.h"
@@ -270,6 +271,10 @@ QIcon tmIcon(const QString &key, int size, const QColor &ink)
 class TmNavDelegate : public QStyledItemDelegate
 {
 public:
+    QString displayText(const QVariant &value, const QLocale &locale) const override
+    {
+        return UiTranslate::text(QStyledItemDelegate::displayText(value, locale));
+    }
     using QStyledItemDelegate::QStyledItemDelegate;
     void setAccent(const QColor &c) { m_accent = c; }
 

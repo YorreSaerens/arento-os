@@ -1,4 +1,6 @@
 #include "uxoobe.h"
+#include <QCloseEvent>
+#include <QKeyEvent>
 #include "sysbackends.h"
 #include "accessibility.h"
 #include "fluentfont.h"
@@ -167,7 +169,7 @@ QStringList windows11BitLockerDualBootChecklist()
 QStringList oemOobeRequiredSteps()
 {
     return {"Taal", "Toetsenbord", "Wi-Fi", "Gebruikersaccount", "PIN & Vingerafdruk",
-            "Thema (Licht/Donker)", "Privacykeuzes", "LUKS2-herstelsleutel"};
+            "Thema (Licht/Donker)", "Privacykeuzes", "Herstelsleutel"};
 }
 
 QString generateFlickerFreeGrubPlymouthConfig()
@@ -228,7 +230,7 @@ public:
         const QColor sub = dark ? QColor("#c5c5c5") : QColor("#5f5f68");
         const Qt::ItemFlags flags = index.flags();
         const bool enabled = flags.testFlag(Qt::ItemIsEnabled);
-        const bool checkable = flags.testFlag(Qt::ItemIsUserCheckable);
+        const bool checkable = index.data(Qt::CheckStateRole).isValid(); // the flag is on for every list item
         const bool selected = option.state.testFlag(QStyle::State_Selected) && !checkable;
         const bool hover = option.state.testFlag(QStyle::State_MouseOver) && enabled;
 
@@ -574,6 +576,26 @@ QStringList SetupWizard::pageTitles()
     return titles;
 }
 
+// The first start covers the whole screen and has to be completed, like in Windows. Opened again
+// later it can be left with Esc.
+void SetupWizard::closeEvent(QCloseEvent *event)
+{
+    if (isFullScreen() && !QSettings("Arento", "ArentoOS").value("oobe/completed", true).toBool())
+        event->ignore();
+    else
+        QWidget::closeEvent(event);
+}
+
+void SetupWizard::keyPressEvent(QKeyEvent *event)
+{
+    if (event->key() == Qt::Key_Escape && isFullScreen())
+        close();
+    else if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) && m_primary->isEnabled())
+        m_primary->click();
+    else
+        QWidget::keyPressEvent(event);
+}
+
 SetupWizard::SetupWizard(QWidget *parent)
     : QWidget(parent)
 {
@@ -590,10 +612,15 @@ SetupWizard::SetupWizard(QWidget *parent)
 
     auto *card = new QFrame(this);
     card->setObjectName("oobeCard");
+    card->setMaximumSize(1120, 720); // in the middle of a large screen
     auto *cardLayout = new QHBoxLayout(card);
     cardLayout->setContentsMargins(8, 8, 32, 24);
     cardLayout->setSpacing(16);
-    outer->addWidget(card, 1);
+    auto *middle = new QHBoxLayout();
+    middle->addStretch(1);
+    middle->addWidget(card, 1000);
+    middle->addStretch(1);
+    outer->addLayout(middle, 1);
 
     m_art = new OobeIllustration(card);
     cardLayout->addWidget(m_art, 5);

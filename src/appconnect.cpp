@@ -311,6 +311,7 @@ void transcribeRecording(const QString &path, QWidget *context, const std::funct
             auto *copy = new QPushButton("Alles kopiëren", dlg);
             QObject::connect(copy, &QPushButton::clicked, dlg, [edit] { QApplication::clipboard()->setText(edit->toPlainText()); });
             vl->addWidget(copy, 0, Qt::AlignRight);
+            dlg->ensurePolished(); // the title bar and round corners come before the window
             dlg->show();
         }, 1800000);
     }, 120000);
@@ -353,6 +354,7 @@ void compareTimes(const QList<QPair<QString, QByteArray>> &cities, QWidget *pare
     const QTime now = QTime::currentTime();
     slider->setValue(now.hour() * 4 + now.minute() / 15);
     show(slider->value());
+    dlg->ensurePolished(); // the title bar and round corners come before the window
     dlg->show();
 }
 

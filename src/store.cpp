@@ -46,117 +46,117 @@ StoreAppV2::StoreAppV2(QWidget *parent)
     resize(1040, 680);
 
     m_catalog = {
-        {"zen", "Zen Browser", "Zen Team", "Internet", "MPL 2.0", "4,9",
+        {"zen", "Zen Browser", "Zen Team", "Internet", "MPL 2.0",
          "Snelle, rustige open-source browser op Firefox-basis",
          "Zen Browser combineert het moderne design van Arc met de privacy en snelheid van Firefox. Verticale tabbladen, werkruimtes, split-view en 100% open source.",
          "#f97316", "Z", "zen-browser", "app.zen_browser.zen", "", true},
 
-        {"onlyoffice", "ONLYOFFICE Desktop", "Ascensio System", "Kantoor", "AGPLv3", "4,8",
+        {"onlyoffice", "ONLYOFFICE Desktop", "Ascensio System", "Kantoor", "AGPLv3",
          "Modern Microsoft Office-alternatief (.docx, .xlsx, .pptx)",
          "Volledige kantoorsuite voor documenten, spreadsheets, presentaties en PDF-formulieren met hoge compatibiliteit voor Microsoft Office-bestanden.",
          "#ea580c", "O", "onlyoffice-desktopeditors", "org.onlyoffice.desktopeditors", "", true},
 
-        {"localsend", "LocalSend", "Tien Do Nam", "Hulpmiddelen", "Apache 2.0", "4,9",
+        {"localsend", "LocalSend", "Tien Do Nam", "Hulpmiddelen", "Apache 2.0",
          "Open-source AirDrop: bestanden delen via Wi-Fi",
          "Deel foto's, video's en mappen razendsnel tussen Arento OS, Windows, macOS, Android en iPhone over je lokale netwerk — zonder cloud of account.",
          "#0d9488", "LS", "localsend_app", "org.localsend.localsend_app", "", true},
 
-        {"kdeconnect", "KDE Connect", "KDE Community", "Hulpmiddelen", "GPLv2+", "4,8",
+        {"kdeconnect", "KDE Connect", "KDE Community", "Hulpmiddelen", "GPLv2+",
          "Koppel je smartphone aan je pc (meldingen & klembord)",
          "Ontvang telefoonmeldingen op je bureaublad, deel je klembord automatisch, stuur bestanden en gebruik je telefoon als touchpad of afstandsbediening.",
          "#0284c7", "KC", "kdeconnect-app", "", "kdeconnect", true},
 
-        {"keepassxc", "KeePassXC", "KeePassXC Team", "Hulpmiddelen", "GPLv3", "4,9",
+        {"keepassxc", "KeePassXC", "KeePassXC Team", "Hulpmiddelen", "GPLv3",
          "Veilige offline wachtwoordbeheerder",
          "Sla al je wachtwoorden versleuteld op in een lokale kluis zonder verplichte cloud. Ondersteunt auto-type, TOTP 2FA en browser-integratie.",
          "#16a34a", "KP", "keepassxc", "org.keepassxc.KeePassXC", "", false},
 
-        {"haruna", "Haruna Mediaspeler", "George Florea Bănuș", "Media", "GPLv3", "4,8",
+        {"haruna", "Haruna Mediaspeler", "George Florea Bănuș", "Media", "GPLv3",
          "Moderne Qt-mediaspeler op basis van mpv",
          "Strakke, snelle video- en audiospeler met hardware-versnelling, ondertitels, afspeellijsten en YouTube-ondersteuning.",
          "#4f46e5", "H", "haruna", "org.kde.haruna", "", false},
 
-        {"vlc", "VLC Mediaspeler", "VideoLAN", "Media", "GPLv2+", "4,9",
+        {"vlc", "VLC Mediaspeler", "VideoLAN", "Media", "GPLv2+",
          "Speelt vrijwel elk video- en audioformaat af",
          "De bekende gratis open-source mediaspeler van VideoLAN die elk lokaal bestand, schijf en netwerkstream afspeelt zonder extra codecs.",
          "#f59e0b", "VLC", "vlc", "org.videolan.VLC", "", false},
 
-        {"obs", "OBS Studio", "OBS Project", "Media", "GPLv2+", "4,9",
+        {"obs", "OBS Studio", "OBS Project", "Media", "GPLv2+",
          "Scherm opnemen en livestreamen — wereldstandaard",
          "Professionele open-source software voor video-opnames en livestreaming naar YouTube, Twitch en meer met scènes, bronnen en filters.",
          "#18181b", "OBS", "obs", "com.obsproject.Studio", "", true},
 
-        {"krita", "Krita", "KDE / Krita Foundation", "Creatief", "GPLv3", "4,9",
+        {"krita", "Krita", "KDE / Krita Foundation", "Creatief", "GPLv3",
          "Professioneel digitaal tekenen en schilderen",
          "Krachtige teken- en schilderapp voor concept art, illustraties, strips en animatie met geavanceerde penselen en tekentablet-ondersteuning.",
          "#9333ea", "Kr", "krita", "org.kde.krita", "", false},
 
-        {"inkscape", "Inkscape", "Inkscape Project", "Creatief", "GPLv2+", "4,8",
+        {"inkscape", "Inkscape", "Inkscape Project", "Creatief", "GPLv2+",
          "Vectorillustraties, SVG en logo-ontwerp",
          "Het toonaangevende open-source alternatief voor Adobe Illustrator voor logo's, pictogrammen, diagrammen en drukwerk.",
          "#27272a", "In", "inkscape", "org.inkscape.Inkscape", "", false},
 
-        {"kdenlive", "Kdenlive", "KDE Community", "Creatief", "GPLv3", "4,7",
+        {"kdenlive", "Kdenlive", "KDE Community", "Creatief", "GPLv3",
          "Krachtige video-editor met meerdere sporen",
          "Niet-lineaire video-editor met kleurcorrectie, overgangen, titels, keyframes en ondersteuning voor vrijwel elk videoformaat.",
          "#2563eb", "Kd", "kdenlive", "org.kde.kdenlive", "", false},
 
-        {"blender", "Blender", "Blender Foundation", "Creatief", "GPLv2+", "4,9",
+        {"blender", "Blender", "Blender Foundation", "Creatief", "GPLv2+",
          "Professioneel 3D-modelleren, animatie en rendering",
          "Complete 3D-creatiesuite voor modelleren, sculpten, rigging, animatie, simulatie, Cycles-rendering en videomontage.",
          "#ea580c", "Bl", "blender", "org.blender.Blender", "", false},
 
-        {"gimp", "GIMP", "GIMP Team", "Creatief", "GPLv3", "4,7",
+        {"gimp", "GIMP", "GIMP Team", "Creatief", "GPLv3",
          "Geavanceerde fotobewerking en retoucheren",
          "Uitgebreide open-source beeldbewerker voor fotoretouche, lagen, maskers, kleurcorrectie en plug-ins.",
          "#52525b", "G", "gimp", "org.gimp.GIMP", "", false},
 
-        {"qbittorrent", "qBittorrent", "qBittorrent Project", "Internet", "GPLv2+", "4,9",
+        {"qbittorrent", "qBittorrent", "qBittorrent Project", "Internet", "GPLv2+",
          "Snelle, reclamevrije open-source torrent-client",
          "Lichtgewicht torrent-client met ingebouwde zoekmachine, RSS-ondersteuning, bandbreedtelimieten en nul advertenties.",
          "#0284c7", "qB", "qbittorrent", "org.qbittorrent.qBittorrent", "", false},
 
-        {"filezilla", "FileZilla", "Tim Kosse", "Internet", "GPLv2+", "4,6",
+        {"filezilla", "FileZilla", "Tim Kosse", "Internet", "GPLv2+",
          "Betrouwbare FTP- en SFTP-client voor servers",
          "Beheer bestanden op externe servers en websites via FTP, FTPS en SFTP met een overzichtelijk tweepaneel-venster.",
          "#b91c1c", "FZ", "filezilla", "org.filezillaproject.Filezilla", "", false},
 
-        {"vscodium", "VSCodium", "VSCodium Community", "Ontwikkeling", "MIT", "4,9",
+        {"vscodium", "VSCodium", "VSCodium Community", "Ontwikkeling", "MIT",
          "100% open-source VS Code zonder telemetrie",
          "De volledige VS Code-ervaring gebouwd vanuit de open-source broncode zonder Microsoft-telemetrie of trackers.",
          "#0ea5e9", "VC", "codium", "com.vscodium.codium", "", true},
 
-        {"zed", "Zed", "Zed Industries", "Ontwikkeling", "GPLv3", "4,8",
+        {"zed", "Zed", "Zed Industries", "Ontwikkeling", "GPLv3",
          "Razendsnelle moderne code-editor in Rust",
          "Next-generation code-editor geschreven in Rust met GPU-versnelling, razendsnelle opstarttijd en ingebouwde samenwerking.",
          "#1d4ed8", "Zd", "zed", "dev.zed.Zed", "", false},
 
-        {"dbeaver", "DBeaver Community", "DBeaver Corp", "Ontwikkeling", "Apache 2.0", "4,8",
+        {"dbeaver", "DBeaver Community", "DBeaver Corp", "Ontwikkeling", "Apache 2.0",
          "Universele database-tool voor SQL & NoSQL",
          "Verbind met PostgreSQL, MySQL, MariaDB, SQLite, SQL Server en meer met ER-diagrammen en krachtige SQL-editor.",
          "#78350f", "DB", "dbeaver", "io.dbeaver.DBeaverCommunity", "", false},
 
-        {"bottles", "Bottles", "Bottles Devs", "Gaming", "GPLv3", "4,8",
+        {"bottles", "Bottles", "Bottles Devs", "Gaming", "GPLv3",
          "Draai Windows .exe-apps en games via Wine/DXVK",
          "Beheer geïsoleerde Windows-omgevingen met 1 klik voor games en Windows-software, inclusief DXVK en VKD3D.",
          "#0369a1", "Bt", "bottles", "com.usebottles.bottles", "", true},
 
-        {"heroic", "Heroic Games Launcher", "Heroic Team", "Gaming", "GPLv3", "4,8",
+        {"heroic", "Heroic Games Launcher", "Heroic Team", "Gaming", "GPLv3",
          "Open-source launcher voor Epic Games & GOG",
          "Speel je Epic Games, GOG en Amazon Games bibliotheek direct op Arento OS met Wine & Proton ondersteuning.",
          "#0f766e", "HG", "heroic", "com.heroicgameslauncher.hgl", "", false},
 
-        {"prism", "Prism Launcher", "Prism Community", "Gaming", "GPLv3", "4,9",
+        {"prism", "Prism Launcher", "Prism Community", "Gaming", "GPLv3",
          "Beste open-source Minecraft-launcher (mods & instances)",
          "Beheer meerdere Minecraft-versies en modpacks (Modrinth/CurseForge) snel en veilig. Vereist een geldig Minecraft-account.",
          "#15803d", "Pr", "prismlauncher", "org.prismlauncher.PrismLauncher", "", false},
 
-        {"steam", "Steam", "Valve", "Gaming", "Proprietary (Flathub)", "4,9",
+        {"steam", "Steam", "Valve", "Gaming", "Proprietary (Flathub)",
          "PC-games & Proton voor duizenden Windows-games",
          "Installeer Steam en speel duizenden Windows-games.",
          "#1e3a5f", "St", "steam", "com.valvesoftware.Steam", "", false},
 
-        {"discord", "Discord", "Discord Inc.", "Gaming", "Proprietary (Flathub)", "4,7",
+        {"discord", "Discord", "Discord Inc.", "Gaming", "Proprietary (Flathub)",
          "Spraak-, video- en tekstchat voor communities",
          "Chat, bel en stream met vrienden en communities via de officiële Flathub-app.",
          "#5865f2", "Dc", "discord", "com.discordapp.Discord", "", false},
@@ -331,6 +331,7 @@ StoreAppV2::StoreAppV2(QWidget *parent)
         });
         syncProc->start("flatpak", {"update", "--user", "--appstream"});
     }
+    QTimer::singleShot(1500, this, &StoreAppV2::fetchMissingIcons);
 }
 
 void StoreAppV2::setDarkTheme(bool dark)
@@ -609,6 +610,39 @@ void StoreAppV2::setContentWidget(QWidget *w)
     m_scroll->setWidget(w);
 }
 
+static QString iconCacheFile(const QString &flatpakId)
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/arento/store-icons/" + flatpakId + ".png";
+}
+
+static void showIcon(QLabel *badge, const QPixmap &icon)
+{
+    const int size = badge->width(), pad = qMax(2, size / 14);
+    badge->setText(QString());
+    badge->setStyleSheet("background: transparent;");
+    badge->setPixmap(icon.scaled(size - pad * 2, size - pad * 2, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+}
+
+// The real logos, once, from the same server the apps come from. Without internet the letters stay.
+void StoreAppV2::fetchMissingIcons()
+{
+    QStringList args{"--fail", "--silent", "--location", "--max-time", "60", "--parallel", "--create-dirs", "--remove-on-error"};
+    const qsizetype none = args.size();
+    for (const StoreEntry &e : std::as_const(m_catalog))
+        if (!e.flatpakId.isEmpty() && !QFile::exists(iconCacheFile(e.flatpakId)))
+            args << "-o" << iconCacheFile(e.flatpakId) << "https://dl.flathub.org/repo/appstream/x86_64/icons/128x128/" + e.flatpakId + ".png";
+    if (args.size() == none)
+        return;
+    AsyncProc::run("curl", args, this, [this](int, const QString &, const QString &) {
+        for (auto it = m_waitingBadges.cbegin(); it != m_waitingBadges.cend(); ++it) {
+            const QPixmap icon(iconCacheFile(it.key()));
+            if (it.value() && !icon.isNull())
+                showIcon(it.value(), icon);
+        }
+        m_waitingBadges.clear();
+    }, 70000);
+}
+
 QLabel *StoreAppV2::makeAppIconBadge(const StoreEntry &e, int size, QWidget *parent)
 {
     auto *ic = new QLabel(parent);
@@ -626,6 +660,7 @@ QLabel *StoreAppV2::makeAppIconBadge(const StoreEntry &e, int size, QWidget *par
             home + "/.local/share/flatpak/appstream/flathub/x86_64/active/icons/64x64/" + e.flatpakId + ".png",
             "/var/lib/flatpak/appstream/flathub/x86_64/active/icons/128x128/" + e.flatpakId + ".png",
             "/var/lib/flatpak/appstream/flathub/x86_64/active/icons/64x64/" + e.flatpakId + ".png",
+            iconCacheFile(e.flatpakId),
             home + "/.local/share/flatpak/exports/share/icons/hicolor/128x128/apps/" + e.flatpakId + ".png",
             home + "/.local/share/flatpak/exports/share/icons/hicolor/scalable/apps/" + e.flatpakId + ".svg",
         };
@@ -654,10 +689,7 @@ QLabel *StoreAppV2::makeAppIconBadge(const StoreEntry &e, int size, QWidget *par
     }
 
     if (!realIcon.isNull()) {
-        const int pad = qMax(2, size / 14);
-        ic->setPixmap(realIcon.scaled(size - pad * 2, size - pad * 2,
-                                      Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        ic->setStyleSheet("background: transparent;");
+        showIcon(ic, realIcon);
         return ic;
     }
 
@@ -665,6 +697,8 @@ QLabel *StoreAppV2::makeAppIconBadge(const StoreEntry &e, int size, QWidget *par
     ic->setText(e.monogram);
     ic->setStyleSheet(QString("background: %1; color: white; border-radius: %2px; font-size: %3px; font-weight: bold;")
         .arg(e.colorHex).arg(size / 4).arg(qMax(12, size / 3)));
+    if (!e.flatpakId.isEmpty())
+        m_waitingBadges.insert(e.flatpakId, ic);
     return ic;
 }
 
@@ -696,7 +730,7 @@ QWidget *StoreAppV2::makeAppCard(const StoreEntry &e, QWidget *parent)
     titleRow->addWidget(lic);
     titleRow->addStretch();
 
-    auto *sub = new QLabel(QString("%1  •  \u2605 %2  •  %3").arg(e.publisher, e.rating, e.category), card);
+    auto *sub = new QLabel(QString("%1  •  %2").arg(e.publisher, e.category), card);
     sub->setObjectName("muted");
     sub->setAttribute(Qt::WA_TransparentForMouseEvents);
 
@@ -1156,7 +1190,7 @@ void StoreAppV2::showDetailPage(const StoreEntry &entry)
     auto *info = new QVBoxLayout();
     info->setSpacing(6);
     info->addWidget(new QLabel(QString("<b style='font-size:24px;'>%1</b>").arg(entry.name), heroCard));
-    info->addWidget(new QLabel(QString("%1  •  %2  •  \u2605 %3").arg(entry.publisher, entry.category, entry.rating), heroCard));
+    info->addWidget(new QLabel(QString("%1  •  %2").arg(entry.publisher, entry.category), heroCard));
     auto *licLbl = new QLabel(QString("Licentie: %1  •  Bron: %2")
         .arg(entry.license, storeSourceLabel(entry)), heroCard);
     licLbl->setObjectName("licensePill");
@@ -1239,6 +1273,7 @@ void StoreAppV2::showDetailPage(const StoreEntry &entry)
     srl->setContentsMargins(0, 0, 0, 0);
     srl->setSpacing(12);
     auto *sLoad = new QLabel("Schermafbeeldingen ophalen van Flathub...", shotsRow);
+    sLoad->setObjectName("shotsStatus");
     sLoad->setObjectName("muted");
     srl->addWidget(sLoad);
     auto *shimmer = new UxOobe::ShimmerSkeletonWidget(4, shotsRow);
@@ -1568,7 +1603,7 @@ void StoreAppV2::loadRemoteDetailsAsync(const StoreEntry &e, QLabel *metaLbl, QL
         auto *hl = qobject_cast<QHBoxLayout *>(shotsW->layout());
         if (!hl || hl->count() < 1) return;
         if (auto *lbl = qobject_cast<QLabel *>(hl->itemAt(0)->widget())) {
-            if (lbl->text().startsWith("Schermafbeeldingen"))
+            if (lbl->objectName() == "shotsStatus")
                 lbl->setText(text);
         }
     };
@@ -1663,7 +1698,7 @@ void StoreAppV2::loadRemoteDetailsAsync(const StoreEntry &e, QLabel *metaLbl, QL
                         auto *hl = qobject_cast<QHBoxLayout *>(pShots->layout());
                         if (hl) {
                             if (hl->count() >= 1 && qobject_cast<QLabel *>(hl->itemAt(0)->widget())
-                                && qobject_cast<QLabel *>(hl->itemAt(0)->widget())->text().startsWith("Schermafbeeldingen")) {
+                                && qobject_cast<QLabel *>(hl->itemAt(0)->widget())->objectName() == "shotsStatus") {
                                 hl->itemAt(0)->widget()->deleteLater();
                             }
                             QPixmap pm(localFile);

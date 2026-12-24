@@ -48,7 +48,7 @@ QList<HardwareDevice> parsePciDevices(const QString &text)
                     cur.recommendedPkg = "mesa-vulkan-drivers intel-media-va-driver";
                 active = true;
             } else if (info.contains("Network controller", Qt::CaseInsensitive) || info.contains("Ethernet controller", Qt::CaseInsensitive)) {
-                cur.category = info.contains("Network", Qt::CaseInsensitive) ? "Wi-Fi adapter" : "Ethernet adapter";
+                cur.category = info.contains("Ethernet controller", Qt::CaseInsensitive) ? "Bekabelde netwerkkaart" : "Wi-Fi-adapter";
                 cur.name = info.section(':', 1).trimmed();
                 if (cur.name.contains("Intel", Qt::CaseInsensitive))
                     cur.recommendedPkg = "firmware-iwlwifi";

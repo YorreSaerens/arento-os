@@ -257,6 +257,7 @@ private:
     QString m_prevPath;
     QPushButton *m_webBtn = nullptr;
     QList<QPushButton *> m_appBtns;
+    QHash<QString, bool> m_radioOn;
     bool m_dark = false;
 };
 
@@ -291,6 +292,9 @@ public:
     void setDarkTheme(bool dark);
     // The tray icons hidden from the taskbar
     void setItems(const QList<SniTrayItem> &items);
+
+protected:
+    void paintEvent(QPaintEvent *e) override;
 
 signals:
     void itemActivated(const QString &service, const QString &objectPath, int x, int y);

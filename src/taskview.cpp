@@ -1,4 +1,5 @@
 #include "taskview.h"
+#include "uitranslate.h"
 #include "theme.h"
 #include <QPainter>
 #include <QPainterPath>
@@ -212,13 +213,14 @@ void WindowThumbCard::mouseMoveEvent(QMouseEvent *e)
         m_hoverClose = overClose;
         update();
     }
-    // Built-in windows can be dragged onto a virtual-desktop card (Task View)
-    if (m_pressed && (e->buttons() & Qt::LeftButton) && m_item.key.startsWith(QLatin1String("i:"))
+    // Windows can be dragged onto a virtual-desktop card (Task View)
+    if (m_pressed && (e->buttons() & Qt::LeftButton)
         && (e->position().toPoint() - m_pressPos).manhattanLength() >= 8) {
         m_pressed = false;
         auto *drag = new QDrag(this);
         auto *mime = new QMimeData;
-        mime->setData("application/x-arento-winid", m_item.key.mid(2).toLatin1());
+        mime->setData("application/x-arento-winid",
+                      (m_item.key.startsWith(QLatin1String("x:")) ? "-" : "") + m_item.key.mid(2).toLatin1());
         drag->setMimeData(mime);
         if (!m_item.thumb.isNull())
             drag->setPixmap(m_item.thumb.scaled(160, 100, Qt::KeepAspectRatio, Qt::SmoothTransformation));
@@ -905,7 +907,7 @@ void DesktopStripCard::paintEvent(QPaintEvent *)
     p.setPen(textColor(m_dark));
     if (!isRenaming())
         p.drawText(nr.adjusted(2, 0, -2, 0), Qt::AlignLeft | Qt::AlignVCenter,
-                   QFontMetrics(f).elidedText(m_info.name, Qt::ElideRight, nr.width() - 4));
+                   QFontMetrics(f).elidedText(UiTranslate::text(m_info.name), Qt::ElideRight, nr.width() - 4));
 
     // Preview (6 px corners), "+" for the new-desktop card
     const QRectF pr = QRectF(previewRect()).adjusted(0.5, 0.5, -0.5, -0.5);

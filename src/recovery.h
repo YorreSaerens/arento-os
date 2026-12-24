@@ -18,6 +18,7 @@ private:
     void scheduleOfflineUpdate();
 
     QLabel *m_headline = nullptr;
+    QLabel *m_lastCheck = nullptr;
     QLabel *m_aptLbl = nullptr;
     QLabel *m_fpLbl = nullptr;
     QLabel *m_fwLbl = nullptr;

@@ -1,4 +1,5 @@
 #pragma once
+#include "appindex.h"
 #include <QDateTime>
 #include <QImage>
 #include <QList>
@@ -21,6 +22,10 @@ struct DefaultAppMapping {
 QString mimeTypeForDefaultAppKey(const QString &key);
 QList<DefaultAppMapping> listDefaultAppMappings();
 QList<DefaultAppMapping> searchDefaultAppMappings(const QString &query);
+QString builtinDesktopName(const QString &desktopId); // empty when it is not part of Arento OS
+// The app that really opens this type: the choice or the standard one when installed, else another
+// installed app that can, else empty
+QString installedAppFor(const DefaultAppMapping &mapping, const QList<DesktopAppEntry> &installed);
 void setDefaultAppForKey(const QString &key, const QString &desktopId);
 QString defaultAppForKey(const QString &key);
 

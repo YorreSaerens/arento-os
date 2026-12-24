@@ -90,6 +90,9 @@ QVector<unsigned long> buildX11StrutPartial(const QRect &screenGeom, const QRect
 quint32 toWlrAnchorMask(Anchors anchors);
 quint32 toWlrLayer(LayerRole role);
 
+// Before the QApplication exists: lets Arento give windows the layer-shell role itself
+void useOwnLayerSurfaces();
+
 // Live runtime application
 bool applyOutputConfig(const OutputConfig &cfg);
 bool applyXWaylandNativeDpi(double scale);

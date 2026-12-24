@@ -1,4 +1,6 @@
 #include "apps.h"
+#include "uitranslate.h"
+#include "photogallery.h"
 #include "shellextras.h"
 #include "displaybackend.h"
 #include "hardware.h"
@@ -484,9 +486,16 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     bl->setContentsMargins(16, 4, 12, 4);
     bl->setHorizontalSpacing(8);
 
+    auto *titleRow = new QHBoxLayout;
+    titleRow->setSpacing(6);
+    auto *btnGallery = iconButton(bar, "back", "Naar de galerij");
+    btnGallery->setObjectName("photoGalleryButton");
     m_titleLabel = new QLabel("Foto's", bar);
     m_titleLabel->setObjectName("photoTitle");
-    bl->addWidget(m_titleLabel, 0, 0, Qt::AlignLeft | Qt::AlignVCenter);
+    titleRow->addWidget(btnGallery);
+    titleRow->addWidget(m_titleLabel);
+    titleRow->addStretch();
+    bl->addLayout(titleRow, 0, 0);
 
     auto *tools = new QWidget(bar);
     auto *tl = new QHBoxLayout(tools);
@@ -689,6 +698,12 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     vl->addWidget(body, 1);
     vl->addWidget(m_film);
     vl->addWidget(m_infoLabel);
+    m_gallery = new PhotoGallery(this);
+    m_gallery->hide();
+    vl->addWidget(m_gallery, 1);
+    m_viewerParts = {bar, body, m_film, m_infoLabel};
+    connect(btnGallery, &QToolButton::clicked, this, [this] { showGallery(true); });
+    connect(m_gallery, &PhotoGallery::photoChosen, this, [this](const QString &path) { openImage(path); });
 
     auto openDialog = [this] {
         const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
@@ -697,6 +712,7 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
         if (!p.isEmpty() && !openImage(p))
             m_infoLabel->setText(AppConnect::isRawPhoto(p) ? "Voor RAW-foto's is het pakket libraw-bin nodig." : "De afbeelding kan niet worden geopend.");
     };
+    connect(m_gallery, &PhotoGallery::openRequested, this, openDialog);
     auto rotate = [this] { m_rotation = (m_rotation + 90) % 360; renderImage(); };
     auto copyImage = [this] {
         if (m_origPixmap.isNull()) return;
@@ -855,6 +871,22 @@ PhotoViewer::PhotoViewer(const QString &initialPath, QWidget *parent)
     setDarkTheme(false);
     if (!initialPath.isEmpty())
         openImage(initialPath);
+    else
+        showGallery(true);
+}
+
+void PhotoViewer::showGallery(bool on)
+{
+    m_gallery->setVisible(on);
+    for (QWidget *w : m_viewerParts)
+        w->setVisible(!on);
+    if (on) {
+        setWindowTitle("Foto's");
+        m_gallery->refresh();
+        m_gallery->setFocus();
+    } else {
+        updateFilmStrip();
+    }
 }
 
 bool PhotoViewer::eventFilter(QObject *watched, QEvent *event)
@@ -897,6 +929,7 @@ void PhotoViewer::showInfo(const QString &text)
 void PhotoViewer::setDarkTheme(bool dark)
 {
     m_dark = dark;
+    m_gallery->setDarkTheme(dark);
     const ArentoTheme::Tokens t = ArentoTheme::tokens(dark);
     const QString fg = t.textPrimary.name();
     const QString sub = t.textSecondary.name();
@@ -974,6 +1007,8 @@ void PhotoViewer::showPhoto(const QString &path, const QPixmap &pm)
 {
     m_currentPath = path;
     m_origPixmap = pm;
+    if (!m_gallery->isHidden())
+        showGallery(false);
     m_rotation = 0;
     m_filterIdx = 0;
     m_flipH = false;
@@ -1069,7 +1104,7 @@ void PhotoViewer::showEmptyState()
     setWindowTitle("Foto's");
     updateInfoPanel();
     layoutOverlays();
-    updateFilmStrip();
+    showGallery(true);
 }
 
 void PhotoViewer::setFavoriteState(bool on)
@@ -1832,6 +1867,8 @@ PaintApp::PaintApp(QWidget *parent)
     , m_status(new QLabel(this))
 {
     setWindowTitle("Paint");
+    setFocusPolicy(Qt::ClickFocus);
+    setProperty("arentoFocusSelf", true); // no focus ring on the first button before Tab is used
     resize(1080, 700);
 
     auto *vl = new QVBoxLayout(this);
@@ -3818,7 +3855,7 @@ LockScreen::LockScreen(QWidget *parent)
     auto updClock = [this] {
         const QDateTime now = QDateTime::currentDateTime();
         m_bigTime->setText(now.toString("HH:mm"));
-        m_bigDate->setText(QLocale().toString(now, "dddd d MMMM"));
+        m_bigDate->setText(UiTranslate::locale().toString(now, "dddd d MMMM"));
     };
     connect(t, &QTimer::timeout, this, updClock);
     connect(t, &QTimer::timeout, this, [this] {
@@ -4072,7 +4109,7 @@ FluentRunDialog::FluentRunDialog(bool dark, QWidget *parent)
     : QDialog(parent, Qt::Dialog | Qt::FramelessWindowHint)
     , m_dark(dark)
 {
-    setWindowTitle("Uitvoeren (Win + R)");
+    setWindowTitle("Uitvoeren");
     // Roomy enough for 13px text at 100% scale: the old 460x196 box squeezed the
     // combo box and the OK/Annuleren buttons so their text was clipped in half.
     setFixedSize(500, 252);
@@ -4120,7 +4157,7 @@ FluentRunDialog::FluentRunDialog(bool dark, QWidget *parent)
     m_cmdBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     vl->addWidget(m_cmdBox);
 
-    m_adminCheck = new QCheckBox("Als beheerder uitvoeren (pkexec)", this);
+    m_adminCheck = new QCheckBox("Als beheerder uitvoeren", this);
     vl->addWidget(m_adminCheck);
 
     vl->addStretch(1);
@@ -4466,396 +4503,4 @@ void LockScreen::keyPressEvent(QKeyEvent *e)
     // Swallow everything else (Alt+F4 included): only the password field and
     // the buttons may react while the screen is locked.
     e->accept();
-}
-
-// ============================================================================
-// 6. OobeWizard (Windows 11 Eerste-keer-instelwizard / OOBE v2 — 6 stappen)
-// ============================================================================
-OobeWizard::OobeWizard(QWidget *parent)
-    : QWidget(parent)
-{
-    setWindowTitle("Welkom bij Arento OS");
-    resize(780, 560);
-    setStyleSheet(
-        "OobeWizard { background: #f3f6fb; color: #1a1a1a; }"
-        "QWidget#oobeCard { background: #ffffff; border: 1px solid #dcdfe6; border-radius: 14px; }"
-        "QPushButton#primaryBtn { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 9px 24px; font-size: 13px; font-weight: bold; }"
-        "QPushButton#primaryBtn:hover { background: #1975c5; }"
-        "QPushButton#optBtn { background: #f8f9fb; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 8px; padding: 11px 16px; font-size: 13px; text-align: left; }"
-        "QPushButton#optBtn:hover { background: #e5f1fb; border-color: #0067c0; }"
-        "QPushButton#optBtn:checked { background: #e5f1fb; border: 2px solid #0067c0; font-weight: bold; }"
-        "QLineEdit, QComboBox { background: #ffffff; color: #1a1a1a; border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px 10px; font-size: 13px; }"
-        "QListWidget { background: #f8fafc; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 8px; padding: 4px; font-size: 13px; }"
-        "QCheckBox { font-size: 13px; color: #1a1a1a; spacing: 8px; }");
-
-    auto *outer = new QVBoxLayout(this);
-    outer->setContentsMargins(24, 18, 24, 18);
-    outer->setSpacing(12);
-
-    // Branded header + step pills
-    auto *topBar = new QHBoxLayout();
-    auto *logoLbl = new QLabel(this);
-    logoLbl->setPixmap(WinIcons::startLogo(26).pixmap(26, 26));
-    auto *brandLbl = new QLabel("<b>Arento OS</b> <span style='color:#64748b;'>— Eerste configuratie</span>", this);
-    brandLbl->setStyleSheet("font-size: 14px;");
-    topBar->addWidget(logoLbl);
-    topBar->addSpacing(8);
-    topBar->addWidget(brandLbl);
-    topBar->addStretch();
-
-    QList<QLabel *> pills;
-    for (int i = 0; i < 6; ++i) {
-        auto *pill = new QLabel(this);
-        pill->setFixedSize(22, 6);
-        pill->setStyleSheet(i == 0 ? "background:#0067c0; border-radius:3px;" : "background:#cbd5e1; border-radius:3px;");
-        pills.append(pill);
-        topBar->addWidget(pill);
-        if (i < 5) topBar->addSpacing(4);
-    }
-    outer->addLayout(topBar);
-
-    auto *card = new QWidget(this);
-    card->setObjectName("oobeCard");
-    auto *cl = new QVBoxLayout(card);
-    cl->setContentsMargins(28, 22, 28, 22);
-    cl->setSpacing(12);
-
-    auto *stepLbl = new QLabel("Stap 1 van 6  •  Taal & Toetsenbord", card);
-    stepLbl->setStyleSheet("color: #0067c0; font-size: 12px; font-weight: bold;");
-    cl->addWidget(stepLbl);
-
-    auto *stack = new QStackedWidget(card);
-
-    // State tracked across steps for the final summary
-    auto selLang = std::make_shared<QString>("Nederlands (België)");
-    auto selKb = std::make_shared<QString>("België (AZERTY — punt)");
-    auto selTheme = std::make_shared<QString>("Licht thema");
-    auto selAlign = std::make_shared<QString>("Gecentreerd");
-
-    // ── Stap 0: Taal & Toetsenbord ──
-    auto *p0 = new QWidget(stack);
-    auto *l0 = new QVBoxLayout(p0);
-    l0->setSpacing(8);
-    l0->addWidget(new QLabel("<b style='font-size:21px;'>Welkom bij Arento OS</b><br>"
-                             "<span style='color:#52525b;'>Kies je systeemtaal en toetsenbordindeling om te beginnen.</span>", p0));
-    auto *langCombo = new QComboBox(p0);
-    langCombo->addItems({"Nederlands (België)", "Nederlands (Nederland)", "English (United States)", "Français (Belgique)"});
-    connect(langCombo, &QComboBox::currentTextChanged, this, [selLang](const QString &t) {
-        *selLang = t;
-        Accessibility::setSystemLanguage(t);
-    });
-    l0->addWidget(langCombo);
-
-    QList<QPushButton *> kbBtns;
-    const QList<QPair<QString, QString>> kbOpts = {
-        {"België (AZERTY — punt)", "be"},
-        {"Nederland (QWERTY)", "nl"},
-        {"VS Internationaal (QWERTY)", "us"}
-    };
-    for (int i = 0; i < kbOpts.size(); ++i) {
-        auto *b = new QPushButton(kbOpts[i].first, p0);
-        b->setObjectName("optBtn");
-        b->setCheckable(true);
-        b->setChecked(i == 0);
-        kbBtns.append(b);
-        l0->addWidget(b);
-    }
-    for (int i = 0; i < kbBtns.size(); ++i) {
-        const QString code = kbOpts[i].second;
-        const QString name = kbOpts[i].first;
-        connect(kbBtns[i], &QPushButton::clicked, this, [kbBtns, i, code, name, selKb] {
-            for (int j = 0; j < kbBtns.size(); ++j) kbBtns[j]->setChecked(j == i);
-            *selKb = name;
-            QSettings("Arento", "ArentoOS").setValue("input/keyboard", code);
-            QProcess::startDetached("setxkbmap", {code});
-        });
-    }
-    auto *kbTest = new QLineEdit(p0);
-    kbTest->setPlaceholderText("Typ hier om je toetsenbordindeling te testen (bv. azerty / qwerty)...");
-    l0->addWidget(kbTest);
-    l0->addStretch();
-    stack->addWidget(p0);
-
-    // ── Stap 1: Verbinden met Wi-Fi / Netwerk ──
-    auto *p1 = new QWidget(stack);
-    auto *l1 = new QVBoxLayout(p1);
-    l1->setSpacing(8);
-    l1->addWidget(new QLabel("<b style='font-size:21px;'>Verbinden met een netwerk</b><br>"
-                             "<span style='color:#52525b;'>Verbind met Wi-Fi voor apps en updates, of ga offline verder.</span>", p1));
-    auto *netStatus = new QLabel("Netwerkstatus wordt gecontroleerd...", p1);
-    netStatus->setStyleSheet("color: #0369a1; font-size: 12px; font-weight: bold;");
-    l1->addWidget(netStatus);
-
-    auto *wifiList = new QListWidget(p1);
-    wifiList->setMinimumHeight(130);
-    l1->addWidget(wifiList);
-
-    auto *wifiRow = new QHBoxLayout();
-    auto *wifiPass = new QLineEdit(p1);
-    wifiPass->setEchoMode(QLineEdit::Password);
-    wifiPass->setPlaceholderText("Wi-Fi wachtwoord...");
-    auto *wifiConnBtn = new QPushButton("Verbinden", p1);
-    wifiConnBtn->setObjectName("primaryBtn");
-    auto *wifiScanBtn = new QPushButton("Vernieuwen", p1);
-    wifiScanBtn->setObjectName("optBtn");
-    wifiRow->addWidget(wifiPass, 1);
-    wifiRow->addWidget(wifiConnBtn);
-    wifiRow->addWidget(wifiScanBtn);
-    l1->addLayout(wifiRow);
-
-    // Two nmcli calls one after the other, both asynchronous: the wizard stays responsive
-    auto scanGeneration = std::make_shared<int>(0); // only the latest scan may show its results
-    auto scanWifi = [wifiList, netStatus, scanGeneration]() {
-        const int generation = ++*scanGeneration;
-        wifiList->clear();
-        wifiList->addItem("Netwerken zoeken...");
-        AsyncProc::run("nmcli", {"-t", "-f", "TYPE,STATE,CONNECTION", "dev"}, wifiList,
-                       [wifiList, netStatus, scanGeneration, generation](int, const QString &stOut, const QString &) {
-            if (generation != *scanGeneration)
-                return;
-            bool wiredConnected = false;
-            QString activeName;
-            const QStringList stLines = stOut.split('\n', Qt::SkipEmptyParts);
-            for (const QString &ln : stLines) {
-                const QStringList parts = SysBackends::splitNmcliTerse(ln);
-                if (parts.size() >= 3 && parts[1] == "connected") {
-                    wiredConnected = true;
-                    activeName = parts[2] + " (" + parts[0] + ")";
-                }
-            }
-            netStatus->setText(wiredConnected
-                ? QString("✓ Verbonden met: %1").arg(activeName)
-                : "Geen actieve verbinding gevonden — kies een Wi-Fi-netwerk of klik Volgende.");
-
-            AsyncProc::run("nmcli", {"-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list"}, wifiList,
-                           [wifiList, wiredConnected, scanGeneration, generation](int, const QString &wpOut, const QString &) {
-                if (generation != *scanGeneration)
-                    return;
-                wifiList->clear();
-                const QStringList lines = wpOut.split('\n', Qt::SkipEmptyParts);
-                for (const QString &ln : lines) {
-                    const QStringList parts = SysBackends::splitNmcliTerse(ln);
-                    if (parts.size() >= 2 && !parts[0].trimmed().isEmpty()) {
-                        const QString sec = parts.size() >= 3 && !parts[2].isEmpty() ? parts[2] : "Open";
-                        auto *it = new QListWidgetItem(QString("📶  %1   (%2%  •  %3)").arg(parts[0], parts[1], sec));
-                        it->setData(Qt::UserRole, parts[0]);
-                        wifiList->addItem(it);
-                    }
-                }
-                if (wifiList->count() == 0) {
-                    wifiList->addItem(wiredConnected
-                        ? "Bekabelde Ethernet-verbinding actief (geen Wi-Fi-adapter vereist)"
-                        : "Geen Wi-Fi-netwerken in bereik — je kunt deze stap veilig overslaan.");
-                }
-            }, 15000);
-        }, 5000);
-    };
-    connect(wifiScanBtn, &QPushButton::clicked, this, scanWifi);
-    connect(wifiConnBtn, &QPushButton::clicked, this, [wifiList, wifiPass, netStatus] {
-        auto *cur = wifiList->currentItem();
-        if (!cur) return;
-        const QString ssid = cur->data(Qt::UserRole).toString();
-        if (ssid.isEmpty()) return;
-        netStatus->setText("Verbinden met " + ssid + "...");
-        SysBackends::connectWifiWithSecret(ssid, wifiPass->text(), false);
-    });
-    scanWifi();
-    l1->addStretch();
-    stack->addWidget(p1);
-
-    // ── Stap 2: Personaliseer je bureaublad ──
-    auto *p2 = new QWidget(stack);
-    auto *l2 = new QVBoxLayout(p2);
-    l2->setSpacing(10);
-    l2->addWidget(new QLabel("<b style='font-size:21px;'>Personaliseer je bureaublad</b><br>"
-                             "<span style='color:#52525b;'>Kies je kleurmodus, taakbalk-uitlijning en accentkleur (direct live zichtbaar).</span>", p2));
-    auto *themeRow = new QHBoxLayout();
-    auto *bLight = new QPushButton("☀️  Licht thema\nHeldere Arento-stijl", p2);
-    bLight->setObjectName("optBtn"); bLight->setCheckable(true); bLight->setChecked(true);
-    auto *bDark = new QPushButton("🌙  Donker thema\nRustig voor de ogen", p2);
-    bDark->setObjectName("optBtn"); bDark->setCheckable(true);
-    themeRow->addWidget(bLight, 1);
-    themeRow->addWidget(bDark, 1);
-    l2->addLayout(themeRow);
-
-    auto *alignRow = new QHBoxLayout();
-    auto *bCenter = new QPushButton("⬜  Taakbalk gecentreerd\nModerne Arento-indeling", p2);
-    bCenter->setObjectName("optBtn"); bCenter->setCheckable(true); bCenter->setChecked(true);
-    auto *bLeft = new QPushButton("◧  Taakbalk links uitgelijnd\nKlassieke Windows 10-indeling", p2);
-    bLeft->setObjectName("optBtn"); bLeft->setCheckable(true);
-    alignRow->addWidget(bCenter, 1);
-    alignRow->addWidget(bLeft, 1);
-    l2->addLayout(alignRow);
-
-    connect(bLight, &QPushButton::clicked, this, [this, bLight, bDark, selTheme] {
-        bLight->setChecked(true); bDark->setChecked(false); *selTheme = "Licht thema";
-        QSettings("Arento", "ArentoOS").setValue("theme/dark", false); emit themeSelected(false);
-    });
-    connect(bDark, &QPushButton::clicked, this, [this, bLight, bDark, selTheme] {
-        bDark->setChecked(true); bLight->setChecked(false); *selTheme = "Donker thema";
-        QSettings("Arento", "ArentoOS").setValue("theme/dark", true); emit themeSelected(true);
-    });
-    connect(bCenter, &QPushButton::clicked, this, [this, bCenter, bLeft, selAlign] {
-        bCenter->setChecked(true); bLeft->setChecked(false); *selAlign = "Gecentreerd";
-        QSettings("Arento", "ArentoOS").setValue("taskbar/centered", true); emit alignmentSelected(true);
-    });
-    connect(bLeft, &QPushButton::clicked, this, [this, bCenter, bLeft, selAlign] {
-        bLeft->setChecked(true); bCenter->setChecked(false); *selAlign = "Links uitgelijnd";
-        QSettings("Arento", "ArentoOS").setValue("taskbar/centered", false); emit alignmentSelected(false);
-    });
-
-    auto *accRow = new QHBoxLayout();
-    accRow->addWidget(new QLabel("<b>Accentkleur:</b>", p2));
-    const QList<QPair<QString, QString>> accents = {
-        {"Arento Blauw", "#0067c0"}, {"Smaragd", "#059669"}, {"Paars", "#7c3aed"}, {"Koraal", "#e11d48"}
-    };
-    for (const auto &ac : accents) {
-        auto *sw = new QPushButton(ac.first, p2);
-        sw->setStyleSheet(QString("background:%1; color:white; border:none; border-radius:6px; padding:6px 12px; font-size:12px; font-weight:bold;").arg(ac.second));
-        const QString hex = ac.second;
-        connect(sw, &QPushButton::clicked, this, [hex] {
-            QSettings s("Arento", "ArentoOS");
-            s.setValue("ui/accent", hex);
-            s.setValue("theme/accent", hex);
-        });
-        accRow->addWidget(sw);
-    }
-    accRow->addStretch();
-    l2->addLayout(accRow);
-    l2->addStretch();
-    stack->addWidget(p2);
-
-    // ── Stap 3: Aanbevolen Open-Source App-pakketten ──
-    auto *p3 = new QWidget(stack);
-    auto *l3 = new QVBoxLayout(p3);
-    l3->setSpacing(10);
-    l3->addWidget(new QLabel("<b style='font-size:21px;'>Aanbevolen App-pakketten</b><br>"
-                             "<span style='color:#52525b;'>Vink aan wat je direct via Arento Store (Flathub) wilt laten installeren.</span>", p3));
-    auto *cbBrowser  = new QCheckBox("🌐  Internet && Communicatie — Firefox, Discord && Thunderbird", p3);
-    auto *cbOffice   = new QCheckBox("📄  Kantoor && Documenten — LibreOffice (Word, Excel, PowerPoint)", p3);
-    auto *cbGaming   = new QCheckBox("🎮  Gaming && Windows-apps — Steam, Bottles && Wine-compatibiliteit", p3);
-    auto *cbCreative = new QCheckBox("🎨  Creatief && Media — VLC Media Player, GIMP && OBS Studio", p3);
-    cbBrowser->setChecked(true);
-    cbOffice->setChecked(true);
-    for (auto *cb : {cbBrowser, cbOffice, cbGaming, cbCreative}) {
-        cb->setStyleSheet("QCheckBox { background:#f8fafc; border:1px solid #d4d4d8; border-radius:8px; padding:11px 14px; font-size:13px; color:#1a1a1a; }");
-        l3->addWidget(cb);
-    }
-    l3->addStretch();
-    stack->addWidget(p3);
-
-    // ── Stap 4: Privacy, Beveiliging & Systeemherstel ──
-    auto *p4 = new QWidget(stack);
-    auto *l4 = new QVBoxLayout(p4);
-    l4->setSpacing(10);
-    l4->addWidget(new QLabel("<b style='font-size:21px;'>100% Gratis, Privé &amp; Veilig</b><br>"
-                             "<span style='color:#52525b;'>Geen reclame, geen verplichte cloud-account en 0% telemetrie.</span>", p4));
-    auto *cbSnap = new QCheckBox("🛡️  Automatisch een Timeshift-herstelpunt maken vóór grote updates", p4);
-    cbSnap->setChecked(true);
-    auto *cbBat80 = new QCheckBox("🔋  Accubescherming (80% laadlimiet voor laptops inschakelen)", p4);
-    auto *cbHotkeys = new QCheckBox("⌨️  Windows-sneltoetsen actief (Win+E, Win+I, Win+L, Win+G, Win+Shift+S)", p4);
-    cbHotkeys->setChecked(true);
-    cbHotkeys->setEnabled(false);
-    for (auto *cb : {cbSnap, cbBat80, cbHotkeys}) {
-        cb->setStyleSheet("QCheckBox { background:#f8fafc; border:1px solid #d4d4d8; border-radius:8px; padding:10px 14px; font-size:13px; color:#1a1a1a; }");
-        l4->addWidget(cb);
-    }
-    l4->addStretch();
-    stack->addWidget(p4);
-
-    // ── Stap 5: Alles is klaar! ──
-    auto *p5 = new QWidget(stack);
-    auto *l5 = new QVBoxLayout(p5);
-    l5->setSpacing(10);
-    l5->addWidget(new QLabel("<b style='font-size:23px;'>Alles staat klaar!</b><br>"
-                             "<span style='color:#52525b;'>Je persoonlijke Arento OS-bureaublad is helemaal ingesteld.</span>", p5));
-    auto *summaryLbl = new QLabel(p5);
-    summaryLbl->setWordWrap(true);
-    summaryLbl->setStyleSheet("background:#f8fafc; border:1px solid #d4d4d8; border-radius:10px; padding:16px; font-size:13px; color:#1e293b; line-height:150%;");
-    l5->addWidget(summaryLbl);
-    l5->addStretch();
-    stack->addWidget(p5);
-
-    cl->addWidget(stack, 1);
-
-    auto *navRow = new QHBoxLayout();
-    auto *prevBtn = new QPushButton("Vorige", card);
-    prevBtn->setObjectName("optBtn");
-    prevBtn->setEnabled(false);
-    auto *nextBtn = new QPushButton("Volgende", card);
-    nextBtn->setObjectName("primaryBtn");
-    navRow->addWidget(prevBtn);
-    navRow->addStretch();
-    navRow->addWidget(nextBtn);
-    cl->addLayout(navRow);
-
-    const QStringList stepTitles = {
-        "Taal & Toetsenbord",
-        "Netwerk & Wi-Fi",
-        "Personaliseren",
-        "Aanbevolen Apps",
-        "Privacy & Beveiliging",
-        "Voltooid"
-    };
-
-    auto updateStep = [=]() {
-        stack->setCurrentIndex(m_step);
-        stepLbl->setText(QString("Stap %1 van 6  •  %2").arg(m_step + 1).arg(stepTitles[m_step]));
-        for (int i = 0; i < pills.size(); ++i) {
-            pills[i]->setStyleSheet(i <= m_step
-                ? "background:#0067c0; border-radius:3px;"
-                : "background:#cbd5e1; border-radius:3px;");
-        }
-        prevBtn->setEnabled(m_step > 0);
-        nextBtn->setText(m_step == 5 ? "Aan de slag" : "Volgende");
-        if (m_step == 5) {
-            QStringList packs;
-            if (cbBrowser->isChecked())  packs << "Internet & Communicatie";
-            if (cbOffice->isChecked())   packs << "Kantoor (LibreOffice)";
-            if (cbGaming->isChecked())   packs << "Gaming & Wine";
-            if (cbCreative->isChecked()) packs << "Creatief & Media";
-            summaryLbl->setText(QString(
-                "<b>Taal:</b> %1<br>"
-                "<b>Toetsenbord:</b> %2<br>"
-                "<b>Weergave:</b> %3 • Taakbalk %4<br>"
-                "<b>App-pakketten:</b> %5<br>"
-                "<b>Automatisch herstelpunt vóór updates:</b> %6")
-                .arg(*selLang, *selKb, *selTheme, *selAlign,
-                     packs.isEmpty() ? "Geen extra pakketten geselecteerd" : packs.join(", "),
-                     cbSnap->isChecked() ? "Ingeschakeld" : "Uitgeschakeld"));
-        }
-    };
-    connect(prevBtn, &QPushButton::clicked, this, [this, updateStep] {
-        if (m_step > 0) { --m_step; updateStep(); }
-    });
-    connect(nextBtn, &QPushButton::clicked, this, [this, updateStep, cbBrowser, cbOffice, cbGaming, cbCreative, cbSnap, cbBat80] {
-        if (m_step < 5) {
-            ++m_step;
-            updateStep();
-        } else {
-            QSettings st("Arento", "ArentoOS");
-            st.setValue("oobe/completed", true);
-            st.setValue("update/autoSnapshot", cbSnap->isChecked());
-            const bool bat80 = cbBat80->isChecked();
-            st.setValue("power/chargeLimit80", bat80);
-            st.setValue("power/hwChargeLimit", bat80 ? 80 : 100);
-            st.setValue("power/battery80", bat80);
-            if (Hardware::hasBatteryChargeLimit())
-                Hardware::setBatteryChargeLimit(bat80 ? 80 : 100);
-
-            QStringList flatpaks;
-            if (cbBrowser->isChecked())  flatpaks << "org.mozilla.firefox" << "com.discordapp.Discord" << "org.mozilla.Thunderbird";
-            if (cbOffice->isChecked())   flatpaks << "org.libreoffice.LibreOffice";
-            if (cbGaming->isChecked())   flatpaks << "com.valvesoftware.Steam" << "com.usebottles.bottles";
-            if (cbCreative->isChecked()) flatpaks << "org.videolan.VLC" << "org.gimp.GIMP" << "com.obsproject.Studio";
-            if (!flatpaks.isEmpty()) {
-                QProcess::startDetached("sh", {"-c",
-                    "flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo && "
-                    "flatpak install -y --user --noninteractive flathub " + flatpaks.join(' ')});
-            }
-            emit finishedWizard();
-        }
-    });
-
-    outer->addWidget(card, 1);
 }

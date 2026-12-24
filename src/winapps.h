@@ -148,6 +148,7 @@ protected:
     void showEvent(QShowEvent *e) override;
     void closeEvent(QCloseEvent *e) override;
     bool event(QEvent *e) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void buildMenuBar();
@@ -165,6 +166,7 @@ private:
     void saveAllTabs();
     void printCurrentTab(bool preview);
     void saveSession();
+    int highlightMatches();
     void loadSession();
     static void rememberFile(const QString &path); // Bestand > Recent
     void updateStatusBar();
@@ -208,6 +210,7 @@ private:
     bool m_dark = false;
     bool m_mdPreview = false;
     bool m_tabStripEmbedded = false;
+    QTimer *m_autoSave = nullptr;
     static UnsavedAnswer s_unsavedAnswer;
 };
 
@@ -285,6 +288,15 @@ private:
 };
 
 // 7. Schijfbeheer (lsblk live partitions + visual bars + USB format)
+struct DiskPart {
+    enum Kind { System, Data, Swap, Free };
+    QString name;
+    qint64 bytes = 0;
+    Kind kind = Free;
+};
+// One disk of `lsblk -J -b` -> its partitions and the unallocated space, in order
+QList<DiskPart> diskParts(const QJsonObject &disk);
+
 class DiskManagerApp : public QWidget
 {
     Q_OBJECT

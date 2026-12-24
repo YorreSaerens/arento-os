@@ -10,7 +10,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets DBus OpenGL PrintSupport)
+find_package(Qt6 REQUIRED COMPONENTS Widgets DBus OpenGL PrintSupport Network)
 find_package(Qt6 QUIET COMPONENTS LinguistTools GuiPrivate)
 find_package(X11 REQUIRED)
 find_package(LayerShellQt 6 QUIET)
@@ -96,6 +96,14 @@ add_library(arento_core STATIC
     src/autostart.h
     src/windowsnap.cpp
     src/windowsnap.h
+    src/toaststack.cpp
+    src/toaststack.h
+    src/uitranslate.cpp
+    src/uitranslate.h
+    src/mailbox.cpp
+    src/mailbox.h
+    src/photogallery.cpp
+    src/photogallery.h
     src/newfile.cpp
     src/folderlook.cpp
     src/folderlook.h
@@ -190,7 +198,7 @@ qt_add_resources(arento_core "arento_fonts"
         assets/fonts/selawkb.ttf
         assets/fonts/FluentSystemIcons-Regular.ttf
 )
-target_link_libraries(arento_core PUBLIC Qt6::Widgets Qt6::DBus Qt6::OpenGL Qt6::PrintSupport X11::X11 util)
+target_link_libraries(arento_core PUBLIC Qt6::Widgets Qt6::DBus Qt6::OpenGL Qt6::PrintSupport Qt6::Network X11::X11 util)
 if(WAYLAND_CLIENT_FOUND AND TARGET Qt6::GuiPrivate)
     # ext-idle-notify-v1 (idle lock), and layer shell when LayerShellQt is absent
     target_include_directories(arento_core PUBLIC ${WAYLAND_CLIENT_INCLUDE_DIRS})
@@ -228,11 +236,11 @@ endif()
 if(Qt6LinguistTools_FOUND)
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/translations")
     set_source_files_properties(
-        translations/arento_en.ts translations/arento_nl.ts
+        translations/arento_en.ts translations/arento_nl.ts translations/arento_fr.ts translations/arento_de.ts
         PROPERTIES OUTPUT_LOCATION "${CMAKE_CURRENT_BINARY_DIR}/translations"
     )
     qt6_add_lrelease(arento
-        TS_FILES translations/arento_en.ts translations/arento_nl.ts
+        TS_FILES translations/arento_en.ts translations/arento_nl.ts translations/arento_fr.ts translations/arento_de.ts
         QM_FILES_OUTPUT_VARIABLE ARENTO_QM_FILES
     )
     add_custom_target(arento_translations ALL DEPENDS ${ARENTO_QM_FILES})

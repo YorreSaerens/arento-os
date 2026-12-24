@@ -8,6 +8,7 @@
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QScreen>
+#include <QDir>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
@@ -24,7 +25,10 @@
 
 namespace {
 
+// Kept at a quarter of the screen size and stretched when drawn: they are blurred anyway, and at
+// full size they took about 40 MB per process on a 1920x1080 screen
 struct BackdropCache {
+    QSize desktopSize;
     QPixmap blurredBase;
     QPixmap micaLight;
     QPixmap micaDark;
@@ -236,8 +240,13 @@ QImage renderMicaCpu(const QImage &blurred, const QColor &tintColor,
 }
 
 // GPU OpenGL GLSL fragment-shader pass for Mica / Mica Alt wallpaper sampling + procedural noise
-bool renderAllMicaPassesGpu(const QImage &blurredSmall, const QSize &desktopSize, BackdropCache &out)
+bool renderAllMicaPassesGpu(const QImage &blurredSmall, BackdropCache &out)
 {
+    // Without a graphics driver, OpenGL runs on the processor: slower than renderMicaCpu(), and Mesa
+    // then stays in memory with more than 50 MB
+    if (QDir("/dev/dri").entryList({"renderD*"}, QDir::System | QDir::Files).isEmpty())
+        return false;
+
     const QString plat = QGuiApplication::platformName().toLower();
     if (plat == "offscreen" || plat == "minimal")
         return false;
@@ -327,7 +336,7 @@ bool renderAllMicaPassesGpu(const QImage &blurredSmall, const QSize &desktopSize
         // glTexImage2D uploaded row 0 at v=0 -> FBO y=-1, so row 0 in FBO is already top;
         // do not flip vertically a second time.
         const QImage rendered = fbo.toImage(false);
-        return QPixmap::fromImage(rendered.scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+        return QPixmap::fromImage(rendered);
     };
 
     // Neutral grey tints (Windows 11 Mica / Mica Alt are not blue-tinted)
@@ -372,24 +381,16 @@ void updateBackdrop(const QPixmap &wallpaper, const QColor &bgColor, const QSize
 
     QImage blurred = fastGaussianBlur(base, 7);
     auto &c = cache();
-    c.blurredBase = QPixmap::fromImage(
-        blurred.scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+    c.desktopSize = desktopSize;
+    c.blurredBase = QPixmap::fromImage(blurred);
 
     // Try real OpenGL GPU fragment shader first; fall back seamlessly to CPU parity pipeline when headless
-    c.gpuUsed = renderAllMicaPassesGpu(blurred, desktopSize, c);
+    c.gpuUsed = renderAllMicaPassesGpu(blurred, c);
     if (!c.gpuUsed) {
-        c.micaLight = QPixmap::fromImage(
-            renderMicaCpu(blurred, QColor(243, 243, 243), 0.82f, 1.25f, 0.018f)
-                .scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
-        c.micaDark = QPixmap::fromImage(
-            renderMicaCpu(blurred, QColor(32, 32, 32), 0.88f, 1.20f, 0.016f)
-                .scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
-        c.micaAltLight = QPixmap::fromImage(
-            renderMicaCpu(blurred, QColor(232, 232, 232), 0.68f, 1.45f, 0.022f)
-                .scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
-        c.micaAltDark = QPixmap::fromImage(
-            renderMicaCpu(blurred, QColor(24, 24, 24), 0.76f, 1.40f, 0.020f)
-                .scaled(desktopSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+        c.micaLight = QPixmap::fromImage(renderMicaCpu(blurred, QColor(243, 243, 243), 0.82f, 1.25f, 0.018f));
+        c.micaDark = QPixmap::fromImage(renderMicaCpu(blurred, QColor(32, 32, 32), 0.88f, 1.20f, 0.016f));
+        c.micaAltLight = QPixmap::fromImage(renderMicaCpu(blurred, QColor(232, 232, 232), 0.68f, 1.45f, 0.022f));
+        c.micaAltDark = QPixmap::fromImage(renderMicaCpu(blurred, QColor(24, 24, 24), 0.76f, 1.40f, 0.020f));
     }
 }
 
@@ -510,7 +511,7 @@ int flyoutTintAlpha(bool dark)
 void paintMaterial(QPainter &p, const QWidget *widget, const QRect &rect, const SurfaceOptions &opts)
 {
     p.save();
-    p.setRenderHint(QPainter::Antialiasing);
+    p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
     if (opts.opacity < 0.999)
         p.setOpacity(qBound<qreal>(0.0, opts.opacity, 1.0));
 
@@ -531,7 +532,7 @@ void paintMaterial(QPainter &p, const QWidget *widget, const QRect &rect, const 
         auto &c = cache();
         QPoint origin(0, 0);
         QPoint backdropOrigin(0, 0);
-        QSize screenSize;
+        QSize screenSize = c.desktopSize;
         if (widget) {
             origin = widget->isWindow()
                          ? widget->mapToGlobal(rect.topLeft())

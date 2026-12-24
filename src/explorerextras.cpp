@@ -1,4 +1,5 @@
 #include "explorerextras.h"
+#include "uitranslate.h"
 #include "asyncproc.h"
 #include "asynctask.h"
 #include "appextras.h"
@@ -33,6 +34,30 @@
 #include <algorithm>
 
 namespace ExplorerExtras {
+
+QString knownFolderName(const QString &path)
+{
+    static const QHash<QString, QString> names = [] {
+        const QList<QPair<QStandardPaths::StandardLocation, QString>> known = {
+            {QStandardPaths::DesktopLocation, QStringLiteral("Bureaublad")},
+            {QStandardPaths::DownloadLocation, QStringLiteral("Downloads")},
+            {QStandardPaths::DocumentsLocation, QStringLiteral("Documenten")},
+            {QStandardPaths::PicturesLocation, QStringLiteral("Afbeeldingen")},
+            {QStandardPaths::MusicLocation, QStringLiteral("Muziek")},
+            {QStandardPaths::MoviesLocation, QStringLiteral("Video's")},
+            {QStandardPaths::PublicShareLocation, QStringLiteral("Openbaar")},
+            {QStandardPaths::TemplatesLocation, QStringLiteral("Sjablonen")}};
+        QHash<QString, QString> out;
+        const QString home = QDir::cleanPath(QDir::homePath());
+        for (const auto &k : known) {
+            const QString dir = QDir::cleanPath(QStandardPaths::writableLocation(k.first));
+            if (!dir.isEmpty() && dir != home) // a folder that is switched off points at the home folder
+                out.insert(dir, k.second);
+        }
+        return out;
+    }();
+    return names.value(path);
+}
 
 QString parseExifJson(const QByteArray &json)
 {
@@ -622,6 +647,11 @@ QVariant ExplorerFsModel::data(const QModelIndex &index, int role) const
         if (!small.isNull())
             return small;
     }
+    if (index.isValid() && index.column() == 0 && role == Qt::DisplayRole && isDir(index)) {
+        const QString known = ExplorerExtras::knownFolderName(filePath(index));
+        if (!known.isEmpty())
+            return UiTranslate::text(known);
+    }
     if (index.isValid() && index.column() == 0 && role == Qt::DisplayRole && m_hideExtensions && !isDir(index)) {
         const QFileInfo info(fileName(index));
         if (!info.completeBaseName().isEmpty() && !info.suffix().isEmpty())
@@ -805,7 +835,7 @@ protected:
         for (const auto &u : m_usages) total += qMax<qint64>(1, u.bytes);
         if (total <= 0 || m_usages.isEmpty()) {
             p.setPen(Qt::white);
-            p.drawText(rect(), Qt::AlignCenter, "Geen submappen gevonden");
+            p.drawText(rect(), Qt::AlignCenter, UiTranslate::text("Geen submappen gevonden"));
             return;
         }
         static const QColor kPalette[] = {

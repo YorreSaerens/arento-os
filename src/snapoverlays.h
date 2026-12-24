@@ -82,10 +82,15 @@ protected:
     void paintEvent(QPaintEvent *e) override;
     void mouseMoveEvent(QMouseEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
+    // Win+Z: a digit picks the layout, a second one the place in it
+    void keyPressEvent(QKeyEvent *e) override;
+    void hideEvent(QHideEvent *e) override;
 
 private:
     void rebuildTiles();
 
+    bool m_numbers = false;
+    int m_pickedGroup = -1;
     QList<QRect> m_groups;
     QList<SnapLayoutTile> m_tiles;
     WinWindow::SnapZone m_hoveredZone = WinWindow::SnapNone;

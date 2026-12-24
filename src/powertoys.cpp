@@ -1,4 +1,5 @@
 #include "powertoys.h"
+#include "icons.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -110,8 +111,8 @@ void ColorPickerLens::keyPressEvent(QKeyEvent *e)
 ColorPickerDialog::ColorPickerDialog(const QImage &screenShot, bool dark, QWidget *parent)
     : QDialog(parent), m_shot(screenShot), m_dark(dark)
 {
-    setWindowTitle("Arento Kleurkiezer (Win + Shift + C)");
-    setFixedSize(410, 265);
+    setWindowTitle("Kleurkiezer");
+    setFixedSize(510, 265);
     setStyleSheet(dark
         ? "QDialog { background:#20232a; color:#f4f4f5; }"
           "QPushButton { background:#2d313d; color:#f8fafc; border:1px solid #3f4656; border-radius:6px; padding:6px 12px; font-size:12px; }"
@@ -151,7 +152,7 @@ ColorPickerDialog::ColorPickerDialog(const QImage &screenShot, bool dark, QWidge
     top->addLayout(info, 1);
     vl->addLayout(top);
 
-    auto *hint = new QLabel("Kies een kleur uit de voorbeeldpalette of klik op 'Opnieuw pikken' om van je scherm te kiezen.", this);
+    auto *hint = new QLabel("Kies een kleur uit het voorbeeldpalet of klik op 'Van het scherm' om er een op je scherm aan te wijzen.", this);
     hint->setWordWrap(true);
     hint->setStyleSheet("color:#64748b; font-size:11px;");
     vl->addWidget(hint);
@@ -170,6 +171,11 @@ ColorPickerDialog::ColorPickerDialog(const QImage &screenShot, bool dark, QWidge
         swRow->addWidget(b);
     }
     swRow->addStretch();
+    if (!m_shot.isNull()) {
+        auto *pickBtn = new QPushButton("Van het scherm", this);
+        connect(pickBtn, &QPushButton::clicked, this, &ColorPickerDialog::pickFromScreen);
+        swRow->addWidget(pickBtn);
+    }
     auto *okBtn = new QPushButton("Sluiten", this);
     okBtn->setStyleSheet("background:#0067c0; color:white; border:none; border-radius:6px; padding:7px 16px; font-weight:bold;");
     connect(okBtn, &QPushButton::clicked, this, &QDialog::accept);
@@ -180,6 +186,27 @@ ColorPickerDialog::ColorPickerDialog(const QImage &screenShot, bool dark, QWidge
         updateColor(m_shot.pixelColor(m_shot.width() / 2, m_shot.height() / 2));
     else
         updateColor(QColor("#0067C0"));
+}
+
+void ColorPickerDialog::pickFromScreen()
+{
+    auto *lens = new ColorPickerLens(QPixmap::fromImage(m_shot));
+    lens->setAttribute(Qt::WA_DeleteOnClose);
+    const auto done = [this, lens] {
+        lens->close();
+        show();
+        raise();
+        activateWindow();
+    };
+    connect(this, &QObject::destroyed, lens, &QWidget::close);
+    connect(lens, &ColorPickerLens::cancelled, this, done);
+    connect(lens, &ColorPickerLens::colorPicked, this, [this, done](const QColor &c) {
+        updateColor(c);
+        done();
+    });
+    hide();
+    lens->showFullScreen();
+    lens->activateWindow();
 }
 
 void ColorPickerDialog::updateColor(const QColor &c)
@@ -390,7 +417,7 @@ PowerRenameDialog::PowerRenameDialog(const QStringList &filePaths, QWidget *pare
 ClipboardHistoryDialog::ClipboardHistoryDialog(QList<ClipboardEntry> &entries, bool dark, QWidget *parent)
     : QDialog(parent), m_entries(entries), m_dark(dark)
 {
-    setWindowTitle("Klembordgeschiedenis v2 (Win + V)");
+    setWindowTitle("Klembordgeschiedenis");
     setFixedSize(420, 460);
     setStyleSheet(dark
         ? "QDialog { background:#20232a; color:#f4f4f5; }"
@@ -407,7 +434,7 @@ ClipboardHistoryDialog::ClipboardHistoryDialog(QList<ClipboardEntry> &entries, b
     vl->setSpacing(10);
 
     auto *hdr = new QHBoxLayout();
-    hdr->addWidget(new QLabel("<b style='font-size:15px;'>Klembord v2</b> <span style='color:#64748b;font-size:11px;'>(Tekst &amp; Afbeeldingen)</span>", this), 1);
+    hdr->addWidget(new QLabel("<b style='font-size:15px;'>Klembord</b>", this), 1);
     auto *plainBtn = new QPushButton("Platte tekst", this);
     plainBtn->setToolTip("Plak huidige klembordtekst zonder opmaak (Ctrl+Shift+V)");
     auto *clearBtn = new QPushButton("Wissen", this);
@@ -493,7 +520,9 @@ void ClipboardHistoryDialog::rebuildList()
             hl->addWidget(lbl, 1);
         }
 
-        auto *pinBtn = new QPushButton(e.pinned ? "📌" : "📍", card);
+        auto *pinBtn = new QPushButton(card);
+        pinBtn->setIcon(WinIcons::fluentGlyph(e.pinned ? "close" : "pin", 16, palette().color(QPalette::ButtonText)));
+        pinBtn->setAccessibleName(e.pinned ? "Losmaken" : "Vastpinnen");
         pinBtn->setFixedWidth(34);
         pinBtn->setToolTip(e.pinned ? "Losmaken" : "Vastpinnen");
         // Act on the entry this card shows: the history can grow while the dialog is open,

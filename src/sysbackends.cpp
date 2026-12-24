@@ -554,6 +554,51 @@ QString savedKeyboardLayout()
     return QSettings("Arento", "ArentoOS").value("input/keyboard").toString();
 }
 
+QString activeKeyboardLayout()
+{
+    QString layout = savedKeyboardLayout();
+    if (!layout.isEmpty())
+        return layout;
+    // Nothing chosen in Arento yet: what the installer wrote down
+    QFile f(QStringLiteral("/etc/default/keyboard"));
+    if (f.open(QIODevice::ReadOnly)) {
+        for (const QString &line : QString::fromUtf8(f.readAll()).split('\n')) {
+            if (line.startsWith(QLatin1String("XKBLAYOUT=")))
+                layout = line.section('=', 1).remove('"').section(',', 0, 0).trimmed();
+        }
+    }
+    return layout.isEmpty() ? QStringLiteral("us") : layout;
+}
+
+QString keyboardLayoutLabel(const QString &xkb)
+{
+    static const QHash<QString, QString> labels = {{"be", "NLD\nBEP"}, {"nl", "NLD\nNL"}, {"us", "ENG\nVS"},
+        {"gb", "ENG\nVK"}, {"fr", "FRA\nFR"}, {"de", "DEU\nDE"}};
+    return labels.value(xkb, xkb.left(3).toUpper());
+}
+
+static std::optional<bool> s_radioForTests;
+void setRadioHardwareForTests(bool present) { s_radioForTests = present; }
+
+bool radioHardwarePresent(const QString &kind)
+{
+    if (s_radioForTests)
+        return *s_radioForTests;
+    if (kind == QLatin1String("bluetooth"))
+        return !QDir("/sys/class/bluetooth").entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty();
+    const QDir net("/sys/class/net");
+    for (const QString &name : net.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (QFileInfo::exists(net.filePath(name + "/wireless")) || QFileInfo::exists(net.filePath(name + "/phy80211")))
+            return true;
+    }
+    return false;
+}
+
+bool hasBacklight()
+{
+    return !QDir("/sys/class/backlight").entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty();
+}
+
 bool applyKeyboardLayout(const QString &xkb)
 {
     if (!isValidKeyboardLayout(xkb))

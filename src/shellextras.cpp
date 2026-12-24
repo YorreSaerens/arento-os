@@ -1,4 +1,5 @@
 #include "shellextras.h"
+#include "uitranslate.h"
 #include "icons.h"
 #include "settingsui.h"
 #include "displaybackend.h"
@@ -82,6 +83,18 @@ QStringList keyRepeatArgs(int delayMs, int perSecond)
     return {"r", "rate", QString::number(qBound(150, delayMs, 2000)), QString::number(qBound(2, perSecond, 60))};
 }
 
+QStringList pointerSpeedArgs(int speed, bool acceleration)
+{
+    // Threshold 0 = the same factor at every speed of the hand
+    return {"m", QString("%1/2").arg(qBound(1, speed, 10)), acceleration ? "4" : "0"};
+}
+
+void applyPointerSpeed()
+{
+    const QSettings cfg("Arento", "ArentoOS");
+    QProcess::startDetached("xset", pointerSpeedArgs(cfg.value("mouse/speed", 3).toInt(), cfg.value("mouse/acceleration", true).toBool()));
+}
+
 void applyInputSettings(bool x11)
 {
     const QSettings cfg("Arento", "ArentoOS");
@@ -90,8 +103,8 @@ void applyInputSettings(bool x11)
     if (!x11)
         return;
     // Only what the user changed: the rest stays with the system
-    if (cfg.contains("mouse/speed"))
-        QProcess::startDetached("xset", {"m", QString("%1/2").arg(qBound(1, cfg.value("mouse/speed").toInt(), 10)), "4"});
+    if (cfg.contains("mouse/speed") || cfg.contains("mouse/acceleration"))
+        applyPointerSpeed();
     if (cfg.value("mouse/leftHanded", false).toBool())
         QProcess::startDetached("xmodmap", {"-e", "pointer = 3 2 1"});
     if (cfg.contains("keyboard/repeatDelay") || cfg.contains("keyboard/repeatRate"))
@@ -276,7 +289,7 @@ void ScreenSaverWindow::paintEvent(QPaintEvent *)
         p.drawText(area, Qt::AlignLeft | Qt::AlignTop, now.toString("HH:mm"));
         f.setPixelSize(26);
         p.setFont(f);
-        p.drawText(area, Qt::AlignLeft | Qt::AlignBottom, QLocale().toString(now, "dddd d MMMM"));
+        p.drawText(area, Qt::AlignLeft | Qt::AlignBottom, UiTranslate::locale().toString(now, "dddd d MMMM"));
     }
     for (const Bubble &b : std::as_const(m_bubbles)) {
         p.setBrush(b.color);
@@ -319,10 +332,10 @@ LockInfoPanel::LockInfoPanel(QWidget *parent)
     m_track->setTextFormat(Qt::PlainText); // the player chose this text
     m_track->setMaximumWidth(360);
     row->addWidget(m_track, 1);
-    const QList<QPair<QString, QString>> buttons{{"Previous", "\u23EE"}, {"PlayPause", "\u23EF"}, {"Next", "\u23ED"}};
+    const QList<QPair<QString, QString>> buttons{{"Previous", "previous"}, {"PlayPause", "play"}, {"Next", "next"}};
     for (const auto &b : buttons) {
         auto *btn = new QToolButton(m_media);
-        btn->setText(b.second);
+        btn->setIcon(WinIcons::fluentGlyph(b.second, 18, Qt::white));
         btn->setStyleSheet("color: white; font-size: 16px;");
         btn->setFixedSize(36, 36);
         btn->setFocusPolicy(Qt::NoFocus);

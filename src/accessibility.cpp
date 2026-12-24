@@ -4,6 +4,9 @@
 #include <memory>
 #include "theme.h"
 #include "asyncproc.h"
+#include "icons.h"
+#include "sysbackends.h"
+#include <QPainter>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QStandardPaths>
@@ -48,7 +51,7 @@ MagnifierOverlay::MagnifierOverlay(QWidget *parent)
     vl->setSpacing(6);
 
     auto *bar = new QHBoxLayout();
-    auto *title = new QLabel("🔍  <b>Vergrootglas</b>", this);
+    auto *title = new QLabel("<b>Vergrootglas</b>", this);
     title->setStyleSheet("color: #f8fafc; font-size: 12px;");
     m_zoomLbl = new QLabel("200%", this);
     m_zoomLbl->setStyleSheet("color: #38bdf8; font-size: 12px; font-weight: bold;");
@@ -174,88 +177,180 @@ void MagnifierOverlay::mouseMoveEvent(QMouseEvent *e)
 OnScreenKeyboard::OnScreenKeyboard(QWidget *parent)
     : QWidget(parent)
 {
+    setObjectName("osk");
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool | Qt::WindowDoesNotAcceptFocus);
     setAttribute(Qt::WA_ShowWithoutActivating, true);
-    setFixedSize(780, 252);
-    setStyleSheet(
-        "OnScreenKeyboard { background: #1e2028; border: 1px solid #3f4656; border-radius: 14px; }"
-        "QPushButton { background: #2d313d; color: #f8fafc; border: 1px solid #404656; border-radius: 6px; font-size: 13px; font-weight: 500; min-height: 36px; }"
-        "QPushButton:hover { background: #3b4254; }"
-        "QPushButton:pressed { background: #0067c0; }"
-        "QPushButton#accentKey { background: #0067c0; color: white; border: none; font-weight: bold; }");
+    setAttribute(Qt::WA_TranslucentBackground, true);
+    setAccessibleName("Schermtoetsenbord");
+    setFixedSize(820, 306);
 
     auto *vl = new QVBoxLayout(this);
-    vl->setContentsMargins(12, 8, 12, 10);
-    vl->setSpacing(6);
-
+    vl->setContentsMargins(10, 4, 10, 10);
+    vl->setSpacing(5);
     auto *hdr = new QHBoxLayout();
-    auto *lbl = new QLabel("⌨️  <b>Arento Schermtoetsenbord</b> <span style='color:#94a3b8;font-size:11px;'>(sleep om te verplaatsen)</span>", this);
-    lbl->setStyleSheet("color: #f8fafc; font-size: 12px;");
-    auto *closeBtn = new QPushButton("×", this);
-    closeBtn->setFixedSize(28, 24);
-    connect(closeBtn, &QPushButton::clicked, this, &QWidget::hide);
-    hdr->addWidget(lbl);
     hdr->addStretch();
-    hdr->addWidget(closeBtn);
+    m_close = new QPushButton(this);
+    m_close->setObjectName("oskClose");
+    m_close->setFocusPolicy(Qt::NoFocus);
+    m_close->setAccessibleName("Schermtoetsenbord sluiten");
+    m_close->setFixedSize(36, 26);
+    connect(m_close, &QPushButton::clicked, this, &QWidget::hide);
+    hdr->addWidget(m_close);
     vl->addLayout(hdr);
+    m_rows = new QVBoxLayout();
+    m_rows->setSpacing(5);
+    vl->addLayout(m_rows, 1);
+    buildKeys();
+}
 
-    const QList<QStringList> rows = {
-        {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="},
-        {"a", "z", "e", "r", "t", "y", "u", "i", "o", "p", "@"},
-        {"q", "s", "d", "f", "g", "h", "j", "k", "l", "m", "."},
-        {"w", "x", "c", "v", "b", "n", ",", ";", ":", "?", "!"}
+QList<QStringList> OnScreenKeyboard::letterRows(const QString &layout, bool symbols)
+{
+    if (symbols)
+        return {{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
+                {"@", "#", "€", "$", "&", "%", "(", ")", "=", "+"},
+                {"-", "_", "/", "\\", "*", "\"", "'", ":", ";", "~"},
+                {"!", "?", "<", ">", "[", "]", "{", "}"}};
+    const QString kind = layout.section('(', 0, 0).section(' ', 0, 0);
+    if (kind == "be" || kind == "fr")
+        return {{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
+                {"a", "z", "e", "r", "t", "y", "u", "i", "o", "p"},
+                {"q", "s", "d", "f", "g", "h", "j", "k", "l", "m"},
+                {"w", "x", "c", "v", "b", "n", "é", "è", "ç", "à"}};
+    const QString y = kind == "de" ? "z" : "y", z = kind == "de" ? "y" : "z";
+    QList<QStringList> rows{{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
+                            {"q", "w", "e", "r", "t", y, "u", "i", "o", "p"},
+                            {"a", "s", "d", "f", "g", "h", "j", "k", "l"},
+                            {z, "x", "c", "v", "b", "n", "m"}};
+    if (kind == "de") {
+        rows[1] << "ü";
+        rows[2] << "ö" << "ä";
+        rows[3] << "ß";
+    }
+    return rows;
+}
+
+void OnScreenKeyboard::buildKeys()
+{
+    while (QLayoutItem *item = m_rows->takeAt(0)) {
+        delete item; // the row, not its keys
+    }
+    // A key can ask for this rebuild from its own click
+    for (QPushButton *key : std::as_const(m_keys)) {
+        key->hide();
+        key->deleteLater();
+    }
+    m_keys.clear();
+    m_letters.clear();
+
+    const auto key = [this](QHBoxLayout *row, const QString &text, int stretch, const QString &name = QString()) {
+        auto *b = new QPushButton(text == "&" ? QString("&&") : text, this);
+        b->setFocusPolicy(Qt::NoFocus);
+        b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+        if (!name.isEmpty())
+            b->setAccessibleName(name);
+        row->addWidget(b, stretch);
+        m_keys << b;
+        return b;
     };
-
+    const auto special = [this, key](QHBoxLayout *row, const QString &text, int stretch, const QString &send, const QString &name) {
+        auto *b = key(row, text, stretch, name);
+        b->setProperty("control", true);
+        connect(b, &QPushButton::clicked, this, [this, send] { sendKey(send, true); });
+        return b;
+    };
+    const auto rows = letterRows(m_layout, m_symbols);
     for (int r = 0; r < rows.size(); ++r) {
         auto *rl = new QHBoxLayout();
         rl->setSpacing(5);
+        if (r == 1)
+            special(rl, "Tab", 12, "Tab", "Tab");
         if (r == 3) {
-            auto *shiftBtn = new QPushButton("⇧ Shift", this);
-            shiftBtn->setCheckable(true);
-            shiftBtn->setFixedWidth(74);
-            connect(shiftBtn, &QPushButton::toggled, this, [this](bool on) { m_shift = on; });
-            rl->addWidget(shiftBtn);
-        }
-        for (const QString &k : rows[r]) {
-            auto *btn = new QPushButton(k.toUpper(), this);
-            btn->setFocusPolicy(Qt::NoFocus);
-            connect(btn, &QPushButton::clicked, this, [this, k] {
-                sendKey(m_shift ? k.toUpper() : k, false);
+            m_shiftKey = key(rl, "⇧", 18, "Shift");
+            m_shiftKey->setProperty("control", true);
+            m_shiftKey->setCheckable(true);
+            m_shiftKey->setChecked(m_shift);
+            connect(m_shiftKey, &QPushButton::toggled, this, [this](bool on) {
+                m_shift = on;
+                for (QPushButton *letter : std::as_const(m_letters)) {
+                    const QString text = letter->property("key").toString();
+                    letter->setText(on ? text.toUpper() : text);
+                }
             });
-            rl->addWidget(btn, 1);
         }
-        if (r == 0) {
-            auto *bs = new QPushButton("⌫", this);
-            bs->setFocusPolicy(Qt::NoFocus);
-            bs->setFixedWidth(64);
-            connect(bs, &QPushButton::clicked, this, [this] { sendKey("BackSpace", true); });
-            rl->addWidget(bs);
-        } else if (r == 2) {
-            auto *ent = new QPushButton("↵ Enter", this);
-            ent->setObjectName("accentKey");
-            ent->setFocusPolicy(Qt::NoFocus);
-            ent->setFixedWidth(84);
-            connect(ent, &QPushButton::clicked, this, [this] { sendKey("Return", true); });
-            rl->addWidget(ent);
+        for (const QString &k : rows.at(r)) {
+            auto *b = key(rl, k, 10);
+            if (k.at(0).isLetter()) {
+                b->setProperty("key", k);
+                m_letters << b;
+                if (m_shift)
+                    b->setText(k.toUpper());
+            }
+            connect(b, &QPushButton::clicked, this, [this, k] {
+                const bool upper = m_shift;
+                if (upper)
+                    m_shiftKey->setChecked(false); // one capital, like on a phone
+                sendKey(upper ? k.toUpper() : k, false);
+            });
         }
-        vl->addLayout(rl);
+        if (r == 0)
+            special(rl, "⌫", 16, "BackSpace", "Backspace");
+        else if (r == 2)
+            special(rl, "Enter", 18, "Return", "Enter")->setObjectName("accentKey");
+        m_rows->addLayout(rl, 1);
     }
+    auto *bottom = new QHBoxLayout();
+    bottom->setSpacing(5);
+    auto *symbols = key(bottom, m_symbols ? "abc" : "&&123", 14, m_symbols ? "Letters" : "Cijfers en symbolen");
+    symbols->setProperty("control", true);
+    connect(symbols, &QPushButton::clicked, this, [this] {
+        m_symbols = !m_symbols;
+        m_shift = false;
+        buildKeys();
+    });
+    connect(key(bottom, ",", 9), &QPushButton::clicked, this, [this] { sendKey(",", false); });
+    connect(key(bottom, QString(), 60, "Spatiebalk"), &QPushButton::clicked, this, [this] { sendKey("space", true); });
+    connect(key(bottom, ".", 9), &QPushButton::clicked, this, [this] { sendKey(".", false); });
+    special(bottom, "←", 10, "Left", "Pijl-links");
+    special(bottom, "→", 10, "Right", "Pijl-rechts");
+    m_rows->addLayout(bottom, 1);
+    applyLook();
+}
 
-    auto *bot = new QHBoxLayout();
-    bot->setSpacing(6);
-    auto *tabBtn = new QPushButton("Tab", this); tabBtn->setFixedWidth(70); tabBtn->setFocusPolicy(Qt::NoFocus);
-    auto *spaceBtn = new QPushButton("Spatiebalk", this); spaceBtn->setFocusPolicy(Qt::NoFocus);
-    auto *leftBtn = new QPushButton("←", this); leftBtn->setFixedWidth(48); leftBtn->setFocusPolicy(Qt::NoFocus);
-    auto *rightBtn = new QPushButton("→", this); rightBtn->setFixedWidth(48); rightBtn->setFocusPolicy(Qt::NoFocus);
-    connect(tabBtn, &QPushButton::clicked, this, [this] { sendKey("Tab", true); });
-    connect(spaceBtn, &QPushButton::clicked, this, [this] { sendKey("space", true); });
-    connect(leftBtn, &QPushButton::clicked, this, [this] { sendKey("Left", true); });
-    connect(rightBtn, &QPushButton::clicked, this, [this] { sendKey("Right", true); });
-    bot->addWidget(tabBtn);
-    bot->addWidget(spaceBtn, 1);
-    bot->addWidget(leftBtn);
-    bot->addWidget(rightBtn);
-    vl->addLayout(bot);
+void OnScreenKeyboard::applyLook()
+{
+    m_dark = QSettings("Arento", "ArentoOS").value("theme/dark", false).toBool();
+    const auto t = ArentoTheme::tokens(m_dark);
+    m_close->setIcon(WinIcons::fluentGlyph("close", 14, t.textPrimary));
+    const QString accent = t.accent.name(), onAccent = t.accent.lightness() > 150 ? "#000000" : "#ffffff";
+    setStyleSheet(QString(
+        "QPushButton { background: %1; color: %2; border: none; border-radius: 4px; font-size: 16px; padding: 0; }"
+        "QPushButton[control=\"true\"] { background: %3; font-size: 14px; }"
+        "QPushButton:hover { background: %4; } QPushButton:pressed, QPushButton:checked { background: %5; color: %6; }"
+        "QPushButton#accentKey { background: %5; color: %6; } QPushButton#oskClose { background: transparent; } QPushButton#oskClose:hover { background: %4; }")
+        .arg(m_dark ? "#3b3b3b" : "#ffffff", t.textPrimary.name(), m_dark ? "#2d2d2d" : "#eaeaea", m_dark ? "#4a4a4a" : "#dcdcdc", accent, onAccent));
+    update();
+}
+
+void OnScreenKeyboard::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(m_dark ? QColor("#454545") : QColor("#c8c8c8"), 1));
+    p.setBrush(m_dark ? QColor("#202020") : QColor("#f3f3f3"));
+    p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+}
+
+void OnScreenKeyboard::showEvent(QShowEvent *e)
+{
+    QWidget::showEvent(e);
+    const QString layout = SysBackends::activeKeyboardLayout();
+    if (layout != m_layout || m_symbols) {
+        m_layout = layout;
+        m_symbols = false;
+        buildKeys();
+    } else {
+        applyLook();
+    }
 }
 
 void OnScreenKeyboard::toggleOpen(const QSize &desktopSize)
@@ -511,7 +606,7 @@ static const PickerEntry kSymbols[] = {
 EmojiPickerDialog::EmojiPickerDialog(bool dark, QWidget *parent)
     : QDialog(parent), m_dark(dark)
 {
-    setWindowTitle("Emoji, Kaomoji & Symbolen (Win + .)");
+    setWindowTitle("Emoji en meer");
     setFixedSize(410, 420);
     setStyleSheet(dark
         ? "QDialog { background:#20232a; color:#f4f4f5; }"
@@ -530,7 +625,7 @@ EmojiPickerDialog::EmojiPickerDialog(bool dark, QWidget *parent)
     vl->setSpacing(10);
 
     m_search = new QLineEdit(this);
-    m_search->setPlaceholderText("🔍  Zoek emoji, kaomoji of symbool (bv. hart, euro, pijl)...");
+    m_search->setPlaceholderText("Zoeken naar emoji of symbool");
     vl->addWidget(m_search);
 
     auto *tabs = new QTabWidget(this);
@@ -543,7 +638,7 @@ EmojiPickerDialog::EmojiPickerDialog(bool dark, QWidget *parent)
         return sa;
     };
 
-    tabs->addTab(makeScrollHost(m_emojiHost),   "😀 Emoji");
+    tabs->addTab(makeScrollHost(m_emojiHost),   "Emoji");
     tabs->addTab(makeScrollHost(m_kaomojiHost), "¯\\_(ツ)_/¯ Kaomoji");
     tabs->addTab(makeScrollHost(m_symbolHost),  "€£© Symbolen");
     vl->addWidget(tabs, 1);

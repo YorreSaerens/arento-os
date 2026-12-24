@@ -72,8 +72,10 @@ public:
         QString activeState;
         QString subState;
         QString description;
+        QString startType; // `systemctl list-unit-files`: enabled, disabled, static, ...
     };
     static QList<ServiceUnit> parseSystemctlUnits(const QString &output);
+    static QString startTypeLabel(const QString &unitFileState);
 
 private:
     void refreshServices();

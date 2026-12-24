@@ -6,6 +6,8 @@
 #include <QSettings>
 #include <QMessageBox>
 #include <QTranslator>
+#include "uitranslate.h"
+#include <QLibraryInfo>
 #include <QLocale>
 #include <QProcess>
 #include <QStandardPaths>
@@ -23,6 +25,7 @@
 #include "aiassistant.h"
 #include "builtinapps.h"
 #include "proapps.h"
+#include "mailbox.h"
 #include "theme.h"
 #include "displaybackend.h"
 #include "fluentchrome.h"
@@ -151,6 +154,7 @@ int main(int argc, char *argv[])
     const QByteArray extPlatformTheme = qgetenv("QT_QPA_PLATFORMTHEME");
     if (!extPlatformTheme.isEmpty())
         qunsetenv("QT_QPA_PLATFORMTHEME");
+    DisplayBackend::useOwnLayerSurfaces();
     QApplication app(argc, argv);
     if (!extPlatformTheme.isEmpty())
         qputenv("QT_QPA_PLATFORMTHEME", extPlatformTheme);
@@ -169,6 +173,13 @@ int main(int argc, char *argv[])
             break;
         }
     }
+
+    UiTranslate::install(lang);
+
+    // Texts of Qt itself: Yes/No, the file window, the menu of a text field
+    QTranslator qtTranslator;
+    if (qtTranslator.load("qtbase_" + lang.section('_', 0, 0), QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
+        app.installTranslator(&qtTranslator);
 
     const bool darkInit = QSettings("Arento", "ArentoOS").value("theme/dark", false).toBool();
     ArentoTheme::applyAppTheme(&app, darkInit);

@@ -212,31 +212,32 @@ QWidget *soundCards(QWidget *parent)
     auto *start = addButton(row, "Delen", "actionBtn");
     auto *stop = addButton(row, "Stoppen");
     start->setEnabled(false);
-    AsyncProc::run("pactl", {"list", "short", "sinks"}, box, [=](int code, const QString &out, const QString &) {
-        QStringList sinks;
-        for (const QString &line : out.split('\n', Qt::SkipEmptyParts)) {
-            const QString name = line.split('\t').value(1);
-            if (code == 0 && !name.isEmpty() && !name.startsWith("arento_"))
-                sinks << name;
-        }
+    AsyncProc::run("env", {"LC_ALL=C", "pactl", "list", "sinks"}, box, [=](int code, const QString &out, const QString &) {
         first->clear();
         second->clear();
-        first->addItems(sinks);
-        second->addItems(sinks);
-        second->setCurrentIndex(sinks.size() > 1 ? 1 : 0);
-        start->setEnabled(sinks.size() > 1);
-        if (sinks.size() < 2)
+        for (const auto &device : code == 0 ? SystemDepth::parseAudioDevices(out, false) : decltype(SystemDepth::parseAudioDevices(out, false))()) {
+            if (device.id.startsWith("arento_"))
+                continue;
+            first->addItem(device.description, device.id);
+            second->addItem(device.description, device.id);
+        }
+        const int count = first->count();
+        second->setCurrentIndex(count > 1 ? 1 : 0);
+        start->setEnabled(count > 1);
+        for (QWidget *w : {static_cast<QWidget *>(first), static_cast<QWidget *>(second), static_cast<QWidget *>(start), static_cast<QWidget *>(stop)})
+            w->setVisible(count > 1);
+        if (count < 2)
             status->setText("Hiervoor zijn twee geluidsapparaten nodig");
     }, 5000);
     static const QString stopScript = QStringLiteral(
         "for m in $(pactl list short modules | awk '/sink_name=arento_samen/ {print $1}'); do pactl unload-module \"$m\"; done; ");
     QObject::connect(start, &QPushButton::clicked, box, [=] {
-        if (first->currentText() == second->currentText()) {
+        if (first->currentData() == second->currentData()) {
             status->setText("Kies twee verschillende apparaten");
             return;
         }
         AsyncProc::run("sh", {"-c", stopScript + "pactl load-module module-combine-sink sink_name=arento_samen \"slaves=$1,$2\" && pactl set-default-sink arento_samen",
-                              "sh", first->currentText(), second->currentText()}, box, [status](int code, const QString &, const QString &err) {
+                              "sh", first->currentData().toString(), second->currentData().toString()}, box, [status](int code, const QString &, const QString &err) {
             status->setText(code == 0 ? QString("Het geluid speelt nu op beide apparaten") : firstLine(err, "Delen is niet gelukt"));
         }, 10000);
     });

@@ -30,6 +30,7 @@ public:
 
 private:
     void updateColor(const QColor &c);
+    void pickFromScreen();
 
     QImage m_shot;
     bool m_dark = false;

@@ -17,6 +17,22 @@
 #include <QDir>
 #include <memory>
 
+namespace {
+// Result of the last check, shared with the line at the top of Systeem; -1 = never checked
+int lastPendingUpdates()
+{
+    return QSettings("Arento", "ArentoOS").value("update/pendingCount", -1).toInt();
+}
+
+QString headlineFor(int pending)
+{
+    return QString("<b style='font-size:17px;'>%1</b>")
+        .arg(pending < 0 ? QString("Controleer of er updates zijn")
+             : pending == 0 ? QString("U bent up-to-date")
+             : pending == 1 ? QString("1 update beschikbaar") : QString("%1 updates beschikbaar").arg(pending));
+}
+} // namespace
+
 // ============================================================================
 // 1. UpdateCenterWidget (APT + Kernel + Flatpak + LVFS Firmware)
 // ============================================================================
@@ -39,10 +55,11 @@ UpdateCenterWidget::UpdateCenterWidget(bool dark, QWidget *parent)
     ic->setStyleSheet("font-size: 32px; color: #0067c0; font-weight: bold; background: transparent;");
     auto *txtCol = new QVBoxLayout();
     txtCol->setSpacing(3);
-    m_headline = new QLabel("<b style='font-size:17px;'>U bent up-to-date</b>", hero);
+    m_headline = new QLabel(headlineFor(lastPendingUpdates()), hero);
     auto *lastChk = new QLabel("Laatst gecontroleerd: " + QSettings("Arento", "ArentoOS")
-        .value("update/lastCheck", "Vandaag").toString(), hero);
+        .value("update/lastCheck", "nog niet").toString(), hero);
     lastChk->setObjectName("cardMuted");
+    m_lastCheck = lastChk;
     txtCol->addWidget(m_headline);
     txtCol->addWidget(lastChk);
 
@@ -123,7 +140,8 @@ void UpdateCenterWidget::checkAllUpdates()
     auto pending = std::make_shared<int>(fwupdmgr.isEmpty() ? 2 : 3);
     m_fwPending = false;
     m_fwFailed = false;
-    auto completeOne = [this, pending]() {
+    auto found = std::make_shared<int>(0);
+    auto completeOne = [this, pending, found]() {
         if (--(*pending) > 0) return;
         m_bar->hide();
         m_checkBtn->setEnabled(true);
@@ -132,21 +150,26 @@ void UpdateCenterWidget::checkAllUpdates()
             ? "<b style='font-size:17px;'>Updates beschikbaar</b>"
             : m_fwFailed ? "<b style='font-size:17px;'>Controle onvolledig: firmware niet gecontroleerd</b>"
                          : "<b style='font-size:17px;'>U bent up-to-date</b>");
-        QSettings("Arento", "ArentoOS").setValue("update/lastCheck", QDateTime::currentDateTime().toString("dd-MM-yyyy HH:mm"));
+        QSettings s("Arento", "ArentoOS");
+        s.setValue("update/lastCheck", QDateTime::currentDateTime().toString("dd-MM-yyyy HH:mm"));
+        s.setValue("update/pendingCount", *found);
+        if (m_lastCheck)
+            m_lastCheck->setText("Laatst gecontroleerd: " + s.value("update/lastCheck").toString());
     };
 
     // 1. Check APT upgradable packages
     auto *aptP = new QProcess(this);
     auto aptDone = std::make_shared<bool>(false);
-    auto finishApt = [this, aptP, aptDone, completeOne](bool ok, int cnt) {
+    auto finishApt = [this, aptP, aptDone, completeOne, found](bool ok, int cnt) {
         if (*aptDone) return;
         *aptDone = true;
         aptP->deleteLater();
         if (!ok) {
             m_aptLbl->setText("APT niet beschikbaar of controle mislukt.");
         } else {
-            m_aptLbl->setText(cnt == 0 ? "\u2705 Alle systeempakketten en kernel zijn up-to-date."
+            m_aptLbl->setText(cnt == 0 ? "Alle systeempakketten en kernel zijn up-to-date."
                                        : QString("%1 systeem-update(s) beschikbaar.").arg(cnt));
+            *found += cnt;
             if (cnt > 0) m_instBtn->show();
         }
         completeOne();
@@ -164,13 +187,14 @@ void UpdateCenterWidget::checkAllUpdates()
     // 2. Check Flatpak remote updates
     auto *fpP = new QProcess(this);
     auto fpDone = std::make_shared<bool>(false);
-    auto finishCheck = [this, fpP, fpDone, completeOne](int cnt, bool ok) {
+    auto finishCheck = [this, fpP, fpDone, completeOne, found](int cnt, bool ok) {
         if (*fpDone) return;
         *fpDone = true;
         fpP->deleteLater();
         if (!ok) m_fpLbl->setText("Flatpak niet beschikbaar op dit systeem.");
-        else m_fpLbl->setText(cnt == 0 ? "\u2705 Alle Flathub-apps zijn up-to-date."
+        else m_fpLbl->setText(cnt == 0 ? "Alle Flathub-apps zijn up-to-date."
                                        : QString("%1 app-update(s) beschikbaar via Flathub.").arg(cnt));
+        if (ok) *found += cnt;
         if (ok && cnt > 0) m_instBtn->show();
         completeOne();
     };
@@ -229,7 +253,7 @@ void UpdateCenterWidget::installAllUpdates()
                 "-o", "Dpkg::Options::=--force-confdef",
                 "-o", "Dpkg::Options::=--force-confold",
                 "dist-upgrade", "-y"}, this, &out, 600000);
-    m_aptLbl->setText(aptOk ? "\u2705 Systeempakketten en kernel bijgewerkt."
+    m_aptLbl->setText(aptOk ? "Systeempakketten en kernel bijgewerkt."
                             : "Systeemupdate geannuleerd of mislukt.");
 
     // 3. Update Flatpaks in-app
@@ -239,12 +263,13 @@ void UpdateCenterWidget::installAllUpdates()
         if (*fpDone) return;
         *fpDone = true;
         fp->deleteLater();
-        m_fpLbl->setText(fpOk ? "\u2705 Flathub-apps bijgewerkt." : "Flatpak-update niet uitgevoerd.");
+        m_fpLbl->setText(fpOk ? "Flathub-apps bijgewerkt." : "Flatpak-update niet uitgevoerd.");
         m_bar->hide();
         m_instBtn->setEnabled(true);
         m_checkBtn->setEnabled(true);
         if (aptOk && fpOk) {
             m_instBtn->hide();
+            QSettings("Arento", "ArentoOS").setValue("update/pendingCount", 0);
             m_headline->setText(m_fwPending
                 ? "<b style='font-size:17px;'>Pakketten bijgewerkt, firmware-update nog beschikbaar</b>"
                 : m_fwFailed ? "<b style='font-size:17px;'>Pakketten bijgewerkt, firmware niet gecontroleerd</b>"
@@ -274,7 +299,7 @@ void UpdateCenterWidget::scheduleOfflineUpdate()
         if (dlOk && Security::runElevatedCommand("Offline-update plannen bij volgende herstart", "pkcon", {"offline-trigger"}, this, &out, 30000)) {
             m_bar->hide();
             m_headline->setText("<b style='font-size:17px;'>Offline-update gepland bij herstart</b>");
-            m_aptLbl->setText("\u2705 Pakketten gedownload — worden veilig geïnstalleerd tijdens het herstarten (pk-offline-update).");
+            m_aptLbl->setText("Pakketten gedownload — worden veilig geïnstalleerd tijdens het herstarten (pk-offline-update).");
             if (QMessageBox::question(this, "Nu herstarten?",
                     "Offline-updates staan klaar voor installatie.\nWil je de pc nu herstarten om ze veilig toe te passen?",
                     QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
@@ -314,7 +339,7 @@ RecoveryCenterWidget::RecoveryCenterWidget(bool dark, QWidget *parent)
     m_snapLbl = new QLabel("Controleren...", snapCard);
     m_snapLbl->setObjectName("cardMuted");
     m_snapLbl->setWordWrap(true);
-    auto *snapBtn = new QPushButton("Herstelpunt nu maken (UAC)", snapCard);
+    auto *snapBtn = new QPushButton("Herstelpunt nu maken", snapCard);
     snapBtn->setStyleSheet("QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 7px 14px; font-weight: bold; font-size: 12px; }");
     connect(snapBtn, &QPushButton::clicked, this, [this] {
         if (QStandardPaths::findExecutable("timeshift").isEmpty()) {
@@ -329,7 +354,7 @@ RecoveryCenterWidget::RecoveryCenterWidget(bool dark, QWidget *parent)
         QString out;
         if (Security::runElevatedCommand("Systeemherstelpunt (Timeshift snapshot) maken",
                                          "timeshift", {"--create", "--comments", "Arento OS Herstelpunt"}, this, &out)) {
-            m_snapLbl->setText("\u2705 Nieuw herstelpunt succesvol aangemaakt!");
+            m_snapLbl->setText("Nieuw herstelpunt succesvol aangemaakt!");
         }
     });
     sl->addWidget(m_snapLbl);
@@ -373,7 +398,7 @@ RecoveryCenterWidget::RecoveryCenterWidget(bool dark, QWidget *parent)
     auto *rstRow = new QHBoxLayout();
     auto *rstBtn = new QPushButton("Instellingen resetten (Bestanden behouden)", rstCard);
     rstBtn->setObjectName("secondaryBtn");
-    auto *fullRstBtn = new QPushButton("Volledige fabrieksreset (Terug naar OOBE)", rstCard);
+    auto *fullRstBtn = new QPushButton("Volledige fabrieksreset", rstCard);
     fullRstBtn->setStyleSheet("QPushButton { background: #c42b1c; color: white; border: none; border-radius: 6px; padding: 7px 14px; font-weight: bold; font-size: 12px; }");
     connect(rstBtn, &QPushButton::clicked, this, &RecoveryCenterWidget::resetSettingsKeepFiles);
     connect(fullRstBtn, &QPushButton::clicked, this, &RecoveryCenterWidget::fullFactoryReset);
@@ -393,7 +418,7 @@ void RecoveryCenterWidget::refreshSnapshots()
     if (QStandardPaths::findExecutable("timeshift").isEmpty()) {
         m_snapLbl->setText("Timeshift-snapshotservice klaar om te installeren — klik hieronder om automatische herstelpunten te activeren.");
     } else {
-        m_snapLbl->setText("\u2705 Timeshift geïnstalleerd — klaar om herstelpunten aan te maken en terug te zetten.");
+        m_snapLbl->setText("Timeshift geïnstalleerd — klaar om herstelpunten aan te maken en terug te zetten.");
     }
 }
 
@@ -447,7 +472,7 @@ void RecoveryCenterWidget::runFileBackup()
         if (st == QProcess::NormalExit && code == 0) {
             const QString ts = QDateTime::currentDateTime().toString("dd-MM-yyyy HH:mm");
             QSettings("Arento", "ArentoOS").setValue("backup/lastRun", ts + " (" + target + ")");
-            m_backupLbl->setText("\u2705 Back-up voltooid op " + ts + " → " + target);
+            m_backupLbl->setText("Back-up voltooid op " + ts + " → " + target);
         } else {
             m_backupLbl->setText("Back-up voltooid met waarschuwingen.");
         }
@@ -478,7 +503,7 @@ void RecoveryCenterWidget::resetSettingsKeepFiles()
 void RecoveryCenterWidget::fullFactoryReset()
 {
     if (QMessageBox::critical(this, "Volledige fabrieksreset",
-            "WAARSCHUWING: Dit wist alle Arento-instellingen, caches, Wine-prefixes, opstart-apps en zet de OOBE-wizard opnieuw aan.\n\nPersoonlijke documenten in ~/Documenten blijven ongemoeid tenzij je ze handmatig verwijdert.\n\nWeet je zeker dat je wilt doorgaan?",
+            "WAARSCHUWING: Dit wist alle Arento-instellingen, caches, Wine-prefixes, opstart-apps en start de eerste configuratie opnieuw.\n\nPersoonlijke documenten in ~/Documenten blijven ongemoeid tenzij je ze handmatig verwijdert.\n\nWeet je zeker dat je wilt doorgaan?",
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
         return;
     QSettings("Arento", "ArentoOS").clear();
@@ -492,7 +517,7 @@ void RecoveryCenterWidget::fullFactoryReset()
     for (const QString &f : autoDir.entryList({"arento*.desktop"}, QDir::Files))
         autoDir.remove(f);
     if (QMessageBox::question(this, "Fabrieksreset voltooid",
-            "Je gebruikersomgeving is teruggezet naar fabrieksstaat.\nWil je nu afmelden om Arento OS opnieuw in te stellen via de OOBE?",
+            "Je gebruikersomgeving is teruggezet naar fabrieksstaat.\nWil je nu afmelden om Arento OS opnieuw in te stellen?",
             QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
         QProcess::startDetached("loginctl", {"terminate-user", qEnvironmentVariable("USER")});
     }

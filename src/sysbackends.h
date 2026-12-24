@@ -99,6 +99,12 @@ void restoreNightLight(); // at shell start
 bool isValidKeyboardLayout(const QString &xkb);
 bool applyKeyboardLayout(const QString &xkb);
 QString savedKeyboardLayout();
+QString activeKeyboardLayout();
+QString keyboardLayoutLabel(const QString &xkb);
+// kind: "wifi" or "bluetooth"
+bool radioHardwarePresent(const QString &kind);
+void setRadioHardwareForTests(bool present);
+bool hasBacklight();
 
 // ============================================================================
 // 5. Laptop Backlight via systemd-logind D-Bus (with xrandr fallback)

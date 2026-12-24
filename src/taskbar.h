@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QMap>
 #include <QList>
+#include <QPointer>
 #include "appindex.h"
 #include "x11tracker.h"
 #include "snihost.h"
@@ -50,6 +51,10 @@ public:
     static QList<ExternalWindow> filterWindowsForScreen(const QList<ExternalWindow> &all,
                                                         const QRect &screenRect,
                                                         bool onlyThisScreen);
+    void refreshBatteryIcon();
+    // Win+B and Win+T: walk through the taskbar with the arrow keys
+    void focusTray();
+    void focusNextApp();
     void setLanguageLabel(const QString &label);
     void setDarkTheme(bool dark);
     void setCentered(bool centered);
@@ -101,6 +106,7 @@ public:
     static QColor surfaceColor(bool dark);
 
 signals:
+    void keyboardLeft(); // Esc after Win+B or Win+T
     void widgetsClicked();
     void startClicked();
     void startContextMenuRequested(); // right-click Start = Win+X menu
@@ -133,6 +139,7 @@ signals:
     void layoutHeightChanged();
 
 protected:
+    bool event(QEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
     void resizeEvent(QResizeEvent *e) override;
     void paintEvent(QPaintEvent *e) override;
@@ -199,6 +206,10 @@ private:
     QLabel *m_netIcon = nullptr;
     QLabel *m_volIcon = nullptr;
     QLabel *m_batIcon = nullptr;
+    void focusRow(const QList<QPushButton *> &row, int index);
+    QList<QPointer<QPushButton>> m_keyRow;
+    int m_batLevel = -1; // -1: no battery
+    bool m_batCharging = false;
     QPushButton *m_clockPill;
     QLabel *m_batPercent = nullptr;
     QLabel *m_clockLabel;

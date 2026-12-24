@@ -67,6 +67,12 @@ QList<DesktopAppEntry> allApps(bool forceRefresh)
         "/var/lib/flatpak/exports/share/applications",
         "/usr/share/applications"
     });
+    // Parts of the desktop itself. Arento has its own settings for them, and a change here
+    // would be overwritten at the next sign-in.
+    static const QStringList internals = {"obconf.desktop", "openbox.desktop", "qt5ct.desktop", "qt6ct.desktop",
+        "picom.desktop", "compton.desktop", "xfce4-terminal-settings.desktop", "org.xfce.mousepad-settings.desktop",
+        "uxterm.desktop", "debian-uxterm.desktop", "debian-xterm.desktop"};
+    cache.removeIf([](const DesktopAppEntry &app) { return internals.contains(QFileInfo(app.desktopFile).fileName()); });
     return cache;
 }
 
@@ -422,13 +428,13 @@ QList<SystemActionEntry> matchSystemActions(const QString &query, int maxResults
         {"magnifier",   "Vergrootglas (Win+Plus)",     "Open het live schermvergrootglas",                 "vergrootglas zoom magnifier"},
         {"osk",         "Schermtoetsenbord",           "Open het touch-toetsenbord",                       "toetsenbord osk keyboard touch"},
         {"snip",        "Knipprogramma (Win+Shift+S)", "Maak een schermafbeelding of OCR-knipsel",         "knip screenshot schermfoto snip"},
-        {"security",    "Arento Beveiliging openen",   "Firewall, ClamAV-scanner & LUKS2/TPM",             "beveiliging firewall virus clamav security"},
+        {"security",    "Arento Beveiliging openen",   "Firewall, virusscanner en schijfversleuteling",             "beveiliging firewall virus clamav security"},
         {"drivers",     "Stuurprogrammabeheer openen", "GPU, Wi-Fi & Audio drivers beheren",               "driver stuurprogramma nvidia gpu hardware"},
         {"taskmgr",       "Taakbeheer (Ctrl+Shift+Esc)", "CPU, geheugen en actieve processen bekijken",      "taakbeheer task manager cpu ram proces"},
         {"winver",        "Info over Arento OS (winver)", "Versie en systeeminformatie",                      "winver over info versie about"},
         {"eventviewer",   "Logboeken openen",            "Systeemgebeurtenissen en fouten", "logboeken event viewer journalctl logs fouten"},
         {"devicemanager", "Apparaatbeheer openen",       "PCI, USB, schijven & invoerapparaten bekijken",    "apparaatbeheer device manager hardware pci usb"},
-        {"ai",            "Arento AI openen",            "Lokale privacy-first AI-assistent (Ollama)",       "ai assistent copilot llm ollama hulp"},
+        {"ai",            "Arento AI openen",            "AI-assistent die op je eigen computer draait",       "ai assistent copilot llm ollama hulp"},
         {"mediaplayer",   "Mediaspeler openen",          "Video & muziek afspelen met afspeellijst & .srt",  "media video muziek speler mpv film geluid"},
         {"services",      "Services openen (services.msc)", "Services starten, stoppen en automatisch starten","services diensten systemd msconfig daemon"},
         {"rdp",           "Externe bureaubladverbinding","Verbinding maken met een andere pc via RDP (mstsc)",  "rdp mstsc extern bureaublad remote desktop"},
@@ -440,7 +446,7 @@ QList<SystemActionEntry> matchSystemActions(const QString &query, int maxResults
         {"maps",          "Kaarten openen",              "OpenStreetMap locatiezoeker & routes",             "kaarten maps kaart route openstreetmap"},
         {"crashes",       "Crash-rapportage openen",     "Recente crashes & backtraces (coredumpctl)",       "crash coredump fout rapportage backtrace"},
         {"mail",          "Mail & Agenda openen",        "E-mail opstellen & Thunderbird/CalDAV openen",     "mail email agenda outlook thunderbird bericht"},
-        {"oobe",          "Eerste configuratie (OOBE)",  "Start de 6-stappen instelwizard opnieuw",          "oobe welkom wizard configuratie"}
+        {"oobe",          "Eerste configuratie",  "Doorloop de instelwizard opnieuw",          "oobe welkom wizard configuratie"}
     };
 
     QList<SystemActionEntry> out;
@@ -889,7 +895,17 @@ QList<BuiltinAppEntry> builtinApps()
         {"feedback",      "Feedback-hub",            "App",     "feedback"},
         {"tips",          "Tips & Aan de slag",      "App",     "tips hulp help"},
     };
-    return kApps;
+    // ONLYOFFICE is an optional download: only an app once it is there
+    static const auto officeInstalled = [] {
+        return !QStandardPaths::findExecutable("onlyoffice-desktopeditors").isEmpty()
+            || QFileInfo::exists("/var/lib/flatpak/app/org.onlyoffice.desktopeditors")
+            || QFileInfo::exists(QDir::homePath() + "/.local/share/flatpak/app/org.onlyoffice.desktopeditors");
+    };
+    if (officeInstalled())
+        return kApps;
+    QList<BuiltinAppEntry> available = kApps;
+    available.removeIf([](const BuiltinAppEntry &b) { return b.id == QLatin1String("onlyoffice"); });
+    return available;
 }
 
 bool evaluateInstantAnswer(const QString &query, QString &outTitle, QString &outAnswer)

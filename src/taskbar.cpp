@@ -1,4 +1,5 @@
 #include "taskbar.h"
+#include "uitranslate.h"
 #include "settingsextra.h"
 #include "contextmenu.h"
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include "appindex.h"
 #include "asyncproc.h"
 #include "displaybackend.h"
+#include <QWindow>
 #include <QApplication>
 #include <QGuiApplication>
 #include <QScreen>
@@ -20,6 +22,7 @@
 #include <QDateTime>
 #include <QLocale>
 #include <QPainter>
+#include <QKeyEvent>
 #include <QDir>
 #include <QFile>
 #include "powersecurity.h"
@@ -309,6 +312,12 @@ protected:
         p.setRenderHint(QPainter::Antialiasing);
         p.setPen(Qt::NoPen);
 
+        if (hasFocus()) { // Win+T
+            p.setPen(QPen(palette().color(QPalette::WindowText), 2));
+            p.drawRoundedRect(rect().adjusted(2, 2, -2, -2), 5, 5);
+            p.setPen(Qt::NoPen);
+        }
+
         // 1. Colored 3-state progress bar (Green = Normal, Yellow = Paused, Red = Error)
         if (m_progress > 0 && m_progress < 100) {
             QColor fillCol(22, 163, 74, 52), barCol("#16a34a");
@@ -414,7 +423,7 @@ Taskbar::Taskbar(QWidget *parent)
     , m_taskView(new QPushButton(m_centerBox))
     , m_trayBox(new QWidget(this))
     , m_chevronBtn(new QPushButton(m_trayBox))
-    , m_langBtn(new QPushButton("NLD\nBEP", m_trayBox))
+    , m_langBtn(new QPushButton(m_trayBox))
     , m_qsPill(new QPushButton(m_trayBox))
     , m_clockPill(new QPushButton(m_trayBox))
     , m_clockLabel(new QLabel(m_clockPill))
@@ -435,7 +444,7 @@ Taskbar::Taskbar(QWidget *parent)
     auto *wIcon = new QLabel(m_widgetsBtn);
     wIcon->setPixmap(WinIcons::weather(26).pixmap(26, 26));
     wIcon->setAttribute(Qt::WA_TransparentForMouseEvents);
-    m_weatherText = new QLabel("<b>6°C</b><br><span style='color:#71717a;font-size:10px;'>Bewolkt</span>", m_widgetsBtn);
+    m_weatherText = new QLabel(QStringLiteral("Widgets"), m_widgetsBtn); // the weather follows once it is known
     m_weatherText->setAttribute(Qt::WA_TransparentForMouseEvents);
     wl->addWidget(wIcon);
     wl->addWidget(m_weatherText);
@@ -908,8 +917,9 @@ TaskbarAppButton *Taskbar::createPinnedButton(const QString &appId)
 
 void Taskbar::updateBatteryTooltip()
 {
-    QString batInfo = "Netstroom (100%)";
+    QString batInfo;
     QString percent; // stays empty without a battery
+    m_batLevel = -1;
     QDir psDir("/sys/class/power_supply");
     for (const QString &entry : psDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         if (entry.startsWith("BAT")) {
@@ -918,10 +928,15 @@ void Taskbar::updateBatteryTooltip()
             if (capF.open(QIODevice::ReadOnly)) {
                 const QString cap = QString::fromUtf8(capF.readAll()).trimmed();
                 percent = cap + "%";
+                m_batLevel = cap.toInt();
                 QString st;
                 if (stF.open(QIODevice::ReadOnly))
                     st = QString::fromUtf8(stF.readAll()).trimmed();
-                batInfo = QString("Batterij: %1% (%2)").arg(cap, st.isEmpty() ? "Actief" : st);
+                m_batCharging = st == QLatin1String("Charging");
+                static const QHash<QString, QString> states = {
+                    {"Charging", "wordt opgeladen"}, {"Discharging", "op batterij"}, {"Full", "volledig opgeladen"},
+                    {"Not charging", "aangesloten, laadt niet op"}};
+                batInfo = QString("\nBatterij: %1%").arg(cap) + (states.contains(st) ? QString(" (%1)").arg(states.value(st)) : QString());
                 break;
             }
         }
@@ -930,9 +945,18 @@ void Taskbar::updateBatteryTooltip()
         percent.clear();
     m_batPercent->setText(percent);
     m_batPercent->setVisible(!percent.isEmpty());
-    m_qsPill->setFixedWidth(84 + (percent.isEmpty() ? 0 : m_batPercent->sizeHint().width() + 8));
+    m_batIcon->setVisible(m_batLevel >= 0); // a desktop computer has no battery
+    refreshBatteryIcon();
+    m_qsPill->setFixedWidth((m_batLevel >= 0 ? 84 : 60) + (percent.isEmpty() ? 0 : m_batPercent->sizeHint().width() + 8));
     layoutItems();
-    m_qsPill->setToolTip(QString("Netwerk, geluid en batterij\n%1").arg(batInfo));
+    m_qsPill->setToolTip((m_batLevel >= 0 ? QStringLiteral("Netwerk, geluid en batterij") : QStringLiteral("Netwerk en geluid")) + batInfo);
+}
+
+void Taskbar::refreshBatteryIcon()
+{
+    if (m_batLevel >= 0)
+        m_batIcon->setPixmap(WinIcons::batteryLevel(36, m_dark ? QColor("#e4e4e7") : QColor("#1a1a1a"), m_batLevel, m_batCharging)
+                                 .pixmap(18, 18));
 }
 
 void Taskbar::fetchLiveWeather()
@@ -1192,13 +1216,16 @@ void Taskbar::setDarkTheme(bool dark)
         m_clockLabel->setStyleSheet("color: #1a1a1a; font-size: 11px; background: transparent;");
         if (m_weatherText) m_weatherText->setStyleSheet("color: #1a1a1a; font-size: 12px; background: transparent;");
     }
+    // Only reachable with Win+B and Win+T
+    setStyleSheet(styleSheet() + QString("QPushButton#winPill:focus, QPushButton#iconBtn:focus, QPushButton#langBtn:focus { border: 2px solid %1; }")
+                                     .arg(dark ? "#ffffff" : "#1a1a1a"));
     const QColor ink = dark ? QColor("#e4e4e7") : QColor("#1a1a1a");
     m_search->setIcon(WinIcons::search(16, ink));
     m_taskView->setIcon(WinIcons::taskView(22, ink));
     m_chevronBtn->setIcon(WinIcons::chevronUp(14, ink));
     if (m_netIcon) m_netIcon->setPixmap(WinIcons::network(16, ink).pixmap(16, 16));
     if (m_volIcon) m_volIcon->setPixmap(WinIcons::volume(16, ink).pixmap(16, 16));
-    if (m_batIcon) m_batIcon->setPixmap(WinIcons::battery(18, ink).pixmap(16, 16));
+    if (m_batIcon) refreshBatteryIcon();
     if (m_bellIcon) m_bellIcon->setPixmap(WinIcons::bell(16, ink).pixmap(16, 16));
     for (auto *b : m_pinnedButtons) b->setDark(dark);
     for (auto *b : m_dynamicExtButtons) b->setDark(dark);
@@ -1507,8 +1534,41 @@ void Taskbar::layoutItems()
     }
 }
 
+bool Taskbar::event(QEvent *event)
+{
+    if (event->type() == QEvent::WindowDeactivate && !m_keyRow.isEmpty() && window() == this) {
+        // Done with the keys: a click on the taskbar must not take the keyboard from a window
+        if (QWidget *focused = focusWidget())
+            focused->clearFocus();
+        if (QWindow *handle = windowHandle())
+            handle->setFlag(Qt::WindowDoesNotAcceptFocus, true);
+    }
+    return QWidget::event(event);
+}
+
 bool Taskbar::eventFilter(QObject *watched, QEvent *event)
 {
+    if (event->type() == QEvent::KeyPress && watched->property("keyRow").toBool()) {
+        auto *button = static_cast<QPushButton *>(watched);
+        const int at = int(m_keyRow.indexOf(button));
+        const int key = static_cast<QKeyEvent *>(event)->key();
+        if (at >= 0 && (key == Qt::Key_Left || key == Qt::Key_Right)) {
+            const int next = int((at + (key == Qt::Key_Right ? 1 : m_keyRow.size() - 1)) % m_keyRow.size());
+            if (m_keyRow.at(next))
+                m_keyRow.at(next)->setFocus(Qt::TabFocusReason);
+            return true;
+        }
+        if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Space) {
+            button->clearFocus();
+            button->click();
+            return true;
+        }
+        if (key == Qt::Key_Escape) {
+            button->clearFocus();
+            emit keyboardLeft();
+            return true;
+        }
+    }
     // Mouse wheel on Quick Settings / Volume pill directly adjusts system volume (+/-5%)
     if (watched == m_qsPill && event->type() == QEvent::Wheel) {
         auto *we = static_cast<QWheelEvent *>(event);
@@ -1919,7 +1979,7 @@ void Taskbar::updateClock()
     m_clockLabel->setText(clockText(now, m_showSeconds, cfg.value("taskbar/clockDate", true).toBool()));
     if (m_secondaryMonitor)
         m_clockPill->setVisible(cfg.value("taskbar/clockOnAllMonitors", true).toBool());
-    QStringList tip{QLocale().toString(now, "dddd d MMMM yyyy")};
+    QStringList tip{UiTranslate::locale().toString(now, "dddd d MMMM yyyy")};
     tip += SettingsExtra::extraClockLines(now, cfg.value("time/extraClocks").toStringList());
     m_clockPill->setToolTip(tip.join('\n'));
     // The pill follows the text (seconds, long date formats) instead of a fixed width
@@ -1955,6 +2015,44 @@ static QList<TaskbarAppButton *> orderedAppButtons(QWidget *box)
 int Taskbar::appButtonCount() const
 {
     return orderedAppButtons(m_centerBox).size();
+}
+
+void Taskbar::focusRow(const QList<QPushButton *> &row, int index)
+{
+    if (row.isEmpty())
+        return;
+    m_keyRow.clear();
+    for (QPushButton *b : row) {
+        b->removeEventFilter(this); // never twice
+        b->installEventFilter(this);
+        b->setProperty("keyRow", true);
+        m_keyRow << b;
+    }
+    // As a window of its own the taskbar never takes the keyboard, except for these keys
+    if (QWindow *handle = window() == this ? windowHandle() : nullptr)
+        handle->setFlag(Qt::WindowDoesNotAcceptFocus, false);
+    window()->activateWindow();
+    // The desktop hands the focus to its icons when it becomes active: only then it is our turn
+    QTimer::singleShot(80, row.at(index), [button = row.at(index)] { button->setFocus(Qt::TabFocusReason); });
+}
+
+void Taskbar::focusTray()
+{
+    QList<QPushButton *> row;
+    for (QPushButton *b : {m_chevronBtn, m_langBtn, m_qsPill, m_clockPill}) {
+        if (b && b->isVisible())
+            row << b;
+    }
+    focusRow(row, 0);
+}
+
+void Taskbar::focusNextApp()
+{
+    QList<QPushButton *> row;
+    for (auto *b : orderedAppButtons(m_centerBox))
+        row << b;
+    if (!row.isEmpty())
+        focusRow(row, int((row.indexOf(qobject_cast<QPushButton *>(focusWidget())) + 1) % row.size()));
 }
 
 bool Taskbar::activateAppButton(int index)
