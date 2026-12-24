@@ -20,7 +20,7 @@
 
 # shellcheck disable=SC2034  # arrays are consumed by the scripts that source this file
 ARENTO_DEPENDS=(
-    # Qt6 runtime (CMake links Qt6::Widgets Qt6::DBus Qt6::OpenGL Qt6::PrintSupport; SVG icons
+    # Qt6 runtime (CMake links Qt6::Widgets Qt6::DBus Qt6::OpenGL Qt6::PrintSupport Qt6::Network; SVG icons
     # are loaded through the qsvg image/icon plugins)
     "libqt6core6"
     "libqt6gui6"
@@ -28,7 +28,10 @@ ARENTO_DEPENDS=(
     "libqt6dbus6"
     "libqt6opengl6"
     "libqt6printsupport6"
+    "libqt6network6"
     "libqt6svg6"
+    # Yes/No, file window and text field menus in the language of the user
+    "qt6-translations-l10n"
     "qt6-qpa-plugins"
     "libx11-6"
     # XScreenSaver extension (idle detection for auto-lock / screen timeout, loaded at runtime)
@@ -92,6 +95,15 @@ ARENTO_RECOMMENDS=(
     "fwupd"
     "timeshift"
     "ufw"
+    # Emoji in the emoji panel, messages and file names
+    "fonts-noto-color-emoji"
+    # Video and music in Mediaspeler
+    "mpv | vlc"
+    # "Arento OS (Wayland)" on the sign-in screen: compositor, Qt plugin, X11 apps, displays
+    "labwc"
+    "qt6-wayland"
+    "xwayland"
+    "wlr-randr"
     "gamemode"
     "at-spi2-core"
     # External apps in the Windows 11 look (Arento GTK theme): Adwaita fallback
@@ -120,7 +132,6 @@ ARENTO_SUGGESTS=(
     "pamu2fcfg"
     "thunderbird"
     "firefox-esr | firefox"
-    "mpv | vlc"
     "libimage-exiftool-perl"
     "orca"
     "ibus | fcitx5"

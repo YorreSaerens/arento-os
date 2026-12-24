@@ -1,0 +1,9 @@
+[Unit]
+Description=Arento OS: report a running desktop to the boot test
+ConditionKernelCommandLine=boot=live
+ConditionPathExists=/dev/ttyS0
+After=display-manager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/libexec/arento-boot-report /dev/ttyS0

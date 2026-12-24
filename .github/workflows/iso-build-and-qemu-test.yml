@@ -70,13 +70,16 @@ jobs:
 
       - name: Automated QEMU boot & framebuffer verification
         run: |
-          ./iso/qemu-boot-test.sh "${ISO_OUT}" qemu-boot.ppm 50
+          ./iso/qemu-boot-test.sh "${ISO_OUT}" qemu-boot.ppm 600
 
       - name: Upload QEMU boot screenshot artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: qemu-boot-screenshot
-          path: qemu-boot.ppm
+          path: |
+            qemu-boot.ppm
+            qemu-boot.ppm.serial.log
 
       - name: Upload ISO build artifact
         uses: actions/upload-artifact@v4
