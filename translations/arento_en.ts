@@ -18,29 +18,29 @@
 </context>
 <context>
     <name>ArentoShell</name>
-    <message><source>%%1 bijgewerkt</source><translation>%%1 updated</translation></message>
-    <message><source>%%1 dagen</source><translation>%%1 days</translation></message>
-    <message><source>%%1 geïnstalleerd</source><translation>%%1 installed</translation></message>
-    <message><source>%%1 seconden</source><translation>%%1 seconds</translation></message>
-    <message><source>%%1 verwijderd</source><translation>%%1 removed</translation></message>
-    <message><source>%%1 week</source><translation>%%1 week</translation></message>
-    <message><source>%%1% (aanbevolen)</source><translation>%%1% (recommended)</translation></message>
     <message><source>%1 apparaat/apparaten</source><translation>%1 device(s)</translation></message>
+    <message><source>%1 bijgewerkt</source><translation>%1 updated</translation></message>
+    <message><source>%1 dagen</source><translation>%1 days</translation></message>
     <message><source>%1 foto's</source><translation>%1 photos</translation></message>
     <message><source>%1 GB beschikbaar (%2%)</source><translation>%1 GB available (%2%)</translation></message>
     <message><source>%1 GB gebruikt</source><translation>%1 GB used</translation></message>
     <message><source>%1 GB gebruikt   •   %2 GB beschikbaar (%3%)</source><translation>%1 GB used   •   %2 GB available (%3%)</translation></message>
+    <message><source>%1 geïnstalleerd</source><translation>%1 installed</translation></message>
     <message><source>%1 items</source><translation>%1 items</translation></message>
     <message><source>%1 min. geleden</source><translation>%1 min ago</translation></message>
     <message><source>%1 minuten</source><translation>%1 minutes</translation></message>
     <message><source>%1 of server.local</source><translation>%1 or server.local</translation></message>
     <message><source>%1 PCI-hardwareapparaat/apparaten gedetecteerd.</source><translation>%1 PCI hardware device(s) detected.</translation></message>
+    <message><source>%1 seconden</source><translation>%1 seconds</translation></message>
     <message><source>%1 tekens</source><translation>%1 characters</translation></message>
     <message><source>%1 update(s) beschikbaar</source><translation>%1 update(s) available</translation></message>
     <message><source>%1 update(s) gevonden</source><translation>%1 update(s) found</translation></message>
     <message><source>%1 updates beschikbaar</source><translation>%1 updates available</translation></message>
     <message><source>%1 van %2 gebeurtenissen weergegeven</source><translation>Showing %1 of %2 events</translation></message>
     <message><source>%1 van %2 services weergegeven</source><translation>Showing %1 of %2 services</translation></message>
+    <message><source>%1 verwijderd</source><translation>%1 removed</translation></message>
+    <message><source>%1 week</source><translation>%1 week</translation></message>
+    <message><source>%1% (aanbevolen)</source><translation>%1% (recommended)</translation></message>
     <message><source>%1% GRATIS &amp; OPEN SOURCE</source><translation>%1% FREE &amp; OPEN SOURCE</translation></message>
     <message><source>%1% Lokaal</source><translation>%1% local</translation></message>
     <message><source>%1% Lokaal • Privacy-first</source><translation>%1% local • Privacy first</translation></message>
@@ -238,7 +238,6 @@
     <message><source>Auteur &amp; Licentie</source><translation>Author &amp; licence</translation></message>
     <message><source>Automatisch</source><translation>Automatic</translation></message>
     <message><source>Automatisch (via je provider)</source><translation>Automatic (from your provider)</translation></message>
-    <message><source>Automatisch DirectX %1/%2/%3/%4 vertalen voor Windows .exe games</source><translation>Automatically translate DirectX %1/%2/%3/%4 for Windows .exe games</translation></message>
     <message><source>Automatisch een herstelpunt maken vóór grote updates</source><translation>Create a restore point automatically before major updates</translation></message>
     <message><source>Automatisch Opslaggevoel-schema</source><translation>Automatic Storage Sense schedule</translation></message>
     <message><source>Automatisch verbinden</source><translation>Connect automatically</translation></message>
@@ -254,7 +253,6 @@
     <message><source>Beelden per seconde en de temperatuur van processor en grafische kaart</source><translation>Frames per second and the temperature of the processor and graphics card</translation></message>
     <message><source>Beelden per seconde meten</source><translation>Measure frames per second</translation></message>
     <message><source>Beeldscherm</source><translation>Display</translation></message>
-    <message><source>Beeldscherm %%1</source><translation>Display %%1</translation></message>
     <message><source>Beeldscherm %1</source><translation>Display %1</translation></message>
     <message><source>Beeldscherminformatie, vernieuwingsfrequentie</source><translation>Display information, refresh rate</translation></message>
     <message><source>Beeldscherminstellingen</source><translation>Display settings</translation></message>
@@ -288,6 +286,7 @@
     <message><source>Bestandsmap</source><translation>File folder</translation></message>
     <message><source>Bestandssysteem</source><translation>File system</translation></message>
     <message><source>Bestandstype</source><translation>File type</translation></message>
+    <message><source>Betere prestaties in Windows-spellen</source><translation>Better performance in Windows games</translation></message>
     <message><source>Beveiliging</source><translation>Security</translation></message>
     <message><source>Beveiliging openen</source><translation>Open Security</translation></message>
     <message><source>Beveiligingschip (TPM): Gedetecteerd</source><translation>Security chip (TPM): detected</translation></message>
@@ -301,7 +300,6 @@
     <message><source>Bij een app op volledig scherm</source><translation>When an app is full screen</translation></message>
     <message><source>Bij meerdere beeldschermen taakbalk-apps weergeven op</source><translation>With multiple displays, show taskbar apps on</translation></message>
     <message><source>Bij Toegankelijkheid</source><translation>Under Accessibility</translation></message>
-    <message><source>Bij Windows-games, met het pakket mangohud. Na het spelen staat het gemiddelde en de laagste %1 procent hier.</source><translation>For Windows games, with the mangohud package. After playing, the average and the lowest %1 percent are shown here.</translation></message>
     <message><source>Bijlage toevoegen</source><translation>Add attachment</translation></message>
     <message><source>bijv. Kantoor-PC</source><translation>e.g. Office-PC</translation></message>
     <message><source>Binnenkomend verkeer op een poort toestaan of blokkeren</source><translation>Allow or block incoming traffic on a port</translation></message>
@@ -868,6 +866,7 @@
     <message><source>Krachtige video-editor met meerdere sporen</source><translation>Powerful multi-track video editor</translation></message>
     <message><source>Laag %1</source><translation>Layer %1</translation></message>
     <message><source>Laag %1 (Achtergrond)</source><translation>Layer %1 (Background)</translation></message>
+    <message><source>Laat de grafische kaart Windows-spellen rechtstreeks tekenen</source><translation>Lets the graphics card draw Windows games directly</translation></message>
     <message><source>Laat rinkelen</source><translation>Ring</translation></message>
     <message><source>Laatst gecontroleerd: %1-%2-%3 %4</source><translation>Last checked: %1-%2-%3 %4</translation></message>
     <message><source>Laatst geïnstalleerd</source><translation>Recently installed</translation></message>
@@ -1672,6 +1671,7 @@
     <message><source>Voor de foto's van de diavoorstelling</source><translation>For the slideshow photos</translation></message>
     <message><source>Voor een koptelefoon: het geluid klinkt minder in je hoofd. Lopend geluid stopt even bij het omschakelen.</source><translation>For headphones: the sound feels less inside your head. Playing sound stops briefly when switching.</translation></message>
     <message><source>Voor volume en helderheid</source><translation>For volume and brightness</translation></message>
+    <message><source>Voor Windows-spellen. Na het spelen staan het gemiddelde en de laagste %1 procent hier.</source><translation>For Windows games. After playing, the average and the lowest %1 percent appear here.</translation></message>
     <message><source>Voorbeeldtekst</source><translation>Sample text</translation></message>
     <message><source>Voorkeuren en problemen oplossen</source><translation>Preferences and troubleshooting</translation></message>
     <message><source>Voorkom onbedoelde klikken bij typen</source><translation>Prevent accidental clicks while typing</translation></message>

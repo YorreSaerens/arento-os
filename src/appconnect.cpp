@@ -536,7 +536,7 @@ QWidget *gamingCards(QWidget *parent)
     QLabel *result = nullptr;
     auto *log = addCombo(addCard(box, "Beelden per seconde meten", "", &result), {"Uit", "Aan"}, settings().value("gaming/fpsLog", false).toBool() ? 1 : 0, "Beelden per seconde meten");
     QObject::connect(log, &QComboBox::currentIndexChanged, box, [](int i) { settings().setValue("gaming/fpsLog", i == 1); });
-    result->setText("Bij Windows-games, met het pakket mangohud. Na het spelen staat het gemiddelde en de laagste 1 procent hier.");
+    result->setText("Voor Windows-spellen. Na het spelen staan het gemiddelde en de laagste 1 procent hier.");
     QStringList files = QDir(frameLogFolder()).entryList({"*.csv"}, QDir::Files, QDir::Time);
     files.removeIf([](const QString &f) { return f.contains(QLatin1String("summary")); });
     QFile f(files.isEmpty() ? QString() : frameLogFolder() + '/' + files.first());

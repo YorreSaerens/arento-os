@@ -4189,7 +4189,7 @@ QWidget *SettingsApp::createGamingPage()
         cfg.value("gaming/mangohud", false).toBool(), m_dark, page, [](bool on) {
             QSettings("Arento", "ArentoOS").setValue("gaming/mangohud", on);
         }));
-    vl->addWidget(makeToggleRow("game", "DXVK / VKD3D-Proton (DirectX \u2192 Vulkan)", "Automatisch DirectX 9/10/11/12 vertalen voor Windows .exe games",
+    vl->addWidget(makeToggleRow("game", "Betere prestaties in Windows-spellen", "Laat de grafische kaart Windows-spellen rechtstreeks tekenen",
         cfg.value("gaming/dxvk", true).toBool(), m_dark, page, [](bool on) {
             QSettings("Arento", "ArentoOS").setValue("gaming/dxvk", on);
         }));

@@ -6593,7 +6593,7 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(tr.load(qm), "Vertaling: Engels bestand laden");
         QCoreApplication::installTranslator(&tr);
         ARENTO_ASSERT(UiTranslate::text("Instellingen") == "Settings" && UiTranslate::text("&Bewerken") == "Edit"
-                          && UiTranslate::text("7 items") == "7 items" && UiTranslate::text("12 GB gebruikt") == "12 GB used"
+                          && UiTranslate::text("7 items") == "7 items" && UiTranslate::text("12 GB gebruikt") == "12 GB used" && UiTranslate::text("30 seconden") == "30 seconds"
                           && UiTranslate::text("Vakantie 2026.docx") == "Vakantie 2026.docx", "Vertaling: getallen, sneltoetsen en eigen namen");
         QCoreApplication::removeTranslator(&tr);
 
