@@ -12,6 +12,8 @@
 #include <sys/stat.h>
 #endif
 
+#include "x11tracker.h"
+#include "waylandtoplevels.h"
 #include "folderlook.h"
 #include "security.h"
 #include "network.h"
@@ -332,7 +334,7 @@ int main(int argc, char *argv[])
                 "\tKernel driver in use: iwlwifi\n"
                 "00:1f.3 ISA bridge [0601]: Intel Corporation Device [8086:a082]\n"
                 "\tKernel driver in use: lpc_ich\n");
-            ARENTO_ASSERT(pci.size() == 2 && pci[0].category.contains("GPU") && pci[0].driverInUse == "i915"
+            ARENTO_ASSERT(pci.size() == 2 && pci[0].category == "Grafische kaart" && pci[0].driverInUse == "i915"
                               && pci[0].recommendedPkg.contains("mesa") && pci[1].driverInUse == "iwlwifi"
                               && pci[1].recommendedPkg == "firmware-iwlwifi"
                               && Hardware::parsePciDevices(QString()).isEmpty(),
@@ -5344,6 +5346,7 @@ int main(int argc, char *argv[])
         for (QPushButton *t : baAllTiles) {
             if (t->property("tileId").toString() == QLatin1String("nightlight")) { baHotspot = t; break; }
         }
+        QSettings("Arento", "ArentoOS").remove("ui/accent"); // the tiles follow the chosen colour: start from the default one
         const bool baHotspotBefore = baHotspot && baHotspot->property("active").toBool();
         if (baHotspot)
             baHotspot->click();
@@ -6481,6 +6484,7 @@ int main(int argc, char *argv[])
                           && parts[2].bytes > 47LL * 1024 * 1024 * 1024, "Schijfbeheer: partities en vrije ruimte op volgorde");
         const auto whole = diskParts(json(R"({"name":"vda","size":1000,"mountpoint":"/","fstype":"ext4"})"));
         ARENTO_ASSERT(whole.size() == 1 && whole.first().kind == DiskPart::System, "Schijfbeheer: een schijf zonder partities");
+        ARENTO_ASSERT(parts[0].name == "Systeem" && parts[1].name == "Wisselgeheugen", "Schijfbeheer: gewone namen voor partities");
 
         QTemporaryDir pictures;
         QDir(pictures.path()).mkpath("Vakantie");
@@ -6540,6 +6544,48 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(html.html.contains("Café</b>!"), "Mail: HTML in een oude tekenset");
     }
     {
+        // Every blue button takes the accent colour, with text on it that stays readable
+        const QString sheet = "QPushButton { background: #ffffff; } QPushButton:hover { background: #0067c0; color: white; }"
+                              "QPushButton#primaryBtn { background: #0067c0; color: white; } QWidget#uacHdr { background: #0067c0; color: white; }";
+        const QString dark = FluentChrome::accentSheet(sheet, true, QColor("#60cdff"));
+        ARENTO_ASSERT(dark.contains("primaryBtn { background: #60cdff; color: #000000;") && dark.contains("uacHdr { background: #0067c0; color: white;")
+                          && !dark.contains(":hover { background: #"), "Accentkleur: donkere modus, banners en aanwijzen");
+        ARENTO_ASSERT(FluentChrome::accentSheet("background:#0067c0; color:white; border:none;", false, QColor("#107c10")) == "background: #107c10; color: #ffffff; border:none;",
+                      "Accentkleur: eigen kleur op een losse knop");
+        const QString swatch = "QPushButton { background: #0067c0; border: 2px solid white; border-radius: 13px; }";
+        ARENTO_ASSERT(FluentChrome::accentSheet(swatch, true, QColor("#60cdff")) == swatch, "Accentkleur: een kleurvakje houdt zijn eigen kleur");
+
+        QSettings("Arento", "ArentoOS").remove("ui/accent");
+        FluentChrome::install(qApp);
+        QPushButton button("Opslaan");
+        button.setStyleSheet("QPushButton { background: #0067c0; color: white; }");
+        FluentChrome::setDarkTheme(true);
+        button.ensurePolished();
+        const bool light = button.styleSheet().contains("#60cdff");
+        FluentChrome::setDarkTheme(false);
+        ARENTO_ASSERT(light && button.styleSheet().contains("#0067c0") && button.styleSheet().contains("#ffffff"), "Accentkleur: heen en terug tussen licht en donker");
+        QSettings("Arento", "ArentoOS").setValue("ui/accent", "#107c10");
+        FluentChrome::setDarkTheme(false);
+        const bool green = button.styleSheet().contains("#107c10");
+        QSettings("Arento", "ArentoOS").remove("ui/accent");
+        FluentChrome::setDarkTheme(false);
+        ARENTO_ASSERT(green && button.styleSheet().contains("#0067c0"), "Accentkleur: een andere kleur kiezen werkt meteen, ook terug");
+    }
+    {
+        // Installed apps: size from dpkg (KiB) and from Flatpak (text with a unit)
+        DesktopAppEntry flat, deb;
+        flat.desktopFile = "/var/lib/flatpak/exports/share/applications/org.gimp.GIMP.desktop";
+        deb.desktopFile = "/usr/share/applications/calc.desktop";
+        const auto facts = parseInstalledAppFacts("calc:amd64: /usr/share/applications/calc.desktop\n==\ncalc\t2048\nander\t9\n==\norg.gimp.GIMP\t1,5\u00a0GB\n", {flat, deb});
+        ARENTO_ASSERT(facts.value(deb.desktopFile).bytes == 2048 * 1024 && facts.value(flat.desktopFile).bytes == 1500000000, "Geïnstalleerde apps: grootte van pakketten en Store-apps");
+        ARENTO_ASSERT(parseInstalledAppFacts("calc: /usr/share/applications/calc.desktop\n==\ncalc\t2048\n==", {deb}).value(deb.desktopFile).bytes == 2048 * 1024,
+                      "Geïnstalleerde apps: ook zonder Store-apps staat de grootte erbij");
+        ARENTO_ASSERT(parseInstalledAppFacts("", {deb}).isEmpty(), "Geïnstalleerde apps: zonder pakketbeheer geen gegevens");
+        ARENTO_ASSERT(X11WindowTracker::appIdForClass("arento-notepad") == "notepad" && X11WindowTracker::appIdForClass("Firefox-esr") == "browser"
+                          && X11WindowTracker::appIdForClass("org.gimp.GIMP").isEmpty(), "Vensters in Wayland: de app achter een venster");
+        ARENTO_ASSERT(!WaylandToplevels().isAvailable(), "Vensters in Wayland: buiten Wayland gebeurt er niets");
+    }
+    {
         // Translation of the interface: numbers, markup and access keys
         UiTranslate::install("en");
         QTranslator tr;
@@ -6547,7 +6593,7 @@ int main(int argc, char *argv[])
         ARENTO_ASSERT(tr.load(qm), "Vertaling: Engels bestand laden");
         QCoreApplication::installTranslator(&tr);
         ARENTO_ASSERT(UiTranslate::text("Instellingen") == "Settings" && UiTranslate::text("&Bewerken") == "Edit"
-                          && UiTranslate::text("7 items") == "7 items" && UiTranslate::text("12 GB gebruikt") == "12 GB used"
+                          && UiTranslate::text("7 items") == "7 items" && UiTranslate::text("12 GB gebruikt") == "12 GB used" && UiTranslate::text("30 seconden") == "30 seconds"
                           && UiTranslate::text("Vakantie 2026.docx") == "Vakantie 2026.docx", "Vertaling: getallen, sneltoetsen en eigen namen");
         QCoreApplication::removeTranslator(&tr);
 

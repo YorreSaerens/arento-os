@@ -1,4 +1,5 @@
 #include "desktop.h"
+#include "waylandtoplevels.h"
 #include "uxoobe.h"
 #include "a11yi18n.h"
 #include "appindex.h"
@@ -542,6 +543,10 @@ Desktop::Desktop(QWidget *parent)
 
     applyGlobalTheme(m_dark);
 
+    if (DisplayBackend::isWayland()) {
+        m_wayWindows = new WaylandToplevels(this);
+        connect(m_wayWindows, &WaylandToplevels::changed, this, &Desktop::refreshTaskViewItems, Qt::QueuedConnection);
+    }
     m_x11 = new X11WindowTracker(this);
     connect(m_x11, &X11WindowTracker::windowsChanged, this, [this](const QList<ExternalWindow> &wins, unsigned long activeXid) {
         for (auto it = m_extSnaps.begin(); it != m_extSnaps.end();)
@@ -3746,6 +3751,21 @@ void Desktop::showTaskView()
 
     if (!m_taskView) {
         m_taskView = new TaskViewOverlay(this);
+        if (DisplayBackend::isWayland()) {
+            // The desktop is the background layer below every window, so Task View needs an overlay
+            // surface of its own. Zone 0 keeps the taskbar visible; the keyboard comes with it.
+            DisplayBackend::LayerSurfaceConfig layer;
+            layer.role = DisplayBackend::LayerRole::Overlay;
+            layer.anchors = DisplayBackend::AnchorTop | DisplayBackend::AnchorBottom
+                          | DisplayBackend::AnchorLeft | DisplayBackend::AnchorRight;
+            layer.exclusiveZone = 0;
+            layer.keyboard = DisplayBackend::KeyboardInteractivity::Exclusive;
+            layer.scope = QStringLiteral("arento-taskview");
+            layer.screen = screen() ? screen() : QGuiApplication::primaryScreen();
+            m_taskView->resize(taskViewArea().size());
+            DisplayBackend::configureLayerSurface(m_taskView, layer);
+            m_taskView->setFallbackBackdrop(desktopPreview(m_currentDesktop)); // the screen cannot be read here
+        }
         m_taskView->thumbProvider = [this](const QString &key, const QSize &max) { return switchThumb(key, max); };
         connect(m_taskView, &TaskViewOverlay::activateRequested, this, [this](const QString &key) {
             closeTaskView();
@@ -3766,6 +3786,11 @@ void Desktop::showTaskView()
         connect(m_taskView, &TaskViewOverlay::dismissed, this, [this] {
             if (m_vdeskBar) m_vdeskBar->hide();
             updateLiveCapturePolicy();
+            if (DisplayBackend::isWayland() && m_taskView) { // a layer surface is used once
+                m_taskView->deleteLater();
+                m_taskView = nullptr;
+                m_vdeskBar = nullptr; // was a child of it
+            }
         });
     }
 
@@ -3841,6 +3866,12 @@ void Desktop::showSwitchCardMenu(const QString &key, const QPoint &globalPos)
         }
         return;
     }
+    if (key.startsWith(QLatin1String("w:"))) {
+        QMenu m(m_taskView);
+        m.addAction(QStringLiteral("Sluiten"), this, [this, key] { emit m_taskView->closeRequested(key); });
+        m.exec(globalPos);
+        return;
+    }
     if (!key.startsWith(QLatin1String("i:")))
         return;
     const int wid = key.mid(2).toInt();
@@ -3899,6 +3930,16 @@ QList<SwitchItem> Desktop::buildSwitchItems(const QStringList &keys, const QSize
             it.title = win->title();
             it.icon = taskbarIconForWindow(m_windowAppIds.value(id), QString(), it.title);
             it.aspect = win->size();
+        } else if (key.startsWith(QLatin1String("w:"))) {
+            const QList<WaylandToplevels::Window> others = m_wayWindows ? m_wayWindows->windows() : QList<WaylandToplevels::Window>();
+            for (const auto &window : others) {
+                if (window.id == key.mid(2).toInt()) {
+                    it.title = window.title.isEmpty() ? window.appId : window.title;
+                    it.icon = taskbarIconForWindow(X11WindowTracker::appIdForClass(window.appId), window.appId, window.title);
+                }
+            }
+            if (it.title.isEmpty())
+                continue;
         } else if (m_x11) {
             const unsigned long xid = key.mid(2).toULong();
             bool found = false;
@@ -3929,6 +3970,8 @@ void Desktop::activateSwitchKey(const QString &key)
     } else if (key.startsWith(QLatin1String("x:")) && m_x11) {
         m_x11->activateWindow(key.mid(2).toULong());
         touchFocusHistory(key);
+    } else if (key.startsWith(QLatin1String("w:")) && m_wayWindows) {
+        m_wayWindows->activate(key.mid(2).toInt());
     }
 }
 
@@ -3943,6 +3986,8 @@ bool Desktop::closeSwitchKey(const QString &key)
             return false;
     } else if (key.startsWith(QLatin1String("x:")) && m_x11) {
         m_x11->closeWindow(key.mid(2).toULong());
+    } else if (key.startsWith(QLatin1String("w:")) && m_wayWindows) {
+        m_wayWindows->close(key.mid(2).toInt());
     }
     m_focusHistory.removeAll(key);
     return true;
@@ -4554,7 +4599,10 @@ QStringList Desktop::buildSwitchList() const
         if (m_windowDesktop.value(it.key(), 0) == m_currentDesktop || m_stickyAllDesktops.contains(it.key()))
             alive << QString("i:%1").arg(it.key());
     }
-    if (m_x11) {
+    if (m_wayWindows && m_wayWindows->isAvailable()) { // also has the X11 apps
+        for (const auto &window : m_wayWindows->windows())
+            alive << QString("w:%1").arg(window.id);
+    } else if (m_x11) {
         for (const auto &ew : m_x11->windows())
             alive << QString("x:%1").arg(ew.xid);
     }

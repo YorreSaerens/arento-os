@@ -38,7 +38,7 @@ QList<HardwareDevice> parsePciDevices(const QString &text)
             flush();
             const QString info = rawLine.section(' ', 1);
             if (info.contains("VGA", Qt::CaseInsensitive) || info.contains("3D controller", Qt::CaseInsensitive)) {
-                cur.category = "Grafische kaart (GPU)";
+                cur.category = "Grafische kaart";
                 cur.name = info.section(':', 1).trimmed();
                 if (cur.name.contains("NVIDIA", Qt::CaseInsensitive))
                     cur.recommendedPkg = "nvidia-driver";
@@ -266,10 +266,10 @@ DriverManagerApp::DriverManagerApp(QWidget *parent)
     bundleRow->addWidget(makeBundle("PipeWire Audio + Bluetooth", "pipewire pipewire-audio wireplumber bluez"));
     bundleRow->addWidget(makeBundle("Printers en scanners", "cups cups-browsed sane-utils"));
     bundleRow->addWidget(makeBundle("Firmwarepakket", "firmware-linux-free brightnessctl"));
-    auto *fwBtn = new QPushButton("Firmware-updates (fwupd)", this);
+    auto *fwBtn = new QPushButton("Firmware-updates", this);
     fwBtn->setFocusPolicy(Qt::NoFocus);
     connect(fwBtn, &QPushButton::clicked, this, [this] {
-        m_status->setText("Firmware-updates controleren via LVFS (fwupdmgr)...");
+        m_status->setText("Firmware-updates controleren...");
         QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c", "fwupdmgr refresh --force; fwupdmgr get-updates; read -p 'Druk op Enter...'"});
     });
     bundleRow->addWidget(fwBtn);
@@ -320,7 +320,7 @@ void DriverManagerApp::refreshDevices()
             auto *info = new QVBoxLayout();
             info->setSpacing(3);
             info->addWidget(new QLabel(QString("<b>%1</b>  —  %2").arg(d.category, d.name), card));
-            auto *drv = new QLabel(QString("Actief kernel-stuurprogramma: <b>%1</b>")
+            auto *drv = new QLabel(QString("Actief stuurprogramma: <b>%1</b>")
                 .arg(d.driverInUse.isEmpty() ? "Standaard / niet geladen" : d.driverInUse), card);
             drv->setStyleSheet("font-size: 11px; color: #71717a;");
             info->addWidget(drv);

@@ -32,6 +32,8 @@ class X11WindowTracker : public QObject
     Q_OBJECT
 public:
     explicit X11WindowTracker(QObject *parent = nullptr);
+    // The built-in app ("notepad", "browser") behind a WM_CLASS or Wayland app id; empty for others
+    static QString appIdForClass(const QString &windowClass);
     ~X11WindowTracker() override;
 
     void toggleWindow(unsigned long xid);

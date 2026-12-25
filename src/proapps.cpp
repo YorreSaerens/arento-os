@@ -208,7 +208,7 @@ ContactsApp::ContactsApp(QWidget *parent) : QWidget(parent)
     outer->addLayout(left);
 
     auto *right = new QVBoxLayout();
-    right->addWidget(new QLabel("<b style='font-size:15px;'>Contactdetails (CardDAV / vCard)</b>", this));
+    right->addWidget(new QLabel("<b style='font-size:15px;'>Contactdetails</b>", this));
     auto *form = new QFormLayout();
     m_name  = new QLineEdit(this);
     m_email = new QLineEdit(this);
@@ -468,7 +468,7 @@ MapsApp::MapsApp(QWidget *parent) : QWidget(parent)
     });
     connect(routeBtn, &QPushButton::clicked, this, &MapsApp::planRoute);
 
-    m_status = new QLabel("Zoek een locatie met OpenStreetMap Nominatim (100% open-source kaartdata).", this);
+    m_status = new QLabel("Zoek een plaats of adres op de kaart.", this);
     m_status->setStyleSheet("font-size: 11px; color: #71717a;");
     vl->addWidget(m_status);
 

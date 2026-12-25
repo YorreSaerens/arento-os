@@ -536,7 +536,7 @@ QWidget *gamingCards(QWidget *parent)
     QLabel *result = nullptr;
     auto *log = addCombo(addCard(box, "Beelden per seconde meten", "", &result), {"Uit", "Aan"}, settings().value("gaming/fpsLog", false).toBool() ? 1 : 0, "Beelden per seconde meten");
     QObject::connect(log, &QComboBox::currentIndexChanged, box, [](int i) { settings().setValue("gaming/fpsLog", i == 1); });
-    result->setText("Bij Windows-games, met het pakket mangohud. Na het spelen staat het gemiddelde en de laagste 1 procent hier.");
+    result->setText("Voor Windows-spellen. Na het spelen staan het gemiddelde en de laagste 1 procent hier.");
     QStringList files = QDir(frameLogFolder()).entryList({"*.csv"}, QDir::Files, QDir::Time);
     files.removeIf([](const QString &f) { return f.contains(QLatin1String("summary")); });
     QFile f(files.isEmpty() ? QString() : frameLogFolder() + '/' + files.first());
@@ -550,7 +550,7 @@ QWidget *gamingCards(QWidget *parent)
     const bool tool = !QStandardPaths::findExecutable("evdev-joystick").isEmpty();
     const QList<int> zones{0, 5, 10, 15, 20, 30};
     auto *zone = addCombo(addCard(box, "Dode zone van de controller", tool ? "Hoe ver je een stick moet bewegen voor er iets gebeurt. 'Standaard' geldt nadat je de controller opnieuw aansluit."
-                                                                             : "Hiervoor is het pakket joystick nodig"),
+                                                                             : "Kalibreren is op deze pc nog niet geïnstalleerd"),
                           {"Standaard", "5 %", "10 %", "15 %", "20 %", "30 %"}, qMax(0, int(zones.indexOf(settings().value("gaming/deadZone", 0).toInt()))), "Dode zone van de controller");
     zone->setEnabled(tool);
     QObject::connect(zone, &QComboBox::currentIndexChanged, box, [zones](int i) {

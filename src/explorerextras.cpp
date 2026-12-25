@@ -585,8 +585,8 @@ QList<QPair<QString, QString>> availableContextExtensions()
     return {
         {"terminal", "Openen in Terminal"},
         {"compress", "Comprimeren (7-Zip / TAR / ZIP)"},
-        {"clamav",   "Scannen met Arento Beveiliging (ClamAV)"},
-        {"smbshare", "Delen in netwerk (Samba)"},
+        {"clamav",   "Scannen met Arento Beveiliging"},
+        {"smbshare", "Delen in netwerk"},
         {"tags",     "Bestandstags & Kleurlabels"}
     };
 }

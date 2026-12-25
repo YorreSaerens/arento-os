@@ -1834,7 +1834,7 @@ void StartMenu::rebuildPinnedGrid()
                 static const StartAppMeta kMore[] = {
                     {"Arento AI (Lokaal)", "ai"}, {"Mediaspeler", "mediaplayer"}, {"Weer", "weather"},
                     {"Kaarten", "maps"}, {"Contacten", "contacts"}, {"Mail & Agenda", "mail"},
-                    {"Telefoonkoppeling", "phonelink"}, {"Extern bureaublad (RDP)", "rdp"},
+                    {"Telefoonkoppeling", "phonelink"}, {"Extern bureaublad", "rdp"},
                     {"Logboeken", "eventviewer"}, {"Apparaatbeheer", "devicemanager"},
                     {"Services (systemd)", "services"}, {"Crash-rapportage", "crashes"},
                     {"Feedback-hub", "feedback"}, {"Tips & Aan de slag", "tips"},

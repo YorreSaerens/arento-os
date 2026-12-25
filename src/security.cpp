@@ -1,4 +1,6 @@
 #include "security.h"
+#include "systemtools.h"
+#include "appprocess.h"
 #include "icons.h"
 #include "theme.h"
 #include "asyncproc.h"
@@ -187,7 +189,7 @@ void scanPathWithClamAV(const QString &path, QWidget *parent, const std::functio
 {
     if (QStandardPaths::findExecutable("clamscan").isEmpty()) {
         if (QMessageBox::question(parent, "Arento Beveiliging",
-                "ClamAV-malwarescanner is nog niet geïnstalleerd.\nWil je ClamAV nu installeren?",
+                "Er is nog geen virusscanner.\nWil je die nu installeren?",
                 QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
             QProcess::startDetached("x-terminal-emulator", {"-e", "sh", "-c",
                 "sudo apt-get update && sudo apt-get install -y clamav && sudo freshclam; read -p 'Klaar. Druk op Enter...'"});
@@ -213,7 +215,7 @@ void scanPathWithClamAV(const QString &path, QWidget *parent, const std::functio
         } else {
             const QString msg = err.trimmed().isEmpty() ? out.trimmed() : err.trimmed();
             QMessageBox::warning(safeParent, "Arento Beveiliging — Scanfout",
-                                 msg.isEmpty() ? QString("ClamAV-scan mislukt (foutcode %1; controleer of virusdatabases bijgewerkt zijn met freshclam).").arg(code) : msg);
+                                 msg.isEmpty() ? QString("De scan is mislukt (foutcode %1). Misschien zijn de virusgegevens nog niet bijgewerkt. Probeer het straks opnieuw.").arg(code) : msg);
         }
     });
 }
@@ -387,7 +389,7 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
         auto *head = new QHBoxLayout();
         head->setSpacing(10);
         auto *glyph = new QLabel(card);
-        glyph->setPixmap(WinIcons::fluentGlyph(icon, 22, ArentoTheme::tokens(m_dark).accent).pixmap(22, 22));
+        glyph->setProperty("secGlyph", icon); // painted in setDarkTheme
         auto *name = new QLabel(QString("<b style='font-size:14px;'>%1</b>").arg(title), card);
         head->addWidget(glyph);
         head->addWidget(name, 1);
@@ -399,12 +401,13 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
         b->setObjectName("primaryBtn");
         b->setFocusPolicy(Qt::NoFocus);
         connect(b, &QPushButton::clicked, this, onClick);
-        cl->addWidget(statusLbl, 1);
+        cl->addWidget(statusLbl);
+        cl->addStretch();
         cl->addWidget(b, 0, Qt::AlignLeft);
         return card;
     };
 
-    // Card 1: Firewall (UFW) via UAC
+    // Card 1: Firewall via UAC
     grid->addWidget(makeSecCard("globe", "Firewall & Netwerkbeveiliging", m_fwStatus,
         "Firewall in- of uitschakelen", [this] {
             QString out;
@@ -412,7 +415,7 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
                 ? QStringList{"disable"}
                 : QStringList{"--force", "enable"};
             if (Security::runElevatedCommand(
-                    m_ufwActive ? "UFW-firewall uitschakelen" : "UFW-firewall inschakelen",
+                    m_ufwActive ? "Firewall uitschakelen" : "Firewall inschakelen",
                     "ufw", ufwArgs, this, &out)) {
                 m_ufwActive = !m_ufwActive;
                 m_scanLog->setText("Firewall bijgewerkt: " + out.left(80));
@@ -424,7 +427,7 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
     grid->addWidget(makeSecCard("search", "Virus- & Bedreigingsbeveiliging", m_avStatus,
         "Snelle scan (Downloads)", [this] {
             m_scanBar->show();
-            m_scanLog->setText("Downloads scannen met ClamAV...");
+            m_scanLog->setText("Downloads scannen...");
             Security::scanPathWithClamAV(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation), this, [this] {
                 m_scanBar->hide();
                 m_scanLog->setText("Klaar.");
@@ -433,9 +436,9 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
         }), 0, 1);
 
     // Card 3: App Sandboxing (AppArmor + Flatpak)
-    grid->addWidget(makeSecCard("apps", "App-beveiliging & Sandboxing", m_sbStatus,
-        "Flatpak-permissies beheren", [this] {
-            m_scanLog->setText("Tip: beheer Flatpak-permissies per app direct op elke detailpagina in Arento Store v3.");
+    grid->addWidget(makeSecCard("apps", "App-beveiliging", m_sbStatus,
+        "App-machtigingen beheren", [this] {
+            AppProcess::launch("settings", {}, "app-permissions");
         }), 1, 0);
 
     // Card 4: Disk Encryption (LUKS2 / TPM 2.0 + Recovery Key via systemd-cryptenroll)
@@ -478,7 +481,10 @@ SecurityCenterApp::SecurityCenterApp(QWidget *parent)
             refreshStatus();
         }), 1, 1);
 
-    vl->addLayout(grid, 1);
+    vl->addLayout(grid);
+    vl->addWidget(SystemTools::virusCards(this));
+    vl->addWidget(SystemTools::cameraBlockCard(this));
+    vl->addStretch();
 
     m_scanBar = new QProgressBar(this);
     m_scanBar->setRange(0, 0);
@@ -517,23 +523,23 @@ void SecurityCenterApp::refreshStatus()
         }
         m_ufwActive = enabled;
         m_fwStatus->setText(m_ufwActive
-            ? "Ingeschakeld (opstartconfiguratie — UFW)"
+            ? "De firewall staat aan."
             : "Uitgeschakeld. Zet de firewall aan om verbindingen van buitenaf te blokkeren.");
     } else {
         m_ufwActive = false;
-        m_fwStatus->setText("UFW-firewall nog niet geïnstalleerd (beschikbaar via APT).");
+        m_fwStatus->setText("De firewall is nog niet geïnstalleerd.");
     }
 
     // 2. ClamAV status
     m_avStatus->setText(QStandardPaths::findExecutable("clamscan").isEmpty()
-        ? "Er is nog geen virusscanner. Kies 'Snelle scan' om ClamAV te installeren."
-        : QString("ClamAV staat klaar. %1 bestand(en) in quarantaine.")
+        ? "Er is nog geen virusscanner. Kies 'Snelle scan' om er een te installeren."
+        : QString("De virusscanner staat klaar. %1 bestand(en) in quarantaine.")
               .arg(PowerSecurity::QuarantineManager::entries().size()));
 
     // 3. AppArmor + Flatpak Sandbox
     const bool aa = QDir("/sys/kernel/security/apparmor").exists();
-    m_sbStatus->setText(QString("%1 AppArmor Kernel-beveiliging  •  Flatpak App-sandboxing actief")
-        .arg(aa ? "Actief:" : "Niet actief:"));
+    m_sbStatus->setText(aa ? "Apps zijn van elkaar en van het systeem afgeschermd."
+                           : "Apps uit de Store zijn afgeschermd. De extra bescherming van het systeem staat uit.");
 
     // 4. LUKS2 & TPM 2.0
     // lsblk is asked without blocking; the TPM check is only a file test
@@ -552,19 +558,23 @@ void SecurityCenterApp::refreshStatus()
         for (const QString &ln : out.split('\n', Qt::SkipEmptyParts))
             hasLuks = hasLuks || ln.simplified().section(' ', -1) == QLatin1String("crypt");
         m_encStatus->setText(QString("Schijfversleuteling: %1\nBeveiligingschip (TPM): %2")
-            .arg(hasLuks ? "Actief" : "Niet versleuteld (beschikbaar bij installatie via Calamares)",
-                 hasTpm ? "Gedetecteerd" : "Niet gedetecteerd (virtuele machine)"));
+            .arg(hasLuks ? "Actief" : "Niet versleuteld (kan alleen bij de installatie)",
+                 hasTpm ? "Gedetecteerd" : "Niet gedetecteerd"));
     }, 3000);
 }
 
 void SecurityCenterApp::setDarkTheme(bool dark)
 {
     m_dark = dark;
+    for (QLabel *glyph : findChildren<QLabel *>()) {
+        if (const QString icon = glyph->property("secGlyph").toString(); !icon.isEmpty())
+            glyph->setPixmap(WinIcons::fluentGlyph(icon, 22, ArentoTheme::tokens(dark).accent).pixmap(22, 22));
+    }
     setStyleSheet(dark
-        ? "SecurityCenterApp { background: #191919; color: #f3f3f3; } QWidget#secCard { background: #242428; border: 1px solid #383840; border-radius: 10px; }"
+        ? "SecurityCenterApp { background: #191919; color: #f3f3f3; } QWidget#card { background: #242428; border: 1px solid #383840; border-radius: 10px; } QLabel#cardSub { color: #a9a9b1; font-size: 12px; } QWidget#secCard { background: #242428; border: 1px solid #383840; border-radius: 10px; }"
           "QPushButton { background: #2d2d34; color: #f3f3f3; border: 1px solid #40404a; border-radius: 6px; padding: 6px 12px; font-size: 12px; }"
           "QPushButton#primaryBtn { background: #0067c0; color: white; border: none; font-weight: bold; }"
-        : "SecurityCenterApp { background: #f3f4f6; color: #1a1a1a; } QWidget#secCard { background: #ffffff; border: 1px solid #e2e4e9; border-radius: 10px; }"
+        : "SecurityCenterApp { background: #f3f4f6; color: #1a1a1a; } QWidget#card { background: #ffffff; border: 1px solid #e2e4e9; border-radius: 10px; } QLabel#cardSub { color: #71717a; font-size: 12px; } QWidget#secCard { background: #ffffff; border: 1px solid #e2e4e9; border-radius: 10px; }"
           "QPushButton { background: #ffffff; color: #1a1a1a; border: 1px solid #d4d4d8; border-radius: 6px; padding: 6px 12px; font-size: 12px; }"
           "QPushButton#primaryBtn { background: #0067c0; color: white; border: none; font-weight: bold; }");
 }

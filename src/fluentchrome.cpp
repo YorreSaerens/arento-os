@@ -130,6 +130,24 @@ QString plainAmpersand(QString text)
     return text.replace(QLatin1String(" & "), QLatin1String(" && "));
 }
 
+// Keeps the original next to the changed sheet, so that a new theme or accent starts from it
+void adaptAccent(QWidget *w, bool dark)
+{
+    QString sheet = w->styleSheet();
+    if (sheet.isEmpty())
+        return;
+    if (w->property("arentoSheetMade").toString() == sheet)
+        sheet = w->property("arentoSheetSource").toString();
+    else if (!sheet.contains(QLatin1String("#0067c0")) && !sheet.contains(QLatin1String("#60cdff")))
+        return;
+    const QString made = FluentChrome::accentSheet(sheet, dark, ArentoTheme::tokens(dark).accent);
+    if (made == w->styleSheet())
+        return;
+    w->setProperty("arentoSheetSource", sheet);
+    w->setProperty("arentoSheetMade", made);
+    w->setStyleSheet(made);
+}
+
 void adaptInk(QWidget *w, bool dark)
 {
     auto *label = qobject_cast<QLabel *>(w);
@@ -339,6 +357,14 @@ protected:
                 FluentChrome::decorateMenu(menu, g_darkTheme);
             else if (auto *dlg = qobject_cast<QDialog *>(watched))
                 FluentChrome::decorateDialog(dlg, g_darkTheme);
+            if (auto *w = qobject_cast<QWidget *>(watched))
+                adaptAccent(w, g_darkTheme);
+        } else if (event->type() == QEvent::StyleChange) {
+            // A new sheet on a visible widget, for example after a theme change. Not inside the
+            // event: Qt is still walking through the children.
+            auto *w = qobject_cast<QWidget *>(watched);
+            if (w && !w->styleSheet().isEmpty() && w->property("arentoSheetMade").toString() != w->styleSheet())
+                QMetaObject::invokeMethod(w, [w] { adaptAccent(w, g_darkTheme); }, Qt::QueuedConnection);
         } else if (event->type() == QEvent::FocusIn) {
             // The focus ring is for people who use the keyboard. Windows does not draw it for a
             // click or for the first button of a window that just opened.
@@ -403,6 +429,55 @@ void setDarkTheme(bool dark)
         for (QWidget *w : QApplication::allWidgets())
             adaptInk(w, dark);
     }
+    // Also without a change of theme: the accent colour can be new
+    if (qApp && globalFilter()) {
+        for (QWidget *w : QApplication::allWidgets())
+            adaptAccent(w, dark);
+    }
+}
+
+QString accentSheet(const QString &sheet, bool dark, const QColor &accent)
+{
+    static const QRegularExpression rule("([^{}]*)\\{([^{}]*)\\}");
+    // In a light theme, the light blue belongs to a part that is always dark
+    static const QRegularExpression lightFill("background(?:-color)?:\\s*#0067c0\\b"), darkFill("background(?:-color)?:\\s*(?:#0067c0|#60cdff)\\b");
+    const QRegularExpression &fill = dark ? darkFill : lightFill;
+    static const QRegularExpression hoverFill("background(?:-color)?:\\s*(?:#1975c5|#3183ca|#5bbce9|#5ab9e6|#52a6cf)\\b");
+    static const QRegularExpression ink("(?<![-\\w])color:\\s*(?:white|black|#ffffff|#000000)\\b");
+    static const QRegularExpression lightBorder("(border[-a-z]*:[^;}]*)#0067c0\\b"), darkBorder("(border[-a-z]*:[^;}]*)(?:#0067c0|#60cdff)\\b");
+    const QRegularExpression &border = dark ? darkBorder : lightBorder;
+    static const QRegularExpression plainHover("^\\s*Q(?:Push|Tool)Button:(?:hover|pressed)\\s*$");
+    const QString textOnAccent = accent.lightness() > 140 ? QStringLiteral("#000000") : QStringLiteral("#ffffff");
+    const QColor over = dark ? accent.darker(110) : accent.lighter(110);
+
+    const auto body = [&](const QString &selector, QString text) {
+        const bool filled = fill.match(text).hasMatch();
+        if (plainHover.match(selector).hasMatch() && filled) {
+            text.replace(fill, QStringLiteral("background: rgba(128,128,128,50)")).remove(ink);
+            return text.remove(QRegularExpression("border(-color)?:[^;]*(?:#0067c0|#60cdff|#38bdf8)\\s*;?"));
+        }
+        // A coloured banner has texts and buttons of its own in it
+        if (selector.contains(QLatin1String("QWidget")) && !selector.contains(QLatin1String("Button")))
+            return text;
+        // A blue button without text is a colour to pick: that one stays blue
+        if (filled && !ink.match(text).hasMatch() && !selector.contains(':'))
+            return text;
+        if (filled)
+            text.replace(fill, "background: " + accent.name()).replace(ink, "color: " + textOnAccent);
+        text.replace(hoverFill, "background: " + over.name());
+        return text.replace(border, "\\1" + accent.name());
+    };
+    if (!sheet.contains('{'))
+        return body({}, sheet);
+    QString out;
+    qsizetype at = 0;
+    auto it = rule.globalMatch(sheet);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        out += sheet.mid(at, m.capturedStart() - at) + m.captured(1) + '{' + body(m.captured(1), m.captured(2)) + '}';
+        at = m.capturedEnd();
+    }
+    return out + sheet.mid(at);
 }
 
 QString dialogButtonQss(bool dark, const QColor &accent)

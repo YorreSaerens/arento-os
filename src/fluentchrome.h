@@ -1,4 +1,5 @@
 #pragma once
+#include <QColor>
 #include <QString>
 
 class QApplication;
@@ -15,6 +16,10 @@ namespace FluentChrome {
 void install(QApplication *app);
 void setDarkTheme(bool dark);
 bool isDarkTheme();
+
+// The sheet with its blue in the chosen accent colour, and text on it that stays readable.
+// Buttons without an own look turn light grey under the mouse instead of blue.
+QString accentSheet(const QString &sheet, bool dark, const QColor &accent);
 
 // Explicitly decorate a QDialog or QMenu (also called automatically by the global event filter)
 bool decorateDialog(QDialog *dlg, bool dark);

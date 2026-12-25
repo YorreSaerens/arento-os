@@ -377,11 +377,12 @@ void DeviceManagerApp::refreshDevices()
         QList<QPair<QString, QString>> disks;
         for (const QString &ln : out.split('\n', Qt::SkipEmptyParts)) {
             const QStringList p = ln.simplified().split(' ');
-            if (p.size() >= 3) {
-                const QString dev = "/dev/" + p.first();
+            if (p.size() >= 3 && p.at(p.size() - 2) != "0B") { // an empty card reader has no size
+                const QString model = p.mid(1, p.size() - 3).join(' ');
                 const QString size = p.at(p.size() - 2);
                 const QString type = p.last();
-                disks.append({dev + " (" + type + ")", "Grootte: " + size});
+                const QString name = type == "rom" ? QString("Cd/dvd-station") : QString("Schijf %1").arg(disks.size());
+                disks.append({model.isEmpty() ? name : model, "Grootte: " + size});
             }
         }
         self->populateCategory("Schijfstations", disks);

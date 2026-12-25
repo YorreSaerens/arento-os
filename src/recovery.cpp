@@ -1,3 +1,4 @@
+#include "uitranslate.h"
 #include "recovery.h"
 #include "security.h"
 #include "sysbackends.h"
@@ -103,15 +104,15 @@ UpdateCenterWidget::UpdateCenterWidget(bool dark, QWidget *parent)
     };
 
     vl->addWidget(makeLayerCard("Systeem en Arento Update", m_aptLbl));
-    vl->addWidget(makeLayerCard("Apps (Flathub / Flatpak)", m_fpLbl));
-    vl->addWidget(makeLayerCard("Firmware & BIOS (LVFS / fwupdmgr)", m_fwLbl));
+    vl->addWidget(makeLayerCard("Apps uit de Arento Store", m_fpLbl));
+    vl->addWidget(makeLayerCard("Firmware en BIOS", m_fwLbl));
 
     // Pre-update snapshot safety toggle
     auto *optCard = new QWidget(this);
     optCard->setObjectName("card");
     auto *ol = new QVBoxLayout(optCard);
     ol->setContentsMargins(16, 12, 16, 12);
-    auto *snapChk = new QCheckBox("Automatisch een herstelpunt (Timeshift-snapshot) maken vóór grote updates", optCard);
+    auto *snapChk = new QCheckBox("Automatisch een herstelpunt maken vóór grote updates", optCard);
     snapChk->setChecked(QSettings("Arento", "ArentoOS").value("update/autoSnapshot", true).toBool());
     connect(snapChk, &QCheckBox::toggled, this, [](bool on) {
         QSettings("Arento", "ArentoOS").setValue("update/autoSnapshot", on);
@@ -165,9 +166,9 @@ void UpdateCenterWidget::checkAllUpdates()
         *aptDone = true;
         aptP->deleteLater();
         if (!ok) {
-            m_aptLbl->setText("APT niet beschikbaar of controle mislukt.");
+            m_aptLbl->setText("De controle op systeemupdates is mislukt.");
         } else {
-            m_aptLbl->setText(cnt == 0 ? "Alle systeempakketten en kernel zijn up-to-date."
+            m_aptLbl->setText(cnt == 0 ? "Het systeem is up-to-date."
                                        : QString("%1 systeem-update(s) beschikbaar.").arg(cnt));
             *found += cnt;
             if (cnt > 0) m_instBtn->show();
@@ -191,7 +192,7 @@ void UpdateCenterWidget::checkAllUpdates()
         if (*fpDone) return;
         *fpDone = true;
         fpP->deleteLater();
-        if (!ok) m_fpLbl->setText("Flatpak niet beschikbaar op dit systeem.");
+        if (!ok) m_fpLbl->setText("Apps uit de Store zijn op deze pc niet beschikbaar.");
         else m_fpLbl->setText(cnt == 0 ? "Alle Flathub-apps zijn up-to-date."
                                        : QString("%1 app-update(s) beschikbaar via Flathub.").arg(cnt));
         if (ok) *found += cnt;
@@ -209,7 +210,7 @@ void UpdateCenterWidget::checkAllUpdates()
 
     // 3. Check LVFS firmware
     if (fwupdmgr.isEmpty()) {
-        m_fwLbl->setText("fwupd is niet geïnstalleerd: firmware wordt niet gecontroleerd.");
+        m_fwLbl->setText("Firmware wordt op deze pc niet gecontroleerd.");
         return;
     }
     m_fwLbl->setText("Firmware controleren...");
@@ -223,7 +224,7 @@ void UpdateCenterWidget::checkAllUpdates()
             m_fwLbl->setText("Geen firmware-updates beschikbaar voor deze hardware.");
         } else {
             m_fwFailed = true;
-            m_fwLbl->setText("De firmwarecontrole is mislukt (fwupdmgr get-updates).");
+            m_fwLbl->setText("De controle op firmware-updates is mislukt.");
         }
         completeOne();
     }, 30000);
@@ -253,7 +254,7 @@ void UpdateCenterWidget::installAllUpdates()
                 "-o", "Dpkg::Options::=--force-confdef",
                 "-o", "Dpkg::Options::=--force-confold",
                 "dist-upgrade", "-y"}, this, &out, 600000);
-    m_aptLbl->setText(aptOk ? "Systeempakketten en kernel bijgewerkt."
+    m_aptLbl->setText(aptOk ? "Het systeem is bijgewerkt."
                             : "Systeemupdate geannuleerd of mislukt.");
 
     // 3. Update Flatpaks in-app
@@ -263,7 +264,7 @@ void UpdateCenterWidget::installAllUpdates()
         if (*fpDone) return;
         *fpDone = true;
         fp->deleteLater();
-        m_fpLbl->setText(fpOk ? "Flathub-apps bijgewerkt." : "Flatpak-update niet uitgevoerd.");
+        m_fpLbl->setText(fpOk ? "Flathub-apps bijgewerkt." : "De apps zijn niet bijgewerkt.");
         m_bar->hide();
         m_instBtn->setEnabled(true);
         m_checkBtn->setEnabled(true);
@@ -335,7 +336,7 @@ RecoveryCenterWidget::RecoveryCenterWidget(bool dark, QWidget *parent)
     auto *sl = new QVBoxLayout(snapCard);
     sl->setContentsMargins(18, 16, 18, 16);
     sl->setSpacing(8);
-    sl->addWidget(new QLabel("<b style='font-size:15px;'>Systeemherstel &amp; Snapshots (Timeshift / Btrfs)</b>", snapCard));
+    sl->addWidget(new QLabel("<b style='font-size:15px;'>Systeemherstel</b>", snapCard));
     m_snapLbl = new QLabel("Controleren...", snapCard);
     m_snapLbl->setObjectName("cardMuted");
     m_snapLbl->setWordWrap(true);
@@ -369,7 +370,7 @@ RecoveryCenterWidget::RecoveryCenterWidget(bool dark, QWidget *parent)
     bl->setSpacing(8);
     bl->addWidget(new QLabel("<b style='font-size:15px;'>Bestandsgeschiedenis &amp; Back-up</b>", bakCard));
     const QString lastBak = QSettings("Arento", "ArentoOS").value("backup/lastRun", "Nog geen back-up gemaakt").toString();
-    m_backupLbl = new QLabel("Maak een kopie van Documenten, Afbeeldingen, Bureaublad, Muziek en Video's naar USB of NAS.\nLaatste back-up: " + lastBak, bakCard);
+    m_backupLbl = new QLabel("Maak een kopie van Documenten, Afbeeldingen, Bureaublad, Muziek en Video's naar USB of NAS.\n" + UiTranslate::text("Laatste back-up") + ": " + UiTranslate::text(lastBak), bakCard);
     m_backupLbl->setObjectName("cardMuted");
     m_backupLbl->setWordWrap(true);
     m_backupBar = new QProgressBar(bakCard);
@@ -418,7 +419,7 @@ void RecoveryCenterWidget::refreshSnapshots()
     if (QStandardPaths::findExecutable("timeshift").isEmpty()) {
         m_snapLbl->setText("Timeshift-snapshotservice klaar om te installeren — klik hieronder om automatische herstelpunten te activeren.");
     } else {
-        m_snapLbl->setText("Timeshift geïnstalleerd — klaar om herstelpunten aan te maken en terug te zetten.");
+        m_snapLbl->setText("Alles staat klaar — klaar om herstelpunten aan te maken en terug te zetten.");
     }
 }
 
@@ -464,7 +465,7 @@ void RecoveryCenterWidget::runFileBackup()
         if (err != QProcess::FailedToStart) return;
         proc->deleteLater();
         m_backupBar->hide();
-        m_backupLbl->setText("Back-up kon niet starten (rsync/cp niet gevonden).");
+        m_backupLbl->setText("De back-up kon niet starten.");
     });
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, proc, target](int code, QProcess::ExitStatus st) {
         proc->deleteLater();

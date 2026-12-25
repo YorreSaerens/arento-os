@@ -174,6 +174,8 @@ add_library(arento_core STATIC
     src/idlelock.h
     src/waylandidle.cpp
     src/waylandidle.h
+    src/waylandtoplevels.cpp
+    src/waylandtoplevels.h
     src/proapps.cpp
     src/proapps.h
     src/theme.h

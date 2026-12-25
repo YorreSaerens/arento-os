@@ -164,6 +164,10 @@ QList<DesktopAppEntry> searchApps(const QString &query, int maxResults)
 
 QIcon iconForApp(const DesktopAppEntry &app, int size)
 {
+    // Arento's own apps have an icon of their own, whatever the icon theme offers
+    static const QRegularExpression own("(?:^|/)arento\\s+--app=([\\w-]+)");
+    if (const auto m = own.match(app.execCmd); m.hasMatch())
+        return WinIcons::forAppId(m.captured(1), size);
     if (!app.iconName.isEmpty()) {
         // Only an absolute path is a file; a bare name must not match a file in the working directory
         if (QDir::isAbsolutePath(app.iconName) && QFile::exists(app.iconName))
@@ -886,7 +890,7 @@ QList<BuiltinAppEntry> builtinApps()
         {"contacts",      "Contacten",               "App",     "contacts adresboek"},
         {"mail",          "Mail & Agenda",           "App",     "mail email outlook agenda"},
         {"phonelink",     "Telefoonkoppeling",       "App",     "phone link telefoon"},
-        {"rdp",           "Extern bureaublad (RDP)", "App",     "remote desktop mstsc"},
+        {"rdp",           "Extern bureaublad", "App",     "remote desktop mstsc"},
         {"winver",        "Info over Arento OS",     "Systeem", "winver about versie"},
         {"eventviewer",   "Logboeken",               "Systeem", "event viewer logs"},
         {"devicemanager", "Apparaatbeheer",          "Systeem", "device manager hardware"},

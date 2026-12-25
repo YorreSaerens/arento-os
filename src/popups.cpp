@@ -1,4 +1,6 @@
 #include "popups.h"
+#include "theme.h"
+#include "fluentchrome.h"
 #include "uitranslate.h"
 #include "systemdepth.h"
 #include "displaybackend.h"
@@ -368,7 +370,7 @@ void bindSlider(QSlider *slider)
         if (!guard || guard->property("volGen").toInt() != gen) return;
         if (pct < 0) {
             guard->setEnabled(false);
-            guard->setToolTip("Geen audioserver bereikbaar (pactl/wpctl gaf geen volume terug)");
+            guard->setToolTip("Er is geen geluidsapparaat gevonden");
             return;
         }
         const QSignalBlocker block(guard);
@@ -524,7 +526,7 @@ QWidget *makeToggleRow(const QString &title, const QString &subtitle, bool initi
     auto applySw = [sw, stateLbl](bool on) {
         stateLbl->setText(on ? "Aan" : "Uit");
         sw->setStyleSheet(on
-            ? "QPushButton { background: #0067c0; border: none; border-radius: 11px; }"
+            ? QString("QPushButton { background: %1; border: none; border-radius: 11px; }").arg(ArentoTheme::tokens(FluentChrome::isDarkTheme()).accent.name())
             : "QPushButton { background: rgba(128,128,128,70); border: 1px solid rgba(128,128,128,170); border-radius: 11px; }");
     };
     applySw(initial);
@@ -1465,7 +1467,7 @@ void QuickSettingsPopup::fillBluetoothList(const QList<SysBackends::BluetoothDev
         if (++count >= 6) break;
     }
     if (count == 0) {
-        auto *lbl = new QLabel("Geen gekoppelde Bluetooth-apparaten gevonden (BlueZ D-Bus).", m_btListBox);
+        auto *lbl = new QLabel("Er zijn geen gekoppelde Bluetooth-apparaten.", m_btListBox);
         lbl->setWordWrap(true);
         lbl->setStyleSheet("color: #52525b; font-size: 12px; padding: 6px;");
         vl->addWidget(lbl);

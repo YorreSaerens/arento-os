@@ -4458,7 +4458,7 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
             menu.addAction(pinned.contains(path) ? "Losmaken van Snelle toegang" : "Aan Snelle toegang vastmaken",
                            this, [this, path] { togglePinFolder(path); });
             if (ExplorerExtras::isContextExtensionEnabled(QStringLiteral("smbshare"))) {
-                menu.addAction("Toegang verlenen tot (Netwerk delen via Samba)", this, [this, path, name = fi.fileName()] {
+                menu.addAction("Toegang verlenen tot", this, [this, path, name = fi.fileName()] {
                     QString err;
                     if (SysBackends::shareFolderSamba(path, name, &err))
                         m_status->setText("Map gedeeld op lokaal netwerk (Samba): " + name);
@@ -4469,7 +4469,7 @@ void Explorer::fillClassicContextMenu(QMenu *menuPtr, const QPersistentModelInde
         } else {
             menu.addAction("Openen met...", this, [this, path] { showOpenWithDialog(path); });
             if (fi.isExecutable() || lower.endsWith(".appimage") || lower.endsWith(".exe")) {
-                menu.addAction("Uitvoeren met krachtige GPU (dGPU / PRIME)", this, [this, path] {
+                menu.addAction("Uitvoeren met krachtige grafische kaart", this, [this, path] {
                     HardwarePro::launchWithDedicatedGpu(path);
                     m_status->setText("Gestart met dedicated GPU: " + QFileInfo(path).fileName());
                 });

@@ -19,21 +19,28 @@
 <context>
     <name>ArentoShell</name>
     <message><source>%1 apparaat/apparaten</source><translation>%1 device(s)</translation></message>
+    <message><source>%1 bijgewerkt</source><translation>%1 updated</translation></message>
+    <message><source>%1 dagen</source><translation>%1 days</translation></message>
     <message><source>%1 foto's</source><translation>%1 photos</translation></message>
     <message><source>%1 GB beschikbaar (%2%)</source><translation>%1 GB available (%2%)</translation></message>
     <message><source>%1 GB gebruikt</source><translation>%1 GB used</translation></message>
     <message><source>%1 GB gebruikt   •   %2 GB beschikbaar (%3%)</source><translation>%1 GB used   •   %2 GB available (%3%)</translation></message>
+    <message><source>%1 geïnstalleerd</source><translation>%1 installed</translation></message>
     <message><source>%1 items</source><translation>%1 items</translation></message>
     <message><source>%1 min. geleden</source><translation>%1 min ago</translation></message>
     <message><source>%1 minuten</source><translation>%1 minutes</translation></message>
     <message><source>%1 of server.local</source><translation>%1 or server.local</translation></message>
     <message><source>%1 PCI-hardwareapparaat/apparaten gedetecteerd.</source><translation>%1 PCI hardware device(s) detected.</translation></message>
+    <message><source>%1 seconden</source><translation>%1 seconds</translation></message>
     <message><source>%1 tekens</source><translation>%1 characters</translation></message>
     <message><source>%1 update(s) beschikbaar</source><translation>%1 update(s) available</translation></message>
     <message><source>%1 update(s) gevonden</source><translation>%1 update(s) found</translation></message>
     <message><source>%1 updates beschikbaar</source><translation>%1 updates available</translation></message>
     <message><source>%1 van %2 gebeurtenissen weergegeven</source><translation>Showing %1 of %2 events</translation></message>
     <message><source>%1 van %2 services weergegeven</source><translation>Showing %1 of %2 services</translation></message>
+    <message><source>%1 verwijderd</source><translation>%1 removed</translation></message>
+    <message><source>%1 week</source><translation>%1 week</translation></message>
+    <message><source>%1% (aanbevolen)</source><translation>%1% (recommended)</translation></message>
     <message><source>%1% GRATIS &amp; OPEN SOURCE</source><translation>%1% FREE &amp; OPEN SOURCE</translation></message>
     <message><source>%1% Lokaal</source><translation>%1% local</translation></message>
     <message><source>%1% Lokaal • Privacy-first</source><translation>%1% local • Privacy first</translation></message>
@@ -46,7 +53,7 @@
     <message><source>+ Lokaal bestand</source><translation>+ Local file</translation></message>
     <message><source>+ Map</source><translation>+ Folder</translation></message>
     <message><source>+ Nieuw bureaublad</source><translation>+ New desktop</translation></message>
-    <message><source>+ Nieuwe gebruiker aanmaken (AccountsService)</source><translation>+ Create new user (AccountsService)</translation></message>
+    <message><source>+ Nieuwe gebruiker toevoegen</source><translation>+ Add new user</translation></message>
     <message><source>+ VPN importeren</source><translation>+ Import VPN</translation></message>
     <message><source>+ VPN toevoegen</source><translation>+ Add VPN</translation></message>
     <message><source>+ Widget toevoegen</source><translation>+ Add widget</translation></message>
@@ -88,13 +95,13 @@
     <message><source>Achtergrondafbeelding, kleur, Bloom-wallpaper</source><translation>Background picture, colour, Bloom wallpaper</translation></message>
     <message><source>Actie</source><translation>Action</translation></message>
     <message><source>Actief</source><translation>Active</translation></message>
-    <message><source>Actief kernel-stuurprogramma:</source><translation>Active kernel driver:</translation></message>
+    <message><source>Actief stuurprogramma:</source><translation>Active driver:</translation></message>
     <message><source>Actief — Gratis open-source (GNU GPLv%1)</source><translation>Active — Free open source (GNU GPLv%1)</translation></message>
     <message><source>Actief: AppArmor Kernel-beveiliging</source><translation>Active: AppArmor kernel protection</translation></message>
     <message><source>Acties</source><translation>Actions</translation></message>
     <message><source>Actieve audiostreams ophalen...</source><translation>Retrieving active audio streams...</translation></message>
     <message><source>Actieve feed:</source><translation>Active feed:</translation></message>
-    <message><source>Actieve systeem-locale (LANG)</source><translation>Active system locale (LANG)</translation></message>
+    <message><source>Actieve taalinstelling</source><translation>Active language setting</translation></message>
     <message><source>Actieve verbinding:</source><translation>Active connection:</translation></message>
     <message><source>Activering</source><translation>Activation</translation></message>
     <message><source>Activeringsstatus</source><translation>Activation status</translation></message>
@@ -154,19 +161,22 @@
     <message><source>Als hoofdbeeldscherm instellen</source><translation>Make this the main display</translation></message>
     <message><source>Als je je scherm deelt</source><translation>When you share your screen</translation></message>
     <message><source>Als pad kopiëren</source><translation>Copy as path</translation></message>
+    <message><source>Altijd (alleen iconen)</source><translation>Always (icons only)</translation></message>
     <message><source>Altijd deze app gebruiken voor dit bestandstype</source><translation>Always use this app for this file type</translation></message>
     <message><source>Altijd op voorgrond</source><translation>Always on top</translation></message>
     <message><source>Ander pictogram</source><translation>Other icon</translation></message>
     <message><source>Andere gebruikers</source><translation>Other users</translation></message>
     <message><source>Andere kleur...</source><translation>Other colour...</translation></message>
     <message><source>Andere systeemvakpictogrammen</source><translation>Other system tray icons</translation></message>
+    <message><source>Animaties en vervagingseffecten in Arento OS</source><translation>Animations and blur effects in Arento OS</translation></message>
     <message><source>Annuleren</source><translation>Cancel</translation></message>
     <message><source>Antraciet</source><translation>Anthracite</translation></message>
     <message><source>App</source><translation>App</translation></message>
-    <message><source>App-beveiliging &amp; Sandboxing</source><translation>App security &amp; sandboxing</translation></message>
+    <message><source>App-beveiliging</source><translation>App security</translation></message>
     <message><source>App-geschiedenis</source><translation>App history</translation></message>
     <message><source>App-instellingen</source><translation>App settings</translation></message>
     <message><source>App-machtigingen</source><translation>App permissions</translation></message>
+    <message><source>App-machtigingen beheren</source><translation>Manage app permissions</translation></message>
     <message><source>Apparaat</source><translation>Device</translation></message>
     <message><source>Apparaat toevoegen</source><translation>Add device</translation></message>
     <message><source>Apparaatbeheer</source><translation>Device Manager</translation></message>
@@ -180,10 +190,15 @@
     <message><source>Apparaten vernieuwen</source><translation>Refresh devices</translation></message>
     <message><source>Apps</source><translation>Apps</translation></message>
     <message><source>Apps &amp;amp; Systeem</source><translation>Apps &amp;amp; system</translation></message>
-    <message><source>Apps (Flathub / Flatpak)</source><translation>Apps (Flathub / Flatpak)</translation></message>
     <message><source>Apps die automatisch worden gestart wanneer u zich aanmeldt</source><translation>Apps that start automatically when you sign in</translation></message>
+    <message><source>Apps elke dag automatisch bijwerken (niet via een verbinding met datalimiet)</source><translation>Update apps automatically every day (not on a metered connection)</translation></message>
+    <message><source>Apps mogen je locatie gebruiken. Arento zelf doet dat niet: Weer gebruikt de stad die je invult.</source><translation>Apps may use your location. Arento itself does not: Weather uses the city you enter.</translation></message>
     <message><source>Apps op uw pc weergeven en beheren</source><translation>View and manage apps on your PC</translation></message>
+    <message><source>Apps uit de Arento Store</source><translation>Apps from the Arento Store</translation></message>
+    <message><source>Apps uit de Store zijn afgeschermd. De extra bescherming van het systeem staat uit.</source><translation>Store apps are kept separate. The system's extra protection is off.</translation></message>
+    <message><source>Apps uit de Store zijn op deze pc niet beschikbaar.</source><translation>Store apps are not available on this PC.</translation></message>
     <message><source>Apps voor websites</source><translation>Apps for websites</translation></message>
+    <message><source>Apps zijn van elkaar en van het systeem afgeschermd.</source><translation>Apps are kept separate from each other and from the system.</translation></message>
     <message><source>Apps zoeken</source><translation>Search apps</translation></message>
     <message><source>Apps zoeken...</source><translation>Search apps...</translation></message>
     <message><source>Arabisch (RTL)</source><translation>Arabic (RTL)</translation></message>
@@ -203,9 +218,10 @@
     <message><source>Arento Licht</source><translation>Arento Light</translation></message>
     <message><source>Arento Mediaspeler</source><translation>Arento Media Player</translation></message>
     <message><source>Arento OS afsluiten</source><translation>Shut down Arento OS</translation></message>
-    <message><source>Arento OS installeert GRUB op UEFI en detecteert Windows Boot Manager automatisch (os-prober).</source><translation>Arento OS installs GRUB on UEFI and detects Windows Boot Manager automatically (os-prober).</translation></message>
     <message><source>Arento OS is altijd gratis (GNU GPLv%1)</source><translation>Arento OS is always free (GNU GPLv%1)</translation></message>
+    <message><source>Arento OS is geactiveerd: gratis en open source</source><translation>Arento OS is activated: free and open source</translation></message>
     <message><source>Arento OS tekstgrootte</source><translation>Arento OS text size</translation></message>
+    <message><source>Arento OS vindt Windows zelf. Bij het opstarten kies je welk systeem start.</source><translation>Arento OS finds Windows by itself. You choose which system starts at startup.</translation></message>
     <message><source>Arento OS-specificaties</source><translation>Arento OS specifications</translation></message>
     <message><source>Arento Spotlight (Dagelijkse HD-foto)</source><translation>Arento Spotlight (daily HD photo)</translation></message>
     <message><source>Arento Store op het bureaublad weergeven</source><translation>Show Arento Store on the desktop</translation></message>
@@ -221,18 +237,20 @@
     <message><source>Auteur</source><translation>Author</translation></message>
     <message><source>Auteur &amp; Licentie</source><translation>Author &amp; licence</translation></message>
     <message><source>Automatisch</source><translation>Automatic</translation></message>
-    <message><source>Automatisch DirectX %1/%2/%3/%4 vertalen voor Windows .exe games</source><translation>Automatically translate DirectX %1/%2/%3/%4 for Windows .exe games</translation></message>
-    <message><source>Automatisch een herstelpunt (Timeshift-snapshot) maken vóór grote updates</source><translation>Automatically create a restore point (Timeshift snapshot) before large updates</translation></message>
+    <message><source>Automatisch (via je provider)</source><translation>Automatic (from your provider)</translation></message>
+    <message><source>Automatisch een herstelpunt maken vóór grote updates</source><translation>Create a restore point automatically before major updates</translation></message>
     <message><source>Automatisch Opslaggevoel-schema</source><translation>Automatic Storage Sense schedule</translation></message>
     <message><source>Automatisch verbinden</source><translation>Connect automatically</translation></message>
     <message><source>Autostart aan</source><translation>Autostart on</translation></message>
     <message><source>Autostart uit</source><translation>Autostart off</translation></message>
     <message><source>Badges weergeven in taakbalk-apps</source><translation>Show badges on taskbar apps</translation></message>
     <message><source>Balans &amp; luidsprekertest</source><translation>Balance &amp; speaker test</translation></message>
+    <message><source>Basisschijf</source><translation>Basic disk</translation></message>
     <message><source>Batch-hernoemen (PowerRename)...</source><translation>Batch rename (PowerRename)...</translation></message>
     <message><source>Beantwoorden</source><translation>Reply</translation></message>
     <message><source>Bedrijfs- en schoolnetwerk</source><translation>Work and school network</translation></message>
     <message><source>Beelden per seconde</source><translation>Frames per second</translation></message>
+    <message><source>Beelden per seconde en de temperatuur van processor en grafische kaart</source><translation>Frames per second and the temperature of the processor and graphics card</translation></message>
     <message><source>Beelden per seconde meten</source><translation>Measure frames per second</translation></message>
     <message><source>Beeldscherm</source><translation>Display</translation></message>
     <message><source>Beeldscherm %1</source><translation>Display %1</translation></message>
@@ -241,11 +259,12 @@
     <message><source>Beeldschermresolutie</source><translation>Display resolution</translation></message>
     <message><source>Beeldschermstand</source><translation>Display orientation</translation></message>
     <message><source>Begintijd</source><translation>Start time</translation></message>
-    <message><source>Beheer firewall, ClamAV-scans, LUKS%1-versleuteling en GPU-drivers.</source><translation>Manage the firewall, ClamAV scans, LUKS%1 encryption and GPU drivers.</translation></message>
+    <message><source>Beheer je firewall, virusscanner, versleuteling en stuurprogramma's.</source><translation>Manage your firewall, virus scanner, encryption and drivers.</translation></message>
     <message><source>Beheerder</source><translation>Administrator</translation></message>
     <message><source>Beheren welke apps acties kunnen aanbevelen</source><translation>Manage which apps can suggest actions</translation></message>
     <message><source>Bekabelde netwerkkaart</source><translation>Wired network card</translation></message>
     <message><source>Bekende netwerken</source><translation>Known networks</translation></message>
+    <message><source>Bekijk en bedien een andere pc vanaf deze computer.</source><translation>View and control another PC from this computer.</translation></message>
     <message><source>België (AZERTY)</source><translation>Belgium (AZERTY)</translation></message>
     <message><source>Bericht</source><translation>Message</translation></message>
     <message><source>Bericht versturen</source><translation>Send message</translation></message>
@@ -267,9 +286,11 @@
     <message><source>Bestandsmap</source><translation>File folder</translation></message>
     <message><source>Bestandssysteem</source><translation>File system</translation></message>
     <message><source>Bestandstype</source><translation>File type</translation></message>
+    <message><source>Betere prestaties in Windows-spellen</source><translation>Better performance in Windows games</translation></message>
     <message><source>Beveiliging</source><translation>Security</translation></message>
     <message><source>Beveiliging openen</source><translation>Open Security</translation></message>
     <message><source>Beveiligingschip (TPM): Gedetecteerd</source><translation>Security chip (TPM): detected</translation></message>
+    <message><source>Beveiligingschip (TPM): Niet gedetecteerd</source><translation>Security chip (TPM): Not detected</translation></message>
     <message><source>Beveiligingschip (TPM): Niet gedetecteerd (virtuele machine)</source><translation>Security chip (TPM): not detected (virtual machine)</translation></message>
     <message><source>Bewaar welke apps je hebt en installeer ze op een andere pc</source><translation>Save which apps you have and install them on another PC</translation></message>
     <message><source>Bewaart automatisch oudere versies van je bestanden op een ander station. Terugzetten kan via Eigenschappen, Vorige versies.</source><translation>Automatically keeps older versions of your files on another drive. Restore them from Properties, Previous versions.</translation></message>
@@ -279,7 +300,6 @@
     <message><source>Bij een app op volledig scherm</source><translation>When an app is full screen</translation></message>
     <message><source>Bij meerdere beeldschermen taakbalk-apps weergeven op</source><translation>With multiple displays, show taskbar apps on</translation></message>
     <message><source>Bij Toegankelijkheid</source><translation>Under Accessibility</translation></message>
-    <message><source>Bij Windows-games, met het pakket mangohud. Na het spelen staat het gemiddelde en de laagste %1 procent hier.</source><translation>For Windows games, with the mangohud package. After playing, the average and the lowest %1 percent are shown here.</translation></message>
     <message><source>Bijlage toevoegen</source><translation>Add attachment</translation></message>
     <message><source>bijv. Kantoor-PC</source><translation>e.g. Office-PC</translation></message>
     <message><source>Binnenkomend verkeer op een poort toestaan of blokkeren</source><translation>Allow or block incoming traffic on a port</translation></message>
@@ -318,6 +338,7 @@
     <message><source>Camera's</source><translation>Cameras</translation></message>
     <message><source>Camera, microfoon, locatie, meldingen en bestanden per app</source><translation>Camera, microphone, location, notifications and files per app</translation></message>
     <message><source>Categorie:</source><translation>Category:</translation></message>
+    <message><source>Cd/dvd-station</source><translation>CD/DVD drive</translation></message>
     <message><source>Chinees (Pinyin)</source><translation>Chinese (Pinyin)</translation></message>
     <message><source>Compacte taakbalk (%1 px)</source><translation>Compact taskbar (%1 px)</translation></message>
     <message><source>Comprimeren</source><translation>Compress</translation></message>
@@ -327,13 +348,14 @@
     <message><source>Computerbeheer</source><translation>Computer Management</translation></message>
     <message><source>Configuratie-editor</source><translation>Configuration editor</translation></message>
     <message><source>Configuratie-editor openen</source><translation>Open configuration editor</translation></message>
-    <message><source>Contactdetails (CardDAV / vCard)</source><translation>Contact details (CardDAV / vCard)</translation></message>
+    <message><source>Contactdetails</source><translation>Contact details</translation></message>
     <message><source>Contacten</source><translation>Contacts</translation></message>
     <message><source>Contacts</source><translation>Contacts</translation></message>
     <message><source>Contextmenu aanpassen...</source><translation>Customise context menu...</translation></message>
     <message><source>Contrastthema's</source><translation>Contrast themes</translation></message>
     <message><source>Controleer je internetverbinding.</source><translation>Check your internet connection.</translation></message>
     <message><source>Controleren</source><translation>Check</translation></message>
+    <message><source>Controleren op beschikbare updates...</source><translation>Checking for available updates...</translation></message>
     <message><source>Controleren op updates</source><translation>Check for updates</translation></message>
     <message><source>Controleren...</source><translation>Checking...</translation></message>
     <message><source>Controleren…</source><translation>Checking…</translation></message>
@@ -342,27 +364,41 @@
     <message><source>CPU-gebruik: %1%</source><translation>CPU usage: %1%</translation></message>
     <message><source>Crash-rapportage</source><translation>Crash Reporter</translation></message>
     <message><source>Creatief</source><translation>Creative</translation></message>
-    <message><source>CUPS Printerbeheer openen in browser</source><translation>Open CUPS printer management in the browser</translation></message>
     <message><source>Cursief (Ctrl+I)</source><translation>Italic (Ctrl+I)</translation></message>
-    <message><source>Datalimiet &amp;amp; Privé-DNS (DNS-over-TLS)</source><translation>Data limit &amp;amp; private DNS (DNS-over-TLS)</translation></message>
+    <message><source>Datalimiet en privé-DNS</source><translation>Data limit and private DNS</translation></message>
     <message><source>Datum en tijd</source><translation>Date &amp; time</translation></message>
     <message><source>Datum, tijd en meldingen</source><translation>Date, time and notifications</translation></message>
     <message><source>Datum, tijd, getallen en valuta in apps. Geldt nadat je je opnieuw hebt aangemeld</source><translation>Date, time, numbers and currency in apps. Applies after you sign in again</translation></message>
     <message><source>De aanwijzer gaat verder als je de muis sneller beweegt</source><translation>The pointer moves further when you move the mouse faster</translation></message>
+    <message><source>De apps zijn niet bijgewerkt.</source><translation>The apps were not updated.</translation></message>
+    <message><source>De back-up kon niet starten.</source><translation>The backup could not start.</translation></message>
     <message><source>De beste Open-Source apps voor Arento OS</source><translation>The best open-source apps for Arento OS</translation></message>
     <message><source>De Camera-app toegang geven tot de webcam</source><translation>Give the Camera app access to the webcam</translation></message>
-    <message><source>De grootte van tekst, apps en andere items wijzigen (HiDPI)</source><translation>Change the size of text, apps and other items (HiDPI)</translation></message>
+    <message><source>De controle op firmware-updates is mislukt.</source><translation>Checking for firmware updates failed.</translation></message>
+    <message><source>De controle op systeemupdates is mislukt.</source><translation>Checking for system updates failed.</translation></message>
+    <message><source>De firewall is nog niet geïnstalleerd.</source><translation>The firewall is not installed yet.</translation></message>
+    <message><source>De firewall staat aan.</source><translation>The firewall is on.</translation></message>
+    <message><source>De gezondheid kan op deze pc niet worden gelezen.</source><translation>Drive health cannot be read on this PC.</translation></message>
+    <message><source>De grafische kaart gebruiken om video af te spelen, als dat kan</source><translation>Use the graphics card to play video when possible</translation></message>
+    <message><source>De grootte van tekst, apps en andere items wijzigen</source><translation>Change the size of text, apps and other items</translation></message>
+    <message><source>De installatie kon niet starten.</source><translation>The installation could not start.</translation></message>
+    <message><source>De instelling kon niet worden opgeslagen.</source><translation>The setting could not be saved.</translation></message>
     <message><source>De kaart kan niet worden geladen.</source><translation>The map can't be loaded.</translation></message>
     <message><source>De map Bureaublad openen</source><translation>Open the Desktop folder</translation></message>
     <message><source>De muisaanwijzer bewegen met het numerieke toetsenblok, met Num Lock uit</source><translation>Move the mouse pointer with the numeric keypad, with Num Lock off</translation></message>
+    <message><source>De onderdelen worden op de achtergrond geïnstalleerd...</source><translation>The components are being installed in the background...</translation></message>
     <message><source>De pc met je stem bedienen: 'toon nummers', een cijfer, 'klik', 'scroll omlaag', 'typ ...', 'druk op enter', 'stop met luisteren'. Alles blijft op deze pc.</source><translation>Control the PC with your voice: 'toon nummers', a number, 'klik', 'scroll omlaag', 'typ ...', 'druk op enter', 'stop met luisteren'. The commands are in Dutch. Everything stays on this PC.</translation></message>
+    <message><source>De persoonlijke kluis is op deze pc nog niet geïnstalleerd</source><translation>The personal vault is not installed on this PC yet</translation></message>
     <message><source>De rand van het actieve venster krijgt je accentkleur. Geldt voor vensters met een gewone titelbalk.</source><translation>The border of the active window gets your accent colour. Applies to windows with a regular title bar.</translation></message>
     <message><source>De regels lezen vraagt het wachtwoord van een beheerder</source><translation>Reading the rules requires an administrator password</translation></message>
     <message><source>De tekst staat op het klembord.</source><translation>The text is on the clipboard.</translation></message>
+    <message><source>De verbinding kon niet worden gestart.</source><translation>The connection could not be started.</translation></message>
+    <message><source>De virusscanner staat klaar. %1 bestand(en) in quarantaine.</source><translation>The virus scanner is ready. %1 file(s) in quarantine.</translation></message>
     <message><source>Deel je internetverbinding en scan de QR-code met je smartphone.</source><translation>Share your internet connection and scan the QR code with your smartphone.</translation></message>
     <message><source>Deel je internetverbinding met scanbare Wi-Fi QR-code</source><translation>Share your internet connection with a scannable Wi-Fi QR code</translation></message>
     <message><source>Deel je scherm direct op in %1, %2 of %3 vensters met %4 klik.</source><translation>Split your screen into %1, %2 or %3 windows with %4 click.</translation></message>
     <message><source>Delen</source><translation>Share</translation></message>
+    <message><source>Delen in netwerk</source><translation>Share on network</translation></message>
     <message><source>Delen stoppen</source><translation>Stop sharing</translation></message>
     <message><source>Delen...</source><translation>Share...</translation></message>
     <message><source>Dempen</source><translation>Mute</translation></message>
@@ -370,11 +406,12 @@
     <message><source>Detailvenster</source><translation>Details pane</translation></message>
     <message><source>Detecteert automatisch je grafische kaart (NVIDIA/AMD/Intel), Wi-Fi, audio en printers voor %1-klik stuurprogramma-installatie.</source><translation>Automatically detects your graphics card (NVIDIA/AMD/Intel), Wi-Fi, audio and printers for %1-click driver installation.</translation></message>
     <message><source>Deze computer heeft geen Bluetooth. Sluit een Bluetooth-adapter aan op een usb-poort en probeer het opnieuw.</source><translation>This computer has no Bluetooth. Plug a Bluetooth adapter into a USB port and try again.</translation></message>
+    <message><source>Deze instellingen werken alleen in de gewone sessie</source><translation>These settings only work in the regular session</translation></message>
     <message><source>Deze pc</source><translation>This PC</translation></message>
+    <message><source>Deze pc gebruikt een ander opstartprogramma</source><translation>This PC uses a different boot loader</translation></message>
     <message><source>Deze pc heeft geen UEFI</source><translation>This PC has no UEFI</translation></message>
     <message><source>Deze pc op het bureaublad weergeven</source><translation>Show This PC on the desktop</translation></message>
     <message><source>Deze pc opnieuw instellen (Fabrieksinstellingen)</source><translation>Reset this PC (factory settings)</translation></message>
-    <message><source>Deze pc start niet met GRUB</source><translation>This PC does not start with GRUB</translation></message>
     <message><source>Dezelfde toets snel na elkaar telt één keer</source><translation>The same key pressed quickly in succession counts once</translation></message>
     <message><source>Diavoorstelling</source><translation>Slideshow</translation></message>
     <message><source>Dieppaars</source><translation>Deep purple</translation></message>
@@ -397,10 +434,11 @@
     <message><source>Donkere modus</source><translation>Dark mode</translation></message>
     <message><source>Donkerrood</source><translation>Dark red</translation></message>
     <message><source>Doorhalen (Ctrl+T)</source><translation>Strikethrough (Ctrl+T)</translation></message>
+    <message><source>Doorzichtigheid van vensters</source><translation>Window transparency</translation></message>
     <message><source>Downloaden</source><translation>Download</translation></message>
     <message><source>Downloads</source><translation>Downloads</translation></message>
+    <message><source>Downloads scannen...</source><translation>Scanning Downloads...</translation></message>
     <message><source>Draadloos beeldscherm</source><translation>Wireless display</translation></message>
-    <message><source>Draai Windows .exe-apps en games via Wine/DXVK</source><translation>Run Windows .exe apps and games through Wine/DXVK</translation></message>
     <message><source>Draaien (%1° rechtsom)</source><translation>Rotate (%1° clockwise)</translation></message>
     <message><source>Draaivergrendeling</source><translation>Rotation lock</translation></message>
     <message><source>Druk kort op Ctrl om te zien waar de aanwijzer staat</source><translation>Press Ctrl briefly to see where the pointer is</translation></message>
@@ -429,6 +467,7 @@
     <message><source>Een nieuw tabblad openen</source><translation>Open a new tab</translation></message>
     <message><source>Een passende grootte kiezen voor je bureaubladafbeelding</source><translation>Choose a size that fits your desktop picture</translation></message>
     <message><source>Een programma of opdracht op vaste tijden starten</source><translation>Start a program or command at fixed times</translation></message>
+    <message><source>Een taalmodel downloaden om Arento AI te gebruiken</source><translation>Download a language model to use Arento AI</translation></message>
     <message><source>Een toets telt pas als je die even ingedrukt houdt</source><translation>A key only counts when you hold it for a moment</translation></message>
     <message><source>Een uitgeschakeld apparaat werkt weer na inschakelen, opnieuw aansluiten of herstarten.</source><translation>A disabled device works again after turning it on, reconnecting or restarting.</translation></message>
     <message><source>Een usb-station versleutelen</source><translation>Encrypt a USB drive</translation></message>
@@ -451,25 +490,40 @@
     <message><source>Energiemodus</source><translation>Power mode</translation></message>
     <message><source>Enkele tik als linker muisklik</source><translation>Single tap as left click</translation></message>
     <message><source>Equalizer</source><translation>Equaliser</translation></message>
+    <message><source>Er is geen actieve verbinding.</source><translation>There is no active connection.</translation></message>
     <message><source>Er is geen camera gevonden.</source><translation>No camera was found.</translation></message>
+    <message><source>Er is geen gamecontroller verbonden</source><translation>No game controller is connected</translation></message>
+    <message><source>Er is geen geluidsapparaat gevonden</source><translation>No sound device was found</translation></message>
+    <message><source>Er is geen ondersteuning voor een tekentablet geïnstalleerd</source><translation>Support for a drawing tablet is not installed</translation></message>
     <message><source>Er is geen Thunderbolt-apparaat aangesloten</source><translation>No Thunderbolt device is connected</translation></message>
+    <message><source>Er is geen USB-apparaat aangesloten</source><translation>No USB device is connected</translation></message>
     <message><source>Er is niets aangesloten</source><translation>Nothing is connected</translation></message>
-    <message><source>Er is nog geen virusscanner. Kies 'Snelle scan' om ClamAV te installeren.</source><translation>There is no virus scanner yet. Choose 'Quick scan' to install ClamAV.</translation></message>
+    <message><source>Er is nog geen printer toegevoegd</source><translation>No printer has been added yet</translation></message>
+    <message><source>Er is nog geen spraakherkenning geïnstalleerd. Je vindt ze ook nog niet in de Store.</source><translation>Speech recognition is not installed yet. It is not in the Store yet either.</translation></message>
+    <message><source>Er is nog geen virusscanner.</source><translation>There is no virus scanner yet.</translation></message>
+    <message><source>Er is nog geen virusscanner. Kies 'Snelle scan' om er een te installeren.</source><translation>There is no virus scanner yet. Choose 'Quick scan' to install one.</translation></message>
+    <message><source>Er is nog geen VPN toegevoegd.</source><translation>No VPN has been added yet.</translation></message>
     <message><source>Er speelt nu geen app geluid af. Start een game of muziek om per app een apparaat te kiezen.</source><translation>No app is playing sound right now. Start a game or music to choose a device per app.</translation></message>
     <message><source>Er staan geen bestanden in quarantaine</source><translation>There are no files in quarantine</translation></message>
     <message><source>Er wacht niets op afdrukken</source><translation>Nothing is waiting to be printed</translation></message>
+    <message><source>Er worden geen gebruiksgegevens verzameld of verzonden</source><translation>No usage data is collected or sent</translation></message>
+    <message><source>Er zijn geen gekoppelde Bluetooth-apparaten.</source><translation>There are no paired Bluetooth devices.</translation></message>
     <message><source>Er zijn nog geen apps uit de Arento Store. Apps die je daar installeert, kun je hier toegang geven tot je camera, microfoon, locatie en bestanden.</source><translation>There are no apps from the Arento Store yet. Here you can give the apps you install there access to your camera, microphone, location and files.</translation></message>
+    <message><source>Er zijn nog geen bekabelde of draadloze netwerken opgeslagen.</source><translation>No wired or wireless networks have been saved yet.</translation></message>
+    <message><source>Ethernet</source><translation>Ethernet</translation></message>
     <message><source>Ethernet / Wi-Fi</source><translation>Ethernet / Wi-Fi</translation></message>
+    <message><source>Experimenteel. Bluetooth start opnieuw, verbindingen vallen even weg.</source><translation>Experimental. Bluetooth restarts and connections drop for a moment.</translation></message>
     <message><source>Exporteren</source><translation>Export</translation></message>
     <message><source>Exporteren...</source><translation>Export...</translation></message>
     <message><source>Exporteren…</source><translation>Export…</translation></message>
     <message><source>Extern Bureaublad</source><translation>Remote Desktop</translation></message>
-    <message><source>Extern Bureaublad (RDP / VNC / RustDesk)</source><translation>Remote Desktop (RDP / VNC / RustDesk)</translation></message>
-    <message><source>Extern bureaublad (RDP)</source><translation>Remote Desktop (RDP)</translation></message>
-    <message><source>Externe bureaubladverbinding (RDP)</source><translation>Remote Desktop Connection (RDP)</translation></message>
+    <message><source>Extern bureaublad</source><translation>Remote Desktop</translation></message>
+    <message><source>Externe bureaubladverbinding</source><translation>Remote Desktop Connection</translation></message>
     <message><source>Extra grote pictogrammen</source><translation>Extra large icons</translation></message>
     <message><source>Extra klok %1</source><translation>Extra clock %1</translation></message>
     <message><source>Extra klokken</source><translation>Extra clocks</translation></message>
+    <message><source>Extra ondersteuning voor games gebruiken (aanbevolen)</source><translation>Use extra support for games (recommended)</translation></message>
+    <message><source>Extra ondersteuning voor games is niet geïnstalleerd</source><translation>Extra support for games is not installed</translation></message>
     <message><source>Favorieten</source><translation>Favourites</translation></message>
     <message><source>Feedback wordt nooit zonder jouw toestemming verstuurd.</source><translation>Feedback is never sent without your permission.</translation></message>
     <message><source>Feedback-hub</source><translation>Feedback Hub</translation></message>
@@ -479,19 +533,24 @@
     <message><source>Filter service...</source><translation>Filter services...</translation></message>
     <message><source>Filteren</source><translation>Filter</translation></message>
     <message><source>Filters wissen</source><translation>Clear filters</translation></message>
-    <message><source>Filtert achtergrondgeluid weg met een neurale RNNoise LADSPA-keten op %1 kHz</source><translation>Filters out background noise with a neural RNNoise LADSPA chain at %1 kHz</translation></message>
+    <message><source>Filtert achtergrondgeluid zoals ventilatoren en getyp weg</source><translation>Filters out background noise such as fans and typing</translation></message>
     <message><source>Filtertoetsen</source><translation>Filter keys</translation></message>
+    <message><source>Firefox is niet geïnstalleerd.</source><translation>Firefox is not installed.</translation></message>
+    <message><source>Firewall</source><translation>Firewall</translation></message>
     <message><source>Firewall &amp; Netwerkbeveiliging</source><translation>Firewall &amp; network protection</translation></message>
-    <message><source>Firewall (UFW)</source><translation>Firewall (UFW)</translation></message>
     <message><source>Firewall in- of uitschakelen</source><translation>Turn firewall on or off</translation></message>
+    <message><source>Firewall inschakelen</source><translation>Turn on firewall</translation></message>
+    <message><source>Firewall uitschakelen</source><translation>Turn off firewall</translation></message>
     <message><source>Firewall, virusscanner en schijfversleuteling</source><translation>Firewall, virus scanner and disk encryption</translation></message>
     <message><source>Firewallregels</source><translation>Firewall rules</translation></message>
     <message><source>Firmware</source><translation>Firmware</translation></message>
-    <message><source>Firmware &amp; BIOS (LVFS / fwupdmgr)</source><translation>Firmware &amp; BIOS (LVFS / fwupdmgr)</translation></message>
-    <message><source>Firmware-updates (fwupd)</source><translation>Firmware updates (fwupd)</translation></message>
+    <message><source>Firmware en BIOS</source><translation>Firmware and BIOS</translation></message>
+    <message><source>Firmware wordt op deze pc niet gecontroleerd.</source><translation>Firmware is not checked on this PC.</translation></message>
+    <message><source>Firmware-updates</source><translation>Firmware updates</translation></message>
+    <message><source>Firmware-updates controleren...</source><translation>Checking for firmware updates...</translation></message>
+    <message><source>Firmware-updates zijn op deze pc nog niet geïnstalleerd</source><translation>Firmware updates are not installed on this PC yet</translation></message>
     <message><source>Firmwarepakket</source><translation>Firmware package</translation></message>
     <message><source>Flatpak App-sandboxing actief</source><translation>Flatpak app sandboxing active</translation></message>
-    <message><source>Flatpak-permissies beheren</source><translation>Manage Flatpak permissions</translation></message>
     <message><source>Focus</source><translation>Focus</translation></message>
     <message><source>Focus starten</source><translation>Start focus</translation></message>
     <message><source>Focussessies</source><translation>Focus sessions</translation></message>
@@ -507,7 +566,6 @@
     <message><source>Foto's</source><translation>Photos</translation></message>
     <message><source>Fotomodus</source><translation>Photo mode</translation></message>
     <message><source>Foutrapportage</source><translation>Error reporting</translation></message>
-    <message><source>FPS &amp; Prestaties Overlay (MangoHud)</source><translation>FPS &amp; performance overlay (MangoHud)</translation></message>
     <message><source>Galerie</source><translation>Gallery</translation></message>
     <message><source>Galerie openen</source><translation>Open gallery</translation></message>
     <message><source>Galerij</source><translation>Gallery</translation></message>
@@ -515,14 +573,15 @@
     <message><source>Game Mode &amp; Overlay</source><translation>Game Mode &amp; overlay</translation></message>
     <message><source>Game-modus</source><translation>Game mode</translation></message>
     <message><source>Games in de Arento Store</source><translation>Games in the Arento Store</translation></message>
-    <message><source>Gamescope Big Picture / Console-sessie &amp; HDR/FSR</source><translation>Gamescope Big Picture / console session &amp; HDR/FSR</translation></message>
     <message><source>Gaming</source><translation>Gaming</translation></message>
     <message><source>Gaming-stack &amp; Hardware</source><translation>Gaming stack &amp; hardware</translation></message>
     <message><source>Gamingonderdelen installeren</source><translation>Install gaming components</translation></message>
     <message><source>Gastaccount</source><translation>Guest account</translation></message>
     <message><source>Geavanceerd beeldscherm</source><translation>Advanced display</translation></message>
     <message><source>Geavanceerd opstarten</source><translation>Advanced startup</translation></message>
+    <message><source>Geavanceerd printerbeheer openen in de browser</source><translation>Open advanced printer management in the browser</translation></message>
     <message><source>Geavanceerde fotobewerking en retoucheren</source><translation>Advanced photo editing and retouching</translation></message>
+    <message><source>Gebalanceerd</source><translation>Balanced</translation></message>
     <message><source>Gebeurtenissen ophalen...</source><translation>Retrieving events...</translation></message>
     <message><source>Gebruik de Klok-app of de Kalender op de taakbalk om een focussessie te starten.</source><translation>Use the Clock app or the calendar on the taskbar to start a focus session.</translation></message>
     <message><source>Gebruiker wisselen</source><translation>Switch user</translation></message>
@@ -538,17 +597,19 @@
     <message><source>Gedeeld</source><translation>Shared</translation></message>
     <message><source>Gedempt</source><translation>Muted</translation></message>
     <message><source>Gedrag van taakbalk</source><translation>Taskbar behaviour</translation></message>
+    <message><source>Geeft games voorrang en houdt meldingen tegen</source><translation>Gives games priority and holds back notifications</translation></message>
     <message><source>Geel</source><translation>Yellow</translation></message>
     <message><source>Geen</source><translation>None</translation></message>
     <message><source>Geen app geïnstalleerd</source><translation>No app installed</translation></message>
     <message><source>Geen camera gevonden</source><translation>No camera found</translation></message>
     <message><source>Geen crashes geregistreerd (of foutrapportage is niet actief).</source><translation>No crashes recorded (or error reporting is off).</translation></message>
-    <message><source>Geen draaisensor gevonden (pakket iio-sensor-proxy)</source><translation>No rotation sensor found (package iio-sensor-proxy)</translation></message>
-    <message><source>Geen gamecontroller gedetecteerd (plug-and-play via USB/Bluetooth gereed)</source><translation>No game controller detected (plug and play via USB/Bluetooth ready)</translation></message>
+    <message><source>Geen draaisensor gevonden</source><translation>No rotation sensor found</translation></message>
     <message><source>Geen gebruik gezien</source><translation>No use seen</translation></message>
     <message><source>Geen geluid</source><translation>No sound</translation></message>
     <message><source>Geen geluidsapparaat gevonden</source><translation>No audio device found</translation></message>
     <message><source>Geen geopende vensters</source><translation>No open windows</translation></message>
+    <message><source>Geen grafische versnelling voor spellen</source><translation>No graphics acceleration for games</translation></message>
+    <message><source>Geen lichtsensor gevonden</source><translation>No light sensor found</translation></message>
     <message><source>Geen microfoon gevonden</source><translation>No microphone found</translation></message>
     <message><source>Geen netwerken</source><translation>No networks</translation></message>
     <message><source>Geen nieuwe meldingen</source><translation>No new notifications</translation></message>
@@ -556,17 +617,15 @@
     <message><source>Geen partities (%1 GB)</source><translation>No partitions (%1 GB)</translation></message>
     <message><source>Geen partities (%1 MB)</source><translation>No partitions (%1 MB)</translation></message>
     <message><source>Geen pincode ingesteld (direct ontgrendelen)</source><translation>No PIN set (unlocks directly)</translation></message>
-    <message><source>Geen printers geconfigureerd (CUPS driverless IPP gereed)</source><translation>No printers configured (CUPS driverless IPP ready)</translation></message>
     <message><source>Geen submappen gevonden</source><translation>No subfolders found</translation></message>
     <message><source>Geen tekst herkend in deze selectie.</source><translation>No text recognised in this selection.</translation></message>
-    <message><source>Geen telemetrie, geen advertentie-ID's, %1% lokaal</source><translation>No telemetry, no advertising IDs, %1% local</translation></message>
     <message><source>Geen tweede beeldscherm gevonden. Sluit een scherm aan om te projecteren.</source><translation>No second display found. Connect a display to project.</translation></message>
     <message><source>Geen USB-apparaten</source><translation>No USB devices</translation></message>
-    <message><source>Geen USB-apparaten gedetecteerd (of lsusb niet geïnstalleerd)</source><translation>No USB devices detected (or lsusb not installed)</translation></message>
     <message><source>Geen vertraging</source><translation>No delay</translation></message>
     <message><source>Geen VPN-profiel geselecteerd.</source><translation>No VPN profile selected.</translation></message>
     <message><source>Geen webcam aangesloten</source><translation>No webcam connected</translation></message>
     <message><source>Geen Wi-Fi-netwerken gevonden (bekabelde Ethernet-verbinding actief).</source><translation>No Wi-Fi networks found (wired Ethernet connection active).</translation></message>
+    <message><source>geen wijzigingen</source><translation>no changes</translation></message>
     <message><source>Gegevens (D:)</source><translation>Data (D:)</translation></message>
     <message><source>Gegevens (E:)</source><translation>Data (E:)</translation></message>
     <message><source>Geheugen</source><translation>Memory</translation></message>
@@ -593,14 +652,16 @@
     <message><source>Gewijzigd</source><translation>Modified</translation></message>
     <message><source>Gewijzigd op</source><translation>Date modified</translation></message>
     <message><source>Gewoon pictogram</source><translation>Regular icon</translation></message>
-    <message><source>Gezondheid van schijven en TRIM voor SSD's</source><translation>Disk health and TRIM for SSDs</translation></message>
+    <message><source>Gezondheid van schijven en onderhoud van SSD's</source><translation>Drive health and SSD maintenance</translation></message>
+    <message><source>Gezondheid van schijven lezen</source><translation>Read drive health</translation></message>
     <message><source>Geïnstalleerd</source><translation>Installed</translation></message>
     <message><source>Geïnstalleerd RAM-geheugen</source><translation>Installed RAM</translation></message>
     <message><source>Geïnstalleerde apps</source><translation>Installed apps</translation></message>
     <message><source>Geïnstalleerde systeemlettertypen bekijken</source><translation>View installed system fonts</translation></message>
     <message><source>Gisteren</source><translation>Yesterday</translation></message>
     <message><source>Goud</source><translation>Gold</translation></message>
-    <message><source>Grafische kaart (GPU)</source><translation>Graphics card (GPU)</translation></message>
+    <message><source>Grafische kaart</source><translation>Graphics card</translation></message>
+    <message><source>Grafische versnelling werkt</source><translation>Graphics acceleration works</translation></message>
     <message><source>Gratis</source><translation>Free</translation></message>
     <message><source>Gratis geactiveerd</source><translation>Activated for free</translation></message>
     <message><source>Gratis open-source (GNU GPLv%1)</source><translation>Free open source (GNU GPLv%1)</translation></message>
@@ -609,19 +670,20 @@
     <message><source>Groep: Lezen</source><translation>Group: read</translation></message>
     <message><source>Groeperen op</source><translation>Group by</translation></message>
     <message><source>Groeperen op type</source><translation>Group by type</translation></message>
+    <message><source>Grootste eerst</source><translation>Largest first</translation></message>
     <message><source>Grootste mappen</source><translation>Largest folders</translation></message>
     <message><source>Grootte</source><translation>Size</translation></message>
     <message><source>Grootte van de muisaanwijzer</source><translation>Mouse pointer size</translation></message>
     <message><source>Grootte van Start</source><translation>Size of Start</translation></message>
     <message><source>Grote pictogrammen</source><translation>Large icons</translation></message>
     <message><source>Gum</source><translation>Eraser</translation></message>
+    <message><source>Haalt echo weg en houdt je stem even luid tijdens gesprekken</source><translation>Removes echo and keeps your voice at an even volume during calls</translation></message>
     <message><source>Hallo! Ik draai %1% lokaal op jouw pc zonder telemetrie. Vraag mij om een systeemactie (zoals donkere modus, logboeken, apparaatbeheer of vergrendelen) of stel een vraag via Ollama.</source><translation>Hello! I run %1% locally on your PC without telemetry. Ask me for a system action (such as dark mode, event logs, device management or locking) or ask a question through Ollama.</translation></message>
     <message><source>Handmatig</source><translation>Manual</translation></message>
     <message><source>Hardware opnieuw scannen</source><translation>Scan hardware again</translation></message>
     <message><source>Hardware scannen...</source><translation>Scanning hardware...</translation></message>
     <message><source>Hardware-laadlimiet niet gedetecteerd (alleen ondersteunde laptops)</source><translation>No hardware charge limit detected (supported laptops only)</translation></message>
     <message><source>Hardware-scan voltooid.</source><translation>Hardware scan completed.</translation></message>
-    <message><source>Hardware-videodecodering gebruiken indien beschikbaar (mpv: hwdec=auto-safe)</source><translation>Use hardware video decoding when available (mpv: hwdec=auto-safe)</translation></message>
     <message><source>Haruna Mediaspeler</source><translation>Haruna Media Player</translation></message>
     <message><source>HDR is niet beschikbaar in de huidige bureaubladsessie</source><translation>HDR is not available in the current desktop session</translation></message>
     <message><source>Hebreeuws (RTL)</source><translation>Hebrew (RTL)</translation></message>
@@ -638,15 +700,21 @@
     <message><source>Herstelpunt nu maken</source><translation>Create a restore point now</translation></message>
     <message><source>Herstelpunten</source><translation>Restore points</translation></message>
     <message><source>Herstelpunten openen</source><translation>Open restore points</translation></message>
-    <message><source>Herstelpunten van Timeshift</source><translation>Timeshift restore points</translation></message>
+    <message><source>Herstelpunten van het systeem</source><translation>System restore points</translation></message>
+    <message><source>Herstelpunten zijn nog niet beschikbaar. Voeg ze toe bij Optionele onderdelen.</source><translation>Restore points are not available yet. Add them in Optional features.</translation></message>
+    <message><source>Herstelpunten, back-up van je bestanden en deze pc opnieuw instellen</source><translation>Restore points, a backup of your files and reset this PC</translation></message>
+    <message><source>Herstelpunten, een back-up op USB of netwerkschijf en deze pc opnieuw instellen</source><translation>Restore points, a backup to USB or a network drive, and reset this PC</translation></message>
     <message><source>Hervatten</source><translation>Resume</translation></message>
+    <message><source>Het station wordt uitgeworpen...</source><translation>Ejecting the drive...</translation></message>
+    <message><source>Het systeem is bijgewerkt.</source><translation>The system has been updated.</translation></message>
+    <message><source>Het systeem is up-to-date.</source><translation>The system is up to date.</translation></message>
+    <message><source>Het verwijderen kon niet starten.</source><translation>The removal could not start.</translation></message>
     <message><source>Het wachtwoord waarmee je je aanmeldt</source><translation>The password you sign in with</translation></message>
     <message><source>Het weer is niet beschikbaar.</source><translation>The weather is not available.</translation></message>
+    <message><source>Hier werk je alle apps uit de Store in één keer bij.</source><translation>Update all Store apps here in one go.</translation></message>
+    <message><source>Hiermee verwijder je programma-onderdelen die niet meer nodig zijn. Doorgaan?</source><translation>This removes program components that are no longer needed. Continue?</translation></message>
     <message><source>Hiervoor is de gratis app Netwerkschermen nodig. Zoek in de Arento Store naar 'Network Displays'.</source><translation>This needs the free Network Displays app. Search for 'Network Displays' in the Arento Store.</translation></message>
     <message><source>Hiervoor is de virusscanner nodig: Systeem, Systeembeheer, Optionele onderdelen</source><translation>This needs the virus scanner: System, System management, Optional features</translation></message>
-    <message><source>Hiervoor is het pakket gocryptfs nodig</source><translation>This needs the package gocryptfs</translation></message>
-    <message><source>Hiervoor is het pakket joystick nodig</source><translation>This needs the package joystick</translation></message>
-    <message><source>Hiervoor is het pakket xserver-xorg-input-wacom nodig</source><translation>This needs the package xserver-xorg-input-wacom</translation></message>
     <message><source>Hiervoor is KDE Connect nodig (Telefoonkoppeling)</source><translation>This needs KDE Connect (Phone Link)</translation></message>
     <message><source>Hiervoor zijn twee geluidsapparaten nodig</source><translation>This needs two audio devices</translation></message>
     <message><source>Hoe lang het duurt voor een letter zich herhaalt</source><translation>How long it takes before a letter repeats</translation></message>
@@ -659,15 +727,14 @@
     <message><source>Hoofdscherm</source><translation>Main display</translation></message>
     <message><source>Horizontaal spiegelen</source><translation>Flip horizontally</translation></message>
     <message><source>Hotspot starten</source><translation>Start hotspot</translation></message>
+    <message><source>Houdt SSD's snel door vrije ruimte door te geven</source><translation>Keeps SSDs fast by reporting free space</translation></message>
     <message><source>HTTP Proxy:</source><translation>HTTP proxy:</translation></message>
     <message><source>https://voorbeeld.be/proxy.pac</source><translation>https://example.com/proxy.pac</translation></message>
     <message><source>Huidige datum en tijd</source><translation>Current date and time</translation></message>
     <message><source>Huidige naam</source><translation>Current name</translation></message>
     <message><source>Hulpmiddelen</source><translation>Tools</translation></message>
-    <message><source>ICC kiezen...</source><translation>Choose ICC...</translation></message>
     <message><source>Identificeren</source><translation>Identify</translation></message>
     <message><source>Identificeren (%1 / %2)</source><translation>Identify (%1 / %2)</translation></message>
-    <message><source>Importeer .conf of .ovpn profielen met %1 klik en schakel via Snelle Instellingen.</source><translation>Import .conf or .ovpn profiles with %1 click and switch from quick settings.</translation></message>
     <message><source>Importeren</source><translation>Import</translation></message>
     <message><source>Importeren…</source><translation>Import…</translation></message>
     <message><source>In de afgelopen zeven dagen</source><translation>In the past seven days</translation></message>
@@ -690,7 +757,7 @@
     <message><source>Invoer &amp; Microfoontest</source><translation>Input &amp; microphone test</translation></message>
     <message><source>Invoerapparaten</source><translation>Input devices</translation></message>
     <message><source>Invoermethode-framework</source><translation>Input method framework</translation></message>
-    <message><source>Invoermethoden (IBus / Fcitx%1 — CJK, Arabisch, Hebreeuws, Compose)</source><translation>Input methods (IBus / Fcitx%1 — CJK, Arabic, Hebrew, Compose)</translation></message>
+    <message><source>Invoermethoden voor andere schriften</source><translation>Input methods for other scripts</translation></message>
     <message><source>Inzoomen</source><translation>Zoom in</translation></message>
     <message><source>IP-adres en DNS</source><translation>IP address and DNS</translation></message>
     <message><source>IP-adres of hostnaam (bv. %1)</source><translation>IP address or host name (e.g. %1)</translation></message>
@@ -701,14 +768,16 @@
     <message><source>Ja (Beheerder)</source><translation>Yes (administrator)</translation></message>
     <message><source>Japans (Mozc / Kana)</source><translation>Japanese (Mozc / Kana)</translation></message>
     <message><source>Je computer is klaar voor gebruik</source><translation>Your computer is ready to use</translation></message>
+    <message><source>Je kunt het station nu veilig loskoppelen.</source><translation>You can now safely disconnect the drive.</translation></message>
     <message><source>Je naam</source><translation>Your name</translation></message>
     <message><source>Je persoonlijke bestanden blijven zoals ze zijn</source><translation>Your personal files stay as they are</translation></message>
+    <message><source>Je standaardmicrofoon dempen of weer aanzetten</source><translation>Mute your default microphone or turn it back on</translation></message>
     <message><source>Jouw lokale IP-adres:</source><translation>Your local IP address:</translation></message>
     <message><source>Kaart</source><translation>Map</translation></message>
     <message><source>Kaarten</source><translation>Maps</translation></message>
     <message><source>Kalender samenvouwen</source><translation>Collapse calendar</translation></message>
+    <message><source>Kalibreren is op deze pc nog niet geïnstalleerd</source><translation>Calibration is not installed on this PC yet</translation></message>
     <message><source>Kantoor</source><translation>Office</translation></message>
-    <message><source>Kernelversie</source><translation>Kernel version</translation></message>
     <message><source>Kies Centreren (standaard Arento) of Links</source><translation>Choose centred (Arento default) or left</translation></message>
     <message><source>Kies een kleur uit het voorbeeldpalet of klik op 'Van het scherm' om er een op je scherm aan te wijzen.</source><translation>Choose a color from the sample palette, or click 'From the screen' to point at one on your screen.</translation></message>
     <message><source>Kies een kleurthema met hoog contrast</source><translation>Choose a high-contrast colour theme</translation></message>
@@ -723,12 +792,15 @@
     <message><source>Kies uw toetsenbordindeling</source><translation>Choose your keyboard layout</translation></message>
     <message><source>Kies voorkeurscodec voor A%1DP/BAP koptelefoons (SBC, AAC, aptX, aptX HD, LDAC, LC%2)</source><translation>Choose the preferred codec for A%1DP/BAP headphones (SBC, AAC, aptX, aptX HD, LDAC, LC%2)</translation></message>
     <message><source>Kies waar u geluid wilt afspelen</source><translation>Choose where to play sound</translation></message>
+    <message><source>Kies welke dienst de namen van websites opzoekt voor de actieve verbinding.</source><translation>Choose which service looks up website names for the active connection.</translation></message>
     <message><source>Kies welke pictogrammen op het bureaublad staan</source><translation>Choose which icons are on the desktop</translation></message>
     <message><source>Kies welke systeemvakpictogrammen op de taakbalk worden weergegeven</source><translation>Choose which system tray icons appear on the taskbar</translation></message>
     <message><source>Kioskmodus</source><translation>Kiosk mode</translation></message>
     <message><source>Klaar</source><translation>Ready</translation></message>
+    <message><source>Klaar om de hotspot te starten.</source><translation>Ready to start the hotspot.</translation></message>
     <message><source>klaar om herstelpunten aan te maken en terug te zetten.</source><translation>ready to create and restore restore points.</translation></message>
-    <message><source>Klaar om hotspot te starten via NetworkManager.</source><translation>Ready to start a hotspot with NetworkManager.</translation></message>
+    <message><source>Klaar om verbinding te maken.</source><translation>Ready to connect.</translation></message>
+    <message><source>Klaar om Windows-apps te openen</source><translation>Ready to open Windows apps</translation></message>
     <message><source>Kladblok</source><translation>Notepad</translation></message>
     <message><source>Kleine pictogrammen</source><translation>Small icons</translation></message>
     <message><source>Klembord</source><translation>Clipboard</translation></message>
@@ -757,6 +829,7 @@
     <message><source>Kleurkiezer (Win+Shift+C)</source><translation>Colour picker (Win+Shift+C)</translation></message>
     <message><source>Kleurkiezer starten</source><translation>Start colour picker</translation></message>
     <message><source>Kleurmodus</source><translation>Colour mode</translation></message>
+    <message><source>Kleurprofiel</source><translation>Color profile</translation></message>
     <message><source>Kleurruimte</source><translation>Colour space</translation></message>
     <message><source>Kleurthema's voor slechtzienden, lichtgevoeligheid</source><translation>Colour themes for low vision and light sensitivity</translation></message>
     <message><source>Klik in Verkenner met rechts op het station, kies Formatteren en dan Versleuteld met een wachtwoord</source><translation>Right-click the drive in File Explorer, choose Format and then Encrypted with a password</translation></message>
@@ -793,8 +866,11 @@
     <message><source>Krachtige video-editor met meerdere sporen</source><translation>Powerful multi-track video editor</translation></message>
     <message><source>Laag %1</source><translation>Layer %1</translation></message>
     <message><source>Laag %1 (Achtergrond)</source><translation>Layer %1 (Background)</translation></message>
+    <message><source>Laat de grafische kaart Windows-spellen rechtstreeks tekenen</source><translation>Lets the graphics card draw Windows games directly</translation></message>
     <message><source>Laat rinkelen</source><translation>Ring</translation></message>
     <message><source>Laatst gecontroleerd: %1-%2-%3 %4</source><translation>Last checked: %1-%2-%3 %4</translation></message>
+    <message><source>Laatst geïnstalleerd</source><translation>Recently installed</translation></message>
+    <message><source>Laatste back-up</source><translation>Last backup</translation></message>
     <message><source>Lagen</source><translation>Layers</translation></message>
     <message><source>Laten we uw ervaring aanpassen</source><translation>Let's customise your experience</translation></message>
     <message><source>Laten we verbinding maken met een netwerk</source><translation>Let's connect you to a network</translation></message>
@@ -827,7 +903,6 @@
     <message><source>Links / Rechts balans</source><translation>Left / right balance</translation></message>
     <message><source>Linksachter</source><translation>Rear left</translation></message>
     <message><source>Linkshandige muis</source><translation>Left-handed mouse</translation></message>
-    <message><source>Live bureaublad-sampling met GPU-shader &amp; automatische vervlakking bij focusverlies</source><translation>Live desktop sampling with GPU shader &amp; automatic flattening when focus is lost</translation></message>
     <message><source>Live taalwissel zonder herstart</source><translation>Switch language without restarting</translation></message>
     <message><source>Live toegepast op alle vensters &amp; dialogen</source><translation>Applied live to all windows &amp; dialogs</translation></message>
     <message><source>Liveondertitels (Win + Ctrl + L)</source><translation>Live captions (Win + Ctrl + L)</translation></message>
@@ -840,7 +915,6 @@
     <message><source>Lokaal LLM-model</source><translation>Local LLM model</translation></message>
     <message><source>Lokaal opgeslagen in ~/.local/share/arento/contacts.json</source><translation>Stored locally in ~/.local/share/arento/contacts.json</translation></message>
     <message><source>Lokale AI-modellen</source><translation>Local AI models</translation></message>
-    <message><source>Lokale Ollama-modellen</source><translation>Local Ollama models</translation></message>
     <message><source>Lokale schijf (C:)</source><translation>Local disk (C:)</translation></message>
     <message><source>Lokale schijf (C:) — %1 GB</source><translation>Local disk (C:) — %1 GB</translation></message>
     <message><source>lokale systeemacties werken altijd; installeer Ollama voor volledig lokaal taalmodel.</source><translation>local system actions always work; install Ollama for a fully local language model.</translation></message>
@@ -871,6 +945,7 @@
     <message><source>Meer  ›</source><translation>More  ›</translation></message>
     <message><source>Meer Bluetooth-instellingen</source><translation>More Bluetooth settings</translation></message>
     <message><source>Meer energie- en batterij-instellingen</source><translation>More power and battery settings</translation></message>
+    <message><source>Meer opties</source><translation>More options</translation></message>
     <message><source>Meer opties weergeven</source><translation>Show more options</translation></message>
     <message><source>Meer toetsenbordinstellingen</source><translation>More keyboard settings</translation></message>
     <message><source>Meer volume-instellingen</source><translation>More volume settings</translation></message>
@@ -895,16 +970,19 @@
     <message><source>Meldingen van apps</source><translation>Notifications from apps</translation></message>
     <message><source>Meldingen van deze app wissen</source><translation>Clear notifications from this app</translation></message>
     <message><source>Meldingen van je telefoon</source><translation>Notifications from your phone</translation></message>
+    <message><source>Menu's en vensters verschijnen meteen in deze taal</source><translation>Menus and windows appear in this language right away</translation></message>
     <message><source>Met de auto</source><translation>By car</translation></message>
     <message><source>Met de fiets</source><translation>By bike</translation></message>
     <message><source>Meten, controller en volledig scherm</source><translation>Measuring, controller and full screen</translation></message>
     <message><source>Methode</source><translation>Method</translation></message>
+    <message><source>Mica (Standaard)</source><translation>Mica (default)</translation></message>
     <message><source>Microfoon</source><translation>Microphone</translation></message>
     <message><source>Microfoon (standaardapparaat)</source><translation>Microphone (default device)</translation></message>
     <message><source>Microfoon ook ondertitelen</source><translation>Caption the microphone too</translation></message>
     <message><source>Microfoon opnemen</source><translation>Record microphone</translation></message>
     <message><source>Microfoon testen</source><translation>Test microphone</translation></message>
     <message><source>Microfoon testen (%1s)</source><translation>Test microphone (%1s)</translation></message>
+    <message><source>Microfoon voor spraakherkenning</source><translation>Microphone for speech recognition</translation></message>
     <message><source>Microfoonverbetering (Voice Clarity)</source><translation>Microphone enhancement (Voice Clarity)</translation></message>
     <message><source>Midden</source><translation>Centre</translation></message>
     <message><source>Mijn Arento-scherm delen (Externe hulp)</source><translation>Share my Arento screen (remote help)</translation></message>
@@ -915,7 +993,7 @@
     <message><source>Mobiele hotspot</source><translation>Mobile hotspot</translation></message>
     <message><source>Mobiele hotspot &amp; QR-code</source><translation>Mobile hotspot &amp; QR code</translation></message>
     <message><source>Modern Microsoft Office-alternatief (.docx, .xlsx, .pptx)</source><translation>Modern alternative to Microsoft Office (.docx, .xlsx, .pptx)</translation></message>
-    <message><source>Moderne Qt-mediaspeler op basis van mpv</source><translation>Modern Qt media player based on mpv</translation></message>
+    <message><source>Moderne mediaspeler voor video en muziek</source><translation>Modern media player for video and music</translation></message>
     <message><source>Modus</source><translation>Mode</translation></message>
     <message><source>Momenteel spelen geen apps geluid af. Start muziek of een video om per-app volume te regelen.</source><translation>No apps are playing sound right now. Start music or a video to adjust the volume per app.</translation></message>
     <message><source>Monitoren, helderheid, nachtlamp, weergaveprofiel</source><translation>Monitors, brightness, night light, display profile</translation></message>
@@ -931,6 +1009,8 @@
     <message><source>Muziek</source><translation>Music</translation></message>
     <message><source>Na het uitlijnen kies je een ander venster voor de vrije ruimte</source><translation>After snapping you choose another window for the free space</translation></message>
     <message><source>Naam</source><translation>Name</translation></message>
+    <message><source>Naam (A tot Z)</source><translation>Name (A to Z)</translation></message>
+    <message><source>Naam (Z tot A)</source><translation>Name (Z to A)</translation></message>
     <message><source>Naam van de app</source><translation>Name of the app</translation></message>
     <message><source>Naam van tabblad wijzigen</source><translation>Rename tab</translation></message>
     <message><source>Naam wijzigen</source><translation>Rename</translation></message>
@@ -950,7 +1030,6 @@
     <message><source>Navigatie samenvouwen</source><translation>Collapse navigation</translation></message>
     <message><source>Nederland (QWERTY)</source><translation>Netherlands (QWERTY)</translation></message>
     <message><source>Nee</source><translation>No</translation></message>
-    <message><source>Neem een andere pc via RDP of VNC direct over.</source><translation>Take over another PC directly through RDP or VNC.</translation></message>
     <message><source>Neemt %1 seconden op en speelt het terug</source><translation>Records %1 seconds and plays it back</translation></message>
     <message><source>Netwerk</source><translation>Network</translation></message>
     <message><source>Netwerk &amp; Wi-Fi</source><translation>Network &amp; Wi-Fi</translation></message>
@@ -963,7 +1042,7 @@
     <message><source>Netwerk, geluid, Bluetooth, printer en updates herstellen</source><translation>Repair network, sound, Bluetooth, printer and updates</translation></message>
     <message><source>Netwerkadapters</source><translation>Network adapters</translation></message>
     <message><source>Netwerkbeveiligingssleutel</source><translation>Network security key</translation></message>
-    <message><source>Netwerken scannen, verborgen netwerken, Cloudflare/Quad%1 DNS-over-TLS</source><translation>Scan networks, hidden networks, Cloudflare/Quad%1 DNS-over-TLS</translation></message>
+    <message><source>Netwerken zoeken, verborgen netwerken en privé-DNS</source><translation>Find networks, hidden networks and private DNS</translation></message>
     <message><source>Netwerken zoeken…</source><translation>Looking for networks…</translation></message>
     <message><source>Netwerknaam</source><translation>Network name</translation></message>
     <message><source>Netwerknaam (SSID)</source><translation>Network name (SSID)</translation></message>
@@ -971,9 +1050,9 @@
     <message><source>Netwerkverbinding toevoegen</source><translation>Add network connection</translation></message>
     <message><source>Netwerkverbinding toevoegen...</source><translation>Add network connection...</translation></message>
     <message><source>Netwerkverbindingen</source><translation>Network Connections</translation></message>
-    <message><source>NetworkManager kent nog geen bekabelde of draadloze netwerken.</source><translation>NetworkManager does not know any wired or wireless networks yet.</translation></message>
     <message><source>Niet actief: AppArmor Kernel-beveiliging</source><translation>Not active: AppArmor kernel protection</translation></message>
     <message><source>Niet beschikbaar: installeer de vingerafdrukondersteuning (pakket fprintd) en open Instellingen opnieuw</source><translation>Not available: install fingerprint support (package fprintd) and open Settings again</translation></message>
+    <message><source>niet gelukt</source><translation>failed</translation></message>
     <message><source>Niet ondersteund door het huidige beeldscherm</source><translation>Not supported by the current display</translation></message>
     <message><source>Niet storen</source><translation>Do not disturb</translation></message>
     <message><source>Niet storen automatisch inschakelen</source><translation>Turn on do not disturb automatically</translation></message>
@@ -983,6 +1062,7 @@
     <message><source>Niet toegestaan</source><translation>Not allowed</translation></message>
     <message><source>Niet verbonden</source><translation>Not connected</translation></message>
     <message><source>Niet vereist</source><translation>Not required</translation></message>
+    <message><source>Niets doen</source><translation>Do nothing</translation></message>
     <message><source>Niets selecteren</source><translation>Select none</translation></message>
     <message><source>Nieuw</source><translation>New</translation></message>
     <message><source>Nieuw album</source><translation>New album</translation></message>
@@ -1003,9 +1083,12 @@
     <message><source>Nieuwe taak...</source><translation>New task...</translation></message>
     <message><source>Nieuwe timer toevoegen</source><translation>Add new timer</translation></message>
     <message><source>Niveau</source><translation>Level</translation></message>
-    <message><source>Nog geen VPN-profielen geïmporteerd. Klik op '+ VPN importeren (.conf / .ovpn)'.</source><translation>No VPN profiles imported yet. Click '+ Import VPN (.conf / .ovpn)'.</translation></message>
+    <message><source>Nog geen back-up gemaakt</source><translation>No backup made yet</translation></message>
+    <message><source>Nog niet beschikbaar: Arento Store kan zulke koppelingen nog niet openen.</source><translation>Not available yet: Arento Store cannot open these links yet.</translation></message>
     <message><source>Nog niet gecontroleerd</source><translation>Not checked yet</translation></message>
+    <message><source>Nooit</source><translation>Never</translation></message>
     <message><source>Noorderlicht Smaragd</source><translation>Aurora Emerald</translation></message>
+    <message><source>Normaal</source><translation>Normal</translation></message>
     <message><source>Normale pictogrammen</source><translation>Medium icons</translation></message>
     <message><source>Notitie maken...</source><translation>Take note...</translation></message>
     <message><source>Notitie verwijderen</source><translation>Delete note</translation></message>
@@ -1017,7 +1100,6 @@
     <message><source>Nu vernieuwen</source><translation>Refresh now</translation></message>
     <message><source>NVIDIA, AMD, Intel, Wi-Fi, audio, printers en scanners</source><translation>NVIDIA, AMD, Intel, Wi-Fi, audio, printers and scanners</translation></message>
     <message><source>Offline-update bij herstart</source><translation>Offline update at restart</translation></message>
-    <message><source>Ollama-modellen downloaden in een terminal</source><translation>Download Ollama models in a terminal</translation></message>
     <message><source>Omhoog</source><translation>Up</translation></message>
     <message><source>Omhoog (Alt+pijl-omhoog)</source><translation>Up (Alt+Up arrow)</translation></message>
     <message><source>Omhoog verplaatsen</source><translation>Move up</translation></message>
@@ -1037,6 +1119,7 @@
     <message><source>Online zoeken</source><translation>Search online</translation></message>
     <message><source>Ontdek de krachtigste sneltoetsen en ingebouwde tools. Klik op 'Probeer nu' om een functie direct te testen.</source><translation>Discover the most powerful shortcuts and built-in tools. Click 'Try it now' to test a feature right away.</translation></message>
     <message><source>Ontwikkeling</source><translation>Development</translation></message>
+    <message><source>Ook voor vragen om beheerdersrechten. Je wachtwoord blijft werken. Na %1 foute pogingen werkt de pincode een kwartier niet.</source><translation>Also for administrator requests. Your password keeps working. After %1 wrong attempts the PIN is blocked for fifteen minutes.</translation></message>
     <message><source>Ook wat jij zelf zegt</source><translation>What you say too</translation></message>
     <message><source>Op internet zoeken naar "…"</source><translation>Search the web for "…"</translation></message>
     <message><source>Op netstroom geldt de tijd hierboven</source><translation>When plugged in, the time above applies</translation></message>
@@ -1053,6 +1136,7 @@
     <message><source>Openen met...</source><translation>Open with...</translation></message>
     <message><source>Openen op GitHub Issues</source><translation>Open on GitHub Issues</translation></message>
     <message><source>Opent de app Camera met een voorbeeld</source><translation>Opens the Camera app with a preview</translation></message>
+    <message><source>Opent een website in een eigen venster, met een plek in Start</source><translation>Opens a website in its own window, with a place in Start</translation></message>
     <message><source>Opgeslagen verbindingen</source><translation>Saved connections</translation></message>
     <message><source>Ophalen</source><translation>Get</translation></message>
     <message><source>Ophalen van een server…</source><translation>Get from a server…</translation></message>
@@ -1083,13 +1167,13 @@
     <message><source>Opstelling toepassen</source><translation>Apply arrangement</translation></message>
     <message><source>Opties</source><translation>Options</translation></message>
     <message><source>Optimaliseer uw apparaat op basis van energieverbruik en prestaties</source><translation>Optimise your device based on power use and performance</translation></message>
-    <message><source>Optimaliseer uw pc voor gaming (Feral GameMode + Niet storen + compositor-bypass)</source><translation>Optimise your PC for gaming (Feral GameMode + do not disturb + compositor bypass)</translation></message>
     <message><source>Optimaliseren</source><translation>Optimise</translation></message>
     <message><source>Optionele onderdelen</source><translation>Optional features</translation></message>
     <message><source>Optionele onderdelen openen</source><translation>Open optional features</translation></message>
     <message><source>Opvulling</source><translation>Fill</translation></message>
     <message><source>Oranje</source><translation>Orange</translation></message>
     <message><source>Oriëntatie</source><translation>Orientation</translation></message>
+    <message><source>Oude installatiebestanden</source><translation>Old installation files</translation></message>
     <message><source>Oudere versies worden van het station verwijderd</source><translation>Older versions are removed from the drive</translation></message>
     <message><source>Ovaal</source><translation>Oval</translation></message>
     <message><source>Overigen: Lezen</source><translation>Others: read</translation></message>
@@ -1099,6 +1183,7 @@
     <message><source>Pagina %1 van %2</source><translation>Page %1 of %2</translation></message>
     <message><source>Pak elke pixelkleur op je scherm in HEX, RGB of HSL.</source><translation>Pick any pixel colour on your screen in HEX, RGB or HSL.</translation></message>
     <message><source>Pakketkoppelingen openen</source><translation>Open package links</translation></message>
+    <message><source>Partitie %1</source><translation>Partition %1</translation></message>
     <message><source>Partities bewerken</source><translation>Edit partitions</translation></message>
     <message><source>Partities maken, vergroten en formatteren met GParted</source><translation>Create, enlarge and format partitions with GParted</translation></message>
     <message><source>Pas de kleuren aan die worden weergegeven in Arento OS en uw apps</source><translation>Adjust the colours shown in Arento OS and your apps</translation></message>
@@ -1114,6 +1199,7 @@
     <message><source>Penselen</source><translation>Brushes</translation></message>
     <message><source>Per-app Audio-routing (uitvoer &amp; invoer per app)</source><translation>Audio routing per app (output &amp; input per app)</translation></message>
     <message><source>Per-monitor ICC-kleurprofielen</source><translation>ICC colour profiles per monitor</translation></message>
+    <message><source>Persoonlijke bestanden</source><translation>Personal files</translation></message>
     <message><source>Persoonlijke instellingen</source><translation>Personalisation</translation></message>
     <message><source>Persoonlijke map</source><translation>Personal folder</translation></message>
     <message><source>Pictogrammen</source><translation>Icons</translation></message>
@@ -1138,6 +1224,7 @@
     <message><source>Potlood</source><translation>Pencil</translation></message>
     <message><source>Precisie van de aanwijzer verbeteren</source><translation>Enhance pointer precision</translation></message>
     <message><source>Prestaties</source><translation>Performance</translation></message>
+    <message><source>Prestaties tonen tijdens het spelen</source><translation>Show performance while playing</translation></message>
     <message><source>Printer toevoegen</source><translation>Add printer</translation></message>
     <message><source>Printers</source><translation>Printers</translation></message>
     <message><source>Printers en scanners</source><translation>Printers &amp; scanners</translation></message>
@@ -1153,6 +1240,7 @@
     <message><source>Productcode</source><translation>Product key</translation></message>
     <message><source>Professioneel %1D-modelleren, animatie en rendering</source><translation>Professional %1D modelling, animation and rendering</translation></message>
     <message><source>Professioneel digitaal tekenen en schilderen</source><translation>Professional digital drawing and painting</translation></message>
+    <message><source>Profiel kiezen...</source><translation>Choose profile...</translation></message>
     <message><source>Profiel opslaan</source><translation>Save profile</translation></message>
     <message><source>Profielfoto...</source><translation>Profile photo...</translation></message>
     <message><source>Profielnaam:</source><translation>Profile name:</translation></message>
@@ -1194,6 +1282,7 @@
     <message><source>Ruimtelijk geluid</source><translation>Spatial sound</translation></message>
     <message><source>Ruimtelijk geluid en delen</source><translation>Spatial sound and sharing</translation></message>
     <message><source>Ruisonderdrukking</source><translation>Noise suppression</translation></message>
+    <message><source>RustDesk openen of installeren</source><translation>Open or install RustDesk</translation></message>
     <message><source>Samengestelde accenten (Compose-toets)</source><translation>Composed accents (Compose key)</translation></message>
     <message><source>Samenvatten</source><translation>Summarise</translation></message>
     <message><source>Samenvoegen</source><translation>Merge</translation></message>
@@ -1210,6 +1299,8 @@
     <message><source>Schakelt UI-animaties uit en activeert het energiebesparingsprofiel voor langere accuduur</source><translation>Turns off animations and uses the energy saver profile for longer battery life</translation></message>
     <message><source>Schakelt vanzelf tussen licht en donker</source><translation>Switches between light and dark by itself</translation></message>
     <message><source>Schemering</source><translation>Dusk</translation></message>
+    <message><source>Scherm delen is gestopt.</source><translation>Screen sharing has stopped.</translation></message>
+    <message><source>Scherm delen starten</source><translation>Start screen sharing</translation></message>
     <message><source>Scherm laten knipperen bij een melding</source><translation>Flash the screen for a notification</translation></message>
     <message><source>Scherm opnemen en livestreamen</source><translation>Record the screen and livestream</translation></message>
     <message><source>Scherm uitschakelen na</source><translation>Turn off screen after</translation></message>
@@ -1228,6 +1319,7 @@
     <message><source>Schermtoetsenbord</source><translation>On-screen keyboard</translation></message>
     <message><source>Schermtoetsenbord (Win + Ctrl + O)</source><translation>On-screen keyboard (Win + Ctrl + O)</translation></message>
     <message><source>Schijf</source><translation>Disk</translation></message>
+    <message><source>Schijf %1</source><translation>Disk %1</translation></message>
     <message><source>Schijfbeheer</source><translation>Disk Management</translation></message>
     <message><source>Schijfgebruik berekenen…</source><translation>Calculating disk usage…</translation></message>
     <message><source>Schijfgebruik per categorie</source><translation>Disk usage by category</translation></message>
@@ -1235,8 +1327,10 @@
     <message><source>Schijfopruiming openen</source><translation>Open Disk Cleanup</translation></message>
     <message><source>Schijfopruiming, taakplanner, probleemoplossers en optionele onderdelen</source><translation>Disk Cleanup, Task Scheduler, troubleshooters and optional features</translation></message>
     <message><source>Schijfstations</source><translation>Disk drives</translation></message>
-    <message><source>Schijfversleuteling: Actief</source><translation>Disk encryption: active</translation></message>
+    <message><source>Schijfversleuteling: Actief</source><translation>Disk encryption: On</translation></message>
     <message><source>Schijfversleuteling: Niet versleuteld (beschikbaar bij installatie via Calamares)</source><translation>Disk encryption: not encrypted (available during installation)</translation></message>
+    <message><source>Schijfversleuteling: Niet versleuteld (kan alleen bij de installatie)</source><translation>Disk encryption: Not encrypted (only possible during installation)</translation></message>
+    <message><source>Schijven laden is mislukt. Probeer het opnieuw.</source><translation>Loading the disks failed. Try again.</translation></message>
     <message><source>Schijven laden...</source><translation>Loading disks...</translation></message>
     <message><source>school.be</source><translation>school.com</translation></message>
     <message><source>Schud een venster om alle andere vensters te minimaliseren</source><translation>Shake a window to minimise all other windows</translation></message>
@@ -1274,12 +1368,14 @@
     <message><source>Snelle scan (Downloads)</source><translation>Quick scan (Downloads)</translation></message>
     <message><source>Snelle toegang</source><translation>Quick access</translation></message>
     <message><source>Snelle, rustige open-source browser op Firefox-basis</source><translation>Fast, calm open-source browser based on Firefox</translation></message>
+    <message><source>Snellere beelden voor Windows-games</source><translation>Faster graphics for Windows games</translation></message>
     <message><source>Sorteren</source><translation>Sort</translation></message>
     <message><source>Sorteren op</source><translation>Sort by</translation></message>
     <message><source>Speel hetzelfde geluid af op twee apparaten</source><translation>Play the same sound on two devices</translation></message>
     <message><source>Speel subtiele Fluent-geluiden bij meldingen, fouten en screenshots</source><translation>Play subtle Fluent sounds for notifications, errors and screenshots</translation></message>
     <message><source>Speelt vrijwel elk video- en audioformaat af</source><translation>Plays almost any video and audio format</translation></message>
     <message><source>Spelen</source><translation>Play</translation></message>
+    <message><source>Spelen op volledig scherm, zoals op een console</source><translation>Play in full screen, like on a console</translation></message>
     <message><source>Spraak</source><translation>Speech</translation></message>
     <message><source>Spraak in realtime ondertitelen</source><translation>Caption speech in real time</translation></message>
     <message><source>Spraakherkenning en microfooninvoer</source><translation>Speech recognition and microphone input</translation></message>
@@ -1289,7 +1385,6 @@
     <message><source>Standaard Bloom-wallpaper</source><translation>Default Bloom wallpaper</translation></message>
     <message><source>Standaard dynamisch bereik (SDR)</source><translation>Standard dynamic range (SDR)</translation></message>
     <message><source>Standaard grafische adapter</source><translation>Default graphics adapter</translation></message>
-    <message><source>Standaard microfoon dempen / activeren (via pactl)</source><translation>Mute / unmute the default microphone (via pactl)</translation></message>
     <message><source>Standaard sRGB</source><translation>Standard sRGB</translation></message>
     <message><source>Standaard-app</source><translation>Default app</translation></message>
     <message><source>Standaard-apps</source><translation>Default apps</translation></message>
@@ -1307,7 +1402,6 @@
     <message><source>Status vernieuwen</source><translation>Refresh status</translation></message>
     <message><source>Statusbalk</source><translation>Status bar</translation></message>
     <message><source>Stel een vraag of geef een commando (bijv. 'zet donkere modus aan')...</source><translation>Ask a question or give a command (e.g. 'turn on dark mode')...</translation></message>
-    <message><source>Stelt DNS in via NetworkManager op 'actieve verbinding'.</source><translation>Sets DNS through NetworkManager on the 'active connection'.</translation></message>
     <message><source>Sterkte: %1%</source><translation>Strength: %1%</translation></message>
     <message><source>Stijl van de muisaanwijzer</source><translation>Mouse pointer style</translation></message>
     <message><source>Stop</source><translation>Stop</translation></message>
@@ -1326,12 +1420,13 @@
     <message><source>Systeemacties</source><translation>System actions</translation></message>
     <message><source>Systeemapparaten (PCI)</source><translation>System devices (PCI)</translation></message>
     <message><source>Systeembeheer</source><translation>System management</translation></message>
+    <message><source>Systeemherstel</source><translation>System Restore</translation></message>
     <message><source>Systeemherstel &amp; Back-up</source><translation>System recovery &amp; backup</translation></message>
-    <message><source>Systeemherstel &amp;amp; Snapshots (Timeshift / Btrfs)</source><translation>System recovery &amp;amp; snapshots (Timeshift / Btrfs)</translation></message>
     <message><source>Systeemherstel, Snapshots &amp; Back-up</source><translation>System recovery, snapshots &amp; backup</translation></message>
     <message><source>Systeeminfo en laatste %1 journalctl-regels automatisch bijvoegen</source><translation>Attach system information and the last %1 journalctl lines automatically</translation></message>
     <message><source>Systeemlogboeken</source><translation>System logs</translation></message>
     <message><source>Systeemtype</source><translation>System type</translation></message>
+    <message><source>Systeemversie</source><translation>System version</translation></message>
     <message><source>Taak beëindigen</source><translation>End task</translation></message>
     <message><source>Taak maken</source><translation>Create task</translation></message>
     <message><source>Taakbalk</source><translation>Taskbar</translation></message>
@@ -1347,6 +1442,7 @@
     <message><source>Taakweergave</source><translation>Task view</translation></message>
     <message><source>Taal en regio</source><translation>Language &amp; region</translation></message>
     <message><source>Taalmodel</source><translation>Language model</translation></message>
+    <message><source>Taalmodellen op deze pc</source><translation>Language models on this PC</translation></message>
     <message><source>Tabblad</source><translation>Tab</translation></message>
     <message><source>Tabblad sluiten</source><translation>Close tab</translation></message>
     <message><source>Tabblad sluiten (Ctrl+Shift+W)</source><translation>Close tab (Ctrl+Shift+W)</translation></message>
@@ -1361,6 +1457,7 @@
     <message><source>Tag: Rood</source><translation>Tag: Red</translation></message>
     <message><source>Tag: Werk</source><translation>Tag: Work</translation></message>
     <message><source>Takenlijst</source><translation>To-do list</translation></message>
+    <message><source>TCP en UDP</source><translation>TCP and UDP</translation></message>
     <message><source>Te voet</source><translation>On foot</translation></message>
     <message><source>Tegels</source><translation>Tiles</translation></message>
     <message><source>Tekst</source><translation>Text</translation></message>
@@ -1384,6 +1481,7 @@
     <message><source>Thunderbolt en USB%1</source><translation>Thunderbolt and USB%1</translation></message>
     <message><source>Thunderbolt, externe grafische kaart en updates voor hardware</source><translation>Thunderbolt, external graphics card and hardware updates</translation></message>
     <message><source>Tijd automatisch instellen</source><translation>Set time automatically</translation></message>
+    <message><source>Tijd en datum</source><translation>Time and date</translation></message>
     <message><source>Tijd en taal</source><translation>Time &amp; language</translation></message>
     <message><source>Tijdelijke bestanden</source><translation>Temporary files</translation></message>
     <message><source>Tijdelijke bestanden en Prullenbak nu opschonen</source><translation>Clean up temporary files and the Recycle Bin now</translation></message>
@@ -1394,17 +1492,16 @@
     <message><source>Tijdzones, automatische klok, synchronisatie</source><translation>Time zones, automatic clock, synchronisation</translation></message>
     <message><source>Tikken om te klikken</source><translation>Tap to click</translation></message>
     <message><source>Tikken om te klikken, tweevinger-rechterklik, natuurlijk scrollen &amp; muisdetectie</source><translation>Tap to click, two-finger right click, natural scrolling &amp; mouse detection</translation></message>
-    <message><source>Timeshift geïnstalleerd</source><translation>Timeshift installed</translation></message>
-    <message><source>Timeshift-herstelpunten, USB/NAS-back-up en deze pc opnieuw instellen</source><translation>Timeshift restore points, USB/NAS backup and reset this PC</translation></message>
-    <message><source>Timeshift-snapshots, bestandsgeschiedenis (USB/NAS) &amp; fabrieksinstellingen</source><translation>Timeshift snapshots, File History (USB/NAS) &amp; factory settings</translation></message>
     <message><source>Tips</source><translation>Tips</translation></message>
     <message><source>Tips &amp; Aan de slag</source><translation>Tips &amp; Get started</translation></message>
     <message><source>Titel en knoppen van wat er speelt</source><translation>Title and buttons of what is playing</translation></message>
     <message><source>Titel:</source><translation>Title:</translation></message>
+    <message><source>Toegang verlenen tot</source><translation>Give access to</translation></message>
     <message><source>Toegankelijkheid</source><translation>Accessibility</translation></message>
     <message><source>Toegankelijkheid beheren</source><translation>Manage accessibility</translation></message>
     <message><source>Toegankelijkheidsinstellingen</source><translation>Accessibility settings</translation></message>
     <message><source>Toepassen</source><translation>Apply</translation></message>
+    <message><source>Toestaan</source><translation>Allow</translation></message>
     <message><source>Toetscombinaties één voor één indrukken</source><translation>Press key combinations one key at a time</translation></message>
     <message><source>Toetsenbord</source><translation>Keyboard</translation></message>
     <message><source>Toetsenbordindeling</source><translation>Keyboard layout</translation></message>
@@ -1415,7 +1512,6 @@
     <message><source>Toevoegen aan favorieten</source><translation>Add to favourites</translation></message>
     <message><source>Toevoegen en verbinden</source><translation>Add and connect</translation></message>
     <message><source>Tonen</source><translation>Show</translation></message>
-    <message><source>Toon live FPS, frametimes en CPU/GPU-temp in games</source><translation>Show live FPS, frame times and CPU/GPU temperature in games</translation></message>
     <message><source>Toont een eigen taakbalk op elk aangesloten beeldscherm</source><translation>Shows a taskbar on every connected display</translation></message>
     <message><source>Toont een paneel met koppelingen naar KDE Connect en LocalSend</source><translation>Shows a panel with links to KDE Connect and LocalSend</translation></message>
     <message><source>Toont in het menu van een app op de taakbalk een knop om de app geforceerd te stoppen</source><translation>Shows a button in the menu of a taskbar app to force it to stop</translation></message>
@@ -1423,7 +1519,6 @@
     <message><source>Top gratis open-source apps</source><translation>Top free open-source apps</translation></message>
     <message><source>tot</source><translation>to</translation></message>
     <message><source>Touchpad</source><translation>Touchpad</translation></message>
-    <message><source>Touchpad (libinput)</source><translation>Touchpad (libinput)</translation></message>
     <message><source>Transparantie-effecten</source><translation>Transparency effects</translation></message>
     <message><source>Turquoise</source><translation>Turquoise</translation></message>
     <message><source>Tweede apparaat</source><translation>Second device</translation></message>
@@ -1447,6 +1542,7 @@
     <message><source>Uitvoer</source><translation>Output</translation></message>
     <message><source>Uitvoer &amp; volume beheren</source><translation>Manage output &amp; volume</translation></message>
     <message><source>Uitvoeren</source><translation>Run</translation></message>
+    <message><source>Uitvoeren met krachtige grafische kaart</source><translation>Run with high-performance graphics card</translation></message>
     <message><source>Uitvoeren... (Win + R)</source><translation>Run... (Win + R)</translation></message>
     <message><source>Uitvouwen</source><translation>Expand</translation></message>
     <message><source>Uitwerpen</source><translation>Eject</translation></message>
@@ -1455,6 +1551,7 @@
     <message><source>Updates apart kiezen</source><translation>Choose updates separately</translation></message>
     <message><source>Updates pauzeren</source><translation>Pause updates</translation></message>
     <message><source>Updates voor de hardware zelf, zoals het UEFI, een dock of een ssd</source><translation>Updates for the hardware itself, such as the UEFI, a dock or an SSD</translation></message>
+    <message><source>Updates worden op de achtergrond gecontroleerd...</source><translation>Checking for updates in the background...</translation></message>
     <message><source>USB-apparaten</source><translation>USB devices</translation></message>
     <message><source>USB-apparaten openen</source><translation>Open USB devices</translation></message>
     <message><source>Uw apparaat personaliseren</source><translation>Personalise your device</translation></message>
@@ -1464,23 +1561,25 @@
     <message><source>van</source><translation>from</translation></message>
     <message><source>Van het scherm</source><translation>From the screen</translation></message>
     <message><source>Vandaag</source><translation>Today</translation></message>
-    <message><source>Variabele vernieuwingsfrequentie (VRR / FreeSync / G-Sync)</source><translation>Variable refresh rate (VRR / FreeSync / G-Sync)</translation></message>
+    <message><source>Variabele vernieuwingsfrequentie</source><translation>Variable refresh rate</translation></message>
     <message><source>Vast IP-adres, DNS-servers, datalimiet en netwerk opnieuw instellen</source><translation>Fixed IP address, DNS servers, data limit and network reset</translation></message>
     <message><source>Vastgemaakt</source><translation>Pinned</translation></message>
     <message><source>Vastgemaakte items blijven altijd staan</source><translation>Pinned items always stay</translation></message>
     <message><source>Vastmaken aan Snelle toegang</source><translation>Pin to Quick access</translation></message>
     <message><source>Vastpinnen</source><translation>Pin</translation></message>
     <message><source>Vectorillustraties, SVG en logo-ontwerp</source><translation>Vector illustrations, SVG and logo design</translation></message>
+    <message><source>Veelgebruikte Windows-onderdelen installeren</source><translation>Install common Windows components</translation></message>
     <message><source>Veilig verwijderen (uitwerpen)</source><translation>Safely remove (eject)</translation></message>
     <message><source>Veilige modus</source><translation>Safe mode</translation></message>
     <message><source>Veilige offline wachtwoordbeheerder</source><translation>Secure offline password manager</translation></message>
     <message><source>Venster sluiten</source><translation>Close window</translation></message>
     <message><source>Vensters en oppervlakken worden doorschijnend weergegeven</source><translation>Windows and surfaces appear translucent</translation></message>
+    <message><source>Vensters laten iets van het bureaublad doorschijnen zolang je ze gebruikt</source><translation>Windows let some of the desktop show through while you use them</translation></message>
     <message><source>Vensters uitlijnen</source><translation>Snap windows</translation></message>
     <message><source>Vensters uitlijnen, bureaubladen, taakwisseling</source><translation>Snap windows, desktops, task switching</translation></message>
     <message><source>Verbind met Windows-pc's of deel je Arento-scherm</source><translation>Connect to Windows PCs or share your Arento screen</translation></message>
     <message><source>Verbinden</source><translation>Connect</translation></message>
-    <message><source>Verbinden met een andere pc (RDP / VNC)</source><translation>Connect to another PC (RDP / VNC)</translation></message>
+    <message><source>Verbinden met een andere pc</source><translation>Connect to another PC</translation></message>
     <message><source>Verbinding maken</source><translation>Connect</translation></message>
     <message><source>Verbinding maken met draadloze netwerken</source><translation>Connect to wireless networks</translation></message>
     <message><source>Verbinding met datalimiet</source><translation>Metered connection</translation></message>
@@ -1491,7 +1590,7 @@
     <message><source>Verbonden</source><translation>Connected</translation></message>
     <message><source>Verbonden camera's</source><translation>Connected cameras</translation></message>
     <message><source>Verbonden camera's en privacy</source><translation>Connected cameras and privacy</translation></message>
-    <message><source>Verbonden USB-apparaten weergeven (lsusb)</source><translation>Show connected USB devices (lsusb)</translation></message>
+    <message><source>Verbonden USB-apparaten weergeven</source><translation>Show connected USB devices</translation></message>
     <message><source>Verborgen</source><translation>Hidden</translation></message>
     <message><source>Verborgen items</source><translation>Hidden items</translation></message>
     <message><source>Verborgen netwerk...</source><translation>Hidden network...</translation></message>
@@ -1519,10 +1618,8 @@
     <message><source>Versies bewaren</source><translation>Keep versions</translation></message>
     <message><source>Versleuteling beheren...</source><translation>Manage encryption...</translation></message>
     <message><source>Versturen</source><translation>Send</translation></message>
-    <message><source>Verstuurt direct QEvent::LanguageChange naar alle open vensters</source><translation>Sends QEvent::LanguageChange to all open windows right away</translation></message>
     <message><source>Vertalen</source><translation>Translate</translation></message>
     <message><source>Verteller</source><translation>Narrator</translation></message>
-    <message><source>Vertelt SSD's welke ruimte vrij is (TRIM)</source><translation>Tells SSDs which space is free (TRIM)</translation></message>
     <message><source>Vertraging bij ingedrukt houden</source><translation>Repeat delay</translation></message>
     <message><source>Vertraging van 10 seconden</source><translation>10-second delay</translation></message>
     <message><source>Vertraging van 3 seconden</source><translation>3-second delay</translation></message>
@@ -1555,8 +1652,8 @@
     <message><source>Visuele effecten</source><translation>Visual effects</translation></message>
     <message><source>VLC Mediaspeler</source><translation>VLC Media Player</translation></message>
     <message><source>Vliegtuigstand</source><translation>Airplane mode</translation></message>
-    <message><source>VNC-schermdeling starten</source><translation>Start VNC screen sharing</translation></message>
-    <message><source>Voer systeemacties uit of chat met een lokaal Ollama-model zonder cloud.</source><translation>Run system actions or chat with a local Ollama model without the cloud.</translation></message>
+    <message><source>Voeg een VPN toe met het bestand van je aanbieder en zet hem aan via Snelle instellingen.</source><translation>Add a VPN with the file from your provider and turn it on in Quick Settings.</translation></message>
+    <message><source>Voer acties uit op je pc of stel een vraag. Alles blijft op deze computer.</source><translation>Run actions on your PC or ask a question. Everything stays on this computer.</translation></message>
     <message><source>Volgende</source><translation>Next</translation></message>
     <message><source>Volgende bureaubladachtergrond</source><translation>Next desktop background</translation></message>
     <message><source>Volgende maand</source><translation>Next month</translation></message>
@@ -1564,6 +1661,7 @@
     <message><source>Volledig scherm, zoals een spelcomputer</source><translation>Full screen, like a game console</translation></message>
     <message><source>Volledige fabrieksreset</source><translation>Full factory reset</translation></message>
     <message><source>Volledige scan plannen</source><translation>Schedule a full scan</translation></message>
+    <message><source>Volledige schijf</source><translation>Whole disk</translation></message>
     <message><source>Volume</source><translation>Volume</translation></message>
     <message><source>Volume &amp; Geluid</source><translation>Volume &amp; sound</translation></message>
     <message><source>Volume wordt gelezen...</source><translation>Reading volume...</translation></message>
@@ -1573,8 +1671,9 @@
     <message><source>Voor de foto's van de diavoorstelling</source><translation>For the slideshow photos</translation></message>
     <message><source>Voor een koptelefoon: het geluid klinkt minder in je hoofd. Lopend geluid stopt even bij het omschakelen.</source><translation>For headphones: the sound feels less inside your head. Playing sound stops briefly when switching.</translation></message>
     <message><source>Voor volume en helderheid</source><translation>For volume and brightness</translation></message>
+    <message><source>Voor Windows-spellen. Na het spelen staan het gemiddelde en de laagste %1 procent hier.</source><translation>For Windows games. After playing, the average and the lowest %1 percent appear here.</translation></message>
     <message><source>Voorbeeldtekst</source><translation>Sample text</translation></message>
-    <message><source>Voorkeuren, problemen oplossen (CUPS actief)</source><translation>Preferences, troubleshooting (CUPS active)</translation></message>
+    <message><source>Voorkeuren en problemen oplossen</source><translation>Preferences and troubleshooting</translation></message>
     <message><source>Voorkom onbedoelde klikken bij typen</source><translation>Prevent accidental clicks while typing</translation></message>
     <message><source>Voorstellen wat ernaast kan</source><translation>Suggest what can go next to it</translation></message>
     <message><source>Vooruit</source><translation>Forward</translation></message>
@@ -1602,8 +1701,7 @@
     <message><source>Warmere kleuren op uw beeldscherm gebruiken</source><translation>Use warmer colours on your screen</translation></message>
     <message><source>Wat er gebeurt als je op de knop van de pc drukt</source><translation>What happens when you press the button of the PC</translation></message>
     <message><source>Wat je eerst doet als Windows BitLocker gebruikt</source><translation>What to do first if Windows uses BitLocker</translation></message>
-    <message><source>Webkoppelingen openen (standaardbrowser via xdg-settings)</source><translation>Open web links (default browser through xdg-settings)</translation></message>
-    <message><source>WebRTC AEC + automatische versterkingsregeling voor heldere spraakgesprekken</source><translation>WebRTC AEC + automatic gain control for clear calls</translation></message>
+    <message><source>Webkoppelingen openen in deze browser</source><translation>Open web links in this browser</translation></message>
     <message><source>Website als app</source><translation>Website as an app</translation></message>
     <message><source>Weeknummers weergeven in de kalender</source><translation>Show week numbers in the calendar</translation></message>
     <message><source>Weer</source><translation>Weather</translation></message>
@@ -1613,7 +1711,7 @@
     <message><source>Weergave</source><translation>View</translation></message>
     <message><source>Weergave van Vergrootglas</source><translation>Magnifier view</translation></message>
     <message><source>Weergavetaal</source><translation>Display language</translation></message>
-    <message><source>Weergavetaal (NL / EN / FR / DE) &amp; systeem-locale</source><translation>Display language (NL / EN / FR / DE) &amp; system locale</translation></message>
+    <message><source>Weergavetaal en notatie van datum en getallen</source><translation>Display language and date and number format</translation></message>
     <message><source>Weergegevens laden...</source><translation>Loading weather data...</translation></message>
     <message><source>Weergeven</source><translation>View</translation></message>
     <message><source>Weergeven op de taakbalk</source><translation>Show on the taskbar</translation></message>
@@ -1637,13 +1735,17 @@
     <message><source>Wijzigen</source><translation>Change</translation></message>
     <message><source>Wijzigen...</source><translation>Change...</translation></message>
     <message><source>Wijzigingen behouden</source><translation>Keep changes</translation></message>
+    <message><source>Wil je die nu installeren?</source><translation>Do you want to install it now?</translation></message>
     <message><source>Willekeurig hardwareadres gebruiken</source><translation>Use random hardware address</translation></message>
     <message><source>Willekeurige volgorde</source><translation>Random order</translation></message>
     <message><source>Windows .exe / .msi compatibiliteit</source><translation>Windows .exe / .msi compatibility</translation></message>
+    <message><source>Windows-apps openen is nog niet geïnstalleerd</source><translation>Opening Windows apps is not installed yet</translation></message>
+    <message><source>Windows-programma's en games gebruiken</source><translation>Use Windows programs and games</translation></message>
     <message><source>WireGuard, OpenVPN, IKEv%1, L%2TP en SSTP</source><translation>WireGuard, OpenVPN, IKEv%1, L%2TP and SSTP</translation></message>
     <message><source>Wis wat nu gekopieerd is en alles wat niet is vastgemaakt</source><translation>Clear what is copied now and everything that is not pinned</translation></message>
     <message><source>Wissel de achtergrond af met foto's uit een map</source><translation>Rotate the background with photos from a folder</translation></message>
     <message><source>Wissel met %1 klik van achtergrond, accentkleur en lichte of donkere modus</source><translation>Switch background, accent colour and light or dark mode with %1 click</translation></message>
+    <message><source>Wisselgeheugen</source><translation>Swap space</translation></message>
     <message><source>Wissen</source><translation>Clear</translation></message>
     <message><source>Wit</source><translation>White</translation></message>
     <message><source>Woestijn</source><translation>Desert</translation></message>
@@ -1655,11 +1757,13 @@
     <message><source>Zen Browser, ONLYOFFICE, LocalSend, OBS Studio, Krita, Blender, VSCodium, Bottles &amp; meer</source><translation>Zen Browser, ONLYOFFICE, LocalSend, OBS Studio, Krita, Blender, VSCodium, Bottles &amp; more</translation></message>
     <message><source>Zet het beeldscherm uit na deze periode van inactiviteit</source><translation>Turns the screen off after this period of inactivity</translation></message>
     <message><source>Zichtbaar als je de klok op de taakbalk aanwijst</source><translation>Visible when you point at the clock on the taskbar</translation></message>
+    <message><source>Zichtbaar voor andere apparaten als</source><translation>Visible to other devices as</translation></message>
     <message><source>Zichtvermogen</source><translation>Vision</translation></message>
+    <message><source>Zoals de weergavetaal</source><translation>Same as display language</translation></message>
     <message><source>Zoek apparaat...</source><translation>Search device...</translation></message>
     <message><source>Zoek contact...</source><translation>Search contact...</translation></message>
     <message><source>Zoek een bestandstype of koppeling, zoals .pdf of https:</source><translation>Search a file type or link, such as .pdf or https:</translation></message>
-    <message><source>Zoek een locatie met OpenStreetMap Nominatim (%1% open-source kaartdata).</source><translation>Search for a place with OpenStreetMap Nominatim (%1% open map data).</translation></message>
+    <message><source>Zoek een plaats of adres op de kaart.</source><translation>Search for a place or address on the map.</translation></message>
     <message><source>Zoek stad, adres of plaats...</source><translation>Search city, address or place...</translation></message>
     <message><source>Zoeken</source><translation>Search</translation></message>
     <message><source>Zoeken in bestandsinhoud</source><translation>Search in file contents</translation></message>
@@ -1672,6 +1776,7 @@
     <message><source>Zoeken naar foto's...</source><translation>Looking for photos...</translation></message>
     <message><source>Zoeken naar gewijzigde apparaten</source><translation>Scan for hardware changes</translation></message>
     <message><source>Zoeken naar updates...</source><translation>Checking for updates...</translation></message>
+    <message><source>Zoeken...</source><translation>Search...</translation></message>
     <message><source>Zoekopties</source><translation>Search options</translation></message>
     <message><source>Zoekt af en toe naar koptelefoons, muizen en toetsenborden. Kost een beetje accu.</source><translation>Looks for headphones, mice and keyboards now and then. Uses a little battery.</translation></message>
     <message><source>Zoekt printers op je netwerk die zonder stuurprogramma werken</source><translation>Finds printers on your network that work without a driver</translation></message>

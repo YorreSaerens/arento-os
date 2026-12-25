@@ -562,6 +562,9 @@ void TaskViewOverlay::open(const QRect &area)
 {
     const bool wasVisible = isVisible();
     m_backdrop = wasVisible ? m_backdrop : blurredScreenBackdrop(area);
+    if (m_backdrop.isNull() && !m_fallback.isNull())
+        m_backdrop = m_fallback.scaled(24, 14, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                         .scaled(area.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     setGeometry(area);
     relayout();
     if (!wasVisible) {
@@ -572,7 +575,8 @@ void TaskViewOverlay::open(const QRect &area)
     raise();
     activateWindow();
     setFocus(Qt::OtherFocusReason);
-    grabKeyboard(); // override-redirect windows only get keys through a grab
+    if (m_fallback.isNull())
+        grabKeyboard(); // override-redirect windows only get keys through a grab
     m_refresh->start();
 }
 

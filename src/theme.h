@@ -39,6 +39,11 @@ inline Tokens tokens(bool dark)
 
     Tokens t;
     t.accent = QColor(accentHex.isEmpty() ? (dark ? "#60cdff" : "#0067c0") : accentHex);
+    // Dark windows get the light shade of a colour, as in Windows: dark blue on black is hard to read
+    if (dark && t.accent == QColor("#0067c0"))
+        t.accent = QColor("#60cdff");
+    else if (dark && t.accent.lightness() < 130)
+        t.accent.setHsl(t.accent.hslHue(), t.accent.hslSaturation(), 170);
     t.accentHover = dark ? t.accent.lighter(115) : t.accent.darker(110);
     t.danger = QColor("#c42b1c");
     t.success = QColor("#16a34a");

@@ -28,6 +28,7 @@ class KeyboardPopup;
 class TrayOverflowPopup;
 class WidgetsPopup;
 class X11WindowTracker;
+class WaylandToplevels;
 class LockScreen;
 class SnapPreviewOverlay;
 class SnapBarOverlay;
@@ -295,6 +296,7 @@ private:
     QuickSettingsPopup *m_quickSettings = nullptr;
     NotificationCalendarPopup *m_calendarPopup = nullptr;
     X11WindowTracker *m_x11 = nullptr;
+    WaylandToplevels *m_wayWindows = nullptr; // windows of other apps in the Wayland session
     QWidget *m_iconArea;
     QList<QToolButton *> m_desktopIcons;
     QToolButton *m_moreDesktopIcons = nullptr;

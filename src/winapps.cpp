@@ -3773,6 +3773,23 @@ static QString diskSize(qint64 bytes)
     return QLocale().formattedDataSize(bytes, bytes >= 1024LL * 1024 * 1024 ? 1 : 0, QLocale::DataSizeTraditionalFormat);
 }
 
+// "Systeem" or "Partitie 3", instead of the device name of Linux
+static QString partitionLabel(const QJsonObject &part)
+{
+    const QString mount = part["mountpoint"].toString();
+    if (mount == "/")
+        return QStringLiteral("Systeem");
+    if (mount.startsWith("/boot"))
+        return QStringLiteral("Opstarten");
+    if (mount == "/home")
+        return QStringLiteral("Persoonlijke bestanden");
+    if (mount == "[SWAP]" || part["fstype"].toString() == "swap")
+        return QStringLiteral("Wisselgeheugen");
+    static const QRegularExpression number("(\\d+)$");
+    const auto m = number.match(part["name"].toString());
+    return m.hasMatch() ? QStringLiteral("Partitie %1").arg(m.captured(1)) : QStringLiteral("Volledige schijf");
+}
+
 QList<DiskPart> diskParts(const QJsonObject &disk)
 {
     const qint64 total = jsonBytes(disk["size"]);
@@ -3783,13 +3800,13 @@ QList<DiskPart> diskParts(const QJsonObject &disk)
         const QString mount = c["mountpoint"].toString();
         const QString fs = c["fstype"].toString();
         const DiskPart::Kind kind = mount == "/" ? DiskPart::System : fs == "swap" ? DiskPart::Swap : DiskPart::Data;
-        parts.append({jsonBytes(c["start"]) * 512, {c["name"].toString(), jsonBytes(c["size"]), kind}});
+        parts.append({jsonBytes(c["start"]) * 512, {partitionLabel(c), jsonBytes(c["size"]), kind}});
     }
     std::stable_sort(parts.begin(), parts.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
     QList<DiskPart> out;
     constexpr qint64 kHole = 16LL * 1024 * 1024; // smaller gaps are alignment
     if (parts.isEmpty() && (!disk["fstype"].toString().isEmpty() || !disk["mountpoint"].toString().isEmpty())) // a disk without partitions, in use as a whole
-        return {DiskPart{disk["name"].toString(), total, disk["mountpoint"].toString() == "/" ? DiskPart::System : DiskPart::Data}};
+        return {DiskPart{partitionLabel(disk), total, disk["mountpoint"].toString() == "/" ? DiskPart::System : DiskPart::Data}};
     qint64 at = 0, used = 0;
     for (const auto &[start, part] : std::as_const(parts)) {
         if (start > 0 && start - at > kHole) {
@@ -3912,7 +3929,7 @@ void DiskManagerApp::refreshDisks()
         const auto doc = QJsonDocument::fromJson(lsblkOut.toUtf8());
         if (code != 0 || !doc.object().value("blockdevices").isArray()) {
             if (note)
-                note->setText("Schijven laden is mislukt (lsblk). Probeer het opnieuw.");
+                note->setText("Schijven laden is mislukt. Probeer het opnieuw.");
             return;
         }
         if (note) {
@@ -3927,6 +3944,7 @@ void DiskManagerApp::refreshDisks()
                 return s == "1" || s == "true";
             };
             const auto devs = doc.object().value("blockdevices").toArray();
+            int diskNumber = 0;
             for (const auto &dv : devs) {
                 const auto d = dv.toObject();
                 // Not disks: disk images, compressed memory and empty card readers
@@ -3939,8 +3957,10 @@ void DiskManagerApp::refreshDisks()
                 cl->setSpacing(6);
 
                 const QString model = d["model"].toString().trimmed();
-                cl->addWidget(new QLabel(QString("<b>/dev/%1</b>  •  %2  %3")
-                    .arg(d["name"].toString(), diskSize(jsonBytes(d["size"])), model.isEmpty() ? QString() : "(" + model.toHtmlEscaped() + ")"), card));
+                auto *title = new QLabel(QString("<b>Schijf %1</b>  •  %2  •  %3")
+                    .arg(QString::number(diskNumber++), diskSize(jsonBytes(d["size"])), (model.isEmpty() ? QString("Basisschijf") : model).toHtmlEscaped()), card);
+                title->setToolTip("/dev/" + d["name"].toString());
+                cl->addWidget(title);
                 cl->addWidget(new DiskBar(diskParts(d), card));
 
                 auto *partRow = new QHBoxLayout();
@@ -3955,8 +3975,9 @@ void DiskManagerApp::refreshDisks()
                         const auto c = cv.toObject();
                         const QString mnt = c["mountpoint"].toString();
                         const QString fs = c["fstype"].toString("raw");
-                        auto *pb = new QLabel(QString("<b>/dev/%1</b><br>%2 • %3%4")
-                            .arg(c["name"].toString(), diskSize(jsonBytes(c["size"])), fs, mnt.isEmpty() ? "" : "<br>" + mnt), card);
+                        auto *pb = new QLabel(QString("<b>%1</b><br>%2 • %3%4")
+                            .arg(partitionLabel(c), diskSize(jsonBytes(c["size"])), fs, mnt.isEmpty() || mnt == "[SWAP]" ? "" : "<br>" + mnt), card);
+                        pb->setToolTip("/dev/" + c["name"].toString());
                         pb->setStyleSheet(mnt == "/"
                             ? "background: rgba(0,103,192,32); border: 1px solid #0067c0; border-radius: 6px; padding: 8px 10px; font-size: 11px;"
                             : "background: rgba(22,163,74,24); border: 1px solid #16a34a; border-radius: 6px; padding: 8px 10px; font-size: 11px;");
@@ -3975,16 +3996,16 @@ void DiskManagerApp::refreshDisks()
                             connect(ejBtn, &QPushButton::clicked, this, [self, safeBtn, devPath] {
                                 if (!self) return;
                                 if (safeBtn) safeBtn->setEnabled(false);
-                                self->m_status->setText("Ontkoppelen via UDisks2: " + devPath + "...");
+                                self->m_status->setText("Het station wordt uitgeworpen...");
                                 AsyncProc::run("udisksctl", {"unmount", "-b", devPath}, self,
                                                [self, safeBtn, devPath](int code, const QString &, const QString &err) {
                                     if (!self) return;
                                     if (code == 0) {
-                                        self->m_status->setText("Veilig ontkoppeld via UDisks2: " + devPath);
+                                        self->m_status->setText("Je kunt het station nu veilig loskoppelen.");
                                         self->refreshDisks();
                                     } else {
                                         if (safeBtn) safeBtn->setEnabled(true);
-                                        self->m_status->setText("Ontkoppelen mislukt voor " + devPath + ": " + err.trimmed());
+                                        self->m_status->setText("Uitwerpen is mislukt: " + err.trimmed());
                                     }
                                 });
                             });
@@ -4703,8 +4724,11 @@ void CameraApp::detectCameras()
 {
     m_devCombo->clear();
     const auto devs = QDir("/dev").entryList({"video*"}, QDir::System | QDir::Readable);
-    for (const QString &d : devs)
-        m_devCombo->addItem("/dev/" + d);
+    for (const QString &d : devs) {
+        QFile nameFile("/sys/class/video4linux/" + d + "/name");
+        const QString name = nameFile.open(QIODevice::ReadOnly) ? QString::fromUtf8(nameFile.readAll()).trimmed() : QString();
+        m_devCombo->addItem(name.isEmpty() ? QStringLiteral("Camera %1").arg(m_devCombo->count() + 1) : name, "/dev/" + d);
+    }
     if (m_devCombo->count() == 0)
         m_devCombo->addItem("Geen webcam aangesloten");
     else
@@ -4717,7 +4741,7 @@ void CameraApp::capturePhoto()
         m_status->setText("Cameratoegang is uitgeschakeld in Instellingen > Privacy en beveiliging.");
         return;
     }
-    const QString dev = m_devCombo->currentText();
+    const QString dev = m_devCombo->currentData().toString();
     if (!dev.startsWith("/dev/video")) {
         m_status->setText("Geen actieve webcam gevonden.");
         return;
@@ -4931,7 +4955,7 @@ void CameraApp::toggleVideo()
         m_status->setText("Cameratoegang is uitgeschakeld in Instellingen > Privacy en beveiliging.");
         return;
     }
-    const QString dev = m_devCombo->currentText();
+    const QString dev = m_devCombo->currentData().toString();
     // Re-check the device: it may have been unplugged since detection
     const QFileInfo devInfo(dev);
     if (!dev.startsWith("/dev/video") || !devInfo.exists() || !devInfo.isReadable()) {
