@@ -618,7 +618,7 @@ QWidget *vaultCard(QWidget *parent)
     auto *open = addButton(row, "Openen", "actionBtn");
     auto *close = addButton(row, "Op slot");
     if (QStandardPaths::findExecutable("gocryptfs").isEmpty()) {
-        status->setText("Hiervoor is het pakket gocryptfs nodig");
+        status->setText("De persoonlijke kluis is op deze pc nog niet geïnstalleerd");
         open->setEnabled(false);
         close->setEnabled(false);
         return box;
@@ -685,7 +685,7 @@ QWidget *safeModeCards(QWidget *parent)
     const bool grub = !QStandardPaths::findExecutable("update-grub", {"/usr/sbin", "/sbin"}).isEmpty();
     const auto add = [box, grub](const QString &title, const QString &text, const QString &id) {
         QLabel *status = nullptr;
-        auto *btn = addButton(addCard(box, title, grub ? text : QString("Deze pc start niet met GRUB"), &status), "Nu opnieuw opstarten");
+        auto *btn = addButton(addCard(box, title, grub ? text : QString("Deze pc gebruikt een ander opstartprogramma"), &status), "Nu opnieuw opstarten");
         btn->setEnabled(grub);
         QObject::connect(btn, &QPushButton::clicked, box, [box, status, title, id] {
             if (QMessageBox::warning(box, title, "De pc start nu één keer opnieuw op in deze modus. Sla eerst je werk op.",

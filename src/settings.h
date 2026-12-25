@@ -2,6 +2,8 @@
 #include <QWidget>
 #include <QAbstractButton>
 #include <QColor>
+#include <QDateTime>
+#include <QHash>
 #include <QList>
 #include <QPointer>
 #include <QStringList>
@@ -40,6 +42,17 @@ private:
     bool m_selected = false;
     bool m_hover = false;
 };
+
+struct DesktopAppEntry;
+
+// What the package managers know about an installed app (Apps > Geïnstalleerde apps)
+struct InstalledAppFacts
+{
+    qint64 bytes = 0;    // 0 = unknown
+    QDateTime installed; // or updated: dpkg only keeps the last date
+};
+// out: "dpkg-query -S", "dpkg-query -W" and "flatpak list", with a line "==" in between
+QHash<QString, InstalledAppFacts> parseInstalledAppFacts(const QString &out, const QList<DesktopAppEntry> &apps);
 
 class SettingsApp : public QWidget
 {
@@ -115,6 +128,7 @@ private:
     QWidget *createBackgroundSubpage();
     QWidget *createColorsSubpage();
     QWidget *createInstalledAppsSubpage();
+    void openAppPermissions();
     QWidget *createDefaultAppsSubpage();
     QWidget *createSignInOptionsSubpage();
     QWidget *createDateTimeSubpage();

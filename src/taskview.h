@@ -126,6 +126,8 @@ public:
     void setBottomWidget(QWidget *w); // reparented into the overlay, kept at the bottom
     QWidget *bottomWidget() const { return m_bottom; }
     void open(const QRect &area);
+    // Small picture of the desktop, for a screen that cannot be read (Wayland)
+    void setFallbackBackdrop(const QPixmap &pm) { m_fallback = pm; }
     void dismiss();
 
     QList<WindowThumbCard *> cards() const { return m_cards; }
@@ -170,6 +172,7 @@ private:
     QList<WindowThumbCard *> m_cards;
     QPointer<QWidget> m_bottom;
     QPixmap m_backdrop;
+    QPixmap m_fallback;
     QLabel *m_empty = nullptr;
     QScrollArea *m_scroll = nullptr;
     QWidget *m_content = nullptr;

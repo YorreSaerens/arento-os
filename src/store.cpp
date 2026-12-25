@@ -72,7 +72,7 @@ StoreAppV2::StoreAppV2(QWidget *parent)
          "#16a34a", "KP", "keepassxc", "org.keepassxc.KeePassXC", "", false},
 
         {"haruna", "Haruna Mediaspeler", "George Florea Bănuș", "Media", "GPLv3",
-         "Moderne Qt-mediaspeler op basis van mpv",
+         "Moderne mediaspeler voor video en muziek",
          "Strakke, snelle video- en audiospeler met hardware-versnelling, ondertitels, afspeellijsten en YouTube-ondersteuning.",
          "#4f46e5", "H", "haruna", "org.kde.haruna", "", false},
 
@@ -137,7 +137,7 @@ StoreAppV2::StoreAppV2(QWidget *parent)
          "#78350f", "DB", "dbeaver", "io.dbeaver.DBeaverCommunity", "", false},
 
         {"bottles", "Bottles", "Bottles Devs", "Gaming", "GPLv3",
-         "Draai Windows .exe-apps en games via Wine/DXVK",
+         "Windows-programma's en games gebruiken",
          "Beheer geïsoleerde Windows-omgevingen met 1 klik voor games en Windows-software, inclusief DXVK en VKD3D.",
          "#0369a1", "Bt", "bottles", "com.usebottles.bottles", "", true},
 
@@ -509,7 +509,7 @@ void StoreAppV2::installEntry(const StoreEntry &e, QProgressBar *bar, QLabel *st
             if (err != QProcess::FailedToStart) return;
             if (safeBar) safeBar->hide();
             if (safeBtn) safeBtn->setEnabled(true);
-            if (safeLbl) safeLbl->setText("Installatie kon niet starten (flatpak/bash ontbreekt).");
+            if (safeLbl) safeLbl->setText("De installatie kon niet starten.");
             proc->deleteLater();
         });
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
@@ -567,7 +567,7 @@ void StoreAppV2::uninstallEntry(const StoreEntry &e, QProgressBar *bar, QLabel *
             if (err != QProcess::FailedToStart) return;
             if (safeBar) safeBar->hide();
             if (safeBtn) safeBtn->setEnabled(true);
-            if (safeLbl) safeLbl->setText("Verwijderen kon niet starten (flatpak ontbreekt).");
+            if (safeLbl) safeLbl->setText("Het verwijderen kon niet starten.");
             proc->deleteLater();
         });
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
@@ -984,12 +984,12 @@ void StoreAppV2::showLibraryPage()
     auto *ucl = new QVBoxLayout(updCard);
     ucl->setContentsMargins(16, 12, 16, 12);
     ucl->setSpacing(6);
-    auto *autoUpd = new QCheckBox("Flatpak-apps elke dag automatisch bijwerken (niet via een verbinding met datalimiet)", updCard);
+    auto *autoUpd = new QCheckBox("Apps elke dag automatisch bijwerken (niet via een verbinding met datalimiet)", updCard);
     autoUpd->setChecked(QSettings("Arento", "ArentoOS").value("store/autoUpdate", true).toBool());
     connect(autoUpd, &QCheckBox::toggled, this, [](bool on) {
         QSettings("Arento", "ArentoOS").setValue("store/autoUpdate", on);
     });
-    auto *updStatus = new QLabel("Controleren op beschikbare Flatpak-updates...", updCard);
+    auto *updStatus = new QLabel("Controleren op beschikbare updates...", updCard);
     updStatus->setObjectName("muted");
     auto *updBar = new QProgressBar(updCard);
     updBar->setFixedHeight(6);
@@ -1004,7 +1004,7 @@ void StoreAppV2::showLibraryPage()
                        [safeUpdStatus](int code, const QString &out, const QString &) {
             if (!safeUpdStatus) return;
             if (code != 0) {
-                safeUpdStatus->setText("Alle geïnstalleerde Flatpak-apps kunnen met 1 klik in-app worden bijgewerkt.");
+                safeUpdStatus->setText("Hier werk je alle apps uit de Store in één keer bij.");
                 return;
             }
             const auto lines = out.split('\n', Qt::SkipEmptyParts);
@@ -1018,7 +1018,7 @@ void StoreAppV2::showLibraryPage()
         if (safeUpdBtn) safeUpdBtn->setEnabled(false);
         if (safeUpdBar) safeUpdBar->show();
         if (safeUpdStatus) safeUpdStatus->setText("Controleren op updates en bijwerken via Flathub...");
-        emit toastRequested("Arento Store", "Flatpak-updates worden op de achtergrond gecontroleerd...");
+        emit toastRequested("Arento Store", "Updates worden op de achtergrond gecontroleerd...");
         QPointer<StoreAppV2> self(this);
         AsyncProc::run("flatpak", {"update", "-y", "--user", "--noninteractive"}, this,
                        [self, safeUpdBtn, safeUpdStatus, safeUpdBar](int code, const QString &, const QString &) {

@@ -416,7 +416,7 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
     dl->setContentsMargins(16, 14, 16, 14);
     dl->setSpacing(10);
 
-    dl->addWidget(new QLabel(QString("<b style='font-size:14px;color:%1;'>Datalimiet &amp; Privé-DNS (DNS-over-TLS)</b>").arg(fg), dnsCard));
+    dl->addWidget(new QLabel(QString("<b style='font-size:14px;color:%1;'>Datalimiet en privé-DNS</b>").arg(fg), dnsCard));
 
     auto *meteredCb = new QCheckBox("Verbinding met datalimiet (beperkt achtergrond-updates en downloads)", dnsCard);
     meteredCb->setStyleSheet(QString("color:%1; font-size:13px;").arg(fg));
@@ -433,7 +433,7 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
     auto *dnsRow = new QHBoxLayout();
     auto *dnsCombo = new QComboBox(dnsCard);
     dnsCombo->addItems({
-        "Automatisch (DHCP / Provider)",
+        "Automatisch (via je provider)",
         "Cloudflare Privacy DNS (1.1.1.1 / 1.0.0.1)",
         "Quad9 Malware-filter DNS (9.9.9.9 / 149.112.112.112)",
         "AdGuard Reclamefilter DNS (94.140.14.14)"
@@ -450,7 +450,7 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
     dnsRow->addWidget(applyDnsBtn);
     dl->addLayout(dnsRow);
 
-    auto *dnsMsg = new QLabel(QString("<span style='color:%1;font-size:12px;'>Stelt DNS in via NetworkManager op 'actieve verbinding'.</span>")
+    auto *dnsMsg = new QLabel(QString("<span style='color:%1;font-size:12px;'>Kies welke dienst de namen van websites opzoekt voor de actieve verbinding.</span>")
         .arg(muted), dnsCard);
     dl->addWidget(dnsMsg);
 
@@ -487,7 +487,7 @@ QWidget *createWifiAdvancedSubpage(bool dark, QWidget *parent)
             if (con.isEmpty()) {
                 dnsChangeRunning = false;
                 if (msg)
-                    msg->setText("Geen actieve NetworkManager-verbinding gevonden.");
+                    msg->setText("Er is geen actieve verbinding.");
                 return;
             }
             const QStringList args = {"con", "modify", con, "ipv4.dns", dns,
@@ -576,7 +576,7 @@ QWidget *createHotspotSubpage(bool dark, QWidget *parent)
     btnRow->addStretch();
     left->addLayout(btnRow);
 
-    auto *statusLbl = new QLabel(QString("<span style='color:%1;font-size:12px;'>Klaar om hotspot te starten via NetworkManager.</span>").arg(muted), card);
+    auto *statusLbl = new QLabel(QString("<span style='color:%1;font-size:12px;'>Klaar om de hotspot te starten.</span>").arg(muted), card);
     left->addWidget(statusLbl);
     left->addStretch();
 
@@ -690,7 +690,7 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
 
     auto *hdr = new QHBoxLayout();
     auto *vpnTitle = new QLabel(QString("<b style='font-size:15px;color:%1;'>VPN-verbindingen</b><br>"
-        "<span style='color:%2;font-size:12px;'>Importeer .conf of .ovpn profielen met 1 klik en schakel via Snelle Instellingen.</span>").arg(fg, muted), card);
+        "<span style='color:%2;font-size:12px;'>Voeg een VPN toe met het bestand van je aanbieder en zet hem aan via Snelle instellingen.</span>").arg(fg, muted), card);
     vpnTitle->setWordWrap(true);
     hdr->addWidget(vpnTitle, 1);
     auto *importBtn = new QPushButton("+ VPN importeren", card);
@@ -739,7 +739,7 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
             }
         }
         if (vpnList->count() == 0)
-            vpnList->addItem("Nog geen VPN-profielen geïmporteerd. Klik op '+ VPN importeren (.conf / .ovpn)'.");
+            vpnList->addItem("Er is nog geen VPN toegevoegd.");
     };
     auto vpnGeneration = std::make_shared<int>(0);
     auto refreshVpns = [vpnList, vpnGeneration, fillVpnList]() {
@@ -851,7 +851,7 @@ QWidget *createVpnSubpage(bool dark, QWidget *parent)
 }
 
 // ============================================================================
-// 4. Extern Bureaublad (RDP / VNC / RustDesk)
+// 4. Extern bureaublad
 // ============================================================================
 QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
 {
@@ -871,8 +871,8 @@ QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
     cl->setContentsMargins(16, 14, 16, 14);
     cl->setSpacing(8);
 
-    cl->addWidget(new QLabel(QString("<b style='font-size:15px;color:%1;'>Verbinden met een andere pc (RDP / VNC)</b><br>"
-        "<span style='color:%2;font-size:12px;'>Neem een andere pc via RDP of VNC direct over.</span>").arg(fg, muted), clientCard));
+    cl->addWidget(new QLabel(QString("<b style='font-size:15px;color:%1;'>Verbinden met een andere pc</b><br>"
+        "<span style='color:%2;font-size:12px;'>Bekijk en bedien een andere pc vanaf deze computer.</span>").arg(fg, muted), clientCard));
 
     auto *row1 = new QHBoxLayout();
     auto *protoCombo = new QComboBox(clientCard);
@@ -915,7 +915,7 @@ QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
                 if (startRdpTerminal(QStringList{client} + args, host))
                     clientStatus->setText("RDP-client geopend voor " + host + ". Meld aan in het sessievenster.");
                 else
-                    clientStatus->setText("De RDP-client kon niet worden gestart.");
+                    clientStatus->setText("De verbinding kon niet worden gestart.");
             } else {
                 clientStatus->setText("Installeer 'freerdp3-x11' (of 'freerdp2-x11' / 'remmina') via Arento Store / terminal.");
             }
@@ -943,11 +943,11 @@ QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
         "<span style='color:%2;font-size:12px;'>Jouw lokale IP-adres: <b>%3</b> (poort 5900 voor VNC)</span>").arg(fg, muted, myIp), hostCard));
 
     auto *shareRow = new QHBoxLayout();
-    auto *vncStartBtn = new QPushButton("VNC-schermdeling starten", hostCard);
+    auto *vncStartBtn = new QPushButton("Scherm delen starten", hostCard);
     vncStartBtn->setStyleSheet(primaryBtnStyle());
     auto *vncStopBtn = new QPushButton("Delen stoppen", hostCard);
     vncStopBtn->setStyleSheet(secondaryBtnStyle(dark));
-    auto *rustBtn = new QPushButton("RustDesk openen / installeren", hostCard);
+    auto *rustBtn = new QPushButton("RustDesk openen of installeren", hostCard);
     rustBtn->setStyleSheet(secondaryBtnStyle(dark));
     shareRow->addWidget(vncStartBtn);
     shareRow->addWidget(vncStopBtn);
@@ -991,7 +991,7 @@ QWidget *createRemoteDesktopSubpage(bool dark, QWidget *parent)
     QObject::connect(vncStopBtn, &QPushButton::clicked, hostCard, [hostStatus]() {
         QProcess::startDetached("pkill", {"-x", "x11vnc"});
         QFile::remove(QDir::homePath() + "/.config/arento/vnc.passwd");
-        hostStatus->setText("VNC-schermdeling gestopt en wachtwoordbestand gewist.");
+        hostStatus->setText("Scherm delen is gestopt.");
     });
     QObject::connect(rustBtn, &QPushButton::clicked, hostCard, [hostStatus]() {
         if (!runCmd("which", {"rustdesk"}).isEmpty()) {

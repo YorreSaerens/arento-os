@@ -185,13 +185,13 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
         sub->setStyleSheet("font-size: 11px; color: #71717a;");
         vl->addWidget(sub);
 
-        auto *chkDxvk = new QCheckBox("DXVK / VKD3D (DirectX \u2192 Vulkan) en Esync/Fsync inschakelen", &dlg);
+        auto *chkDxvk = new QCheckBox("Snellere beelden voor Windows-games", &dlg);
         chkDxvk->setChecked(useDxvk);
         const StackStatus st = probeGamingStack();
         auto *chkProton = new QCheckBox(
             st.hasUmu && st.hasProton
-                ? "GE-Proton / UMU-Launcher gebruiken (aanbevolen voor games)"
-                : "GE-Proton / UMU niet gevonden (systeem-Wine wordt gebruikt)",
+                ? "Extra ondersteuning voor games gebruiken (aanbevolen)"
+                : "Extra ondersteuning voor games is niet geïnstalleerd",
             &dlg);
         chkProton->setEnabled(st.hasUmu && st.hasProton);
         chkProton->setChecked(st.hasUmu && st.hasProton && cfg.value("gaming/preferProton", true).toBool());
@@ -202,11 +202,11 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
         vl->addWidget(chkShortcut);
 
         if (st.hasWinetricks) {
-            auto *wtBtn = new QPushButton("Winetricks: DXVK, VKD3D, VC++ en Corefonts installeren", &dlg);
+            auto *wtBtn = new QPushButton("Veelgebruikte Windows-onderdelen installeren", &dlg);
             wtBtn->setStyleSheet("QPushButton { background: #27272a; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 6px; padding: 6px 10px; font-size: 11px; }");
             QObject::connect(wtBtn, &QPushButton::clicked, &dlg, [prefixDir, wtBtn] {
                 wtBtn->setEnabled(false);
-                wtBtn->setText("Winetricks gestart op de achtergrond...");
+                wtBtn->setText("De onderdelen worden op de achtergrond geïnstalleerd...");
                 QProcessEnvironment wenv = QProcessEnvironment::systemEnvironment();
                 wenv.insert("WINEPREFIX", prefixDir);
                 QProcess wp;
@@ -226,7 +226,7 @@ void launchWindowsBinary(const QString &filePath, QWidget *parent)
         row->addWidget(profileBtn);
         row->addStretch();
         auto *cancelBtn = new QPushButton("Annuleren", &dlg);
-        auto *runBtn = new QPushButton("Starten met Wine", &dlg);
+        auto *runBtn = new QPushButton("Starten", &dlg);
         runBtn->setStyleSheet("QPushButton { background: #0067c0; color: white; border: none; border-radius: 6px; padding: 7px 16px; font-weight: bold; }");
         QObject::connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
         QObject::connect(runBtn, &QPushButton::clicked, &dlg, &QDialog::accept);

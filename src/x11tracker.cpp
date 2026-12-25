@@ -187,6 +187,11 @@ QString mapClassToAppId(const QString &cls)
 }
 } // namespace
 
+QString X11WindowTracker::appIdForClass(const QString &windowClass)
+{
+    return mapClassToAppId(windowClass.toLower());
+}
+
 static bool queryGeometry(Display *dpy, Window root, Window w, QRect *native, QRect *logical)
 {
     Window rootRet = 0, childRet = 0;

@@ -550,7 +550,7 @@ QWidget *gamingCards(QWidget *parent)
     const bool tool = !QStandardPaths::findExecutable("evdev-joystick").isEmpty();
     const QList<int> zones{0, 5, 10, 15, 20, 30};
     auto *zone = addCombo(addCard(box, "Dode zone van de controller", tool ? "Hoe ver je een stick moet bewegen voor er iets gebeurt. 'Standaard' geldt nadat je de controller opnieuw aansluit."
-                                                                             : "Hiervoor is het pakket joystick nodig"),
+                                                                             : "Kalibreren is op deze pc nog niet geïnstalleerd"),
                           {"Standaard", "5 %", "10 %", "15 %", "20 %", "30 %"}, qMax(0, int(zones.indexOf(settings().value("gaming/deadZone", 0).toInt()))), "Dode zone van de controller");
     zone->setEnabled(tool);
     QObject::connect(zone, &QComboBox::currentIndexChanged, box, [zones](int i) {

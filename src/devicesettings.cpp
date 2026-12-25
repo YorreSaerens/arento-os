@@ -321,11 +321,11 @@ QWidget *sensorCards(QWidget *parent)
         w->deleteLater();
         if (!has.value("HasAccelerometer").toBool()) {
             lock->setEnabled(false);
-            rotationNote->setText("Geen draaisensor gevonden (pakket iio-sensor-proxy)");
+            rotationNote->setText("Geen draaisensor gevonden");
         }
         if (!has.value("HasAmbientLight").toBool()) {
             light->setEnabled(false);
-            lightNote->setText("Geen lichtsensor gevonden (pakket iio-sensor-proxy)");
+            lightNote->setText("Geen lichtsensor gevonden");
         }
     });
     return box;
@@ -391,7 +391,7 @@ static void addFirmware(QWidget *box)
     stack(list)->setContentsMargins(0, 0, 0, 0);
     box->layout()->addWidget(list);
     if (QStandardPaths::findExecutable("fwupdmgr").isEmpty()) {
-        status->setText("Hiervoor is het pakket fwupd nodig");
+        status->setText("Firmware-updates zijn op deze pc nog niet geïnstalleerd");
         check->setEnabled(false);
         return;
     }
@@ -525,7 +525,7 @@ QWidget *penPage()
     auto *box = new QWidget;
     auto *vl = stack(box);
     if (!DisplayBackend::isX11() || QStandardPaths::findExecutable("xsetwacom").isEmpty()) {
-        addCard(box, "Pen", DisplayBackend::isX11() ? "Hiervoor is het pakket xserver-xorg-input-wacom nodig" : "Deze instellingen werken alleen in de gewone sessie, niet op Wayland");
+        addCard(box, "Pen", DisplayBackend::isX11() ? "Er is geen ondersteuning voor een tekentablet geïnstalleerd" : "Deze instellingen werken alleen in de gewone sessie");
         vl->addStretch();
         return box;
     }

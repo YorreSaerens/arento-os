@@ -162,7 +162,7 @@ QStringList windows11BitLockerDualBootChecklist()
         "1. Schakel BitLocker tijdelijk uit of noteer de 48-cijferige BitLocker-herstelsleutel in Windows 11.",
         "2. Schakel Snel opstarten (Fast Startup) uit in Windows Energiebeheer zodat NTFS schoon wordt afgesloten.",
         "3. Maak via Schijfbeheer vrije schijfruimte vrij en laat de gedeelde UEFI EFI-partitie (ESP) intact.",
-        "4. Arento OS installeert GRUB op UEFI en detecteert Windows Boot Manager automatisch (os-prober)."
+        "4. Arento OS vindt Windows zelf. Bij het opstarten kies je welk systeem start."
     };
 }
 
@@ -1014,7 +1014,7 @@ QWidget *SetupWizard::buildPrivacyPage()
     m_privacyList = makeList(page);
     m_privacyList->setSelectionMode(QAbstractItemView::NoSelection);
     addCheckRow(m_privacyList, "Herstelpunten",
-                "Automatisch een Timeshift-herstelpunt maken vóór grote updates", true);
+                "Automatisch een herstelpunt maken vóór grote updates", true);
     addCheckRow(m_privacyList, "Accubescherming", "Laadlimiet van 80% voor laptops", false);
     auto *hotkeys = addCheckRow(m_privacyList, "Windows-sneltoetsen",
                                 "Win+E, Win+I, Win+L, Win+G en Win+Shift+S zijn altijd actief", true);

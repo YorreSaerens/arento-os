@@ -354,7 +354,7 @@ QWidget *connectionsPage()
                 ++shown;
             }
             if (shown == 0)
-                addCard(listBox, "Geen netwerken", "NetworkManager kent nog geen bekabelde of draadloze netwerken.");
+                addCard(listBox, "Geen netwerken", "Er zijn nog geen bekabelde of draadloze netwerken opgeslagen.");
         }, 10000);
     };
     (*load)();
@@ -903,13 +903,17 @@ QWidget *driveHealthPage()
     auto *drives = new QWidget(page);
     stack(drives);
     vl->addWidget(drives);
-    AsyncProc::run("lsblk", {"-dnro", "NAME,TYPE,SIZE"}, drives, [drives](int, const QString &out, const QString &) {
+    AsyncProc::run("lsblk", {"-dnro", "NAME,TYPE,SIZE,MODEL"}, drives, [drives](int, const QString &out, const QString &) {
+        int number = 0;
         for (const QString &line : out.split('\n', Qt::SkipEmptyParts)) {
             const QStringList c = line.split(' ', Qt::SkipEmptyParts);
             if (c.size() < 3 || c.at(1) != "disk" || c.at(0).startsWith("zram"))
                 continue;
             QLabel *status = nullptr;
-            auto *row = addCard(drives, QString("/dev/%1 (%2)").arg(c.at(0), c.at(2)), "Nog niet gecontroleerd", &status);
+            // lsblk writes a space in the model name as \x20
+            const QString model = c.value(3).replace(QLatin1String("\\x20"), QLatin1String(" ")).trimmed();
+            const QString name = QString("Schijf %1").arg(number++) + (model.isEmpty() ? QString() : ": " + model);
+            auto *row = addCard(drives, QString("%1 (%2)").arg(name, c.at(2)), "Nog niet gecontroleerd", &status);
             auto *check = addButton(row, "Controleren");
             QObject::connect(check, &QPushButton::clicked, drives, [drives, check, status, device = "/dev/" + c.at(0)] {
                 check->setEnabled(false);
@@ -917,7 +921,7 @@ QWidget *driveHealthPage()
                                [check, status](int, const QString &report, const QString &err) { // the exit code is a set of flags
                     check->setEnabled(true);
                     if (!report.contains("health", Qt::CaseInsensitive)) {
-                        status->setText(report.isEmpty() ? firstLine(err, "Hiervoor is het pakket 'smartmontools' nodig.")
+                        status->setText(report.isEmpty() ? firstLine(err, "De gezondheid kan op deze pc niet worden gelezen.")
                                                          : QString("Dit station geeft geen gezondheid door."));
                         return;
                     }
@@ -931,7 +935,7 @@ QWidget *driveHealthPage()
     }, 5000);
 
     QLabel *trimStatus = nullptr;
-    auto *trimRow = addCard(page, "Stations optimaliseren", "Vertelt SSD's welke ruimte vrij is (TRIM)", &trimStatus);
+    auto *trimRow = addCard(page, "Stations optimaliseren", "Houdt SSD's snel door vrije ruimte door te geven", &trimStatus);
     auto *trim = addButton(trimRow, "Optimaliseren");
     QObject::connect(trim, &QPushButton::clicked, page, [=] {
         trim->setEnabled(false);

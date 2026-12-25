@@ -648,7 +648,7 @@ RdpClientApp::RdpClientApp(QWidget *parent)
 
     // Right: connection form
     auto *right = new QVBoxLayout();
-    right->addWidget(new QLabel("<b style='font-size:15px;'>Externe bureaubladverbinding (RDP)</b>", this));
+    right->addWidget(new QLabel("<b style='font-size:15px;'>Externe bureaubladverbinding</b>", this));
 
     auto *form = new QFormLayout();
     m_nameEdit   = new QLineEdit(this); m_nameEdit->setPlaceholderText("bijv. Kantoor-PC");
@@ -680,7 +680,7 @@ RdpClientApp::RdpClientApp(QWidget *parent)
     btns->addWidget(connBtn);
     right->addLayout(btns);
 
-    m_status = new QLabel("Klaar — gebruikt xfreerdp (of rdesktop als fallback).", this);
+    m_status = new QLabel("Klaar om verbinding te maken.", this);
     m_status->setStyleSheet("font-size: 11px; color: #71717a;");
     right->addWidget(m_status);
     right->addStretch();
@@ -809,7 +809,7 @@ void RdpClientApp::connectCurrent()
         if (Network::startRdpTerminal(QStringList{freerdpBin} + buildFreerdpArgs(p), p.host))
             m_status->setText("RDP-client geopend voor " + p.host + ". Meld aan in het sessievenster.");
         else
-            m_status->setText("De RDP-client kon niet worden gestart.");
+            m_status->setText("De verbinding kon niet worden gestart.");
     } else if (!QStandardPaths::findExecutable("rdesktop").isEmpty()) {
         QStringList rdArgs;
         if (!p.user.isEmpty()) rdArgs << "-u" << p.user;
@@ -1220,11 +1220,11 @@ TipsApp::TipsApp(QWidget *parent)
     struct TipCard { const char *title; const char *desc; const char *btn; const char *act; };
     static const TipCard kTips[] = {
         {"Snap Layouts (Win + Z)", "Deel je scherm direct op in 2, 3 of 4 vensters met 1 klik.", "Snap Layouts tonen", "snaplayouts"},
-        {"Arento AI (100% Lokaal)", "Voer systeemacties uit of chat met een lokaal Ollama-model zonder cloud.", "Arento AI openen", "ai"},
+        {"Arento AI (100% Lokaal)", "Voer acties uit op je pc of stel een vraag. Alles blijft op deze computer.", "Arento AI openen", "ai"},
         {"Knipprogramma & OCR (Win+Shift+S)", "Maak schermknipsels, teken aantekeningen of kopieer tekst uit foto's.", "Knipprogramma starten", "snip"},
         {"Logboeken & Apparaatbeheer", "Inspecteer systeemgebeurtenissen, hardware en services.", "Logboeken openen", "eventviewer"},
         {"Kleurkiezer (Win+Shift+C)", "Pak elke pixelkleur op je scherm in HEX, RGB of HSL.", "Kleurkiezer starten", "colorpicker"},
-        {"Arento Beveiliging & Drivers", "Beheer firewall, ClamAV-scans, LUKS2-versleuteling en GPU-drivers.", "Beveiliging openen", "security"},
+        {"Arento Beveiliging & Drivers", "Beheer je firewall, virusscanner, versleuteling en stuurprogramma's.", "Beveiliging openen", "security"},
     };
 
     int i = 0;

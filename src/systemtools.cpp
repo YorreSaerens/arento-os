@@ -254,7 +254,7 @@ QWidget *cleanupPage()
     auto *vl = stack(page);
     struct Kind { const char *title; const char *sub; const char *size; const char *clean; bool admin; };
     static const Kind kinds[] = {
-        {"Gedownloade installatiebestanden", "Oude pakketten van apt", "du -sh /var/cache/apt/archives | cut -f1", "apt-get clean", true},
+        {"Gedownloade installatiebestanden", "Oude installatiebestanden", "du -sh /var/cache/apt/archives | cut -f1", "apt-get clean", true},
         {"Onderdelen die niets meer gebruikt", "Pakketten die alleen voor een verwijderd programma nodig waren",
          "LC_ALL=C apt-get -s autoremove | grep -c '^Remv' | sed 's/$/ pakket(ten)/'", "DEBIAN_FRONTEND=noninteractive apt-get -y autoremove", true},
         {"Logboeken", "Bewaart de laatste twee weken", "journalctl --disk-usage 2>/dev/null | grep -o '[0-9.]*[KMGT]' | head -n1",
@@ -278,7 +278,7 @@ QWidget *cleanupPage()
         measure();
         QObject::connect(btn, &QPushButton::clicked, page, [page, btn, status, measure, clean = QString(k.clean), admin = k.admin] {
             if (clean.contains("autoremove")
-                && QMessageBox::question(page, "Schijfopruiming", "Hiermee verwijder je programma-onderdelen die apt niet meer nodig vindt. Doorgaan?") != QMessageBox::Yes)
+                && QMessageBox::question(page, "Schijfopruiming", "Hiermee verwijder je programma-onderdelen die niet meer nodig zijn. Doorgaan?") != QMessageBox::Yes)
                 return;
             btn->setEnabled(false);
             QStringList args{"-c", clean};
@@ -488,7 +488,7 @@ QWidget *optionalPartsPage()
         {"gamemode", "Spelmodus", "Meer rekenkracht voor games"},
         {"gamescope", "Spelvenster", "Games op volledig scherm met opschaling"},
         {"gparted", "Partitiebeheer", "Partities maken, vergroten en formatteren"},
-        {"smartmontools", "Schijfgezondheid", "SMART-gegevens van schijven lezen"},
+        {"smartmontools", "Schijfgezondheid", "Gezondheid van schijven lezen"},
         {"sane-utils", "Scannen", "Voor scanners en all-in-one-printers"},
         {"distrobox", "Andere Linux-omgevingen", "Een tweede distributie in Terminal"},
         {"virt-manager", "Virtuele machines", "Een heel besturingssysteem in een venster"},
@@ -658,14 +658,14 @@ QWidget *restorePointsPage()
     auto *page = new QWidget;
     auto *vl = stack(page);
     QLabel *status = nullptr;
-    auto *show = addButton(addCard(page, "Herstelpunten van Timeshift", "Je persoonlijke bestanden blijven zoals ze zijn", &status), "Tonen");
+    auto *show = addButton(addCard(page, "Herstelpunten van het systeem", "Je persoonlijke bestanden blijven zoals ze zijn", &status), "Tonen");
     auto *listBox = new QWidget(page);
     stack(listBox);
     vl->addWidget(listBox);
     vl->addStretch();
     QObject::connect(show, &QPushButton::clicked, page, [=] {
         if (QStandardPaths::findExecutable("timeshift").isEmpty()) {
-            status->setText("Timeshift is niet geïnstalleerd. Dat kan bij Optionele onderdelen.");
+            status->setText("Herstelpunten zijn nog niet beschikbaar. Voeg ze toe bij Optionele onderdelen.");
             return;
         }
         show->setEnabled(false);

@@ -294,7 +294,7 @@ QWidget *hearingCards(QWidget *parent)
     const SpeechEngine engine = speechEngine();
     QLabel *status = nullptr;
     auto *row = addCard(box, "Spraakherkenning op deze pc",
-                        engine.program.isEmpty() ? QString("Er is nog geen spraakherkenning (whisper-cli of vosk-transcriber) geïnstalleerd. Debian 12 en 13 hebben er geen pakket voor.")
+                        engine.program.isEmpty() ? QString("Er is nog geen spraakherkenning geïnstalleerd. Je vindt ze ook nog niet in de Store.")
                         : engine.ready() ? QString("Gereed. Voor liveondertitels en spraakgestuurd typen (Win + H).") : QString("Kies een taalmodel om te downloaden"),
                         &status);
     const QStringList models{"ggml-tiny", "ggml-base", "ggml-small"};
