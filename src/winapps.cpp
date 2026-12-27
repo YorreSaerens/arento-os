@@ -4962,6 +4962,7 @@ void ArentoTerminalApp::showCommandPalette()
     edit->setAccessibleName("Opdracht zoeken");
     auto *list = new QListWidget(&dlg);
     list->setFocusPolicy(Qt::NoFocus);
+    list->setStyleSheet("QListWidget::item { padding: 5px 6px; }");
     vl->addWidget(edit);
     vl->addWidget(list, 1);
     const auto fill = [&names, list](const QString &typed) {

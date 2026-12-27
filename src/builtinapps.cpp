@@ -146,6 +146,8 @@ MediaPlayerApp::MediaPlayerApp(const QString &initialFile, QWidget *parent)
             listsMenu->addAction("Nog geen afspeellijsten")->setEnabled(false);
     });
     auto *eqBtn = new QPushButton("Equalizer", this);
+    for (QPushButton *b : {libBtn, listsBtn})
+        b->setStyleSheet("padding-right: 24px;"); // room for the arrow
     top->addWidget(libBtn);
     top->addWidget(listsBtn);
     top->addWidget(eqBtn);

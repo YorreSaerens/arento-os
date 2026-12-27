@@ -132,7 +132,10 @@ struct Backdrop {
 };
 Backdrop &backdrop()
 {
-    static Backdrop b{QImage(QSettings("Arento", "ArentoOS").value("terminal/background").toString()), 0};
+    static Backdrop b = [] {
+        const QString path = QSettings("Arento", "ArentoOS").value("terminal/background").toString();
+        return Backdrop{path.isEmpty() ? QImage() : QImage(path), 0};
+    }();
     return b;
 }
 } // namespace
