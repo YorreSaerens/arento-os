@@ -5,7 +5,9 @@
 #include <QImage>
 #include <QList>
 #include <QPainterPath>
+#include <QPen>
 #include <QPoint>
+#include <QTransform>
 #include <QWidget>
 #include <functional>
 
