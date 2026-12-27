@@ -1,4 +1,5 @@
 #include "desktop.h"
+#include "apptools.h"
 #include "waylandtoplevels.h"
 #include "uxoobe.h"
 #include "a11yi18n.h"
@@ -1967,7 +1968,11 @@ void Desktop::cancelSnipFlow()
 void Desktop::deliverSnip(const QPixmap &snip)
 {
     QApplication::clipboard()->setPixmap(snip);
-    const QString file = saveSnip(snip);
+    const bool keep = QSettings("Arento", "ArentoOS").value("snip/autoSave", true).toBool();
+    // Without saving: a temporary file, only to hand the knipsel to the Knipprogramma
+    const QString temporary = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/knipsels";
+    AppTools::removeOldFiles(temporary);
+    const QString file = saveSnip(snip, keep ? QString() : temporary);
     finishSnipFlow(true);
     // Only hand the file to the Knipprogramma process when it exists; otherwise the
     // in-shell window opens with the knipsel itself.
@@ -1976,9 +1981,9 @@ void Desktop::deliverSnip(const QPixmap &snip)
                                                : "Knipsel gekopieerd en geopend; opslaan in Schermafbeeldingen is mislukt.");
 }
 
-QString Desktop::saveSnip(const QPixmap &snip)
+QString Desktop::saveSnip(const QPixmap &snip, const QString &folder)
 {
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/Schermafbeeldingen";
+    const QString dir = !folder.isEmpty() ? folder : QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/Schermafbeeldingen";
     QDir().mkpath(dir);
     // A path of its own per knipsel (two captures within one second do not overwrite each
     // other), written through QSaveFile: the path is only handed on once the PNG is complete

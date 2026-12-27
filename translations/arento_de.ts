@@ -4,6 +4,8 @@
 <context>
     <name>ArentoShell</name>
     <message><source>%1 apparaat/apparaten</source><translation>%1 Gerät(e)</translation></message>
+    <message><source>%1 artiesten, %2 albums, %3 nummers</source><translation>%1 Interpreten, %2 Alben, %3 Titel</translation></message>
+    <message><source>%1 bestanden uit deze lijst zijn er niet meer.</source><translation>%1 Dateien dieser Liste gibt es nicht mehr.</translation></message>
     <message><source>%1 bijgewerkt</source><translation>%1 aktualisiert</translation></message>
     <message><source>%1 dagen</source><translation>%1 Tage</translation></message>
     <message><source>%1 foto's</source><translation>%1 Fotos</translation></message>
@@ -14,6 +16,7 @@
     <message><source>%1 items</source><translation>%1 Elemente</translation></message>
     <message><source>%1 min. geleden</source><translation>vor %1 Min.</translation></message>
     <message><source>%1 minuten</source><translation>%1 Minuten</translation></message>
+    <message><source>%1 nummers toegevoegd</source><translation>%1 Titel hinzugefügt</translation></message>
     <message><source>%1 of server.local</source><translation>%1 oder server.local</translation></message>
     <message><source>%1 PCI-hardwareapparaat/apparaten gedetecteerd.</source><translation>%1 PCI-Gerät(e) erkannt.</translation></message>
     <message><source>%1 seconden</source><translation>%1 Sekunden</translation></message>
@@ -77,7 +80,9 @@
     <message><source>Achteraf opslaan</source><translation>Nachträglich speichern</translation></message>
     <message><source>Achtergrond</source><translation>Hintergrund</translation></message>
     <message><source>Achtergrond kiezen...</source><translation>Hintergrund auswählen...</translation></message>
+    <message><source>Achtergrondafbeelding</source><translation>Hintergrundbild</translation></message>
     <message><source>Achtergrondafbeelding, kleur, Bloom-wallpaper</source><translation>Hintergrundbild, Farbe, Bloom-Hintergrund</translation></message>
+    <message><source>Achtergrondafbeelding…</source><translation>Hintergrundbild…</translation></message>
     <message><source>Actie</source><translation>Aktion</translation></message>
     <message><source>Actief</source><translation>Aktiv</translation></message>
     <message><source>Actief stuurprogramma:</source><translation>Aktiver Treiber:</translation></message>
@@ -106,6 +111,7 @@
     <message><source>Afdrukwachtrij</source><translation>Druckwarteschlange</translation></message>
     <message><source>Affiniteit instellen</source><translation>Affinität festlegen</translation></message>
     <message><source>Affiniteit instellen...</source><translation>Affinität festlegen...</translation></message>
+    <message><source>Afgeronde rechthoek</source><translation>Abgerundetes Rechteck</translation></message>
     <message><source>Afleiding verminderen</source><translation>Ablenkungen verringern</translation></message>
     <message><source>Aflopend</source><translation>Absteigend</translation></message>
     <message><source>Afmelden</source><translation>Abmelden</translation></message>
@@ -113,6 +119,10 @@
     <message><source>Afsluiten</source><translation>Herunterfahren</translation></message>
     <message><source>Afsluiten of afmelden</source><translation>Herunterfahren oder abmelden</translation></message>
     <message><source>Afspeellijst</source><translation>Wiedergabeliste</translation></message>
+    <message><source>Afspeellijst openen</source><translation>Wiedergabeliste öffnen</translation></message>
+    <message><source>Afspeellijst openen…</source><translation>Wiedergabeliste öffnen…</translation></message>
+    <message><source>Afspeellijst opslaan</source><translation>Wiedergabeliste speichern</translation></message>
+    <message><source>Afspeellijsten</source><translation>Wiedergabelisten</translation></message>
     <message><source>Afspelen</source><translation>Wiedergeben</translation></message>
     <message><source>Afspelen / Pauzeren</source><translation>Wiedergeben / Anhalten</translation></message>
     <message><source>Afspelen of pauzeren</source><translation>Wiedergeben oder anhalten</translation></message>
@@ -131,6 +141,7 @@
     <message><source>Alleen van welke app en hoeveel, nooit de tekst</source><translation>Nur welche App und wie viele, nie der Text</translation></message>
     <message><source>Alleen voor laptops</source><translation>Nur für Laptops</translation></message>
     <message><source>Alleen-lezen</source><translation>Schreibgeschützt</translation></message>
+    <message><source>Alles aan de afspeellijst toevoegen</source><translation>Alles zur Wiedergabeliste hinzufügen</translation></message>
     <message><source>Alles bijwerken (Flathub)</source><translation>Alles aktualisieren (Flathub)</translation></message>
     <message><source>Alles installeren</source><translation>Alles installieren</translation></message>
     <message><source>Alles kopiëren</source><translation>Alles kopieren</translation></message>
@@ -149,6 +160,7 @@
     <message><source>Altijd (alleen iconen)</source><translation>Immer (nur Symbole)</translation></message>
     <message><source>Altijd deze app gebruiken voor dit bestandstype</source><translation>Diese App immer für diesen Dateityp verwenden</translation></message>
     <message><source>Altijd op voorgrond</source><translation>Immer im Vordergrund</translation></message>
+    <message><source>Analyseren</source><translation>Analysieren</translation></message>
     <message><source>Ander pictogram</source><translation>Anderes Symbol</translation></message>
     <message><source>Andere gebruikers</source><translation>Andere Benutzer</translation></message>
     <message><source>Andere kleur...</source><translation>Andere Farbe...</translation></message>
@@ -217,6 +229,7 @@
     <message><source>Arento werkt apps vanzelf bij. Updates van het systeem starten alleen als jij dat kiest.</source><translation>Arento aktualisiert Apps von selbst. Systemupdates starten nur, wenn du es willst.</translation></message>
     <message><source>Arento-beveiliging</source><translation>Arento-Sicherheit</translation></message>
     <message><source>Arento-systeemgeluiden</source><translation>Arento-Systemklänge</translation></message>
+    <message><source>Artiesten en albums…</source><translation>Interpreten und Alben…</translation></message>
     <message><source>Audio-apparaten</source><translation>Audiogeräte</translation></message>
     <message><source>Audio-apparaten zoeken…</source><translation>Audiogeräte werden gesucht…</translation></message>
     <message><source>Auteur</source><translation>Autor</translation></message>
@@ -286,6 +299,97 @@
     <message><source>Bij meerdere beeldschermen taakbalk-apps weergeven op</source><translation>Bei mehreren Bildschirmen Taskleisten-Apps anzeigen auf</translation></message>
     <message><source>Bij Toegankelijkheid</source><translation>Unter Barrierefreiheit</translation></message>
     <message><source>Bijlage toevoegen</source><translation>Anhang hinzufügen</translation></message>
+    <message><source>Bijsnijden</source><translation>Zuschneiden</translation></message>
+    <message><source>Code gelezen en gekopieerd:</source><translation>Code gelesen und kopiert:</translation></message>
+    <message><source>De afbeelding wordt te groot.</source><translation>Das Bild würde zu groß.</translation></message>
+    <message><source>De afspeellijst kan niet worden opgeslagen.</source><translation>Die Wiedergabeliste kann nicht gespeichert werden.</translation></message>
+    <message><source>De grafiek als afbeelding opslaan</source><translation>Das Diagramm als Bild speichern</translation></message>
+    <message><source>De grafiek kan daar niet worden opgeslagen.</source><translation>Das Diagramm kann dort nicht gespeichert werden.</translation></message>
+    <message><source>Dekking</source><translation>Deckkraft</translation></message>
+    <message><source>Dekking in procent:</source><translation>Deckkraft in Prozent:</translation></message>
+    <message><source>Dekking van de laag</source><translation>Deckkraft der Ebene</translation></message>
+    <message><source>Dekking van de laag…</source><translation>Deckkraft der Ebene…</translation></message>
+    <message><source>Delen via e-mail</source><translation>Per E-Mail teilen</translation></message>
+    <message><source>Deze lijst opslaan…</source><translation>Diese Liste speichern…</translation></message>
+    <message><source>Dit is al de bovenste laag.</source><translation>Dies ist bereits die oberste Ebene.</translation></message>
+    <message><source>Dit is al de onderste laag.</source><translation>Dies ist bereits die unterste Ebene.</translation></message>
+    <message><source>Dit venster kan hier niet op de voorgrond blijven</source><translation>Dieses Fenster kann hier nicht im Vordergrund bleiben</translation></message>
+    <message><source>Doorzichtigheid van het venster</source><translation>Transparenz des Fensters</translation></message>
+    <message><source>Draaien</source><translation>Drehen</translation></message>
+    <message><source>Draaien met een eigen hoek…</source><translation>Um eigenen Winkel drehen…</translation></message>
+    <message><source>Driehoek</source><translation>Dreieck</translation></message>
+    <message><source>Een klein venster boven de andere vensters</source><translation>Ein kleines Fenster über den anderen</translation></message>
+    <message><source>Er is geen e-mailprogramma gevonden.</source><translation>Es wurde kein E-Mail-Programm gefunden.</translation></message>
+    <message><source>Er ligt geen laag onder.</source><translation>Darunter liegt keine Ebene.</translation></message>
+    <message><source>Er moet minstens één laag zijn.</source><translation>Es muss mindestens eine Ebene geben.</translation></message>
+    <message><source>Er staat nog geen muziek in de map Muziek.</source><translation>Im Ordner Musik ist noch keine Musik.</translation></message>
+    <message><source>Gebruiken</source><translation>Verwenden</translation></message>
+    <message><source>Geen achtergrondafbeelding</source><translation>Kein Hintergrundbild</translation></message>
+    <message><source>Geen code gevonden in dit knipsel.</source><translation>Kein Code in diesem Ausschnitt gefunden.</translation></message>
+    <message><source>Geen notities gevonden</source><translation>Keine Notizen gefunden</translation></message>
+    <message><source>Geen oplossing tussen -%1 en %2.</source><translation>Keine Lösung zwischen -%1 und %2.</translation></message>
+    <message><source>Getal erbij optellen (M+)</source><translation>Zahl addieren (M+)</translation></message>
+    <message><source>Getal ervan aftrekken (M−)</source><translation>Zahl subtrahieren (M−)</translation></message>
+    <message><source>Grafiek opslaan</source><translation>Diagramm speichern</translation></message>
+    <message><source>Het vakje toont of verbergt de laag</source><translation>Das Kästchen zeigt oder verbirgt die Ebene</translation></message>
+    <message><source>Hoek in graden (met de klok mee):</source><translation>Winkel in Grad (im Uhrzeigersinn):</translation></message>
+    <message><source>Horizontaal</source><translation>Horizontal</translation></message>
+    <message><source>Inkorten…</source><translation>Kürzen…</translation></message>
+    <message><source>Installeer &apos;mpv&apos; om opnames hier af te spelen.</source><translation>Installieren Sie &apos;mpv&apos;, um Aufnahmen hier abzuspielen.</translation></message>
+    <message><source>Installeer &apos;zbar-tools&apos; om codes te lezen.</source><translation>Installieren Sie &apos;zbar-tools&apos;, um Codes zu lesen.</translation></message>
+    <message><source>Je e-mailprogramma wordt geopend met het knipsel.</source><translation>Ihr E-Mail-Programm wird mit dem Ausschnitt geöffnet.</translation></message>
+    <message><source>Je muziek wordt gelezen...</source><translation>Ihre Musik wird gelesen...</translation></message>
+    <message><source>Kalligrafiepen</source><translation>Kalligrafiestift</translation></message>
+    <message><source>Kies eerst een artiest, album of nummer.</source><translation>Wählen Sie zuerst einen Interpreten, ein Album oder einen Titel.</translation></message>
+    <message><source>Knipsels automatisch opslaan</source><translation>Ausschnitte automatisch speichern</translation></message>
+    <message><source>Krijt</source><translation>Kreide</translation></message>
+    <message><source>Kromme lijn</source><translation>Kurve</translation></message>
+    <message><source>Laag dupliceren</source><translation>Ebene duplizieren</translation></message>
+    <message><source>Laag verwijderen</source><translation>Ebene löschen</translation></message>
+    <message><source>Linialen</source><translation>Lineale</translation></message>
+    <message><source>Markeerstift</source><translation>Textmarker</translation></message>
+    <message><source>Markering %1 toegevoegd</source><translation>Markierung %1 hinzugefügt</translation></message>
+    <message><source>Markering toevoegen (Ctrl+M)</source><translation>Markierung hinzufügen (Strg+M)</translation></message>
+    <message><source>Meer dan %1 lagen kan niet.</source><translation>Mehr als %1 Ebenen sind nicht möglich.</translation></message>
+    <message><source>Meer voor deze laag</source><translation>Mehr für diese Ebene</translation></message>
+    <message><source>Met deze hoeken kan de afbeelding niet worden schuingetrokken.</source><translation>Mit diesen Winkeln kann das Bild nicht geneigt werden.</translation></message>
+    <message><source>Miniweergave</source><translation>Miniplayer</translation></message>
+    <message><source>Muziekbibliotheek</source><translation>Musikbibliothek</translation></message>
+    <message><source>Naam van de afspeellijst:</source><translation>Name der Wiedergabeliste:</translation></message>
+    <message><source>Naar achteren</source><translation>Nach hinten</translation></message>
+    <message><source>Naar tabblad</source><translation>Zur Registerkarte</translation></message>
+    <message><source>Naar voren</source><translation>Nach vorne</translation></message>
+    <message><source>Nieuwe laag</source><translation>Neue Ebene</translation></message>
+    <message><source>Nog geen afspeellijsten</source><translation>Noch keine Wiedergabelisten</translation></message>
+    <message><source>Nulpunten, toppen en het snijpunt met de y-as in het deel dat je ziet</source><translation>Nullstellen, Extrempunkte und y-Achsenabschnitt im sichtbaren Teil</translation></message>
+    <message><source>Onbekend album</source><translation>Unbekanntes Album</translation></message>
+    <message><source>Onbekende artiest</source><translation>Unbekannter Interpret</translation></message>
+    <message><source>Opdrachtenpalet</source><translation>Befehlspalette</translation></message>
+    <message><source>Openen in een andere app</source><translation>In einer anderen App öffnen</translation></message>
+    <message><source>Pijl</source><translation>Pfeil</translation></message>
+    <message><source>QR-code of streepjescode lezen</source><translation>QR-Code oder Strichcode lesen</translation></message>
+    <message><source>Rand om het knipsel</source><translation>Rahmen um den Ausschnitt</translation></message>
+    <message><source>Ruit</source><translation>Raute</translation></message>
+    <message><source>Samenvoegen met laag eronder</source><translation>Mit der Ebene darunter zusammenführen</translation></message>
+    <message><source>Schuintrekken</source><translation>Neigen</translation></message>
+    <message><source>Schuintrekken…</source><translation>Neigen…</translation></message>
+    <message><source>Sleep over het deel dat je wilt houden.</source><translation>Ziehen Sie über den Teil, den Sie behalten möchten.</translation></message>
+    <message><source>Spuitbus</source><translation>Airbrush</translation></message>
+    <message><source>Ster</source><translation>Stern</translation></message>
+    <message><source>Tabbladen van de vorige keer openen</source><translation>Registerkarten vom letzten Mal öffnen</translation></message>
+    <message><source>Terug naar volledige weergave</source><translation>Zurück zur Vollansicht</translation></message>
+    <message><source>Transparante selectie (kleur 2 is doorzichtig)</source><translation>Transparente Auswahl (Farbe 2 ist durchsichtig)</translation></message>
+    <message><source>Typ de naam van een opdracht</source><translation>Geben Sie den Namen eines Befehls ein</translation></message>
+    <message><source>Typ eerst een formule.</source><translation>Geben Sie zuerst eine Formel ein.</translation></message>
+    <message><source>Typen in alle deelvensters tegelijk</source><translation>In allen Bereichen gleichzeitig tippen</translation></message>
+    <message><source>Veelhoek</source><translation>Vieleck</translation></message>
+    <message><source>Verticaal</source><translation>Vertikal</translation></message>
+    <message><source>Verticaal spiegelen</source><translation>Vertikal spiegeln</translation></message>
+    <message><source>Volledig scherm</source><translation>Vollbild</translation></message>
+    <message><source>Vrije vorm</source><translation>Freie Form</translation></message>
+    <message><source>Wissen (MC)</source><translation>Löschen (MC)</translation></message>
+    <message><source>Zoek een artiest, album of nummer</source><translation>Interpret, Album oder Titel suchen</translation></message>
+    <message><source>Zoeken in notities</source><translation>In Notizen suchen</translation></message>
     <message><source>bijv. Kantoor-PC</source><translation>z. B. Büro-PC</translation></message>
     <message><source>Binnenkomend verkeer op een poort toestaan of blokkeren</source><translation>Eingehenden Datenverkehr an einem Port zulassen oder blockieren</translation></message>
     <message><source>Bitdiepte</source><translation>Bittiefe</translation></message>

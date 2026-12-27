@@ -6,9 +6,11 @@ class TerminalView;
 #include <QImage>
 #include <QPixmap>
 #include <functional>
+#include <QPainterPath>
 #include <QPoint>
 #include <QRect>
 #include <QColor>
+#include <QElapsedTimer>
 #include <QVector>
 #include <QFont>
 #include <QPointer>
@@ -53,12 +55,16 @@ protected:
     void mouseMoveEvent(QMouseEvent *e) override;
     void mouseReleaseEvent(QMouseEvent *e) override;
     void keyPressEvent(QKeyEvent *e) override;
+    void resizeEvent(QResizeEvent *e) override;
 
 private:
     QPixmap m_full;
     bool m_dragging = false;
     QPoint m_origin;
     QRect m_sel;
+    bool m_freeForm = false;
+    QPainterPath m_outline; // drawn by hand
+    QWidget *m_modes = nullptr;
 };
 
 // 2. Knipprogramma v2 (Windows 11 Snipping Tool: compact command bar with "Nieuw",
@@ -97,6 +103,9 @@ private:
     void startNew();
     void toggleScreenRecording();
     void coverSensitiveText();
+    void readCode();
+    void shareSnip();
+    QImage finishedImage() const; // with the border, when that is on
     void setSnipMode(int mode);
     void updateNewButton();
 
@@ -235,6 +244,7 @@ private:
     QWidget *m_historyPanel = nullptr;
     QListWidget *m_historyList = nullptr;
     QLabel *m_historyEmpty = nullptr;
+    QSize m_fullSize; // before "Altijd op voorgrond" made the window small
     bool m_dark = false;
 };
 
@@ -251,7 +261,10 @@ private:
     void addNoteCard(const QString &text, const QString &colorHex, bool save, bool isHtml = false);
     void applyNoteStyle(QWidget *card);
     void saveAllNotes();
+    void filterNotes(); // only the notes with the text of the search box
 
+    QLineEdit *m_search = nullptr;
+    QLabel *m_noMatch = nullptr;
     QWidget *m_notesBox = nullptr;
     bool m_dark = false;
 };
@@ -272,6 +285,14 @@ private:
     void resetRecordingUi();
     void refreshRecordings();
     void loadMicrophones();
+    // Playing in the app itself: the chosen recording with its waveform and marks
+    void selectRecording(const QString &path);
+    void togglePlaying();
+    void stopPlaying();
+    double playPosition() const; // seconds
+    void showPosition();
+    void addMark();
+    void saveMarks(const QString &path) const;
 
     class WaveWidget;
     WaveWidget *m_wave = nullptr;
@@ -283,6 +304,16 @@ private:
     QTimer *m_tick = nullptr;
     QProcess *m_proc = nullptr;
     int m_seconds = 0;
+    QTimer *m_level = nullptr;    // the real volume while recording, the position while playing
+    qint64 m_levelAt = 0;         // how far the file was read
+    QElapsedTimer m_clock;        // since the recording or the playing started
+    QProcess *m_player = nullptr;
+    QToolButton *m_playBtn = nullptr;
+    QToolButton *m_markBtn = nullptr;
+    QString m_selected;
+    double m_length = 0;
+    double m_playFrom = 0;
+    QList<double> m_marks;
     QString m_currentFile;
     bool m_dark = false;
 };
@@ -337,6 +368,10 @@ private:
     void splitActivePane(Qt::Orientation orientation);
     void paneFinished(TerminalView *view, int exitCode);
     void showColorSchemes();
+    void showCommandPalette();
+    void saveTabs();
+    bool restoreTabs();
+    void applyOpacity();
     void closeHostWindow();
     void embedTabStripInTitleBar();
     void restoreTabStrip();
@@ -345,6 +380,8 @@ private:
     QPointer<QTabBar> m_tabBar;   // may be destroyed together with that title bar
     QStackedWidget *m_pages = nullptr;
     QString m_startDir;
+    bool m_broadcast = false; // typing goes to every pane of the tab
+    QByteArray m_savedTabs;
     QWidget *m_findBar = nullptr;
     QLineEdit *m_findEdit = nullptr;
     QLabel *m_findStatus = nullptr;

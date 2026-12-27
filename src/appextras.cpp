@@ -1,5 +1,6 @@
 #include "appextras.h"
 #include "uitranslate.h"
+#include "apptools.h"
 #include "asyncproc.h"
 #include "proapps2.h"
 #include "proapps3.h"
@@ -11,6 +12,7 @@
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -199,6 +201,8 @@ public:
     }
     void setFormulas(const QStringList &formulas) { m_formulas = formulas; update(); }
     void reset() { m_center = {}; m_scale = 40; update(); }
+    double leftEdge() const { return m_center.x() - width() / 2.0 / m_scale; }
+    double rightEdge() const { return m_center.x() + width() / 2.0 / m_scale; }
     void zoom(double factor) { m_scale = qBound(0.5, m_scale * factor, 5000.0); update(); }
 
 protected:
@@ -313,24 +317,115 @@ QWidget *graphCalculator(QWidget *parent)
     auto *home = new QPushButton("Beginstand", page);
     in->setAccessibleName("Inzoomen");
     out->setAccessibleName("Uitzoomen");
+    auto *analyse = new QPushButton("Analyseren", page);
+    analyse->setObjectName("graphAnalyse");
+    analyse->setToolTip("Nulpunten, toppen en het snijpunt met de y-as in het deel dat je ziet");
+    auto *save = new QPushButton("Opslaan", page);
+    save->setToolTip("De grafiek als afbeelding opslaan");
     tools->addWidget(info, 1);
+    tools->addWidget(analyse);
+    tools->addWidget(save);
     tools->addWidget(out);
     tools->addWidget(in);
     tools->addWidget(home);
+    // A slider for each letter in the formulas, such as the a in a*x^2
+    auto *sliders = new QWidget(page);
+    sliders->setObjectName("graphVariables");
+    auto *sliderRows = new QVBoxLayout(sliders);
+    sliderRows->setContentsMargins(0, 0, 0, 0);
+    sliderRows->setSpacing(2);
+    auto values = std::make_shared<QHash<QString, double>>();
+    auto shownLetters = std::make_shared<QStringList>();
+    auto drawn = std::make_shared<QStringList>();
+    auto *analysis = new QLabel(page);
+    analysis->setObjectName("graphAnalysis");
+    analysis->setWordWrap(true);
+    analysis->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    analysis->hide();
+    vl->addWidget(sliders);
     vl->addWidget(view, 1);
+    vl->addWidget(analysis);
     vl->addLayout(tools);
+    QObject::connect(save, &QPushButton::clicked, page, [page, view, info] {
+        const QString start = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/Grafiek.png";
+        const QString path = QFileDialog::getSaveFileName(page, "Grafiek opslaan", start, "PNG-afbeelding (*.png)");
+        if (!path.isEmpty())
+            info->setText(view->grab().save(path) ? "Opgeslagen: " + path : QString("De grafiek kan daar niet worden opgeslagen."));
+    });
+    QObject::connect(analyse, &QPushButton::clicked, page, [view, analysis, drawn] {
+        const auto number = [](double v) { return QLocale().toString(std::round(v * 1000) / 1000, 'g', 6); };
+        QStringList lines;
+        for (int i = 0; i < drawn->size(); ++i) {
+            const QString &f = drawn->at(i);
+            if (f.isEmpty())
+                continue;
+            QStringList cross, tops;
+            for (double x : AppTools::zeros(f, view->leftEdge(), view->rightEdge()).mid(0, 8))
+                cross << number(x);
+            for (const QPointF &p : AppTools::extremes(f, view->leftEdge(), view->rightEdge()).mid(0, 8))
+                tops << QString("(%1; %2)").arg(number(p.x()), number(p.y()));
+            bool ok = false;
+            const double start = ProApps2::ProMathParser::evaluate(f, 0, &ok);
+            lines << QString("<b>y%1</b>  Nulpunten: %2.  Toppen en dalen: %3.  Bij x = 0: %4.")
+                         .arg(i + 1)
+                         .arg(cross.isEmpty() ? QString("geen") : cross.join(" en "), tops.isEmpty() ? QString("geen") : tops.join(", "),
+                              ok && std::isfinite(start) ? number(start) : QString("geen waarde"));
+        }
+        analysis->setText(lines.isEmpty() ? QString("Typ eerst een formule.") : lines.join("<br>"));
+        analysis->show();
+    });
     QObject::connect(in, &QPushButton::clicked, view, [view] { view->zoom(1.5); });
     QObject::connect(out, &QPushButton::clicked, view, [view] { view->zoom(1 / 1.5); });
     QObject::connect(home, &QPushButton::clicked, view, [view] { view->reset(); });
-    auto refresh = [=] {
+    auto refresh = std::make_shared<std::function<void()>>();
+    *refresh = [=, again = std::weak_ptr<std::function<void()>>(refresh)] {
         QStringList formulas;
         QStringList wrong;
+        QStringList solved;
+        QStringList letters;
+        for (const QLineEdit *edit : edits)
+            letters << AppTools::formulaVariables(AppTools::tidyFormula(edit->text()));
+        letters.removeDuplicates();
+        letters.sort();
+        if (letters != *shownLetters) {
+            *shownLetters = letters;
+            qDeleteAll(sliders->findChildren<QWidget *>(Qt::FindDirectChildrenOnly));
+            for (const QString &letter : std::as_const(letters)) {
+                auto *box = new QWidget(sliders);
+                auto *row = new QHBoxLayout(box);
+                row->setContentsMargins(0, 0, 0, 0);
+                auto *slider = new QSlider(Qt::Horizontal, box);
+                slider->setObjectName("graphSlider_" + letter);
+                slider->setAccessibleName("Waarde van " + letter);
+                slider->setRange(-100, 100);
+                slider->setValue(qRound(values->value(letter, 1.0) * 10));
+                auto *label = new QLabel(QString("%1 = %2").arg(letter, QLocale().toString(slider->value() / 10.0)), box);
+                label->setMinimumWidth(64);
+                row->addWidget(label);
+                row->addWidget(slider, 1);
+                sliderRows->addWidget(box);
+                QObject::connect(slider, &QSlider::valueChanged, page, [=](int v) {
+                    values->insert(letter, v / 10.0);
+                    label->setText(QString("%1 = %2").arg(letter, QLocale().toString(v / 10.0)));
+                    if (const auto redraw = again.lock())
+                        (*redraw)();
+                });
+            }
+        }
+        analysis->hide();
         for (int i = 0; i < edits.size(); ++i) {
-            QString f = edits.at(i)->text().trimmed();
-            f.replace(',', '.').replace(QStringLiteral("²"), "^2").replace(QStringLiteral("³"), "^3").replace(QStringLiteral("√"), "sqrt")
-                .replace(QStringLiteral("π"), "pi").replace(QStringLiteral("×"), "*").replace(QStringLiteral("÷"), "/");
-            if (f.startsWith("y") && f.contains('='))
-                f = f.section('=', 1).trimmed();
+            QString f = AppTools::fillVariables(AppTools::tidyFormula(edits.at(i)->text()), *values);
+            if (f.contains('=')) { // an equation: the answer is a number, not a line
+                bool isEquation = false;
+                QStringList answers;
+                for (double x : AppTools::solveEquation(f, -100, 100, &isEquation).mid(0, 10))
+                    answers << "x = " + QLocale().toString(x, 'g', 6);
+                if (isEquation) {
+                    solved << (answers.isEmpty() ? QString("Geen oplossing tussen -100 en 100.") : "Oplossing: " + answers.join(" of "));
+                    formulas << QString();
+                    continue;
+                }
+            }
             // A formula is fine when it has a value somewhere: ln(x) has none at 0
             bool ok = f.isEmpty();
             for (double x : {0.0, 1.0, -1.0, 0.5, 2.0, 10.0}) {
@@ -344,7 +439,8 @@ QWidget *graphCalculator(QWidget *parent)
             formulas << (ok ? f : QString());
         }
         view->setFormulas(formulas);
-        QString text;
+        *drawn = formulas;
+        QString text = solved.join(" ");
         if (!wrong.isEmpty()) {
             text = "Deze formule begrijp ik niet: " + wrong.join(", ") + ". Gebruik x, + - * / ^ en sin, cos, tan, sqrt, abs, ln of log.";
         } else if (!formulas.at(0).isEmpty() && !formulas.at(1).isEmpty()) {
@@ -356,7 +452,7 @@ QWidget *graphCalculator(QWidget *parent)
         info->setText(text);
     };
     for (QLineEdit *edit : std::as_const(edits))
-        QObject::connect(edit, &QLineEdit::textChanged, page, refresh);
+        QObject::connect(edit, &QLineEdit::textChanged, page, [refresh] { (*refresh)(); });
     edits.first()->setText("sin(x)");
     return page;
 }

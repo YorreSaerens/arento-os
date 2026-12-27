@@ -211,10 +211,10 @@ QList<QRect> sensitiveRects(const QString &tsv)
     return out;
 }
 
-void trimVideo(const QString &path, QWidget *parent, const std::function<void(const QString &)> &report)
+static void trimMedia(const QString &path, bool sound, QWidget *parent, const std::function<void(const QString &)> &report)
 {
     const QPointer<QWidget> window(parent);
-    AsyncProc::run("ffprobe", {"-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "file:" + path}, parent, [window, path, report](int code, const QString &out, const QString &) {
+    AsyncProc::run("ffprobe", {"-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "file:" + path}, parent, [window, path, sound, report](int code, const QString &out, const QString &) {
         const double length = out.trimmed().toDouble();
         if (code != 0 || length <= 0 || !window) {
             report("De opname kan niet worden gelezen (ffmpeg nodig).");
@@ -245,16 +245,28 @@ void trimVideo(const QString &path, QWidget *parent, const std::function<void(co
         // The original stays
         const QFileInfo fi(path);
         const QString stem = fi.absolutePath() + '/' + fi.completeBaseName() + "-ingekort";
-        QString target = stem + ".mp4";
+        const QString ending = sound ? '.' + fi.suffix() : QString(".mp4");
+        QString target = stem + ending;
         for (int n = 2; QFileInfo::exists(target); ++n)
-            target = stem + QString("-%1.mp4").arg(n);
-        QStringList cmd = ProApps2::buildVideoTrimCommand("file:" + path, "file:" + target, from->value(), to->value());
+            target = stem + QString("-%1").arg(n) + ending;
+        QStringList cmd = sound ? ProApps3::buildAudioExportCommand("file:" + path, "file:" + target, fi.suffix(), from->value(), to->value(), false)
+                                : ProApps2::buildVideoTrimCommand("file:" + path, "file:" + target, from->value(), to->value());
         const QString program = cmd.takeFirst();
         report("Opname wordt ingekort...");
         AsyncProc::run(program, QStringList{"-nostdin"} + cmd, window, [report, target](int result, const QString &, const QString &) {
             report(result == 0 ? "Ingekorte opname opgeslagen: " + target : QString("Inkorten is niet gelukt."));
         }, 300000);
     }, 15000);
+}
+
+void trimVideo(const QString &path, QWidget *parent, const std::function<void(const QString &)> &report)
+{
+    trimMedia(path, false, parent, report);
+}
+
+void trimRecording(const QString &path, QWidget *parent, const std::function<void(const QString &)> &report)
+{
+    trimMedia(path, true, parent, report);
 }
 
 // ---------------------------------------------------------------------------

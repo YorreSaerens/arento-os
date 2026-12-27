@@ -28,6 +28,7 @@ void decodeRawPhoto(const QString &path, QWidget *context, const std::function<v
 // Places of e-mail addresses, phone numbers and account numbers in the output of "tesseract ... tsv"
 QList<QRect> sensitiveRects(const QString &tesseractTsv);
 void trimVideo(const QString &path, QWidget *parent, const std::function<void(const QString &)> &report);
+void trimRecording(const QString &path, QWidget *parent, const std::function<void(const QString &)> &report); // sound
 
 // ---- Geluidsrecorder ----
 void exportRecording(const QString &path, const QString &format, QWidget *context, const std::function<void(const QString &)> &report);

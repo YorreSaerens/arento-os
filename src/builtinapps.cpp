@@ -9,12 +9,22 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include "appextras.h"
+#include "apptools.h"
 #include "asynctask.h"
 #include "proapps3.h"
 #include "asyncproc.h"
 #include "network.h"
 #include "security.h"
 #include <QVBoxLayout>
+#include <QTreeWidget>
+#include <QSaveFile>
+#include <QMessageBox>
+#include <QMenu>
+#include <QInputDialog>
+#include <QHash>
+#include <QDialogButtonBox>
+#include <QDialog>
+#include <QAction>
 #include <QHBoxLayout>
 #include <QGridLayout>
 #include <QFormLayout>
@@ -42,7 +52,10 @@
 #include <QUrl>
 #include <QUrlQuery>
 #include <QFile>
+#include <atomic>
 #include <csignal>
+#include <functional>
+#include <memory>
 #include <cstring>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -76,6 +89,11 @@ static QString commonAppQss(const QString &cls, bool dark)
         "QWidget#card { background: #ffffff; border: 1px solid #e2e2e8; border-radius: 10px; }").arg(cls);
 }
 
+static QString playlistFolder()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/Afspeellijsten";
+}
+
 // ============================================================================
 // 1. MediaPlayerApp (mpv embedded playback + playlist + subtitles + speed)
 // ============================================================================
@@ -88,8 +106,10 @@ MediaPlayerApp::MediaPlayerApp(const QString &initialFile, QWidget *parent)
     vl->setSpacing(8);
 
     // Top toolbar
-    auto *top = new QHBoxLayout();
-    top->addWidget(new QLabel("<b style='font-size:15px;'>Arento Mediaspeler</b>  <span style='font-size:11px; color:#71717a;'>mpv / GStreamer</span>", this));
+    auto *topBar = new QWidget(this);
+    auto *top = new QHBoxLayout(topBar);
+    top->setContentsMargins(0, 0, 0, 0);
+    top->addWidget(new QLabel("<b style='font-size:15px;'>Mediaspeler</b>", this));
     top->addStretch();
     auto *addFileBtn = new QPushButton("+ Bestand(en)", this);
     auto *addDirBtn  = new QPushButton("+ Map", this);
@@ -102,8 +122,32 @@ MediaPlayerApp::MediaPlayerApp(const QString &initialFile, QWidget *parent)
     top->addWidget(subBtn);
     auto *libBtn = new QPushButton("Bibliotheek", this);
     libBtn->setToolTip("Alles uit de mappen Muziek en Video's");
+    auto *libMenu = new QMenu(libBtn);
+    libBtn->setMenu(libMenu);
+    connect(libMenu->addAction("Artiesten en albums…"), &QAction::triggered, this, &MediaPlayerApp::showLibrary);
+    QAction *addAll = libMenu->addAction("Alles aan de afspeellijst toevoegen");
+    auto *listsBtn = new QPushButton("Afspeellijsten", this);
+    listsBtn->setObjectName("mediaPlaylists");
+    auto *listsMenu = new QMenu(listsBtn);
+    listsBtn->setMenu(listsMenu);
+    connect(listsMenu, &QMenu::aboutToShow, this, [this, listsMenu] {
+        listsMenu->clear();
+        listsMenu->addAction("Deze lijst opslaan…", this, &MediaPlayerApp::savePlaylist)->setEnabled(!m_files.isEmpty());
+        listsMenu->addAction("Afspeellijst openen…", this, [this] {
+            const QString path = QFileDialog::getOpenFileName(this, "Afspeellijst openen", playlistFolder(), "Afspeellijsten (*.m3u *.m3u8)");
+            if (!path.isEmpty())
+                openPlaylist(path);
+        });
+        listsMenu->addSeparator();
+        const auto saved = QDir(playlistFolder()).entryInfoList({"*.m3u8", "*.m3u"}, QDir::Files, QDir::Name);
+        for (const QFileInfo &file : saved)
+            listsMenu->addAction(file.completeBaseName(), this, [this, path = file.absoluteFilePath()] { openPlaylist(path); });
+        if (saved.isEmpty())
+            listsMenu->addAction("Nog geen afspeellijsten")->setEnabled(false);
+    });
     auto *eqBtn = new QPushButton("Equalizer", this);
     top->addWidget(libBtn);
+    top->addWidget(listsBtn);
     top->addWidget(eqBtn);
     connect(eqBtn, &QPushButton::clicked, this, [this] {
         AppExtras::showEqualizer(this, [this](const QString &filter) {
@@ -111,7 +155,7 @@ MediaPlayerApp::MediaPlayerApp(const QString &initialFile, QWidget *parent)
             sendMpvIpc(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
         });
     });
-    connect(libBtn, &QPushButton::clicked, this, [this] {
+    connect(addAll, &QAction::triggered, this, [this] {
         const QStringList dirs{QStandardPaths::writableLocation(QStandardPaths::MusicLocation),
                                QStandardPaths::writableLocation(QStandardPaths::MoviesLocation)};
         AsyncTask::run(this, [dirs] { return ProApps3::scanMediaLibrary(dirs); }, [this](const QList<ProApps3::MediaLibraryItem> &items) {
@@ -119,16 +163,13 @@ MediaPlayerApp::MediaPlayerApp(const QString &initialFile, QWidget *parent)
             for (const auto &item : items) {
                 if (m_files.contains(item.filePath))
                     continue;
-                m_files << item.filePath;
-                auto *row = new QListWidgetItem(item.title, m_playlist);
-                if (!item.albumArtPath.isEmpty())
-                    row->setIcon(QIcon(item.albumArtPath));
+                addPath(item.filePath, item.title, item.albumArtPath);
                 ++added;
             }
             m_nowPlaying->setText(QString("%1 nummers en video's toegevoegd").arg(added));
         });
     });
-    vl->addLayout(top);
+    vl->addWidget(topBar);
 
     // Main split: Video Surface + Playlist
     auto *split = new QSplitter(Qt::Horizontal, this);
@@ -187,7 +228,8 @@ MediaPlayerApp::MediaPlayerApp(const QString &initialFile, QWidget *parent)
     ctrl->addWidget(stopBtn);
     ctrl->addWidget(nextBtn);
     ctrl->addSpacing(10);
-    ctrl->addWidget(new QLabel("Volume:", this));
+    auto *volumeText = new QLabel("Volume:", this);
+    ctrl->addWidget(volumeText);
     m_volSlider = new QSlider(Qt::Horizontal, this);
     m_volSlider->setRange(0, 100);
     m_volSlider->setValue(85);
@@ -196,7 +238,14 @@ MediaPlayerApp::MediaPlayerApp(const QString &initialFile, QWidget *parent)
     ctrl->addWidget(m_speedCombo);
     ctrl->addWidget(m_loopChk);
     ctrl->addStretch();
+    auto *miniBtn = new QPushButton("Miniweergave", this);
+    miniBtn->setObjectName("mediaMini");
+    miniBtn->setCheckable(true);
+    miniBtn->setToolTip("Een klein venster boven de andere vensters");
+    ctrl->addWidget(miniBtn);
+    connect(miniBtn, &QPushButton::toggled, this, &MediaPlayerApp::setMini);
     vl->addLayout(ctrl);
+    m_fullOnly = {topBar, rightPane, stopBtn, volumeText, m_volSlider, m_speedCombo, m_loopChk};
 
     connect(m_volSlider, &QSlider::valueChanged, this, [this](int val) {
         sendMpvIpc(QString("{\"command\":[\"set_property\",\"volume\",%1]}\n").arg(val).toUtf8());
@@ -217,6 +266,7 @@ MediaPlayerApp::MediaPlayerApp(const QString &initialFile, QWidget *parent)
     m_subLbl->setStyleSheet("font-size: 11px; color: #71717a;");
     foot->addWidget(m_nowPlaying, 1);
     foot->addWidget(m_subLbl);
+    m_fullOnly << m_subLbl;
     vl->addLayout(foot);
 
     connect(addFileBtn, &QPushButton::clicked, this, &MediaPlayerApp::addFiles);
@@ -246,6 +296,208 @@ MediaPlayerApp::MediaPlayerApp(const QString &initialFile, QWidget *parent)
         openMediaFile(initialFile);
 }
 
+void MediaPlayerApp::addPath(const QString &path, const QString &title, const QString &cover)
+{
+    m_files << path;
+    auto *row = new QListWidgetItem(title.isEmpty() ? QFileInfo(path).fileName() : title, m_playlist);
+    row->setToolTip(path);
+    if (!cover.isEmpty())
+        row->setIcon(QIcon(cover));
+}
+
+void MediaPlayerApp::savePlaylist()
+{
+    bool ok = false;
+    QString name = QInputDialog::getText(this, "Afspeellijst opslaan", "Naam van de afspeellijst:", QLineEdit::Normal, "Mijn lijst", &ok).trimmed();
+    static const QRegularExpression notInNames("[/\\\\:*?\"<>|]");
+    name.remove(notInNames);
+    if (!ok || name.isEmpty() || name.startsWith('.'))
+        return;
+    QDir().mkpath(playlistFolder());
+    const QString path = playlistFolder() + '/' + name + ".m3u8";
+    if (QFileInfo::exists(path)
+        && QMessageBox::question(this, "Afspeellijst opslaan", QString("De lijst \"%1\" bestaat al. Vervangen?").arg(name)) != QMessageBox::Yes)
+        return;
+    QSaveFile file(path);
+    const QByteArray data = AppTools::writePlaylist(m_files);
+    const bool saved = file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit();
+    m_nowPlaying->setText(saved ? "Afspeellijst opgeslagen: " + name : QString("De afspeellijst kan niet worden opgeslagen."));
+}
+
+void MediaPlayerApp::openPlaylist(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() > 4 * 1024 * 1024)
+        return;
+    stopPlayback();
+    m_files.clear();
+    m_playlist->clear();
+    m_curIdx = -1;
+    int missing = 0;
+    const QStringList paths = AppTools::readPlaylist(file.readAll(), QFileInfo(path).absolutePath());
+    for (const QString &p : paths) {
+        if (QFileInfo::exists(p))
+            addPath(p);
+        else
+            ++missing;
+    }
+    playIndex(0);
+    if (missing > 0)
+        m_nowPlaying->setText(QString("%1 bestanden uit deze lijst zijn er niet meer.").arg(missing));
+}
+
+void MediaPlayerApp::setMini(bool on)
+{
+    for (QWidget *w : std::as_const(m_fullOnly))
+        w->setVisible(!on);
+    m_videoSurface->setMinimumSize(on ? QSize(200, 112) : QSize(460, 300));
+    AppTools::keepOnTop(this, on); // without it the player is still small
+    QWidget *win = window();
+    if (win->inherits("Desktop"))
+        return;
+    if (on) {
+        m_fullSize = win->size();
+        win->resize(380, 290);
+    } else if (m_fullSize.isValid()) {
+        win->resize(m_fullSize);
+    }
+}
+
+namespace {
+struct Track {
+    QString path, title, cover;
+    AppTools::MediaTags tags;
+};
+
+// Runs outside the window. The tags are remembered, so only new files take time.
+QList<Track> readLibrary(const QStringList &dirs, const std::atomic_bool &stopped)
+{
+    const QString cacheFile = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/muziek.json";
+    QFile old(cacheFile);
+    const QJsonObject known = old.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(old.readAll()).object() : QJsonObject();
+    QJsonObject fresh;
+    QList<Track> all;
+    const bool canRead = !QStandardPaths::findExecutable("ffprobe").isEmpty();
+    for (const auto &item : ProApps3::scanMediaLibrary(dirs)) {
+        if (stopped)
+            return {};
+        if (item.isVideo)
+            continue;
+        const QString key = item.filePath + '|' + QString::number(QFileInfo(item.filePath).lastModified().toSecsSinceEpoch());
+        QByteArray json = known[key].toString().toUtf8();
+        if (json.isEmpty() && canRead) {
+            QProcess probe;
+            probe.start("ffprobe", {"-v", "error", "-show_entries", "format_tags=artist,album,title:stream_tags=artist,album,title", "-of", "json", "file:" + item.filePath});
+            if (probe.waitForFinished(5000))
+                json = probe.readAllStandardOutput();
+            else
+                probe.kill();
+        }
+        if (!json.isEmpty())
+            fresh[key] = QString::fromUtf8(json);
+        Track t{item.filePath, item.title, item.albumArtPath, AppTools::parseMediaTags(json)};
+        if (!t.tags.title.isEmpty())
+            t.title = t.tags.title;
+        all << t;
+    }
+    QDir().mkpath(QFileInfo(cacheFile).absolutePath());
+    QSaveFile out(cacheFile);
+    if (out.open(QIODevice::WriteOnly)) {
+        out.write(QJsonDocument(fresh).toJson(QJsonDocument::Compact));
+        out.commit();
+    }
+    return all;
+}
+} // namespace
+
+void MediaPlayerApp::showLibrary()
+{
+    auto *dlg = new QDialog(this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setObjectName("mediaLibrary");
+    dlg->setWindowTitle("Muziekbibliotheek");
+    dlg->resize(520, 520);
+    auto *vl = new QVBoxLayout(dlg);
+    auto *search = new QLineEdit(dlg);
+    search->setPlaceholderText("Zoek een artiest, album of nummer");
+    search->setAccessibleName("Zoeken in de bibliotheek");
+    auto *tree = new QTreeWidget(dlg);
+    tree->setObjectName("mediaLibraryTree");
+    tree->setHeaderHidden(true);
+    auto *status = new QLabel("Je muziek wordt gelezen...", dlg);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dlg);
+    QPushButton *add = buttons->addButton("Toevoegen", QDialogButtonBox::ActionRole);
+    QPushButton *play = buttons->addButton("Afspelen", QDialogButtonBox::ActionRole);
+    vl->addWidget(search);
+    vl->addWidget(tree, 1);
+    vl->addWidget(status);
+    vl->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, dlg, &QDialog::close);
+    // A whole artist or album is added in one go
+    const auto addChosen = [this, tree, status](bool playNow) {
+        const int first = int(m_files.size());
+        std::function<void(const QTreeWidgetItem *)> collect = [&](const QTreeWidgetItem *item) {
+            if (item->childCount() == 0 && !item->isHidden())
+                addPath(item->data(0, Qt::UserRole).toString(), item->text(0), item->data(0, Qt::UserRole + 1).toString());
+            for (int i = 0; i < item->childCount(); ++i)
+                collect(item->child(i));
+        };
+        if (const QTreeWidgetItem *item = tree->currentItem())
+            collect(item);
+        const int count = int(m_files.size()) - first;
+        status->setText(count > 0 ? QString("%1 nummers toegevoegd").arg(count) : QString("Kies eerst een artiest, album of nummer."));
+        if (playNow && count > 0)
+            playIndex(first);
+    };
+    connect(add, &QPushButton::clicked, dlg, [addChosen] { addChosen(false); });
+    connect(play, &QPushButton::clicked, dlg, [addChosen] { addChosen(true); });
+    connect(tree, &QTreeWidget::itemDoubleClicked, dlg, [addChosen](QTreeWidgetItem *item) {
+        if (item->childCount() == 0)
+            addChosen(true);
+    });
+    connect(search, &QLineEdit::textChanged, dlg, [tree](const QString &typed) {
+        std::function<bool(QTreeWidgetItem *, bool)> filter = [&](QTreeWidgetItem *item, bool above) {
+            const bool here = above || item->text(0).contains(typed.trimmed(), Qt::CaseInsensitive);
+            bool any = here;
+            for (int i = 0; i < item->childCount(); ++i)
+                any = filter(item->child(i), here) || any;
+            item->setHidden(!any);
+            if (!typed.trimmed().isEmpty() && any && item->childCount() > 0)
+                item->setExpanded(true);
+            return any;
+        };
+        for (int i = 0; i < tree->topLevelItemCount(); ++i)
+            filter(tree->topLevelItem(i), false);
+    });
+    dlg->open();
+    // Closing the window or the app does not wait for a large collection
+    auto stopped = std::make_shared<std::atomic_bool>(false);
+    connect(dlg, &QObject::destroyed, qApp, [stopped] { *stopped = true; });
+    connect(qApp, &QCoreApplication::aboutToQuit, dlg, [stopped] { *stopped = true; });
+    AsyncTask::run(dlg, [stopped, dir = QStandardPaths::writableLocation(QStandardPaths::MusicLocation)] { return readLibrary({dir}, *stopped); }, [tree, status](const QList<Track> &tracks) {
+        QHash<QString, QTreeWidgetItem *> artists, albums;
+        for (const Track &t : tracks) {
+            const QString artist = t.tags.artist.isEmpty() ? QString("Onbekende artiest") : t.tags.artist;
+            const QString album = t.tags.album.isEmpty() ? QString("Onbekend album") : t.tags.album;
+            QTreeWidgetItem *&a = artists[artist];
+            if (!a)
+                a = new QTreeWidgetItem(tree, {artist});
+            QTreeWidgetItem *&b = albums[artist + '\n' + album];
+            if (!b) {
+                b = new QTreeWidgetItem(a, {album});
+                if (!t.cover.isEmpty())
+                    b->setIcon(0, QIcon(t.cover));
+            }
+            auto *item = new QTreeWidgetItem(b, {t.title});
+            item->setData(0, Qt::UserRole, t.path);
+            item->setData(0, Qt::UserRole + 1, t.cover);
+        }
+        tree->sortItems(0, Qt::AscendingOrder);
+        status->setText(tracks.isEmpty() ? QString("Er staat nog geen muziek in de map Muziek.")
+                                         : QString("%1 artiesten, %2 albums, %3 nummers").arg(artists.size()).arg(albums.size()).arg(tracks.size()));
+    });
+}
+
 MediaPlayerApp::~MediaPlayerApp()
 {
     stopPlayback();
@@ -265,8 +517,11 @@ void MediaPlayerApp::setDarkTheme(bool dark)
 void MediaPlayerApp::openMediaFile(const QString &path)
 {
     if (!QFileInfo::exists(path)) return;
-    m_files << path;
-    m_playlist->addItem(QFileInfo(path).fileName());
+    if (path.endsWith(".m3u", Qt::CaseInsensitive) || path.endsWith(".m3u8", Qt::CaseInsensitive)) {
+        openPlaylist(path);
+        return;
+    }
+    addPath(path);
     playIndex(m_files.size() - 1);
 }
 
@@ -276,8 +531,7 @@ void MediaPlayerApp::addFiles()
     const QStringList chosen = QFileDialog::getOpenFileNames(this, "Mediabestanden toevoegen", dir,
         "Media (*.mp4 *.mkv *.webm *.avi *.mov *.mp3 *.flac *.ogg *.wav *.m4a);;Alle bestanden (*)");
     for (const QString &p : chosen) {
-        m_files << p;
-        m_playlist->addItem(QFileInfo(p).fileName());
+        addPath(p);
     }
     if (m_curIdx < 0 && !m_files.isEmpty())
         playIndex(0);
@@ -290,8 +544,7 @@ void MediaPlayerApp::addFolder()
     if (dir.isEmpty()) return;
     const QStringList filters = {"*.mp4", "*.mkv", "*.webm", "*.avi", "*.mp3", "*.flac", "*.ogg", "*.wav", "*.m4a"};
     for (const QFileInfo &fi : QDir(dir).entryInfoList(filters, QDir::Files, QDir::Name)) {
-        m_files << fi.absoluteFilePath();
-        m_playlist->addItem(fi.fileName());
+        addPath(fi.absoluteFilePath());
     }
     if (m_curIdx < 0 && !m_files.isEmpty())
         playIndex(0);
