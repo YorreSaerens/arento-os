@@ -1,6 +1,7 @@
 #pragma once
 #include "vtscreen.h"
 #include <QAbstractScrollArea>
+#include <QPixmap>
 #include <QPoint>
 #include <QStringList>
 
@@ -23,6 +24,7 @@ public:
     void paste(const QString &text);
     QString selectedText() const;
     void copySelection();
+    QString currentDirectory() const; // of the shell; empty when it cannot be read
     // Selects the next match before or after the selection and scrolls to it; goes round once
     bool find(const QString &text, bool backward);
     const VtScreen &screen() const { return m_screen; }
@@ -31,12 +33,15 @@ public:
     static QStringList colorSchemes();
     static QString colorScheme();
     static void setColorScheme(const QString &name);
+    // Picture behind the text of every terminal; empty for none. Kept in the settings.
+    static void setBackgroundPicture(const QString &path);
 
     // Bytes xterm sends for a key press; empty when the key produces nothing
     static QByteArray keySequence(int key, Qt::KeyboardModifiers mods, const QString &text, bool appCursor);
 
 signals:
     void titleChanged(const QString &title);
+    void typed(const QByteArray &bytes); // by the user, not answers of the terminal itself
     void finished(int exitCode);
 
 protected:
@@ -68,6 +73,7 @@ private:
     QPoint cellAt(const QPoint &pos) const; // x = column, y = absolute line
     bool isSelected(int column, int line) const;
     void clearSelection();
+    void type(const QByteArray &bytes);
 
     VtScreen m_screen;
     int m_master = -1;
@@ -82,4 +88,6 @@ private:
     int m_ascent = 12;
     bool m_hasSelection = false;
     QPoint m_selAnchor, m_selEnd;
+    QPixmap m_backdrop; // the picture at the size of this terminal
+    int m_backdropVersion = -1;
 };

@@ -1,6 +1,8 @@
 #include "terminalview.h"
 #include "appconnect.h"
 #include <QDesktopServices>
+#include <QFileInfo>
+#include <QImage>
 #include <QUrl>
 #include <QApplication>
 #include <QClipboard>
@@ -121,6 +123,39 @@ void TerminalView::setColorScheme(const QString &name)
             QSettings("Arento", "ArentoOS").setValue("terminal/colorScheme", name);
         }
     }
+}
+
+namespace {
+struct Backdrop {
+    QImage picture;
+    int version = 0; // goes up with every change
+};
+Backdrop &backdrop()
+{
+    static Backdrop b = [] {
+        const QString path = QSettings("Arento", "ArentoOS").value("terminal/background").toString();
+        return Backdrop{path.isEmpty() ? QImage() : QImage(path), 0};
+    }();
+    return b;
+}
+} // namespace
+
+void TerminalView::setBackgroundPicture(const QString &path)
+{
+    QSettings("Arento", "ArentoOS").setValue("terminal/background", path);
+    backdrop().picture = path.isEmpty() ? QImage() : QImage(path);
+    ++backdrop().version;
+}
+
+QString TerminalView::currentDirectory() const
+{
+    return m_pid > 0 ? QFileInfo(QString("/proc/%1/cwd").arg(m_pid)).symLinkTarget() : QString();
+}
+
+void TerminalView::type(const QByteArray &bytes)
+{
+    send(bytes);
+    emit typed(bytes);
 }
 
 TerminalView::TerminalView(QWidget *parent)
@@ -349,7 +384,7 @@ void TerminalView::paste(const QString &text)
     QByteArray bytes = t.toUtf8();
     if (m_screen.bracketedPaste())
         bytes = "\x1b[200~" + bytes + "\x1b[201~";
-    send(bytes);
+    type(bytes);
     verticalScrollBar()->setValue(verticalScrollBar()->maximum());
 }
 
@@ -431,13 +466,15 @@ QByteArray TerminalView::keySequence(int key, Qt::KeyboardModifiers mods, const 
 bool TerminalView::event(QEvent *e)
 {
     // Ctrl/Alt combinations belong to the program in the terminal, not to shortcuts around it.
-    // Ctrl+Shift+T/W (tabs), Ctrl+Shift+F (find), Alt+F4 and the Windows key stay with the shell.
+    // Ctrl+Shift+T/W (tabs), Ctrl+Shift+F (find), Ctrl+Shift+P (commands), Alt+Shift+plus/minus (split), Alt+F4 and the Windows key stay with the shell.
     if (e->type() == QEvent::ShortcutOverride) {
         auto *k = static_cast<QKeyEvent *>(e);
         const Qt::KeyboardModifiers m = k->modifiers();
         const bool tabShortcut = (m & Qt::ControlModifier) && (m & Qt::ShiftModifier)
-                                 && (k->key() == Qt::Key_T || k->key() == Qt::Key_W || k->key() == Qt::Key_F);
-        if (!tabShortcut && !(m & Qt::MetaModifier) && !((m & Qt::AltModifier) && k->key() == Qt::Key_F4)) {
+                                 && (k->key() == Qt::Key_T || k->key() == Qt::Key_W || k->key() == Qt::Key_F || k->key() == Qt::Key_P);
+        const bool splitShortcut = (m & Qt::AltModifier) && (m & Qt::ShiftModifier)
+                                   && (k->key() == Qt::Key_Plus || k->key() == Qt::Key_Equal || k->key() == Qt::Key_Minus || k->key() == Qt::Key_Underscore);
+        if (!tabShortcut && !splitShortcut && !(m & Qt::MetaModifier) && !((m & Qt::AltModifier) && k->key() == Qt::Key_F4)) {
             e->accept();
             return true;
         }
@@ -503,13 +540,13 @@ void TerminalView::keyPressEvent(QKeyEvent *e)
     }
     clearSelection();
     bar->setValue(bar->maximum());
-    send(bytes);
+    type(bytes);
 }
 
 void TerminalView::inputMethodEvent(QInputMethodEvent *e)
 {
     if (!e->commitString().isEmpty())
-        send(e->commitString().toUtf8()); // dead keys and input methods
+        type(e->commitString().toUtf8()); // dead keys and input methods
     e->accept();
 }
 
@@ -586,6 +623,16 @@ void TerminalView::paintEvent(QPaintEvent *)
     const QColor kBackground(activeScheme()->background);
     const QColor kForeground(activeScheme()->foreground);
     p.fillRect(viewport()->rect(), kBackground);
+    if (!backdrop().picture.isNull()) {
+        if (m_backdropVersion != backdrop().version || m_backdrop.size() != viewport()->size()) {
+            m_backdropVersion = backdrop().version;
+            const QImage big = backdrop().picture.scaled(viewport()->size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+            m_backdrop = QPixmap::fromImage(big.copy(QRect(QPoint((big.width() - viewport()->width()) / 2, (big.height() - viewport()->height()) / 2), viewport()->size())));
+        }
+        p.setOpacity(0.35); // the text stays readable
+        p.drawPixmap(0, 0, m_backdrop);
+        p.setOpacity(1.0);
+    }
     const int first = m_screen.alternateScreen() ? m_screen.scrollbackSize() : verticalScrollBar()->value();
     QFont normal = font();
     for (int row = 0; row < m_screen.rows() && first + row < m_screen.lineCount(); ++row) {

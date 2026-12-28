@@ -3,16 +3,23 @@
 #include "terminalview.h"
 #include "appconnect.h"
 #include "appextras.h"
+#include "apptools.h"
 #include "proapps2.h"
 #include "proapps3.h"
 #include <QStringConverter>
 #include <QCheckBox>
 #include <QDesktopServices>
 #include <QTemporaryDir>
+#include <algorithm>
 #include <csignal>
 #include "icons.h"
 #include "printhelper.h"
 #include <QShortcut>
+#include <QLineF>
+#include <QTransform>
+#include <QSignalBlocker>
+#include <QDialog>
+#include <QActionGroup>
 #include <QKeySequence>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -205,6 +212,9 @@ QIcon drawnIcon(const QString &kind, int size, const QColor &ink)
         p.drawRoundedRect(r, s * 0.08, s * 0.08);
         p.drawRect(QRectF(s * 0.32, s * 0.16, s * 0.34, s * 0.2));
         p.drawRect(QRectF(s * 0.28, s * 0.56, s * 0.44, s * 0.28));
+    } else if (kind == QLatin1String("shapes")) {
+        p.drawRect(QRectF(s * 0.14, s * 0.14, s * 0.46, s * 0.46));
+        p.drawEllipse(QRectF(s * 0.4, s * 0.4, s * 0.46, s * 0.46));
     } else if (kind == QLatin1String("snip_rect")) {
         pen.setStyle(Qt::DashLine);
         p.setPen(pen);
@@ -382,6 +392,52 @@ SnipOverlay::SnipOverlay(const QPixmap &screenCapture, QWidget *parent)
     setCursor(Qt::CrossCursor);
     setFocusPolicy(Qt::StrongFocus);
     setMouseTracking(true);
+
+    // The bar at the top of the screen, like Windows: the shape, the whole screen or stop
+    m_modes = new QWidget(this);
+    m_modes->setObjectName("snipModes");
+    m_modes->setAttribute(Qt::WA_StyledBackground, true);
+    m_modes->setAttribute(Qt::WA_NoMousePropagation, true); // next to a button is not a selection
+    m_modes->setCursor(Qt::ArrowCursor);
+    m_modes->setStyleSheet("QWidget#snipModes { background: #2c2c2c; border: 1px solid #454545; border-radius: 8px; }"
+                           "QToolButton { background: transparent; border: none; border-radius: 4px; }"
+                           "QToolButton:hover { background: rgba(255,255,255,24); }"
+                           "QToolButton:checked { background: rgba(255,255,255,40); }");
+    auto *row = new QHBoxLayout(m_modes);
+    row->setContentsMargins(6, 6, 6, 6);
+    row->setSpacing(4);
+    const auto button = [this, row](const char *name, const QIcon &icon, const QString &text) {
+        auto *b = new QToolButton(m_modes);
+        b->setObjectName(name);
+        b->setIcon(icon);
+        b->setIconSize(QSize(20, 20));
+        b->setFixedSize(40, 36);
+        b->setFocusPolicy(Qt::NoFocus);
+        b->setToolTip(text);
+        b->setAccessibleName(text);
+        row->addWidget(b);
+        return b;
+    };
+    auto *shape = button("snipShapeRect", drawnIcon("snip_rect", 20, Qt::white), "Rechthoek");
+    auto *free = button("snipShapeFree", drawnIcon("snip_free", 20, Qt::white), "Vrije vorm");
+    auto *full = button("snipShapeFull", drawnIcon("snip_full", 20, Qt::white), "Volledig scherm");
+    auto *stop = button("snipShapeStop", WinIcons::fluentGlyph("close", 18, Qt::white), "Annuleren");
+    auto *group = new QButtonGroup(this);
+    for (QToolButton *b : {shape, free}) {
+        b->setCheckable(true);
+        group->addButton(b);
+    }
+    shape->setChecked(true);
+    connect(free, &QToolButton::toggled, this, [this](bool on) { m_freeForm = on; });
+    connect(full, &QToolButton::clicked, this, [this] { emit regionCaptured(m_full); });
+    connect(stop, &QToolButton::clicked, this, &SnipOverlay::cancelled);
+    m_modes->adjustSize();
+}
+
+void SnipOverlay::resizeEvent(QResizeEvent *e)
+{
+    QWidget::resizeEvent(e);
+    m_modes->move((width() - m_modes->width()) / 2, 16);
 }
 
 QRect SnipOverlay::selectionToCapture(const QRect &sel, const QSize &overlaySize, const QSize &captureSize)
@@ -401,7 +457,16 @@ void SnipOverlay::paintEvent(QPaintEvent *)
     p.drawPixmap(rect(), m_full);
     p.fillRect(rect(), QColor(0, 0, 0, 125));
 
-    if (m_sel.width() > 4 && m_sel.height() > 4) {
+    if (m_freeForm && m_dragging) {
+        p.setRenderHint(QPainter::Antialiasing);
+        p.save();
+        p.setClipPath(m_outline);
+        p.drawPixmap(rect(), m_full);
+        p.restore();
+        p.setPen(QPen(QColor("#60cdff"), 2));
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(m_outline);
+    } else if (m_sel.width() > 4 && m_sel.height() > 4) {
         const QRect r = m_sel.normalized();
         p.drawPixmap(r, m_full, selectionToCapture(r, size(), m_full.size()));
         p.setPen(QPen(QColor("#60cdff"), 2));
@@ -420,7 +485,7 @@ void SnipOverlay::paintEvent(QPaintEvent *)
         // Top instruction pill
         const QString hint = QStringLiteral("Sleep een gebied om te knippen  •  Enter = Volledig scherm  •  Esc = Annuleren");
         const int pillWidth = qMin(width() - 16, p.fontMetrics().horizontalAdvance(hint) + 40);
-        const QRect topPill((width() - pillWidth) / 2, 18, pillWidth, 38);
+        const QRect topPill((width() - pillWidth) / 2, m_modes->geometry().bottom() + 12, pillWidth, 38);
         p.setBrush(QColor(28, 28, 32, 232));
         p.setPen(QPen(QColor(255, 255, 255, 45), 1));
         p.drawRoundedRect(topPill, 10, 10);
@@ -435,6 +500,8 @@ void SnipOverlay::mousePressEvent(QMouseEvent *e)
         m_dragging = true;
         m_origin = e->pos();
         m_sel = QRect(m_origin, QSize());
+        m_outline = QPainterPath(m_origin);
+        m_modes->hide(); // not in the way of the selection
         update();
     } else if (e->button() == Qt::RightButton) {
         emit cancelled();
@@ -445,6 +512,8 @@ void SnipOverlay::mouseMoveEvent(QMouseEvent *e)
 {
     if (m_dragging) {
         m_sel = QRect(m_origin, e->pos()).normalized();
+        if (m_freeForm)
+            m_outline.lineTo(e->pos());
         update();
     }
 }
@@ -453,6 +522,19 @@ void SnipOverlay::mouseReleaseEvent(QMouseEvent *e)
 {
     if (m_dragging && e->button() == Qt::LeftButton) {
         m_dragging = false;
+        if (m_freeForm) {
+            m_outline.closeSubpath();
+            const QTransform toPixels = QTransform::fromScale(qreal(m_full.width()) / width(), qreal(m_full.height()) / height());
+            const QImage cut = m_outline.boundingRect().width() > 8 && m_outline.boundingRect().height() > 8
+                                   ? AppTools::cutOut(m_full.toImage(), toPixels.map(m_outline)) : QImage();
+            if (!cut.isNull()) {
+                emit regionCaptured(QPixmap::fromImage(cut));
+            } else { // a click: try again
+                m_modes->show();
+                update();
+            }
+            return;
+        }
         const QRect r = m_sel.normalized();
         if (r.width() > 8 && r.height() > 8)
             emit regionCaptured(m_full.copy(selectionToCapture(r, size(), m_full.size())));
@@ -479,13 +561,41 @@ public:
         setMinimumSize(480, 300);
         setCursor(Qt::CrossCursor);
     }
+    enum Tool { Pen, Line, Arrow, Rect, Ellipse, Crop };
+    std::function<void()> onChanged; // an undo step was added or used
+
     void setImage(const QPixmap &pm)
     {
         m_img = pm.toImage().convertToFormat(QImage::Format_ARGB32);
-        update();
+        m_undo.clear();
+        m_redo.clear();
+        m_drawing = false;
+        changed();
     }
+    // The same knipsel, edited: can be undone
+    void editImage(const QImage &img)
+    {
+        m_undo << m_img;
+        if (m_undo.size() > 20)
+            m_undo.removeFirst();
+        m_redo.clear();
+        m_img = img.convertToFormat(QImage::Format_ARGB32);
+        changed();
+    }
+    void step(bool back)
+    {
+        QList<QImage> &from = back ? m_undo : m_redo, &to = back ? m_redo : m_undo;
+        if (from.isEmpty())
+            return;
+        m_drawing = false;
+        to << m_img;
+        m_img = from.takeLast();
+        changed();
+    }
+    bool canStep(bool back) const { return !(back ? m_undo : m_redo).isEmpty(); }
     QImage image() const { return m_img; }
-    void setPenStyle(const QColor &c, int width) { m_color = c; m_penW = width; }
+    void setPenStyle(const QColor &c, int width) { m_color = c; m_penW = width; m_tool = Pen; }
+    void setTool(Tool tool) { m_tool = tool; }
     void setDark(bool dark) { m_dark = dark; update(); }
 
 protected:
@@ -506,29 +616,96 @@ protected:
         m_drawRect = targetRect();
         p.setRenderHint(QPainter::SmoothPixmapTransform);
         p.drawImage(m_drawRect, m_img);
+        if (!m_drawing)
+            return;
+        p.setClipRect(m_drawRect);
+        p.translate(m_drawRect.topLeft());
+        p.scale(qreal(m_drawRect.width()) / m_img.width(), qreal(m_drawRect.height()) / m_img.height());
+        if (m_tool == Crop) {
+            QPainterPath dim;
+            dim.addRect(m_img.rect());
+            dim.addRect(cropRect());
+            p.fillPath(dim, QColor(0, 0, 0, 120));
+            QPen edge(Qt::white, 2);
+            edge.setCosmetic(true);
+            p.setPen(edge);
+            p.drawRect(cropRect());
+        } else {
+            drawInk(p);
+        }
     }
     void mousePressEvent(QMouseEvent *e) override
     {
         if (e->button() == Qt::LeftButton && !m_img.isNull() && m_drawRect.contains(e->pos())) {
             m_drawing = true;
-            m_lastImgPt = toImagePt(e->pos());
+            m_from = m_to = toImagePt(e->pos());
+            m_stroke = QPainterPath(m_from);
+            update();
         }
     }
     void mouseMoveEvent(QMouseEvent *e) override
     {
         if (m_drawing && !m_img.isNull()) {
-            const QPoint cur = toImagePt(e->pos());
-            QPainter ip(&m_img);
-            ip.setRenderHint(QPainter::Antialiasing);
-            ip.setPen(QPen(m_color, m_penW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            ip.drawLine(m_lastImgPt, cur);
-            m_lastImgPt = cur;
+            m_to = toImagePt(e->pos());
+            m_stroke.lineTo(m_to);
             update();
         }
     }
-    void mouseReleaseEvent(QMouseEvent *) override { m_drawing = false; }
+    void mouseReleaseEvent(QMouseEvent *e) override
+    {
+        if (!m_drawing || e->button() != Qt::LeftButton)
+            return;
+        m_drawing = false;
+        update();
+        if (m_from == m_to)
+            return; // only a click
+        if (m_tool == Crop) {
+            if (const QRect r = cropRect(); r.width() > 4 && r.height() > 4)
+                editImage(m_img.copy(r));
+            return;
+        }
+        QImage drawn = m_img;
+        QPainter ip(&drawn);
+        drawInk(ip);
+        ip.end();
+        editImage(drawn);
+    }
 
 private:
+    void changed()
+    {
+        update();
+        if (onChanged)
+            onChanged();
+    }
+    QRect cropRect() const { return QRect(m_from, m_to).normalized().intersected(m_img.rect()); }
+    void drawInk(QPainter &p) const
+    {
+        p.setRenderHint(QPainter::Antialiasing);
+        // The shapes are never see-through, also not with the marker
+        const bool pen = m_tool == Pen;
+        const QColor ink = pen ? m_color : QColor(m_color.red(), m_color.green(), m_color.blue());
+        p.setPen(QPen(ink, pen ? m_penW : 4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        switch (m_tool) {
+        case Pen: p.drawPath(m_stroke); break;
+        case Line: p.drawLine(m_from, m_to); break;
+        case Rect: p.drawRect(QRect(m_from, m_to).normalized()); break;
+        case Ellipse: p.drawEllipse(QRect(m_from, m_to).normalized()); break;
+        case Arrow: {
+            const QLineF line(m_from, m_to);
+            p.drawLine(line);
+            for (double angle : {-28.0, 28.0}) {
+                QLineF side(m_to, m_from);
+                side.setLength(qMin(22.0, line.length()));
+                side.setAngle(QLineF(m_to, m_from).angle() + angle);
+                p.drawLine(side);
+            }
+            break;
+        }
+        case Crop: break;
+        }
+    }
     QRect targetRect() const
     {
         const QSize s = m_img.size().scaled(width() - 24, height() - 24, Qt::KeepAspectRatio);
@@ -545,7 +722,10 @@ private:
     QRect m_drawRect;
     bool m_drawing = false;
     bool m_dark = false;
-    QPoint m_lastImgPt;
+    Tool m_tool = Pen;
+    QPoint m_from, m_to;
+    QPainterPath m_stroke;
+    QList<QImage> m_undo, m_redo;
     QColor m_color = QColor("#ef4444");
     int m_penW = 4;
 };
@@ -665,6 +845,17 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
         moreMenu->addSeparator();
         QAction *aOcr = moreMenu->addAction("Tekstacties (OCR)");
         connect(moreMenu->addAction("Gevoelige tekst afdekken"), &QAction::triggered, this, &SnippingToolApp::coverSensitiveText);
+        connect(moreMenu->addAction("QR-code of streepjescode lezen"), &QAction::triggered, this, &SnippingToolApp::readCode);
+        connect(moreMenu->addAction("Delen via e-mail"), &QAction::triggered, this, &SnippingToolApp::shareSnip);
+        moreMenu->addSeparator();
+        const auto choice = [this, moreMenu](const QString &text, const QString &key, bool standard) {
+            QAction *a = moreMenu->addAction(text);
+            a->setCheckable(true);
+            a->setChecked(QSettings("Arento", "ArentoOS").value(key, standard).toBool());
+            connect(a, &QAction::toggled, this, [key](bool on) { QSettings("Arento", "ArentoOS").setValue(key, on); });
+        };
+        choice("Rand om het knipsel", "snip/border", false);
+        choice("Knipsels automatisch opslaan", "snip/autoSave", true);
         moreMenu->addSeparator();
         connect(moreMenu->addAction("Schermopname inkorten…"), &QAction::triggered, this, [this] {
             const QString start = m_recPath.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) : m_recPath;
@@ -722,6 +913,35 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
         el->addWidget(b);
     }
     penRed->setChecked(true);
+    auto *shapeBtn = mkPen("snipShapes", "shapes", QColor("#7a7a7a"), "Vormen");
+    shapeBtn->setText(QString());
+    tagDrawn(shapeBtn, "shapes", 18);
+    shapeBtn->setPopupMode(QToolButton::InstantPopup);
+    penGroup->addButton(shapeBtn);
+    auto *shapeMenu = new QMenu(shapeBtn);
+    const QList<QPair<QString, AnnotateCanvas::Tool>> shapes{{"Lijn", AnnotateCanvas::Line}, {"Pijl", AnnotateCanvas::Arrow},
+                                                            {"Rechthoek", AnnotateCanvas::Rect}, {"Ovaal", AnnotateCanvas::Ellipse}};
+    for (const auto &shape : shapes) {
+        connect(shapeMenu->addAction(shape.first), &QAction::triggered, this, [this, shapeBtn, shape] {
+            shapeBtn->setChecked(true);
+            m_canvas->setTool(shape.second);
+            m_status->setText("Teken: " + shape.first);
+        });
+    }
+    shapeBtn->setMenu(shapeMenu);
+    auto *cropBtn = mkPen("snipCrop", "crop", QColor("#7a7a7a"), "Bijsnijden");
+    cropBtn->setText(QString());
+    tagDrawn(cropBtn, "snip_rect", 18);
+    penGroup->addButton(cropBtn);
+    el->addWidget(shapeBtn);
+    el->addWidget(cropBtn);
+    auto *undoBtn = makeIconButton(m_editBar, "snipUndo", "undo", "↶", "Ongedaan maken (Ctrl+Z)", 18);
+    auto *redoBtn = makeIconButton(m_editBar, "snipRedo", "redo", "↷", "Opnieuw (Ctrl+Y)", 18);
+    for (QToolButton *b : {undoBtn, redoBtn}) {
+        b->setFixedSize(36, 32);
+        b->setEnabled(false);
+        el->addWidget(b);
+    }
     el->addStretch();
     auto *ocrBtn = makeIconButton(m_editBar, "snipOcr", "document", "Tekst", "Tekstacties (OCR)", 18);
     auto *copyBtn = makeIconButton(m_editBar, "snipCopy", "copy", "Kopiëren", "Kopiëren (Ctrl+C)", 18);
@@ -741,6 +961,22 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
     m_canvas = new AnnotateCanvas(this);
     m_status = new QLabel("", this);
     m_status->setObjectName("snipStatus");
+    m_canvas->onChanged = [this, undoBtn, redoBtn] {
+        undoBtn->setEnabled(m_canvas->canStep(true));
+        redoBtn->setEnabled(m_canvas->canStep(false));
+    };
+    connect(undoBtn, &QToolButton::clicked, this, [this] { m_canvas->step(true); });
+    connect(redoBtn, &QToolButton::clicked, this, [this] { m_canvas->step(false); });
+    connect(cropBtn, &QToolButton::clicked, this, [this] {
+        m_canvas->setTool(AnnotateCanvas::Crop);
+        m_status->setText("Sleep over het deel dat je wilt houden.");
+    });
+    const std::pair<QKeySequence, QToolButton *> steps[] = {{QKeySequence(Qt::CTRL | Qt::Key_Z), undoBtn}, {QKeySequence(Qt::CTRL | Qt::Key_Y), redoBtn}};
+    for (const auto &key : steps) {
+        auto *sc = new QShortcut(key.first, this);
+        sc->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(sc, &QShortcut::activated, key.second, &QToolButton::click);
+    }
 
     vl->addWidget(bar);
     vl->addWidget(m_editBar);
@@ -753,7 +989,7 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
 
     connect(copyBtn, &QToolButton::clicked, this, [this] {
         if (!m_canvas->image().isNull()) {
-            QApplication::clipboard()->setImage(m_canvas->image());
+            QApplication::clipboard()->setImage(finishedImage());
             m_status->setText("Knipsel gekopieerd naar klembord.");
         }
     });
@@ -763,7 +999,7 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
         QDir().mkpath(defDir);
         const QString defFile = QDir(defDir).filePath("Knipsel_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + ".png");
         const QString path = QFileDialog::getSaveFileName(this, "Knipsel opslaan", defFile, "PNG-afbeelding (*.png)");
-        if (!path.isEmpty() && m_canvas->image().save(path))
+        if (!path.isEmpty() && finishedImage().save(path))
             m_status->setText("Opgeslagen: " + path);
     });
     // Ctrl+C / Ctrl+S as promised by the tooltips; scoped to this app so they do not
@@ -814,6 +1050,50 @@ SnippingToolApp::SnippingToolApp(const QPixmap &initialSnip, QWidget *parent)
     setDarkTheme(false);
 }
 
+QImage SnippingToolApp::finishedImage() const
+{
+    const bool border = QSettings("Arento", "ArentoOS").value("snip/border", false).toBool();
+    return border ? AppTools::withBorder(m_canvas->image(), QColor("#1a1a1a"), 2) : m_canvas->image();
+}
+
+void SnippingToolApp::readCode()
+{
+    if (m_canvas->image().isNull())
+        return;
+    auto tmpDir = std::make_shared<QTemporaryDir>(); // lives until zbarimg is done
+    const QString file = tmpDir->filePath("code.png");
+    if (QStandardPaths::findExecutable("zbarimg").isEmpty() || !tmpDir->isValid() || !m_canvas->image().save(file)) {
+        m_status->setText("Installeer 'zbar-tools' om codes te lezen.");
+        return;
+    }
+    QStringList command = ProApps3::buildQrScanCommand(file);
+    const QString program = command.takeFirst();
+    AsyncProc::run(program, command, this, [this, tmpDir](int, const QString &out, const QString &) {
+        const QString text = out.trimmed();
+        if (text.isEmpty()) {
+            m_status->setText("Geen code gevonden in dit knipsel.");
+            return;
+        }
+        QApplication::clipboard()->setText(text);
+        m_status->setText("Code gelezen en gekopieerd: " + text.left(120));
+    }, 10000);
+}
+
+void SnippingToolApp::shareSnip()
+{
+    if (m_canvas->image().isNull())
+        return;
+    // The mail program reads the file later, so it stays in the cache folder
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/delen";
+    QDir().mkpath(dir);
+    AppTools::removeOldFiles(dir);
+    const QString file = uniqueSnipPath(dir, QDateTime::currentDateTime());
+    if (saveSnipPng(QPixmap::fromImage(finishedImage()), file) && QProcess::startDetached("xdg-email", {"--attach", file}))
+        m_status->setText("Je e-mailprogramma wordt geopend met het knipsel.");
+    else
+        m_status->setText("Er is geen e-mailprogramma gevonden.");
+}
+
 void SnippingToolApp::coverSensitiveText()
 {
     const QImage image = m_canvas->image();
@@ -833,7 +1113,7 @@ void SnippingToolApp::coverSensitiveText()
         }
         const QList<QRect> found = AppConnect::sensitiveRects(tsv);
         if (!found.isEmpty())
-            m_canvas->setImage(QPixmap::fromImage(ProApps2::applyRedactionBars(m_canvas->image(), found)));
+            m_canvas->editImage(ProApps2::applyRedactionBars(m_canvas->image(), found));
         m_status->setText(found.isEmpty() ? QString("Geen gevoelige tekst gevonden. Kijk het zelf ook na.")
                                           : QString("%1 stukken tekst afgedekt. Kijk zelf na of er niets is gemist.").arg(found.size()));
     }, 15000);
@@ -2461,6 +2741,33 @@ CalculatorAppV2::CalculatorAppV2(QWidget *parent)
     top->addWidget(navBtn);
     top->addWidget(m_modeTitle);
     top->addStretch();
+    // Standaard only, like Windows: a small calculator that stays above the other windows
+    auto *onTop = makeIconButton(this, "calcOnTop", "pin", "⇱", "Altijd op voorgrond", 16);
+    onTop->setCheckable(true);
+    onTop->setFixedSize(40, 36);
+    connect(onTop, &QToolButton::toggled, this, [this, navBtn, histBtn, onTop](bool on) {
+        if (!AppTools::keepOnTop(this, on) && on) {
+            onTop->setToolTip("Dit venster kan hier niet op de voorgrond blijven");
+            const QSignalBlocker quiet(onTop);
+            onTop->setChecked(false);
+            return;
+        }
+        onTop->setToolTip(on ? "Terug naar volledige weergave" : "Altijd op voorgrond");
+        navBtn->setVisible(!on);
+        histBtn->setVisible(!on);
+        if (on)
+            histBtn->setChecked(false);
+        if (auto *memory = m_stack->widget(0)->findChild<QWidget *>("calcMemRow"))
+            memory->setVisible(!on);
+        QWidget *win = window();
+        if (on) {
+            m_fullSize = win->size();
+            win->resize(320, 394);
+        } else if (m_fullSize.isValid()) {
+            win->resize(m_fullSize);
+        }
+    });
+    top->addWidget(onTop);
     top->addWidget(histBtn);
     vl->addLayout(top);
 
@@ -2536,6 +2843,8 @@ void CalculatorAppV2::setMode(int page, const QString &title)
     }
     m_stack->setCurrentIndex(page);
     m_modeTitle->setText(title);
+    if (auto *onTop = findChild<QToolButton *>("calcOnTop"))
+        onTop->setVisible(page == 0);
 }
 
 QWidget *CalculatorAppV2::buildGraphPage()
@@ -2565,7 +2874,7 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
     auto acc = std::make_shared<double>(0.0);
     auto op = std::make_shared<QString>();
     auto fresh = std::make_shared<bool>(true);
-    auto mem = std::make_shared<double>(0.0);
+    auto mem = std::make_shared<QList<double>>(); // the newest value first
     // The display shows an error message: only digits, C, CE and backspace work until
     // the input restarts, so the message is never used as a number.
     auto err = std::make_shared<bool>(false);
@@ -2588,20 +2897,34 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
         if (m == QLatin1String("MC")) mcBtn = b;
         if (m == QLatin1String("MR")) mrBtn = b;
     }
+    // Every value in the memory, each with its own MC, M+ and M−
+    auto *memList = new QToolButton(memRow);
+    memList->setObjectName("calcMemList");
+    memList->setText("M▾");
+    memList->setToolTip("Geheugen");
+    memList->setAccessibleName("Geheugen");
+    memList->setFocusPolicy(Qt::NoFocus);
+    memList->setPopupMode(QToolButton::InstantPopup);
+    memList->setFixedHeight(30);
+    ml->addWidget(memList, 1);
     mcBtn->setEnabled(false);
     mrBtn->setEnabled(false);
+    memList->setEnabled(false);
+    const auto memoryChanged = [mem, mcBtn, mrBtn, memList] {
+        for (QWidget *b : {static_cast<QWidget *>(mcBtn), static_cast<QWidget *>(mrBtn), static_cast<QWidget *>(memList)})
+            b->setEnabled(!mem->isEmpty());
+    };
     auto opJustSet = std::make_shared<bool>(false);
     for (QPushButton *b : memRow->findChildren<QPushButton *>()) {
         const QString m = b->text();
-        connect(b, &QPushButton::clicked, w, [disp, fresh, mem, err, opJustSet, mcBtn, mrBtn, m] {
+        connect(b, &QPushButton::clicked, w, [disp, fresh, mem, err, opJustSet, memoryChanged, m] {
             if (m == QLatin1String("MC")) {
-                *mem = 0.0;
-                mcBtn->setEnabled(false);
-                mrBtn->setEnabled(false);
+                mem->clear();
+                memoryChanged();
                 return;
             }
             if (m == QLatin1String("MR")) {
-                disp->setText(calcFormat(*mem));
+                disp->setText(calcFormat(mem->value(0)));
                 *fresh = true;
                 *opJustSet = false;
                 *err = false;
@@ -2611,14 +2934,43 @@ QWidget *CalculatorAppV2::buildStandardPage(bool scientific)
             const double cur = calcParse(disp->text(), &ok);
             if (*err || !ok)
                 return;
-            if (m == QLatin1String("M+")) *mem += cur;
-            else if (m == QLatin1String("M-")) *mem -= cur;
-            else *mem = cur; // MS
+            if (m == QLatin1String("MS") || mem->isEmpty())
+                mem->prepend(m == QLatin1String("M-") ? -cur : cur);
+            else
+                mem->first() += m == QLatin1String("M-") ? -cur : cur;
             *fresh = true;
-            mcBtn->setEnabled(true);
-            mrBtn->setEnabled(true);
+            memoryChanged();
         });
     }
+    auto *memMenu = new QMenu(memList);
+    memMenu->setObjectName("calcMemMenu");
+    memList->setMenu(memMenu);
+    connect(memMenu, &QMenu::aboutToShow, w, [disp, fresh, mem, err, opJustSet, memoryChanged, memMenu] {
+        memMenu->clear();
+        qDeleteAll(memMenu->findChildren<QMenu *>(Qt::FindDirectChildrenOnly));
+        for (int i = 0; i < mem->size(); ++i) {
+            QMenu *one = memMenu->addMenu(calcFormat(mem->at(i)));
+            connect(one->addAction("Gebruiken"), &QAction::triggered, disp, [=] {
+                disp->setText(calcFormat(mem->value(i)));
+                *fresh = true;
+                *opJustSet = false;
+                *err = false;
+            });
+            const auto change = [=](double sign) {
+                bool ok = false;
+                const double cur = calcParse(disp->text(), &ok);
+                if (ok && !*err && i < mem->size())
+                    (*mem)[i] += sign * cur;
+            };
+            connect(one->addAction("Getal erbij optellen (M+)"), &QAction::triggered, disp, [=] { change(1); });
+            connect(one->addAction("Getal ervan aftrekken (M−)"), &QAction::triggered, disp, [=] { change(-1); });
+            connect(one->addAction("Wissen (MC)"), &QAction::triggered, disp, [=] {
+                if (i < mem->size())
+                    mem->removeAt(i);
+                memoryChanged();
+            });
+        }
+    });
     vl->addWidget(memRow);
 
     auto *grid = new QGridLayout();
@@ -3023,7 +3375,8 @@ void CalculatorAppV2::setDarkTheme(bool dark)
                   + QStringLiteral(
                       "QPushButton#calcMem { background: transparent; border: none; font-size: 12px; font-weight: 600; padding: 0px; }"
                       "QPushButton#calcMem:hover { background: %1; }"
-                      "QPushButton#calcMem:disabled { color: %2; }"
+                      "QPushButton#calcMem:disabled, QToolButton#calcMemList:disabled { color: %2; }"
+                      "QToolButton#calcMemList { font-size: 12px; font-weight: 600; }"
                       "QWidget#calcHistoryPanel { background: %3; border-left: 1px solid %4; }"
                       "QLabel#calcHistoryTitle { font-size: 14px; font-weight: 600; }"
                       "QLabel#calcHistoryEmpty { color: %5; font-size: 13px; }"
@@ -3134,6 +3487,21 @@ StickyNotesApp::StickyNotesApp(QWidget *parent)
     syncBtn->setMenu(syncMenu);
     hdr->addWidget(syncBtn);
     vl->addLayout(hdr);
+    m_search = new QLineEdit(this);
+    m_search->setObjectName("stickySearch");
+    m_search->setPlaceholderText("Zoeken...");
+    m_search->setAccessibleName("Zoeken in notities");
+    m_search->setClearButtonEnabled(true);
+    vl->addWidget(m_search);
+    m_noMatch = new QLabel("Geen notities gevonden", this);
+    m_noMatch->setObjectName("stickyNoMatch");
+    m_noMatch->setAlignment(Qt::AlignCenter);
+    m_noMatch->hide();
+    vl->addWidget(m_noMatch);
+    connect(m_search, &QLineEdit::textChanged, this, &StickyNotesApp::filterNotes);
+    auto *findSc = new QShortcut(QKeySequence::Find, this);
+    findSc->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(findSc, &QShortcut::activated, m_search, qOverload<>(&QWidget::setFocus));
 
     auto *scroll = new QScrollArea(this);
     scroll->setObjectName("stickyScroll");
@@ -3348,9 +3716,27 @@ void StickyNotesApp::addNoteCard(const QString &text, const QString &colorHex, b
     cl->addWidget(topBar);
     cl->addWidget(ed);
     cl->addWidget(fmtBar);
+    if (save)
+        m_search->clear(); // a new note is always visible
     vl->insertWidget(0, card);
     applyNoteStyle(card);
     if (save) saveAllNotes();
+}
+
+void StickyNotesApp::filterNotes()
+{
+    const QString wanted = m_search->text().trimmed();
+    int shown = 0;
+    const auto cards = m_notesBox->findChildren<QFrame *>("stickyNote", Qt::FindDirectChildrenOnly);
+    for (QFrame *card : cards) {
+        if (card->property("noteRemoved").toBool())
+            continue;
+        const auto *ed = card->findChild<QTextEdit *>();
+        const bool match = wanted.isEmpty() || (ed && ed->toPlainText().contains(wanted, Qt::CaseInsensitive));
+        card->setVisible(match);
+        shown += match ? 1 : 0;
+    }
+    m_noMatch->setVisible(!wanted.isEmpty() && shown == 0);
 }
 
 void StickyNotesApp::applyNoteStyle(QWidget *card)
@@ -3417,10 +3803,14 @@ void StickyNotesApp::setDarkTheme(bool dark)
                       "QLabel#stickyTitle { color: %2; font-size: 14px; font-weight: 600; }"
                       "QToolButton#stickyAddNote, QToolButton#stickySync { background: transparent; border: none; border-radius: 4px; color: %2; }"
                       "QToolButton#stickySync::menu-indicator { image: none; width: 0px; }"
-                      "QToolButton#stickyAddNote:hover, QToolButton#stickySync:hover { background: %3; }")
+                      "QToolButton#stickyAddNote:hover, QToolButton#stickySync:hover { background: %3; }"
+                      "QLabel#stickyNoMatch { color: %2; }"
+                      "QLineEdit#stickySearch { background: %4; color: %2; border: 1px solid %5; border-radius: 4px; padding: 6px 8px; }")
                       .arg(dark ? QStringLiteral("#202020") : QStringLiteral("#f3f3f3"),
                            dark ? QStringLiteral("#ffffff") : QStringLiteral("#1a1a1a"),
-                           dark ? QStringLiteral("rgba(255,255,255,15)") : QStringLiteral("rgba(0,0,0,10)")));
+                           dark ? QStringLiteral("rgba(255,255,255,15)") : QStringLiteral("rgba(0,0,0,10)"),
+                           dark ? QStringLiteral("#2d2d2d") : QStringLiteral("#ffffff"),
+                           dark ? QStringLiteral("#3a3a3a") : QStringLiteral("#e5e5e5")));
     if (auto *sync = findChild<QToolButton *>("stickySync", Qt::FindDirectChildrenOnly))
         sync->setIcon(WinIcons::fluentGlyph("more", 16, dark ? QColor("#ffffff") : QColor("#1a1a1a")));
     if (auto *add = findChild<QToolButton *>("stickyAddNote", Qt::FindDirectChildrenOnly))
@@ -3438,18 +3828,53 @@ public:
     explicit WaveWidget(QWidget *parent = nullptr) : QWidget(parent) { setFixedHeight(84); }
     void setRecording(bool on) { m_rec = on; if (!on) m_bars.clear(); update(); }
     void setDark(bool dark) { m_dark = dark; update(); }
-    void pulse()
+    // One new bar with the volume (0 to 1) of the last moment
+    void pulse(double level)
     {
-        m_phase += 0.45;
-        m_bars.append(0.25 + 0.65 * qAbs(std::sin(m_phase) * std::cos(m_phase * 0.37)));
+        m_bars.append(0.05 + 0.95 * std::sqrt(qBound(0.0, level, 1.0))); // soft speech stays visible
         if (m_bars.size() > 44) m_bars.removeFirst();
         update();
     }
+    // A finished recording: its volumes, the marks and the position, all from 0 to 1
+    std::function<void(double)> onSeek;
+    void setPeaks(const QList<float> &peaks) { m_peaks = peaks; update(); }
+    void setMarks(const QList<double> &marks) { m_marks = marks; update(); }
+    void setPosition(double position) { m_position = position; update(); }
 protected:
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        if (m_rec || m_peaks.isEmpty() || !onSeek)
+            return;
+        double at = qBound(0.0, (e->position().x() - 12) / qMax(1.0, width() - 24.0), 1.0);
+        for (double mark : std::as_const(m_marks)) { // a click close to a mark means that mark
+            if (std::abs(mark - at) * (width() - 24) < 7)
+                at = mark;
+        }
+        onSeek(at);
+    }
     void paintEvent(QPaintEvent *) override
     {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
+        const QColor accent = m_dark ? QColor("#60cdff") : QColor("#0067c0");
+        if (!m_rec && !m_peaks.isEmpty()) {
+            const double area = width() - 24.0, step = area / m_peaks.size();
+            p.setPen(Qt::NoPen);
+            for (int i = 0; i < m_peaks.size(); ++i) {
+                const double h = qMax(2.0, std::sqrt(double(m_peaks.at(i))) * (height() - 18));
+                p.setBrush(double(i) / m_peaks.size() < m_position ? accent : (m_dark ? QColor(255, 255, 255, 110) : QColor(0, 0, 0, 90)));
+                p.drawRoundedRect(QRectF(12 + i * step, (height() - h) / 2.0, qMax(1.0, step - 1), h), 1, 1);
+            }
+            p.setPen(QPen(m_dark ? QColor("#ffffff") : QColor("#1a1a1a"), 1.5));
+            p.drawLine(QPointF(12 + m_position * area, 2), QPointF(12 + m_position * area, height() - 2));
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor("#f7630c"));
+            for (double mark : std::as_const(m_marks)) {
+                const double x = 12 + mark * area;
+                p.drawPolygon(QPolygonF(QList<QPointF>{{x - 5, 0}, {x + 5, 0}, {x, 8}}));
+            }
+            return;
+        }
         if (m_bars.isEmpty()) {
             // Idle: a thin centre line like Windows 11 Sound Recorder
             p.setPen(QPen(m_dark ? QColor(255, 255, 255, 60) : QColor(0, 0, 0, 45), 1));
@@ -3467,7 +3892,9 @@ protected:
 private:
     bool m_rec = false;
     bool m_dark = false;
-    double m_phase = 0.0;
+    double m_position = 0;
+    QList<float> m_peaks;
+    QList<double> m_marks;
     QVector<double> m_bars;
 };
 
@@ -3492,9 +3919,11 @@ SoundRecorderApp::SoundRecorderApp(QWidget *parent)
     m_list->setObjectName("recList");
     m_list->setFrameShape(QFrame::NoFrame);
     m_list->setToolTip("Dubbelklik om af te spelen, klik rechts voor meer");
-    connect(m_list, &QListWidget::itemDoubleClicked, this, [](QListWidgetItem *it) {
-        const QString p = it->data(Qt::UserRole).toString();
-        if (!p.isEmpty()) QProcess::startDetached("xdg-open", {p});
+    connect(m_list, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) { selectRecording(it->data(Qt::UserRole).toString()); });
+    connect(m_list, &QListWidget::itemActivated, this, [this](QListWidgetItem *it) {
+        selectRecording(it->data(Qt::UserRole).toString());
+        if (!m_player)
+            togglePlaying();
     });
     m_list->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_list, &QListWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
@@ -3509,7 +3938,13 @@ SoundRecorderApp::SoundRecorderApp(QWidget *parent)
             self->refreshRecordings();
         };
         QMenu menu(this);
-        connect(menu.addAction("Afspelen"), &QAction::triggered, this, [path] { QProcess::startDetached("xdg-open", {path}); });
+        connect(menu.addAction("Afspelen"), &QAction::triggered, this, [this, path] {
+            stopPlaying();
+            selectRecording(path);
+            togglePlaying();
+        });
+        connect(menu.addAction("Openen in een andere app"), &QAction::triggered, this, [path] { QProcess::startDetached("xdg-open", {path}); });
+        connect(menu.addAction("Inkorten…"), &QAction::triggered, this, [this, path, report] { AppConnect::trimRecording(path, this, report); });
         connect(menu.addAction("Uitschrijven als tekst"), &QAction::triggered, this, [this, path, report] { AppConnect::transcribeRecording(path, this, report); });
         QMenu *formats = menu.addMenu("Opslaan in een ander formaat");
         for (const QString &format : {QString("mp3"), QString("flac"), QString("ogg")})
@@ -3542,6 +3977,45 @@ SoundRecorderApp::SoundRecorderApp(QWidget *parent)
     mvl->setContentsMargins(24, 24, 24, 28);
     mvl->setSpacing(16);
     m_wave = new WaveWidget(mainPane);
+    m_wave->setObjectName("recWave");
+    m_wave->setAccessibleName("Golfvorm van de opname");
+    m_wave->onSeek = [this](double at) {
+        const bool playing = m_player != nullptr;
+        stopPlaying();
+        m_playFrom = at * m_length;
+        showPosition();
+        if (playing)
+            togglePlaying();
+    };
+    m_playBtn = makeIconButton(mainPane, "recPlay", "play", "▶", "Afspelen", 18);
+    m_markBtn = makeIconButton(mainPane, "recMark", "pin", "⚑", "Markering toevoegen (Ctrl+M)", 18);
+    for (QToolButton *b : {m_playBtn, m_markBtn}) {
+        b->setFixedSize(40, 36);
+        b->setEnabled(false);
+    }
+    connect(m_playBtn, &QToolButton::clicked, this, &SoundRecorderApp::togglePlaying);
+    connect(m_markBtn, &QToolButton::clicked, this, &SoundRecorderApp::addMark);
+    auto *markSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_M), this);
+    markSc->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(markSc, &QShortcut::activated, m_markBtn, &QToolButton::click);
+    m_level = new QTimer(this);
+    m_level->setInterval(100);
+    connect(m_level, &QTimer::timeout, this, [this] {
+        if (!m_proc) {
+            showPosition();
+            return;
+        }
+        // The new part of the WAV file (44 bytes of header, then 16-bit samples)
+        QFile f(m_currentFile);
+        if (!f.open(QIODevice::ReadOnly))
+            return;
+        const qint64 end = f.size() & ~qint64(1);
+        if (end - qMax<qint64>(44, m_levelAt) < 512)
+            return;
+        f.seek(qMax(qMax<qint64>(44, m_levelAt), end - 38400));
+        m_levelAt = end;
+        m_wave->pulse(AppTools::wavePeaks(f.read(38400), 1).value(0));
+    });
     m_timerLbl = new QLabel("00:00", mainPane);
     m_timerLbl->setObjectName("recTimer");
     m_timerLbl->setAlignment(Qt::AlignCenter);
@@ -3558,6 +4032,12 @@ SoundRecorderApp::SoundRecorderApp(QWidget *parent)
     mvl->addStretch(2);
     mvl->addWidget(m_timerLbl);
     mvl->addWidget(m_wave);
+    auto *playRow = new QHBoxLayout;
+    playRow->addStretch();
+    playRow->addWidget(m_playBtn);
+    playRow->addWidget(m_markBtn);
+    playRow->addStretch();
+    mvl->addLayout(playRow);
     mvl->addStretch(3);
     mvl->addWidget(m_recBtn, 0, Qt::AlignHCenter);
     // Why a recording ended on its own (e.g. the microphone was disconnected)
@@ -3573,14 +4053,155 @@ SoundRecorderApp::SoundRecorderApp(QWidget *parent)
     connect(m_tick, &QTimer::timeout, this, [this] {
         ++m_seconds;
         m_timerLbl->setText(QString("%1:%2").arg(m_seconds / 60, 2, 10, QChar('0')).arg(m_seconds % 60, 2, 10, QChar('0')));
-        m_wave->pulse();
     });
     refreshRecordings();
     setDarkTheme(false);
 }
 
+void SoundRecorderApp::selectRecording(const QString &path)
+{
+    if (m_proc || path.isEmpty() || (path == m_selected && m_length > 0))
+        return;
+    stopPlaying();
+    m_selected = path;
+    m_length = 0;
+    m_playFrom = 0;
+    m_marks.clear();
+    const auto saved = QSettings("Arento", "ArentoOS").value("recorder/marks").toMap().value(path).toList();
+    for (const QVariant &mark : saved)
+        m_marks << mark.toDouble();
+    m_wave->setPeaks({});
+    m_playBtn->setEnabled(true);
+    m_statusLbl->setText(QFileInfo(path).completeBaseName());
+    showPosition();
+    auto dir = std::make_shared<QTemporaryDir>(); // lives until the sound was read
+    const QString raw = dir->filePath("golf.raw");
+    AsyncProc::run("ffmpeg", {"-nostdin", "-v", "error", "-i", "file:" + path, "-ac", "1", "-ar", "4000", "-f", "s16le", raw}, this,
+                   [this, dir, raw, path](int code, const QString &, const QString &) {
+        QFile f(raw);
+        if (path != m_selected || m_proc || code != 0 || !f.open(QIODevice::ReadOnly))
+            return; // without ffmpeg it can still be played, only without the picture
+        const QByteArray pcm = f.readAll();
+        m_length = pcm.size() / 2 / 4000.0;
+        m_wave->setPeaks(AppTools::wavePeaks(pcm, 160));
+        m_markBtn->setEnabled(m_length > 0);
+        showPosition();
+    }, 60000);
+}
+
+double SoundRecorderApp::playPosition() const
+{
+    const double now = m_playFrom + (m_player ? double(m_clock.elapsed()) / 1000.0 : 0.0);
+    return m_length > 0 ? qMin(now, m_length) : now;
+}
+
+void SoundRecorderApp::showPosition()
+{
+    const int now = int(playPosition());
+    m_timerLbl->setText(QString("%1:%2").arg(now / 60, 2, 10, QChar('0')).arg(now % 60, 2, 10, QChar('0')));
+    QList<double> marks;
+    for (double mark : std::as_const(m_marks)) {
+        if (m_length > 0)
+            marks << mark / m_length;
+    }
+    m_wave->setMarks(marks);
+    m_wave->setPosition(m_length > 0 ? playPosition() / m_length : 0);
+}
+
+void SoundRecorderApp::togglePlaying()
+{
+    if (m_player) { // pause: the next time it goes on from here
+        const double at = playPosition();
+        stopPlaying();
+        m_playFrom = at;
+        showPosition();
+        return;
+    }
+    if (m_selected.isEmpty() || m_proc)
+        return;
+    if (m_length > 0 && m_playFrom > m_length - 0.1)
+        m_playFrom = 0;
+    const QString from = QString::number(m_playFrom, 'f', 2);
+    m_player = new QProcess(this);
+    QProcess *proc = m_player;
+    connect(proc, &QProcess::finished, this, [this, proc] {
+        if (m_player != proc)
+            return;
+        stopPlaying();
+        m_playFrom = 0;
+        showPosition();
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError error) {
+        if (m_player != proc || error != QProcess::FailedToStart)
+            return;
+        stopPlaying();
+        m_statusLbl->setText("Installeer 'mpv' om opnames hier af te spelen.");
+    });
+    m_clock.start();
+    m_level->start();
+    m_playBtn->setToolTip("Pauze");
+    m_playBtn->setAccessibleName("Pauze");
+    FluentFont::tag(m_playBtn, "pause", 18);
+    FluentFont::retint(this, m_dark);
+    if (!QStandardPaths::findExecutable("mpv").isEmpty())
+        proc->start("mpv", {"--no-terminal", "--no-video", "--start=" + from, "--", m_selected});
+    else
+        proc->start("ffplay", {"-nodisp", "-autoexit", "-loglevel", "quiet", "-ss", from, "-i", "file:" + m_selected});
+}
+
+void SoundRecorderApp::stopPlaying()
+{
+    if (!m_player)
+        return;
+    QProcess *proc = m_player;
+    m_player = nullptr;
+    proc->disconnect(this);
+    proc->setParent(nullptr); // closing the window does not have to wait for it
+    if (proc->state() == QProcess::NotRunning) {
+        proc->deleteLater();
+    } else {
+        connect(proc, &QProcess::finished, proc, &QObject::deleteLater);
+        QTimer::singleShot(1000, proc, &QProcess::kill);
+        proc->terminate();
+    }
+    m_level->stop();
+    m_playBtn->setToolTip("Afspelen");
+    m_playBtn->setAccessibleName("Afspelen");
+    FluentFont::tag(m_playBtn, "play", 18);
+    FluentFont::retint(this, m_dark);
+}
+
+void SoundRecorderApp::addMark()
+{
+    const double at = m_proc ? double(m_clock.elapsed()) / 1000.0 : playPosition();
+    m_marks << at;
+    std::sort(m_marks.begin(), m_marks.end());
+    m_statusLbl->setText(QString("Markering %1 toegevoegd").arg(m_marks.size()));
+    if (m_proc)
+        return; // kept when the recording stops
+    saveMarks(m_selected);
+    showPosition();
+}
+
+void SoundRecorderApp::saveMarks(const QString &path) const
+{
+    QSettings settings("Arento", "ArentoOS");
+    QVariantMap all = settings.value("recorder/marks").toMap();
+    for (const QString &file : all.keys()) { // recordings that were deleted
+        if (!QFileInfo::exists(file))
+            all.remove(file);
+    }
+    QVariantList marks;
+    for (double mark : m_marks)
+        marks << mark;
+    if (!marks.isEmpty())
+        all.insert(path, marks);
+    settings.setValue("recorder/marks", all);
+}
+
 SoundRecorderApp::~SoundRecorderApp()
 {
+    stopPlaying();
     if (m_proc) {
         m_proc->disconnect(this); // no "recording stopped" handling while being destroyed
         stopRecorderDetached(m_proc, StopSignal::Terminate, 1500);
@@ -3591,7 +4212,12 @@ SoundRecorderApp::~SoundRecorderApp()
 void SoundRecorderApp::resetRecordingUi()
 {
     m_tick->stop();
+    m_level->stop();
     m_wave->setRecording(false);
+    if (!m_marks.isEmpty())
+        saveMarks(m_currentFile);
+    m_marks.clear();
+    m_markBtn->setEnabled(false);
     m_recBtn->setProperty("active", false);
     m_recBtn->setAccessibleName("Opnemen");
     m_recBtn->setToolTip("Opname starten (Ctrl+R)");
@@ -3617,6 +4243,14 @@ void SoundRecorderApp::toggleRecording()
         refreshRecordings();
         return;
     }
+    stopPlaying();
+    m_selected.clear();
+    m_length = 0;
+    m_playFrom = 0;
+    m_marks.clear();
+    m_wave->setPeaks({});
+    m_playBtn->setEnabled(false);
+    m_levelAt = 0;
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/Opnames";
     QDir().mkpath(dir);
     const QString stem = QDir(dir).filePath("Opname_" + QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss"));
@@ -3673,6 +4307,9 @@ void SoundRecorderApp::toggleRecording()
     m_recBtn->setToolTip("Opname stoppen (Ctrl+R)");
     m_recBtn->update();
     m_tick->start(1000);
+    m_clock.start();
+    m_level->start();
+    m_markBtn->setEnabled(true);
 }
 
 void SoundRecorderApp::loadMicrophones()
@@ -3746,6 +4383,8 @@ void SoundRecorderApp::setDarkTheme(bool dark)
                       "QWidget#recMainPane { background: %1; }"
                       "QLabel { color: %3; background: transparent; }"
                       "QLabel#recTimer { font-size: 48px; font-weight: 300; }"
+                      "QToolButton { background: transparent; color: %3; border: none; border-radius: 4px; }"
+                      "QToolButton:hover { background: %5; }"
                       "QListWidget#recList { background: transparent; color: %3; border: none; font-size: 13px; }"
                       "QListWidget#recList::item { padding: 8px 10px; border-radius: 4px; }"
                       "QListWidget#recList::item:hover { background: %5; }"
@@ -4145,6 +4784,49 @@ ArentoTerminalApp::ArentoTerminalApp(const QString &startDir, QWidget *parent)
     splitAction("Venster naast elkaar splitsen", {QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_Plus), QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_Equal)}, Qt::Horizontal);
     splitAction("Venster onder elkaar splitsen", {QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_Minus), QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_Underscore)}, Qt::Vertical);
     connect(profiles->addAction("Kleurenschema…"), &QAction::triggered, this, [this] { showColorSchemes(); });
+    const auto redraw = [this] {
+        for (TerminalView *view : findChildren<TerminalView *>())
+            view->viewport()->update();
+    };
+    connect(profiles->addAction("Achtergrondafbeelding…"), &QAction::triggered, this, [this, redraw] {
+        const QString path = QFileDialog::getOpenFileName(this, "Achtergrondafbeelding", QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+                                                          "Afbeeldingen (*.png *.jpg *.jpeg *.bmp *.webp)");
+        if (path.isEmpty())
+            return;
+        TerminalView::setBackgroundPicture(path);
+        redraw();
+    });
+    connect(profiles->addAction("Geen achtergrondafbeelding"), &QAction::triggered, this, [redraw] {
+        TerminalView::setBackgroundPicture(QString());
+        redraw();
+    });
+    QMenu *opacity = profiles->addMenu("Doorzichtigheid van het venster");
+    auto *opacities = new QActionGroup(opacity);
+    for (int percent : {100, 95, 90, 85, 80, 70}) {
+        QAction *a = opacity->addAction(QString("%1%").arg(percent));
+        a->setCheckable(true);
+        a->setChecked(percent == QSettings("Arento", "ArentoOS").value("terminal/opacity", 100).toInt());
+        opacities->addAction(a);
+        connect(a, &QAction::triggered, this, [this, percent] {
+            QSettings("Arento", "ArentoOS").setValue("terminal/opacity", percent);
+            applyOpacity();
+        });
+    }
+    QAction *broadcast = profiles->addAction("Typen in alle deelvensters tegelijk");
+    broadcast->setCheckable(true);
+    connect(broadcast, &QAction::toggled, this, [this](bool on) { m_broadcast = on; });
+    QAction *restore = profiles->addAction("Tabbladen van de vorige keer openen");
+    restore->setCheckable(true);
+    restore->setChecked(QSettings("Arento", "ArentoOS").value("terminal/restoreTabs", false).toBool());
+    connect(restore, &QAction::toggled, this, [this](bool on) {
+        QSettings("Arento", "ArentoOS").setValue("terminal/restoreTabs", on);
+        saveTabs();
+    });
+    profiles->addSeparator();
+    connect(profiles->addAction("Opdrachtenpalet\tCtrl+Shift+P"), &QAction::triggered, this, &ArentoTerminalApp::showCommandPalette);
+    auto *paletteSc = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P), this);
+    paletteSc->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(paletteSc, &QShortcut::activated, this, &ArentoTerminalApp::showCommandPalette);
     profileBtn->setMenu(profiles);
     tl->addWidget(m_tabBar.data(), 0, Qt::AlignBottom);
     tl->addWidget(newTabBtn, 0, Qt::AlignVCenter);
@@ -4188,8 +4870,123 @@ ArentoTerminalApp::ArentoTerminalApp(const QString &startDir, QWidget *parent)
         }
     });
 
-    addTerminalTab("Bash", m_startDir);
+    // A folder was asked for: only that one
+    if (!startDir.isEmpty() || !restoreTabs())
+        addTerminalTab("Bash", m_startDir);
+    // The folders change while you work, so look now and then
+    auto *saver = new QTimer(this);
+    connect(saver, &QTimer::timeout, this, &ArentoTerminalApp::saveTabs);
+    saver->start(5000);
     setDarkTheme(true);
+}
+
+void ArentoTerminalApp::saveTabs()
+{
+    if (!m_tabBar || !QSettings("Arento", "ArentoOS").value("terminal/restoreTabs", false).toBool())
+        return;
+    QJsonArray tabs;
+    for (int i = 0; i < m_tabBar->count(); ++i) {
+        const auto *page = m_tabBar->tabData(i).value<QWidget *>();
+        const auto *view = page ? page->findChild<TerminalView *>() : nullptr;
+        if (!view)
+            continue;
+        tabs << QJsonObject{{"profile", view->property("profile").toString()}, {"name", m_tabBar->tabText(i)}, {"dir", view->currentDirectory()}};
+    }
+    const QByteArray json = QJsonDocument(tabs).toJson(QJsonDocument::Compact);
+    if (json == m_savedTabs)
+        return;
+    m_savedTabs = json;
+    QSettings("Arento", "ArentoOS").setValue("terminal/tabs", json);
+}
+
+bool ArentoTerminalApp::restoreTabs()
+{
+    const QSettings settings("Arento", "ArentoOS");
+    if (!settings.value("terminal/restoreTabs", false).toBool())
+        return false;
+    const auto tabs = QJsonDocument::fromJson(settings.value("terminal/tabs").toByteArray()).array();
+    for (qsizetype i = 0; i < qMin<qsizetype>(tabs.size(), 12); ++i) {
+        const QJsonObject tab = tabs.at(i).toObject();
+        const QString dir = tab["dir"].toString();
+        addTerminalTab(tab["profile"].toString("Bash"), QFileInfo(dir).isDir() ? dir : m_startDir);
+        if (const QString name = tab["name"].toString(); !name.isEmpty())
+            m_tabBar->setTabText(m_tabBar->count() - 1, name);
+    }
+    if (!tabs.isEmpty())
+        m_tabBar->setCurrentIndex(0);
+    return !tabs.isEmpty();
+}
+
+void ArentoTerminalApp::applyOpacity()
+{
+    // Only a window of its own; inside the shell this would be the whole desktop
+    const double wanted = qBound(50, QSettings("Arento", "ArentoOS").value("terminal/opacity", 100).toInt(), 100) / 100.0;
+    if (auto *win = qobject_cast<WinWindow *>(window()); win && std::abs(win->windowOpacity() - wanted) > 0.01)
+        win->setWindowOpacity(wanted);
+}
+
+// Every action by name, like Ctrl+Shift+P in Windows Terminal
+void ArentoTerminalApp::showCommandPalette()
+{
+    QList<QPair<QString, std::function<void()>>> commands;
+    if (auto *menu = m_tabStrip ? m_tabStrip->findChild<QMenu *>("wtProfileMenu") : nullptr) {
+        for (QAction *a : menu->actions()) {
+            const QString name = UiTranslate::text(a->text().section('\t', 0, 0));
+            if (a->isSeparator() || name == UiTranslate::text("Opdrachtenpalet"))
+                continue;
+            if (!a->menu()) {
+                commands.append({name, [a] { a->trigger(); }});
+                continue;
+            }
+            for (QAction *sub : a->menu()->actions())
+                commands.append({name + ": " + UiTranslate::text(sub->text()), [sub] { sub->trigger(); }});
+        }
+    }
+    commands.append({UiTranslate::text("Tabblad sluiten"), [this] { closeTerminalTab(m_tabBar ? m_tabBar->currentIndex() : -1); }});
+    for (int i = 0; m_tabBar && i < m_tabBar->count(); ++i)
+        commands.append({UiTranslate::text("Naar tabblad") + QString(" %1: %2").arg(i + 1).arg(m_tabBar->tabText(i)), [this, i] {
+            if (m_tabBar && i < m_tabBar->count())
+                m_tabBar->setCurrentIndex(i);
+        }});
+    QStringList names;
+    for (const auto &c : std::as_const(commands))
+        names << c.first;
+
+    QDialog dlg(this);
+    dlg.setObjectName("wtPalette");
+    dlg.setWindowTitle("Opdrachtenpalet");
+    dlg.resize(460, 360);
+    auto *vl = new QVBoxLayout(&dlg);
+    auto *edit = new QLineEdit(&dlg);
+    edit->setPlaceholderText("Typ de naam van een opdracht");
+    edit->setAccessibleName("Opdracht zoeken");
+    auto *list = new QListWidget(&dlg);
+    list->setFocusPolicy(Qt::NoFocus);
+    list->setStyleSheet("QListWidget::item { padding: 5px 6px; }");
+    vl->addWidget(edit);
+    vl->addWidget(list, 1);
+    const auto fill = [&names, list](const QString &typed) {
+        list->clear();
+        for (int i : AppTools::matchCommands(names, typed)) {
+            auto *item = new QListWidgetItem(names.at(i), list);
+            item->setData(Qt::UserRole, i);
+        }
+        list->setCurrentRow(0);
+    };
+    connect(edit, &QLineEdit::textChanged, &dlg, fill);
+    connect(edit, &QLineEdit::returnPressed, &dlg, &QDialog::accept);
+    connect(list, &QListWidget::itemClicked, &dlg, &QDialog::accept);
+    for (int step : {-1, 1}) { // the arrows move through the list while you type
+        auto *sc = new QShortcut(QKeySequence(step < 0 ? Qt::Key_Up : Qt::Key_Down), &dlg);
+        connect(sc, &QShortcut::activated, list, [list, step] {
+            if (list->count() > 0)
+                list->setCurrentRow((list->currentRow() + step + list->count()) % list->count());
+        });
+    }
+    fill(QString());
+    edit->setFocus();
+    if (dlg.exec() == QDialog::Accepted && list->currentItem())
+        commands.at(list->currentItem()->data(Qt::UserRole).toInt()).second();
 }
 
 int ArentoTerminalApp::tabCount() const
@@ -4274,6 +5071,16 @@ TerminalView *ArentoTerminalApp::createTerminal(const QString &profile, const QS
     if (!view->start(command, dir))
         view->setToolTip("De shell kon niet worden gestart.");
     connect(view, &TerminalView::finished, this, [this, view](int code) { paneFinished(view, code); });
+    connect(view, &TerminalView::typed, this, [this, view](const QByteArray &bytes) {
+        for (int i = 0; m_broadcast && i < m_pages->count(); ++i) {
+            if (!m_pages->widget(i)->isAncestorOf(view))
+                continue;
+            for (TerminalView *other : m_pages->widget(i)->findChildren<TerminalView *>()) {
+                if (other != view)
+                    other->send(bytes);
+            }
+        }
+    });
     return view;
 }
 
@@ -4486,6 +5293,7 @@ void ArentoTerminalApp::showEvent(QShowEvent *e)
 {
     QWidget::showEvent(e);
     embedTabStripInTitleBar();
+    applyOpacity();
 }
 
 bool ArentoTerminalApp::event(QEvent *e)

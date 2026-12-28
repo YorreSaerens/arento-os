@@ -5,6 +5,7 @@
 #include <QString>
 #include <QStringList>
 #include <QList>
+#include <QSize>
 
 class QListWidget;
 class QTableWidget;
@@ -37,7 +38,14 @@ private:
     void addFolder();
     void selectSubtitle();
     void sendMpvIpc(const QByteArray &jsonLine);
+    void addPath(const QString &path, const QString &title = QString(), const QString &cover = QString());
+    void savePlaylist();
+    void openPlaylist(const QString &file);
+    void showLibrary(); // by artist and album
+    void setMini(bool on);
 
+    QList<QWidget *> m_fullOnly; // not in the mini player
+    QSize m_fullSize;
     QWidget *m_videoSurface = nullptr;
     QLabel *m_videoOverlay = nullptr;
     QListWidget *m_playlist = nullptr;

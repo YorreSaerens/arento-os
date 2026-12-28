@@ -35,6 +35,8 @@ add_library(arento_core STATIC
     src/settings.cpp
     src/settingsextra.cpp
     src/appextras.cpp
+    src/paintcanvas.cpp
+    src/apptools.cpp
     src/systemtools.cpp
     src/assist.cpp
     src/shellextras.cpp

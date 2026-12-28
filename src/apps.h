@@ -106,6 +106,8 @@ private:
     void setZoomPercent(int pct);
     void refreshStatus();
     void refreshColorSwatches();
+    void refreshLayers();
+    QWidget *buildLayerPanel(QWidget *parent);
 
     PaintCanvas *m_canvas = nullptr;
     QLabel *m_status = nullptr;
@@ -116,6 +118,7 @@ private:
     QSlider *m_zoomSlider = nullptr;
     QPushButton *m_color1Btn = nullptr;
     QPushButton *m_color2Btn = nullptr;
+    QListWidget *m_layerList = nullptr;
     int m_activeColor = 0;
     bool m_dark = false;
 };

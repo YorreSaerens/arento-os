@@ -1298,6 +1298,10 @@ void TaskManager::setDarkTheme(bool dark)
             "QLineEdit#tmSearch { background: @SBG@; color: @FG@; border: 1px solid @SBORDER@; border-bottom: 1px solid @SBOTTOM@;"
             " border-radius: 4px; padding: 0px 8px; font-size: 13px; selection-background-color: @ACCENT@; }"
             "QLineEdit#tmSearch:focus { background: @SFOCUS@; border-bottom: 2px solid @ACCENT@; }");
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+        // Here the style sheet decides the hint's colour, and no longer the palette below
+        sq += "QLineEdit#tmSearch { placeholder-text-color: " + fgSec + "; }";
+#endif
         sq.replace("@STRIP@", m_inTitleBar ? QStringLiteral("transparent") : bg);
         sq.replace("@FG@", fg);
         sq.replace("@SBG@", dark ? "rgba(255,255,255,15)" : "rgba(255,255,255,179)");

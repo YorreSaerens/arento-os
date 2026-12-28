@@ -227,7 +227,7 @@ private:
     // Alt+PrtScn: the active window to the clipboard
     void copyActiveWindowScreenshot();
     // Path of the PNG in Schermafbeeldingen, empty when saving failed
-    static QString saveSnip(const QPixmap &snip);
+    static QString saveSnip(const QPixmap &snip, const QString &folder = QString()); // default: Schermafbeeldingen
     // Win+P
     void showProjectMenu();
     // Win+Space

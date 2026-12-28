@@ -1,5 +1,6 @@
 #include "apps.h"
 #include "uitranslate.h"
+#include "paintcanvas.h"
 #include "photogallery.h"
 #include "shellextras.h"
 #include "displaybackend.h"
@@ -17,6 +18,8 @@
 #include "hardwarepro.h"
 #include "proapps2.h"
 #include <QShortcut>
+#include <QScrollBar>
+#include <QFormLayout>
 #include <QKeySequence>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -1266,601 +1269,6 @@ void PhotoViewer::stepImage(int delta)
 // ============================================================================
 // 2. PaintApp (Windows 11 Paint)
 // ============================================================================
-class PaintCanvas : public QWidget
-{
-public:
-    enum Tool { Brush, Eraser, Line, Rect, Ellipse, Text, Pencil, Fill, Picker, Magnifier,
-                Select, RoundRect, Triangle, Arrow, Diamond, Star };
-    static constexpr int kMargin = 14; // workspace gap that holds the page shadow
-
-    std::function<void(const QPoint &)> onCursorMoved;
-    std::function<void()> onGeometryChanged;
-    std::function<void()> onColorPicked;
-    std::function<void(double)> onZoomRequested;
-    // Undo/redo crossed into another document (opened file or new image).
-    std::function<void()> onDocumentChanged;
-
-    explicit PaintCanvas(QWidget *parent = nullptr) : QWidget(parent)
-    {
-        m_bgLayer = QImage(960, 560, QImage::Format_ARGB32_Premultiplied);
-        m_bgLayer.fill(Qt::white);
-        m_fgLayer = QImage(960, 560, QImage::Format_ARGB32_Premultiplied);
-        m_fgLayer.fill(Qt::transparent);
-        setMouseTracking(true);
-        setCursor(Qt::CrossCursor);
-        updateCanvasSize();
-    }
-
-    void setTool(Tool t)
-    {
-        commitSelection();
-        m_tool = t;
-        setCursor(Qt::CrossCursor);
-    }
-    void setColor(const QColor &c) { m_color = c; }
-    void setSecondaryColor(const QColor &c) { m_color2 = c; }
-    void setBrushSize(int s) { m_brushSize = s; }
-    void setActiveLayer(int idx) { commitSelection(); m_activeLayer = qBound(0, idx, 1); }
-    void setForegroundVisible(bool vis) { m_fgVisible = vis; update(); }
-    QColor color() const { return m_color; }
-    QColor secondaryColor() const { return m_color2; }
-    QSize imageSize() const { return m_bgLayer.size(); }
-    double zoom() const { return m_zoom; }
-    // Save path of the document the current pixels belong to (empty = not saved yet).
-    QString documentPath() const { return m_docPaths.value(m_doc); }
-    void setDocumentPath(const QString &path) { m_docPaths.insert(m_doc, path); }
-
-    // Qt can encode this file type (GIF, for example, is read-only).
-    static bool canWriteFormat(const QString &path)
-    {
-        const QByteArray suffix = QFileInfo(path).suffix().toLower().toLatin1();
-        return !suffix.isEmpty() && QImageWriter::supportedImageFormats().contains(suffix);
-    }
-
-    void setZoom(double z)
-    {
-        z = qBound(0.1, z, 8.0);
-        if (qFuzzyCompare(z, m_zoom))
-            return;
-        m_zoom = z;
-        updateCanvasSize();
-        update();
-    }
-
-    void mergeLayers()
-    {
-        pushUndo();
-        QPainter p(&m_bgLayer);
-        p.drawImage(0, 0, m_fgLayer);
-        p.end();
-        m_fgLayer.fill(Qt::transparent);
-        update();
-    }
-
-    // ---- Selection: a rectangle, and the pixels once they are moved or pasted ----
-    bool hasSelection() const { return !m_selection.isEmpty(); }
-    // Puts moved pixels down on the layer and ends the selection
-    void commitSelection()
-    {
-        if (!m_floating.isNull()) {
-            QPainter p(&activeImage());
-            p.drawImage(m_selection.topLeft(), m_floating);
-        }
-        m_floating = QImage();
-        m_selection = QRect();
-        m_movingSelection = false;
-        update();
-    }
-    void selectAll()
-    {
-        commitSelection();
-        m_selection = m_bgLayer.rect();
-        update();
-    }
-    QImage selectedImage() const { return m_floating.isNull() ? flattened().copy(m_selection) : m_floating; }
-    void deleteSelection()
-    {
-        if (m_selection.isEmpty())
-            return;
-        if (m_floating.isNull()) {
-            const QRect area = m_selection;
-            pushUndo(); // ends the selection
-            clearArea(area);
-        }
-        m_floating = QImage();
-        m_selection = QRect();
-        update();
-    }
-    void pasteImage(const QImage &img)
-    {
-        if (img.isNull())
-            return;
-        pushUndo();
-        m_floating = img.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-        m_selection = QRect(QPoint(0, 0), m_floating.size());
-        update();
-    }
-    bool cropToSelection()
-    {
-        const QRect area = m_selection.intersected(m_bgLayer.rect());
-        if (area.isEmpty())
-            return false;
-        pushUndo();
-        m_bgLayer = m_bgLayer.copy(area);
-        m_fgLayer = m_fgLayer.copy(area);
-        updateCanvasSize();
-        update();
-        return true;
-    }
-
-    void pushUndo()
-    {
-        commitSelection();
-        m_undo.append({m_bgLayer, m_fgLayer, m_doc});
-        if (m_undo.size() > 20)
-            m_undo.removeFirst();
-        m_redo.clear();
-    }
-
-    void undo()
-    {
-        commitSelection();
-        if (m_undo.isEmpty())
-            return;
-        m_drawing = false; // an interrupted drag must not finish on the restored layers
-        m_redo.append({m_bgLayer, m_fgLayer, m_doc});
-        restoreSnapshot(m_undo.takeLast());
-    }
-
-    void redo()
-    {
-        commitSelection();
-        if (m_redo.isEmpty())
-            return;
-        m_drawing = false;
-        m_undo.append({m_bgLayer, m_fgLayer, m_doc});
-        restoreSnapshot(m_redo.takeLast());
-    }
-
-    // "Alles wissen": both layers in one undo step.
-    void clearCanvas(const QColor &fill = Qt::white)
-    {
-        pushUndo();
-        m_bgLayer.fill(fill);
-        m_fgLayer.fill(Qt::transparent);
-        update();
-    }
-
-    void newImage()
-    {
-        m_drawing = false; // a drag in progress must not finish on the new document
-        pushUndo();
-        m_doc = m_nextDoc++;
-        m_bgLayer = QImage(960, 560, QImage::Format_ARGB32_Premultiplied);
-        m_bgLayer.fill(Qt::white);
-        m_fgLayer = QImage(960, 560, QImage::Format_ARGB32_Premultiplied);
-        m_fgLayer.fill(Qt::transparent);
-        updateCanvasSize();
-        update();
-    }
-
-    void rotateRight()
-    {
-        pushUndo();
-        const QTransform t = QTransform().rotate(90);
-        m_bgLayer = m_bgLayer.transformed(t);
-        m_fgLayer = m_fgLayer.transformed(t);
-        updateCanvasSize();
-        update();
-    }
-
-    // False when a scaled layer cannot be allocated; the canvas and history stay untouched then.
-    bool resizeImage(const QSize &sz)
-    {
-        if (!sz.isValid() || sz == m_bgLayer.size())
-            return true;
-        const QImage bg = m_bgLayer.scaled(sz, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-        const QImage fg = m_fgLayer.scaled(sz, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-        if (bg.isNull() || fg.isNull())
-            return false;
-        pushUndo();
-        m_bgLayer = bg;
-        m_fgLayer = fg;
-        updateCanvasSize();
-        update();
-        return true;
-    }
-
-    bool loadImage(const QString &path)
-    {
-        QImage loaded(path);
-        if (loaded.isNull()) return false;
-        m_drawing = false;
-        pushUndo();
-        m_doc = m_nextDoc++;
-        m_docPaths.insert(m_doc, path);
-        m_bgLayer = loaded.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-        m_fgLayer = QImage(m_bgLayer.size(), QImage::Format_ARGB32_Premultiplied);
-        m_fgLayer.fill(Qt::transparent);
-        updateCanvasSize();
-        update();
-        return true;
-    }
-
-    QImage flattened() const
-    {
-        QImage flat = m_bgLayer.copy();
-        if (m_fgVisible) {
-            QPainter p(&flat);
-            p.drawImage(0, 0, m_fgLayer);
-        }
-        if (!m_floating.isNull()) {
-            QPainter p(&flat);
-            p.drawImage(m_selection.topLeft(), m_floating);
-        }
-        return flat;
-    }
-
-    // Writes through QSaveFile, so a failed encode never truncates the existing file.
-    bool saveImage(const QString &path) const
-    {
-        if (!canWriteFormat(path))
-            return false;
-        const QByteArray format = QFileInfo(path).suffix().toLower().toLatin1();
-        QSaveFile file(path);
-        if (!file.open(QIODevice::WriteOnly))
-            return false;
-        if (!flattened().save(&file, format.constData())) {
-            file.cancelWriting();
-            return false;
-        }
-        return file.commit();
-    }
-
-protected:
-    QImage &activeImage() { return m_activeLayer == 1 ? m_fgLayer : m_bgLayer; }
-
-    void paintEvent(QPaintEvent *) override
-    {
-        QPainter p(this);
-        const QRect page(kMargin, kMargin, width() - 2 * kMargin, height() - 2 * kMargin);
-        // Soft drop shadow lifting the white page off the workspace (Windows 11 Paint).
-        p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(Qt::NoPen);
-        for (int i = 8; i >= 1; --i) {
-            p.setBrush(QColor(0, 0, 0, 7));
-            p.drawRoundedRect(QRectF(page.adjusted(-i, -i + 2, i, i + 2)), i, i);
-        }
-        p.setRenderHint(QPainter::Antialiasing, false);
-        p.save();
-        p.translate(kMargin, kMargin);
-        p.scale(m_zoom, m_zoom);
-        p.setRenderHint(QPainter::SmoothPixmapTransform, m_zoom < 1.0);
-        p.drawImage(0, 0, m_bgLayer);
-        if (m_fgVisible)
-            p.drawImage(0, 0, m_fgLayer);
-        if (m_drawing && isShapeTool()) {
-            p.setRenderHint(QPainter::Antialiasing);
-            p.setPen(QPen(m_strokeColor, m_brushSize, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            drawShape(p, m_startPt, m_curPt);
-        }
-        if (!m_floating.isNull())
-            p.drawImage(m_selection.topLeft(), m_floating);
-        if (!m_selection.isEmpty()) {
-            p.setRenderHint(QPainter::Antialiasing, false);
-            for (const auto &line : {qMakePair(QColor(Qt::white), Qt::SolidLine), qMakePair(QColor(Qt::black), Qt::DashLine)}) {
-                QPen pen(line.first, 1, line.second);
-                pen.setCosmetic(true);
-                p.setPen(pen);
-                p.setBrush(Qt::NoBrush);
-                p.drawRect(m_selection);
-            }
-        }
-        p.restore();
-    }
-
-    void mousePressEvent(QMouseEvent *e) override
-    {
-        const bool left = e->button() == Qt::LeftButton;
-        if (!left && e->button() != Qt::RightButton) return;
-        if (m_drawing) return; // the other button is ignored until the active stroke ends
-        const QPoint pt = toImage(e->position());
-        if (m_tool == Magnifier) {
-            if (onZoomRequested)
-                onZoomRequested(left ? m_zoom * 2.0 : m_zoom / 2.0);
-            return;
-        }
-        if (m_tool == Picker) {
-            const QImage flat = flattened();
-            if (flat.rect().contains(pt)) {
-                if (left) m_color = flat.pixelColor(pt);
-                else m_color2 = flat.pixelColor(pt);
-                if (onColorPicked) onColorPicked();
-            }
-            return;
-        }
-        if (m_tool == Select) {
-            if (!left) return;
-            m_drawing = true;
-            m_strokeButton = e->button();
-            m_startPt = m_lastPt = m_curPt = pt;
-            if (m_selection.contains(pt)) {
-                m_movingSelection = true;
-            } else {
-                commitSelection();
-            }
-            return;
-        }
-        // Nothing starts in the shadow margin around the page.
-        if (!m_bgLayer.rect().contains(pt)) return;
-        // Windows 11 Paint: the right mouse button paints with colour 2.
-        m_strokeColor = left ? m_color : m_color2;
-        if (m_tool == Text) {
-            bool ok = false;
-            const QString txt = QInputDialog::getText(this, "Tekst toevoegen", "Typ tekst voor op het canvas:", QLineEdit::Normal, "", &ok);
-            if (ok && !txt.isEmpty()) {
-                pushUndo();
-                QPainter p(&activeImage());
-                p.setRenderHint(QPainter::TextAntialiasing);
-                p.setPen(m_strokeColor);
-                QFont f("Sans Serif", qMax(12, m_brushSize * 3));
-                p.setFont(f);
-                p.drawText(pt, txt);
-                p.end();
-                update();
-            }
-            return;
-        }
-        if (m_tool == Fill) {
-            const QImage filled = floodFilled(activeImage(), pt, m_strokeColor);
-            if (filled.isNull()) return; // same colour (nothing changes) or out of memory
-            pushUndo();
-            activeImage() = filled;
-            update();
-            return;
-        }
-        pushUndo();
-        m_drawing = true;
-        m_strokeButton = e->button();
-        m_startPt = pt;
-        m_lastPt = pt;
-        m_curPt = pt;
-        if (isFreehand()) {
-            QPainter p(&activeImage());
-            preparePen(p);
-            p.drawPoint(m_lastPt);
-            p.end();
-            update();
-        }
-    }
-
-    void mouseMoveEvent(QMouseEvent *e) override
-    {
-        const QPoint pt = toImage(e->position());
-        if (onCursorMoved)
-            onCursorMoved(m_bgLayer.rect().contains(pt) ? pt : QPoint(-1, -1));
-        if (!m_drawing) return;
-        m_curPt = pt;
-        if (m_tool == Select) {
-            if (!m_movingSelection) {
-                m_selection = QRect(m_startPt, m_curPt).normalized().intersected(m_bgLayer.rect());
-            } else if (m_curPt != m_lastPt) {
-                if (m_floating.isNull()) {
-                    // The first movement lifts the pixels off the layer
-                    const QRect area = m_selection;
-                    pushUndo(); // ends the selection
-                    m_floating = activeImage().copy(area);
-                    clearArea(area);
-                    m_selection = area;
-                    m_movingSelection = true;
-                }
-                m_selection.translate(m_curPt - m_lastPt);
-                m_lastPt = m_curPt;
-            }
-            update();
-            return;
-        }
-        if (isFreehand()) {
-            QPainter p(&activeImage());
-            preparePen(p);
-            p.drawLine(m_lastPt, m_curPt);
-            p.end();
-            m_lastPt = m_curPt;
-        }
-        update();
-    }
-
-    void tabletEvent(QTabletEvent *e) override
-    {
-        // Only the pressure is kept: Qt turns an ignored pen event into the mouse event that draws
-        m_pressure = e->type() == QEvent::TabletRelease ? 1.0 : qBound(0.05, double(e->pressure()), 1.0);
-        e->ignore();
-    }
-
-    void mouseReleaseEvent(QMouseEvent *e) override
-    {
-        if (!m_drawing || e->button() != m_strokeButton) return;
-        m_curPt = toImage(e->position());
-        if (isShapeTool()) {
-            QPainter p(&activeImage());
-            p.setRenderHint(QPainter::Antialiasing);
-            p.setPen(QPen(m_strokeColor, m_brushSize, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            drawShape(p, m_startPt, m_curPt);
-        }
-        m_drawing = false;
-        m_movingSelection = false;
-        update();
-    }
-
-    void leaveEvent(QEvent *e) override
-    {
-        if (onCursorMoved)
-            onCursorMoved(QPoint(-1, -1));
-        QWidget::leaveEvent(e);
-    }
-
-private:
-    bool isShapeTool() const { return m_tool == Line || m_tool == Rect || m_tool == Ellipse || m_tool >= RoundRect; }
-    // The background becomes colour 2, the layer above it transparent
-    void clearArea(const QRect &area)
-    {
-        QPainter p(&activeImage());
-        p.setCompositionMode(QPainter::CompositionMode_Source);
-        p.fillRect(area, m_activeLayer == 1 ? QColor(Qt::transparent) : m_color2);
-    }
-    bool isFreehand() const { return m_tool == Brush || m_tool == Eraser || m_tool == Pencil; }
-
-    QPoint toImage(const QPointF &pos) const
-    {
-        const QPointF local = (pos - QPointF(kMargin, kMargin)) / m_zoom;
-        return QPoint(qFloor(local.x()), qFloor(local.y()));
-    }
-
-    void updateCanvasSize()
-    {
-        setFixedSize(int(m_bgLayer.width() * m_zoom) + 2 * kMargin, int(m_bgLayer.height() * m_zoom) + 2 * kMargin);
-        if (onGeometryChanged)
-            onGeometryChanged();
-    }
-
-    void preparePen(QPainter &p) const
-    {
-        p.setRenderHint(QPainter::Antialiasing, m_tool != Pencil);
-        if (m_tool == Eraser && m_activeLayer == 1)
-            p.setCompositionMode(QPainter::CompositionMode_Clear);
-        const QColor ink = m_tool == Eraser ? m_color2 : m_strokeColor;
-        const Qt::PenCapStyle cap = m_tool == Pencil ? Qt::SquareCap : Qt::RoundCap;
-        // A pen that is pressed harder draws a thicker line
-        const double width = m_tool == Eraser ? m_brushSize : qMax(1.0, m_brushSize * HardwarePro::evaluateStylusPressureCurve(m_pressure, 1.0));
-        p.setPen(QPen(ink, width, Qt::SolidLine, cap, Qt::RoundJoin));
-    }
-
-    void drawShape(QPainter &p, const QPoint &a, const QPoint &b) const
-    {
-        if (m_tool == Line) p.drawLine(a, b);
-        else if (m_tool == Rect) p.drawRect(QRect(a, b).normalized());
-        else if (m_tool == Ellipse) p.drawEllipse(QRect(a, b).normalized());
-        else if (m_tool >= RoundRect) {
-            const QRectF r = QRectF(QRect(a, b).normalized());
-            if (m_tool == RoundRect) {
-                const double radius = qMin(r.width(), r.height()) / 5;
-                p.drawRoundedRect(r, radius, radius);
-                return;
-            }
-            QPolygonF shape;
-            if (m_tool == Triangle) {
-                shape << QPointF(r.center().x(), r.top()) << r.bottomRight() << r.bottomLeft();
-            } else if (m_tool == Diamond) {
-                shape << QPointF(r.center().x(), r.top()) << QPointF(r.right(), r.center().y())
-                      << QPointF(r.center().x(), r.bottom()) << QPointF(r.left(), r.center().y());
-            } else if (m_tool == Arrow) {
-                const QLineF line(a, b);
-                p.drawLine(line);
-                const double head = qMax(10.0, m_brushSize * 3.0);
-                QLineF side(b, a);
-                side.setLength(qMin(head, line.length()));
-                side.setAngle(QLineF(b, a).angle() + 28);
-                p.drawLine(side);
-                side.setAngle(QLineF(b, a).angle() - 28);
-                p.drawLine(side);
-                return;
-            } else {
-                for (int i = 0; i < 10; ++i) {
-                    const double angle = -M_PI / 2 + i * M_PI / 5, size = i % 2 ? 0.4 : 1.0;
-                    shape << r.center() + QPointF(std::cos(angle) * size * r.width() / 2, std::sin(angle) * size * r.height() / 2);
-                }
-            }
-            p.drawPolygon(shape);
-        }
-    }
-
-    // Scanline flood fill (Opvulling). Returns a null image when no pixel changes or memory runs out.
-    static QImage floodFilled(const QImage &img, const QPoint &start, const QColor &fill)
-    {
-        QImage work = img.convertToFormat(QImage::Format_ARGB32);
-        if (work.isNull() || !work.rect().contains(start))
-            return QImage();
-        const QRgb target = work.pixel(start);
-        const QRgb repl = fill.rgba();
-        if (target == repl)
-            return QImage();
-        const int imgW = work.width();
-        const int imgH = work.height();
-        QList<QPoint> stack{start};
-        while (!stack.isEmpty()) {
-            const QPoint seed = stack.takeLast();
-            int sx = seed.x();
-            const int sy = seed.y();
-            QRgb *row = reinterpret_cast<QRgb *>(work.scanLine(sy));
-            if (row[sx] != target)
-                continue;
-            while (sx > 0 && row[sx - 1] == target)
-                --sx;
-            bool upOpen = false;
-            bool downOpen = false;
-            for (; sx < imgW && row[sx] == target; ++sx) {
-                row[sx] = repl;
-                if (sy > 0) {
-                    const bool hit = reinterpret_cast<const QRgb *>(work.constScanLine(sy - 1))[sx] == target;
-                    if (hit && !upOpen)
-                        stack.append(QPoint(sx, sy - 1));
-                    upOpen = hit;
-                }
-                if (sy + 1 < imgH) {
-                    const bool hit = reinterpret_cast<const QRgb *>(work.constScanLine(sy + 1))[sx] == target;
-                    if (hit && !downOpen)
-                        stack.append(QPoint(sx, sy + 1));
-                    downOpen = hit;
-                }
-            }
-        }
-        return work.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-    }
-
-    struct Snapshot {
-        QImage bg;
-        QImage fg;
-        int doc;
-    };
-
-    void restoreSnapshot(const Snapshot &snap)
-    {
-        m_bgLayer = snap.bg;
-        m_fgLayer = snap.fg;
-        const bool docChanged = snap.doc != m_doc;
-        m_doc = snap.doc;
-        updateCanvasSize();
-        update();
-        if (docChanged && onDocumentChanged)
-            onDocumentChanged();
-    }
-
-    QImage m_bgLayer;
-    QImage m_fgLayer;
-    QRect m_selection;
-    QImage m_floating;
-    bool m_movingSelection = false;
-    QList<Snapshot> m_undo;
-    QList<Snapshot> m_redo;
-    int m_doc = 0;
-    int m_nextDoc = 1;
-    QHash<int, QString> m_docPaths;
-    Qt::MouseButton m_strokeButton = Qt::NoButton;
-    Tool m_tool = Brush;
-    double m_pressure = 1.0; // of the pen; a mouse always presses fully
-    QColor m_color = QColor("#000000");
-    QColor m_color2 = QColor("#ffffff");
-    QColor m_strokeColor = QColor("#000000");
-    int m_brushSize = 4;
-    int m_activeLayer = 0;
-    double m_zoom = 1.0;
-    bool m_fgVisible = true;
-    bool m_drawing = false;
-    QPoint m_startPt;
-    QPoint m_lastPt;
-    QPoint m_curPt;
-};
-
 PaintApp::PaintApp(QWidget *parent)
     : QWidget(parent)
     , m_canvas(new PaintCanvas(this))
@@ -1923,11 +1331,12 @@ PaintApp::PaintApp(QWidget *parent)
             start = PaintCanvas::canWriteFormat(m_currentPath)
                 ? m_currentPath : cur.absolutePath() + QLatin1Char('/') + cur.completeBaseName() + ".png";
         }
-        QString p = QFileDialog::getSaveFileName(this, "Opslaan als", start, "PNG (*.png);;JPEG (*.jpg);;BMP (*.bmp)");
+        QString filter;
+        QString p = QFileDialog::getSaveFileName(this, "Opslaan als", start, "PNG (*.png);;JPEG (*.jpg);;BMP (*.bmp);;Paint-project met lagen (*.paint)", &filter);
         if (p.isEmpty())
             return;
         if (QFileInfo(p).suffix().isEmpty()) {
-            p += ".png";
+            p += filter.contains("*.paint") ? ".paint" : filter.contains("*.jpg") ? ".jpg" : filter.contains("*.bmp") ? ".bmp" : ".png";
             // The dialog only confirmed the name without extension: ask again for the real target.
             if (QFileInfo::exists(p)) {
                 QMessageBox box(QMessageBox::NoIcon, "Opslaan als",
@@ -1969,8 +1378,9 @@ PaintApp::PaintApp(QWidget *parent)
         m_status->setText(QString());
     });
     bind(fileMenu, "Openen…", QKeySequence::Open, [this] {
-        const QString p = QFileDialog::getOpenFileName(this, "Afbeelding openen", QDir::homePath(), "Afbeeldingen (*.png *.jpg *.jpeg *.bmp)");
-        if (!p.isEmpty()) openImage(p);
+        const QString p = QFileDialog::getOpenFileName(this, "Afbeelding openen", QDir::homePath(), "Afbeeldingen en projecten (*.png *.jpg *.jpeg *.bmp *.webp *.gif *.paint)");
+        if (!p.isEmpty() && !openImage(p))
+            m_status->setText("Dit bestand kan niet worden geopend: " + p);
     });
     bind(fileMenu, "Opslaan", QKeySequence::Save, [this, doSaveAs] {
         // Never write over a file in a format Paint cannot encode: ask for a new target instead.
@@ -2016,11 +1426,45 @@ PaintApp::PaintApp(QWidget *parent)
         m_canvas->selectAll();
     });
     bind(editMenu, "Selectie wissen", QKeySequence(Qt::Key_Delete), [this] { m_canvas->deleteSelection(); });
+    bind(editMenu, "Selectie omkeren", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_I), [this] {
+        if (auto *select = findChild<QToolButton *>("paintSelect"); select && !m_canvas->hasSelection())
+            select->click();
+        m_canvas->invertSelection();
+    });
+    QAction *transparent = editMenu->addAction("Transparante selectie (kleur 2 is doorzichtig)");
+    transparent->setCheckable(true);
+    connect(transparent, &QAction::toggled, this, [this](bool on) { m_canvas->setTransparentSelection(on); });
     bind(editMenu, "Bijsnijden", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_X), [this] {
         m_status->setText(m_canvas->cropToSelection() ? "Afbeelding bijgesneden." : "Selecteer eerst een deel van de afbeelding.");
     });
     editMenu->addSeparator();
     bind(editMenu, "Draaien (90° rechtsom)", QKeySequence(), doRotate);
+    bind(editMenu, "Draaien met een eigen hoek…", QKeySequence(), [this] {
+        bool ok = false;
+        const double angle = QInputDialog::getDouble(this, "Draaien", "Hoek in graden (met de klok mee):", 15, -360, 360, 1, &ok);
+        if (ok && !m_canvas->rotateBy(angle))
+            m_status->setText("De afbeelding wordt te groot.");
+    });
+    bind(editMenu, "Horizontaal spiegelen", QKeySequence(), [this] { m_canvas->flip(true); });
+    bind(editMenu, "Verticaal spiegelen", QKeySequence(), [this] { m_canvas->flip(false); });
+    bind(editMenu, "Schuintrekken…", QKeySequence(), [this] {
+        QDialog dlg(this);
+        dlg.setWindowTitle("Schuintrekken");
+        auto *form = new QFormLayout(&dlg);
+        auto *across = new QSpinBox(&dlg), *down = new QSpinBox(&dlg);
+        for (QSpinBox *box : {across, down}) {
+            box->setRange(-80, 80);
+            box->setSuffix("°");
+        }
+        form->addRow("Horizontaal", across);
+        form->addRow("Verticaal", down);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+        connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        form->addRow(buttons);
+        if (dlg.exec() == QDialog::Accepted && !m_canvas->skew(across->value(), down->value()))
+            m_status->setText("Met deze hoeken kan de afbeelding niet worden schuingetrokken.");
+    });
     bind(editMenu, "Formaat wijzigen…", QKeySequence(Qt::CTRL | Qt::Key_W), doResize);
     editMenu->addSeparator();
     bind(editMenu, "Alles wissen", QKeySequence(), [this] { m_canvas->clearCanvas(Qt::white); });
@@ -2085,6 +1529,15 @@ PaintApp::PaintApp(QWidget *parent)
         lay->addWidget(rsz);
         auto *select = toolBtn("select_all", "Selecteren", PaintCanvas::Select);
         select->setObjectName("paintSelect");
+        select->setPopupMode(QToolButton::MenuButtonPopup);
+        select->setFixedWidth(44);
+        auto *selectMenu = new QMenu(select);
+        connect(selectMenu->addAction("Rechthoek"), &QAction::triggered, this, [select] { select->click(); });
+        connect(selectMenu->addAction("Vrije vorm"), &QAction::triggered, this, [this, select] {
+            select->setChecked(true);
+            selectTool(PaintCanvas::FreeSelect);
+        });
+        select->setMenu(selectMenu);
         lay->insertWidget(0, select);
         addGroup("Afbeelding", lay);
     }
@@ -2109,8 +1562,30 @@ PaintApp::PaintApp(QWidget *parent)
         setGlyph(brushBtn, "brush", 26);
         brushBtn->setPopupMode(QToolButton::MenuButtonPopup);
         auto *brushMenu = new QMenu(brushBtn);
-        QAction *brushAct = brushMenu->addAction("Penseel");
-        connect(brushAct, &QAction::triggered, this, [brushBtn] { brushBtn->click(); });
+        auto *kinds = new QActionGroup(brushMenu);
+        const QList<QPair<QString, PaintCanvas::BrushKind>> brushes{{"Penseel", PaintCanvas::Round}, {"Kalligrafiepen", PaintCanvas::Calligraphy},
+                                                                   {"Spuitbus", PaintCanvas::Airbrush}, {"Krijt", PaintCanvas::Crayon}, {"Markeerstift", PaintCanvas::Marker}};
+        for (const auto &brush : brushes) {
+            QAction *a = brushMenu->addAction(brush.first);
+            a->setCheckable(true);
+            a->setChecked(brush.second == PaintCanvas::Round);
+            kinds->addAction(a);
+            connect(a, &QAction::triggered, this, [this, brushBtn, brush] {
+                m_canvas->setBrushKind(brush.second);
+                brushBtn->click();
+                m_status->setText("Gereedschap: " + brush.first);
+            });
+        }
+        brushMenu->addSeparator();
+        QMenu *opacityMenu = brushMenu->addMenu("Dekking");
+        auto *opacities = new QActionGroup(opacityMenu);
+        for (int percent : {100, 80, 60, 40, 20, 10}) {
+            QAction *a = opacityMenu->addAction(QString("%1%").arg(percent));
+            a->setCheckable(true);
+            a->setChecked(percent == 100);
+            opacities->addAction(a);
+            connect(a, &QAction::triggered, this, [this, percent] { m_canvas->setBrushOpacity(percent); });
+        }
         brushBtn->setMenu(brushMenu);
         brushBtn->setChecked(true);
         lay->addWidget(brushBtn);
@@ -2127,7 +1602,7 @@ PaintApp::PaintApp(QWidget *parent)
         moreShapes->setFixedSize(32, 32);
         moreShapes->setPopupMode(QToolButton::InstantPopup);
         auto *shapeMenu = new QMenu(moreShapes);
-        const QList<QPair<QString, int>> shapes{{"Afgeronde rechthoek", PaintCanvas::RoundRect}, {"Driehoek", PaintCanvas::Triangle},
+        const QList<QPair<QString, int>> shapes{{"Kromme lijn", PaintCanvas::Curve}, {"Veelhoek", PaintCanvas::Polygon}, {"Afgeronde rechthoek", PaintCanvas::RoundRect}, {"Driehoek", PaintCanvas::Triangle},
                                                 {"Pijl", PaintCanvas::Arrow}, {"Ruit", PaintCanvas::Diamond}, {"Ster", PaintCanvas::Star}};
         for (const auto &shape : shapes) {
             connect(shapeMenu->addAction(shape.first), &QAction::triggered, this, [this, toolGroup, tool = shape.second] {
@@ -2227,33 +1702,6 @@ PaintApp::PaintApp(QWidget *parent)
         lay->addWidget(editColors, 0, Qt::AlignVCenter);
         addGroup("Kleuren", lay);
     }
-    // Lagen (Arento extension, kept from the previous Paint)
-    {
-        auto *lay = new QVBoxLayout;
-        lay->setSpacing(4);
-        auto *layerCombo = new QComboBox(ribbon);
-        layerCombo->addItems({"Laag 1 (Achtergrond)", "Laag 2 (Voorgrond)"});
-        auto *row = new QHBoxLayout;
-        auto *fgVisChk = new QCheckBox("Laag 2", ribbon);
-        fgVisChk->setChecked(true);
-        auto *btnMerge = new QPushButton("Samenvoegen", ribbon);
-        btnMerge->setObjectName("smallBtn");
-        btnMerge->setFocusPolicy(Qt::NoFocus);
-        row->addWidget(fgVisChk);
-        row->addWidget(btnMerge);
-        lay->addWidget(layerCombo);
-        lay->addLayout(row);
-        connect(layerCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
-            m_canvas->setActiveLayer(idx);
-            m_status->setText(idx == 1 ? "Actieve laag: Voorgrond (transparant)" : "Actieve laag: Achtergrond");
-        });
-        connect(fgVisChk, &QCheckBox::toggled, this, [this](bool on) { m_canvas->setForegroundVisible(on); });
-        connect(btnMerge, &QPushButton::clicked, this, [this] {
-            m_canvas->mergeLayers();
-            m_status->setText("Lagen samengevoegd naar Achtergrond.");
-        });
-        addGroup("Lagen", lay);
-    }
     rl->addStretch();
 
     // --- Workspace ------------------------------------------------------------
@@ -2263,6 +1711,31 @@ PaintApp::PaintApp(QWidget *parent)
     sc->setAlignment(Qt::AlignCenter);
     sc->setFrameShape(QFrame::NoFrame);
     sc->viewport()->setObjectName("paintViewport");
+    auto *middle = new QWidget(this);
+    auto *mg = new QGridLayout(middle);
+    mg->setContentsMargins(0, 0, 0, 0);
+    mg->setSpacing(0);
+    auto *corner = new QWidget(middle);
+    corner->setFixedSize(20, 20);
+    auto *topRuler = new PaintRuler(Qt::Horizontal, m_canvas, middle);
+    auto *sideRuler = new PaintRuler(Qt::Vertical, m_canvas, middle);
+    topRuler->setObjectName("paintRulerTop");
+    sideRuler->setObjectName("paintRulerSide");
+    for (QWidget *w : {static_cast<QWidget *>(topRuler), static_cast<QWidget *>(sideRuler), corner})
+        w->hide();
+    QWidget *layerPanel = buildLayerPanel(middle);
+    mg->addWidget(corner, 0, 0);
+    mg->addWidget(topRuler, 0, 1);
+    mg->addWidget(sideRuler, 1, 0);
+    mg->addWidget(sc, 1, 1);
+    mg->addWidget(layerPanel, 0, 2, 2, 1);
+    mg->setColumnStretch(1, 1);
+    mg->setRowStretch(1, 1);
+    const auto moveRulers = [topRuler, sideRuler] { topRuler->update(); sideRuler->update(); };
+    for (QScrollBar *bar : {sc->horizontalScrollBar(), sc->verticalScrollBar()}) {
+        connect(bar, &QScrollBar::valueChanged, this, moveRulers);
+        connect(bar, &QScrollBar::rangeChanged, this, moveRulers);
+    }
 
     // --- Status bar: cursor, canvas size, zoom ----------------------------------
     auto *status = new QWidget(this);
@@ -2334,6 +1807,18 @@ PaintApp::PaintApp(QWidget *parent)
     bind(viewMenu, "Uitzoomen", QKeySequence::ZoomOut, [zoomStep] { zoomStep(-1); });
     bind(viewMenu, "Ware grootte (100%)", QKeySequence(Qt::CTRL | Qt::Key_0), [this] { setZoomPercent(100); });
     viewMenu->addSeparator();
+    QAction *rulersAct = viewMenu->addAction("Linialen");
+    QAction *gridAct = viewMenu->addAction("Rasterlijnen");
+    QAction *layersAct = viewMenu->addAction("Lagen");
+    for (QAction *a : {rulersAct, gridAct, layersAct})
+        a->setCheckable(true);
+    layersAct->setChecked(true);
+    connect(rulersAct, &QAction::toggled, this, [topRuler, sideRuler, corner](bool on) {
+        for (QWidget *w : {static_cast<QWidget *>(topRuler), static_cast<QWidget *>(sideRuler), corner})
+            w->setVisible(on);
+    });
+    connect(gridAct, &QAction::toggled, this, [this](bool on) { m_canvas->setGridVisible(on); });
+    connect(layersAct, &QAction::toggled, layerPanel, &QWidget::setVisible);
     QAction *statusAct = viewMenu->addAction("Statusbalk");
     statusAct->setCheckable(true);
     statusAct->setChecked(true);
@@ -2342,7 +1827,8 @@ PaintApp::PaintApp(QWidget *parent)
     m_canvas->onCursorMoved = [this](const QPoint &pt) {
         m_cursorLabel->setText(pt.x() < 0 ? QString() : QString("%1, %2 px").arg(pt.x()).arg(pt.y()));
     };
-    m_canvas->onGeometryChanged = [this] { refreshStatus(); };
+    m_canvas->onGeometryChanged = [this, moveRulers] { refreshStatus(); QTimer::singleShot(0, this, moveRulers); };
+    m_canvas->onLayersChanged = [this] { refreshLayers(); };
     m_canvas->onColorPicked = [this] {
         refreshColorSwatches();
         m_status->setText("Kleur overgenomen met de kleurenkiezer.");
@@ -2357,10 +1843,11 @@ PaintApp::PaintApp(QWidget *parent)
 
     vl->addWidget(menuRow);
     vl->addWidget(ribbon);
-    vl->addWidget(sc, 1);
+    vl->addWidget(middle, 1);
     vl->addWidget(status);
     setFocusPolicy(Qt::StrongFocus);
     refreshStatus();
+    refreshLayers();
     setDarkTheme(false);
 }
 
@@ -2378,6 +1865,9 @@ void PaintApp::selectTool(int tool)
     case PaintCanvas::Rect: name = "Rechthoek"; break;
     case PaintCanvas::Ellipse: name = "Ovaal"; break;
     case PaintCanvas::Select: name = "Selecteren (sleep binnen het kader om te verplaatsen)"; break;
+    case PaintCanvas::FreeSelect: name = "Vrije selectie (teken rond wat je wilt kiezen)"; break;
+    case PaintCanvas::Curve: name = "Kromme lijn (teken een lijn en sleep hem daarna twee keer krom)"; break;
+    case PaintCanvas::Polygon: name = "Veelhoek (klik op elke hoek, dubbelklik om te sluiten)"; break;
     case PaintCanvas::RoundRect: name = "Afgeronde rechthoek"; break;
     case PaintCanvas::Triangle: name = "Driehoek"; break;
     case PaintCanvas::Arrow: name = "Pijl"; break;
@@ -2387,6 +1877,89 @@ void PaintApp::selectTool(int tool)
     }
     m_canvas->setTool(static_cast<PaintCanvas::Tool>(tool));
     m_status->setText("Gereedschap: " + name);
+}
+
+// The layers on the right, the top layer first, like Windows 11 Paint
+QWidget *PaintApp::buildLayerPanel(QWidget *parent)
+{
+    auto *panel = new QWidget(parent);
+    panel->setObjectName("paintLayers");
+    panel->setAttribute(Qt::WA_StyledBackground, true);
+    panel->setFixedWidth(168);
+    auto *vl = new QVBoxLayout(panel);
+    vl->setContentsMargins(8, 8, 8, 8);
+    vl->setSpacing(6);
+    auto *head = new QHBoxLayout;
+    head->addWidget(new QLabel("Lagen", panel));
+    head->addStretch();
+    auto *add = iconButton(panel, "add", "Nieuwe laag", 16);
+    add->setObjectName("paintLayerAdd");
+    auto *more = iconButton(panel, "more", "Meer voor deze laag", 16);
+    more->setObjectName("paintLayerMore");
+    more->setPopupMode(QToolButton::InstantPopup);
+    head->addWidget(add);
+    head->addWidget(more);
+    vl->addLayout(head);
+    m_layerList = new QListWidget(panel);
+    m_layerList->setObjectName("paintLayerList");
+    m_layerList->setAccessibleName("Lagen");
+    m_layerList->setIconSize(QSize(48, 32));
+    m_layerList->setFrameShape(QFrame::NoFrame);
+    m_layerList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    vl->addWidget(m_layerList, 1);
+
+    const auto done = [this](bool ok, const QString &problem) { m_status->setText(ok ? QString() : problem); };
+    connect(add, &QToolButton::clicked, this, [this, done] { done(m_canvas->addLayer(), "Meer dan 50 lagen kan niet."); });
+    auto *menu = new QMenu(more);
+    connect(menu->addAction("Laag dupliceren"), &QAction::triggered, this, [this, done] { done(m_canvas->duplicateLayer(), "Meer dan 50 lagen kan niet."); });
+    connect(menu->addAction("Naar voren"), &QAction::triggered, this, [this, done] { done(m_canvas->moveLayer(1), "Dit is al de bovenste laag."); });
+    connect(menu->addAction("Naar achteren"), &QAction::triggered, this, [this, done] { done(m_canvas->moveLayer(-1), "Dit is al de onderste laag."); });
+    connect(menu->addAction("Samenvoegen met laag eronder"), &QAction::triggered, this, [this, done] { done(m_canvas->mergeDown(), "Er ligt geen laag onder."); });
+    connect(menu->addAction("Dekking van de laag…"), &QAction::triggered, this, [this] {
+        bool ok = false;
+        const int now = qRound(m_canvas->layers().at(m_canvas->activeLayer()).opacity * 100);
+        const int percent = QInputDialog::getInt(this, "Dekking van de laag", "Dekking in procent:", now, 0, 100, 5, &ok);
+        if (ok)
+            m_canvas->setLayerOpacity(percent);
+    });
+    menu->addSeparator();
+    connect(menu->addAction("Laag verwijderen"), &QAction::triggered, this, [this, done] { done(m_canvas->removeLayer(), "Er moet minstens één laag zijn."); });
+    more->setMenu(menu);
+    connect(m_layerList, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (row >= 0)
+            m_canvas->setActiveLayer(int(m_canvas->layers().size()) - 1 - row);
+    });
+    connect(m_layerList, &QListWidget::itemChanged, this, [this](QListWidgetItem *item) {
+        m_canvas->setActiveLayer(int(m_canvas->layers().size()) - 1 - m_layerList->row(item));
+        m_canvas->setLayerVisible(item->checkState() == Qt::Checked);
+    });
+    return panel;
+}
+
+void PaintApp::refreshLayers()
+{
+    if (!m_layerList)
+        return;
+    // Later: the list itself can be the sender, and it must not lose its items while it is
+    QTimer::singleShot(0, this, [this] {
+        const QSignalBlocker quiet(m_layerList);
+        m_layerList->clear();
+        const auto &layers = m_canvas->layers();
+        for (int i = int(layers.size()) - 1; i >= 0; --i) {
+            const auto &layer = layers.at(i);
+            QPixmap thumb(48, 32);
+            thumb.fill(Qt::white);
+            QPainter p(&thumb);
+            p.setRenderHint(QPainter::SmoothPixmapTransform);
+            p.drawImage(thumb.rect(), layer.canvas);
+            p.end();
+            auto *item = new QListWidgetItem(QIcon(thumb), layer.name, m_layerList);
+            item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+            item->setCheckState(layer.visible ? Qt::Checked : Qt::Unchecked);
+            item->setToolTip("Het vakje toont of verbergt de laag");
+        }
+        m_layerList->setCurrentRow(int(layers.size()) - 1 - m_canvas->activeLayer());
+    });
 }
 
 void PaintApp::setZoomPercent(int pct)
@@ -2478,10 +2051,19 @@ void PaintApp::setDarkTheme(bool dark)
         "QPushButton#smallBtn { background: transparent; color: " + fg + "; border: 1px solid " + line + "; border-radius: 4px; padding: 3px 8px; font-size: 12px; }"
         "QPushButton#smallBtn:hover { background: " + hover + "; }"
         "QScrollArea#paintWorkspace, QWidget#paintViewport { background: " + work + "; border: none; }"
+        "QWidget#paintLayers { background: " + ribbonBg + "; border-left: 1px solid " + line + "; }"
+        "QWidget#paintLayers QLabel { color: " + fg + "; font-size: 12px; font-weight: 600; background: transparent; }"
+        "QListWidget#paintLayerList { background: transparent; color: " + fg + "; border: none; font-size: 12px; outline: none; }"
+        "QListWidget#paintLayerList::item { padding: 4px 2px; border-radius: 4px; }"
+        "QListWidget#paintLayerList::item:selected { background: " + checked + "; color: " + fg + "; }"
         "QWidget#paintStatus { background: " + chrome + "; border-top: 1px solid " + line + "; }"
         "QWidget#paintStatus QLabel { color: " + fg + "; font-size: 12px; background: transparent; }");
     retintGlyphs(this, dark);
     refreshColorSwatches();
+    for (const char *name : {"paintRulerTop", "paintRulerSide"}) {
+        if (auto *ruler = dynamic_cast<PaintRuler *>(findChild<QWidget *>(QLatin1String(name))))
+            ruler->setDark(dark);
+    }
 }
 
 // ============================================================================

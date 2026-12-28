@@ -98,6 +98,15 @@
 #include "printhelper.h"
 #include "shellipc.h"
 #include "winapps.h"
+#include "apptools.h"
+#include "paintcanvas.h"
+#include <QClipboard>
+#include <QFrame>
+#include <QMouseEvent>
+#include <QPainterPath>
+#include <QTabBar>
+#include <QTextEdit>
+#include <cmath>
 #include "winparity.h"
 #include <QFile>
 #include <QPlainTextEdit>
@@ -6599,6 +6608,221 @@ int main(int argc, char *argv[])
 
         UxOobe::SetupWizard wizard;
         ARENTO_ASSERT(wizard.findChildren<QPushButton *>().size() > 1, "Eerste configuratie opent");
+    }
+
+    {
+        // Paint: layers, selection, transformations and the project file
+        PaintCanvas canvas;
+        const auto drag = [&canvas](const QList<QPoint> &points) {
+            const auto send = [&canvas](QEvent::Type type, const QPoint &at) {
+                const QPointF pos = QPointF(at) + QPointF(PaintCanvas::kMargin + 0.5, PaintCanvas::kMargin + 0.5);
+                QMouseEvent e(type, pos, canvas.mapToGlobal(pos), type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                              type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(&canvas, &e);
+            };
+            send(QEvent::MouseButtonPress, points.first());
+            for (const QPoint &p : points)
+                send(QEvent::MouseMove, p);
+            send(QEvent::MouseButtonRelease, points.last());
+        };
+        const auto red = [&canvas](int x, int y) { return canvas.flattened().pixelColor(x, y) == QColor(Qt::red); };
+        canvas.setColor(Qt::red);
+        canvas.setBrushSize(8);
+        ARENTO_ASSERT(canvas.addLayer() && canvas.layers().size() == 2 && canvas.activeLayer() == 1, "Paint: een laag toevoegen");
+        drag({{100, 100}, {200, 100}});
+        ARENTO_ASSERT(red(150, 100) && canvas.layers().at(0).canvas.pixelColor(150, 100) == QColor(Qt::white), "Paint: tekenen op de gekozen laag");
+        canvas.setLayerVisible(false);
+        const bool hidden = !red(150, 100);
+        canvas.undo();
+        ARENTO_ASSERT(hidden && red(150, 100), "Paint: een laag verbergen en dat ongedaan maken");
+
+        const auto copy = PaintCanvas::decodeProject(PaintCanvas::encodeProject(canvas.layers()));
+        ARENTO_ASSERT(copy.size() == 2 && copy.at(1).name == canvas.layers().at(1).name && copy.at(1).canvas.pixelColor(150, 100) == QColor(Qt::red)
+                          && PaintCanvas::decodeProject("geen project").isEmpty()
+                          && PaintCanvas::decodeProject(PaintCanvas::encodeProject(canvas.layers()).left(60)).isEmpty(), "Paint: het projectbestand bewaart de lagen");
+
+        // A selection drawn by hand: only what is inside moves
+        canvas.setTool(PaintCanvas::FreeSelect);
+        drag({{90, 90}, {150, 90}, {150, 110}, {90, 110}});
+        const bool chosen = canvas.hasSelection();
+        drag({{120, 100}, {120, 200}});
+        canvas.commitSelection();
+        ARENTO_ASSERT(chosen && red(120, 200) && !red(120, 100) && red(180, 100), "Paint: een vrije selectie verplaatsen");
+        ARENTO_ASSERT(canvas.mergeDown() && canvas.layers().size() == 1 && !canvas.mergeDown() && !canvas.removeLayer() && red(120, 200), "Paint: lagen samenvoegen");
+
+        canvas.setTool(PaintCanvas::Polygon);
+        drag({{300, 300}, {400, 300}});
+        drag({{400, 400}});
+        drag({{301, 301}});
+        ARENTO_ASSERT(red(350, 300) && red(400, 350) && red(350, 350), "Paint: een veelhoek sluit bij het begin");
+
+        const QSize before = canvas.imageSize();
+        ARENTO_ASSERT(canvas.skew(20, 0) && canvas.imageSize().width() > before.width() && !canvas.skew(85, 0), "Paint: schuintrekken");
+        canvas.undo();
+        ARENTO_ASSERT(canvas.imageSize() == before && canvas.rotateBy(45) && canvas.imageSize().height() > before.height(), "Paint: draaien met een eigen hoek");
+        for (int kind = PaintCanvas::Round; kind <= PaintCanvas::Marker; ++kind) {
+            canvas.newImage();
+            canvas.setTool(PaintCanvas::Brush);
+            canvas.setBrushKind(PaintCanvas::BrushKind(kind));
+            canvas.setBrushOpacity(50);
+            drag({{100, 100}, {160, 130}});
+            const QImage drawn = canvas.flattened();
+            bool changed = false, tooDark = false;
+            for (int x = 60; x < 200; ++x) {
+                for (int y = 60; y < 170; ++y) {
+                    const QColor c = drawn.pixelColor(x, y);
+                    changed = changed || c.green() < 250;
+                    tooDark = tooDark || c.green() < 120;
+                }
+            }
+            ARENTO_ASSERT(changed && !tooDark, "Paint: elk penseel tekent met de gekozen dekking");
+        }
+        PaintApp paint;
+        ARENTO_ASSERT(paint.findChild<QListWidget *>("paintLayerList") && paint.findChild<QToolButton *>("paintLayerAdd"), "Paint: paneel met lagen");
+    }
+    {
+        // Grafieken: formulas as people type them, letters with a slider, zeros and tops
+        using namespace AppTools;
+        ARENTO_ASSERT(tidyFormula("y = 2x² + 3(x+1)") == "2*x^2 + 3*(x+1)" && tidyFormula("(x+1)(x-1)") == "(x+1)*(x-1)"
+                          && tidyFormula("1e5 + sin(x)") == "1e5 + sin(x)" && tidyFormula("a(x+1)") == "a*(x+1)", "Rekenmachine: formules zoals je ze typt");
+        ARENTO_ASSERT(formulaVariables("a*sin(b*x) + pi + e") == QStringList({"a", "b"})
+                          && fillVariables("a*x", {{"a", 2.5}}) == "(2.500000)*x", "Rekenmachine: letters in een formule");
+        const auto near = [](double a, double b) { return std::abs(a - b) < 1e-4; };
+        const QList<double> z = zeros("x^2-4", -10, 10);
+        ARENTO_ASSERT(z.size() == 2 && near(z.at(0), -2) && near(z.at(1), 2) && zeros("1/x", -10, 10).isEmpty() && zeros("0*x", -10, 10).isEmpty(), "Rekenmachine: nulpunten");
+        const QList<double> touch = zeros("(x-0.123)^2", -5, 5);
+        ARENTO_ASSERT(touch.size() == 1 && near(touch.at(0), 0.123), "Rekenmachine: een grafiek die de as alleen raakt");
+        const QList<QPointF> tops = extremes("x^3-3*x", -5, 5);
+        ARENTO_ASSERT(tops.size() == 2 && near(tops.at(0).x(), -1) && near(tops.at(0).y(), 2) && near(tops.at(1).x(), 1) && near(tops.at(1).y(), -2)
+                          && extremes("tan(x)", -5, 5).isEmpty(), "Rekenmachine: toppen en dalen");
+        bool ok = false;
+        const QList<double> x = solveEquation("x^2=9", -100, 100, &ok);
+        ARENTO_ASSERT(ok && x.size() == 2 && near(x.at(1), 3), "Rekenmachine: een vergelijking oplossen");
+        solveEquation("x+=", -100, 100, &ok);
+        ARENTO_ASSERT(!ok, "Rekenmachine: een halve vergelijking is er geen");
+        QWidget *graph = AppExtras::graphCalculator(nullptr);
+        auto *formula = graph->findChild<QLineEdit *>("graphFormula1");
+        formula->setText("a*x");
+        auto *slider = graph->findChild<QSlider *>("graphSlider_a");
+        ARENTO_ASSERT(slider && slider->value() == 10 && graph->findChild<QLabel *>("graphInfo")->text().isEmpty(), "Rekenmachine: een schuif voor elke letter");
+        slider->setValue(-20);
+        graph->findChild<QPushButton *>("graphAnalyse")->click();
+        ARENTO_ASSERT(graph->findChild<QLabel *>("graphAnalysis")->text().contains("Nulpunten: 0"), "Rekenmachine: een grafiek analyseren");
+        formula->setText("2x = 8");
+        ARENTO_ASSERT(!graph->findChild<QSlider *>("graphSlider_a") && graph->findChild<QLabel *>("graphInfo")->text().contains("x = 4"), "Rekenmachine: antwoord van een vergelijking");
+        delete graph;
+
+        CalculatorAppV2 calc;
+        QWidget *page = calc.findChild<QLabel *>("calcDisp")->parentWidget();
+        const auto press = [page](const QString &key) {
+            for (QPushButton *b : page->findChildren<QPushButton *>()) {
+                if (b->text() == key) {
+                    b->click();
+                    return;
+                }
+            }
+        };
+        for (const char *key : {"5", "MS", "7", "MS", "1", "M+", "C", "MR"})
+            press(QString::fromUtf8(key));
+        auto *memory = page->findChild<QMenu *>("calcMemMenu");
+        QMetaObject::invokeMethod(memory, "aboutToShow");
+        ARENTO_ASSERT(page->findChild<QLabel *>("calcDisp")->text() == "8" && memory->actions().size() == 2 && memory->actions().at(1)->text() == "5",
+                      "Rekenmachine: meer dan een getal in het geheugen");
+
+        // Sound, playlists, tags and snips
+        QByteArray pcm;
+        for (int i = 0; i < 100; ++i) {
+            const qint16 v = i < 50 ? 0 : (i % 2 ? 16384 : -16384);
+            pcm.append(char(v & 0xff)).append(char((v >> 8) & 0xff));
+        }
+        const QList<float> peaks = wavePeaks(pcm, 2);
+        ARENTO_ASSERT(peaks.size() == 2 && peaks.at(0) < 0.01f && std::abs(peaks.at(1) - 0.5f) < 0.01f && wavePeaks({}, 5).isEmpty(), "Geluidsrecorder: de golfvorm volgt het geluid");
+        ARENTO_ASSERT(readPlaylist(writePlaylist({"/m/a b.mp3", "/m/é.ogg"}), "/x") == QStringList({"/m/a b.mp3", "/m/é.ogg"})
+                          && readPlaylist("#EXTM3U\r\n../b.mp3\r\nhttp://x/y\r\n", "/m/lijsten") == QStringList({"/m/b.mp3"}), "Mediaspeler: afspeellijst bewaren en lezen");
+        const MediaTags tags = parseMediaTags(R"({"format":{"tags":{"ARTIST":"Stromae"}},"streams":[{"tags":{"album":"Multitude"}}]})");
+        ARENTO_ASSERT(tags.artist == "Stromae" && tags.album == "Multitude" && tags.title.isEmpty(), "Mediaspeler: artiest en album lezen");
+        QImage shot(100, 100, QImage::Format_ARGB32);
+        shot.fill(Qt::red);
+        QPainterPath circle;
+        circle.addEllipse(20, 20, 40, 40);
+        const QImage cut = cutOut(shot, circle);
+        ARENTO_ASSERT(cut.size() == QSize(40, 40) && cut.pixelColor(20, 20) == QColor(Qt::red) && cut.pixelColor(0, 0).alpha() == 0
+                          && withBorder(shot, Qt::black, 2).size() == QSize(104, 104), "Knipprogramma: vrije vorm en rand");
+        ARENTO_ASSERT(matchCommands({"Zoeken", "Tabblad sluiten", "Nieuw tabblad"}, "tabblad") == QList<int>({1, 2})
+                          && matchCommands({"Zoeken", "Nieuw tabblad"}, "tab nieuw") == QList<int>({1}), "Terminal: opdrachten zoeken");
+    }
+    {
+        // Knipprogramma: shapes, crop and undo on the picture itself
+        QPixmap white(400, 300);
+        white.fill(Qt::white);
+        SnippingToolApp snip(white);
+        snip.show();
+        QWidget *canvas = snip.findChild<QWidget *>("snipCanvas");
+        canvas->grab(); // knows where the picture is after painting
+        const auto drag = [canvas](const QPoint &from, const QPoint &to) {
+            QMouseEvent press(QEvent::MouseButtonPress, QPointF(from), canvas->mapToGlobal(QPointF(from)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent move(QEvent::MouseMove, QPointF(to), canvas->mapToGlobal(QPointF(to)), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease, QPointF(to), canvas->mapToGlobal(QPointF(to)), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            for (QMouseEvent *e : {&press, &move, &release})
+                QApplication::sendEvent(canvas, e);
+        };
+        auto *undo = snip.findChild<QToolButton *>("snipUndo");
+        auto *redo = snip.findChild<QToolButton *>("snipRedo");
+        const QPoint middle = canvas->rect().center();
+        const bool clean = !undo->isEnabled();
+        drag(middle, middle + QPoint(40, 30));
+        ARENTO_ASSERT(clean && undo->isEnabled() && !redo->isEnabled(), "Knipprogramma: een lijn is een stap om ongedaan te maken");
+        undo->click();
+        ARENTO_ASSERT(!undo->isEnabled() && redo->isEnabled(), "Knipprogramma: ongedaan maken");
+        snip.findChild<QToolButton *>("snipCrop")->click();
+        drag(middle, middle + QPoint(60, 40));
+        snip.findChild<QToolButton *>("snipCopy")->click();
+        const QSize copied = QApplication::clipboard()->image().size();
+        ARENTO_ASSERT(copied.width() < 200 && copied.width() > 10 && !redo->isEnabled(), "Knipprogramma: bijsnijden");
+        snip.hide();
+
+        QPixmap screen(200, 100);
+        screen.fill(Qt::blue);
+        SnipOverlay overlay(screen);
+        overlay.resize(200, 100);
+        QPixmap caught;
+        QObject::connect(&overlay, &SnipOverlay::regionCaptured, &overlay, [&caught](const QPixmap &pm) { caught = pm; });
+        overlay.findChild<QToolButton *>("snipShapeFree")->click();
+        const auto send = [&overlay](QEvent::Type type, const QPointF &at) {
+            QMouseEvent e(type, at, at, type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(&overlay, &e);
+        };
+        send(QEvent::MouseButtonPress, {20, 20});
+        for (const QPointF &p : {QPointF(80, 20), QPointF(80, 80), QPointF(20, 80)})
+            send(QEvent::MouseMove, p);
+        send(QEvent::MouseButtonRelease, {20, 80});
+        ARENTO_ASSERT(caught.size() == QSize(60, 60), "Knipprogramma: een vrije vorm knippen");
+
+        StickyNotesApp notes;
+        notes.show();
+        auto *search = notes.findChild<QLineEdit *>("stickySearch");
+        notes.findChild<QFrame *>("stickyNote")->findChild<QTextEdit *>()->setPlainText("Zeldzaam woord: kwartelei");
+        search->setText("KWARTELEI");
+        int shown = 0;
+        for (QFrame *card : notes.findChildren<QFrame *>("stickyNote"))
+            shown += card->isVisible() ? 1 : 0;
+        search->setText("dit staat nergens");
+        ARENTO_ASSERT(shown == 1 && notes.findChild<QLabel *>("stickyNoMatch")->isVisible(), "Plaknotities: zoeken");
+        notes.hide();
+
+        // Terminal: the tabs of the previous time come back
+        QSettings settings("Arento", "ArentoOS");
+        settings.setValue("terminal/restoreTabs", true);
+        settings.setValue("terminal/tabs", QByteArray(R"([{"profile":"Bash","name":"Werk","dir":"/tmp"},{"profile":"Bash","name":"Bash","dir":"/bestaat/niet"}])"));
+        settings.sync();
+        {
+            ArentoTerminalApp restored;
+            ArentoTerminalApp asked("/tmp");
+            ARENTO_ASSERT(restored.tabCount() == 2 && restored.findChild<QTabBar *>("wtTabBar")->tabText(0) == "Werk" && asked.tabCount() == 1,
+                          "Terminal: tabbladen van de vorige keer openen");
+        }
+        settings.remove("terminal/restoreTabs");
+        settings.remove("terminal/tabs");
     }
 
     std::cout << "=== ALL ARENTO OS REGRESSION TESTS PASSED ===\n";

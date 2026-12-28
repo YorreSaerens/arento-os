@@ -525,8 +525,8 @@ QString controlQss(bool dark, const QColor &accent)
         "QSlider::handle:vertical { margin: 0 -7px; }"
         "QSlider::handle:disabled { background: %2; }"
         "QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 22px; border: none; background: transparent; }"
-        "QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid %4; border-radius: 4px; background: %5; }"
-        "QCheckBox::indicator:checked { background: %1; border-color: %1; }"
+        "QCheckBox::indicator, QListView::indicator { width: 16px; height: 16px; border: 1px solid %4; border-radius: 4px; background: %5; }"
+        "QCheckBox::indicator:checked, QListView::indicator:checked { background: %1; border-color: %1; }"
         "QCheckBox::indicator:disabled { border-color: %2; }"
         "QCheckBox::indicator:unchecked:hover { border-color: %1; }"
         "QComboBox { background: %6; color: %8; border: 1px solid %7; border-radius: 4px; padding: 5px 8px; min-height: 18px; }"
@@ -541,9 +541,11 @@ QString controlQss(bool dark, const QColor &accent)
              dark ? "#272727" : "#f6f6f6", dark ? "#2d2d2d" : "#fbfbfb", dark ? "#404040" : "#d6d6d6")
         .arg(dark ? "#ffffff" : "#1a1a1a", dark ? "#383838" : "#f3f3f3");
     if (!arrow.isEmpty())
-        qss += QStringLiteral("QComboBox::down-arrow { image: url(\"%1\"); width: 12px; height: 12px; }").arg(arrow);
+        qss += QStringLiteral("QComboBox::down-arrow { image: url(\"%1\"); width: 12px; height: 12px; }"
+                              "QPushButton::menu-indicator { image: url(\"%1\"); width: 12px; height: 12px;"
+                              " subcontrol-origin: border; subcontrol-position: center right; right: 6px; }").arg(arrow);
     if (!check.isEmpty())
-        qss += QStringLiteral("QCheckBox::indicator:checked { image: url(\"%1\"); }").arg(check);
+        qss += QStringLiteral("QCheckBox::indicator:checked, QListView::indicator:checked { image: url(\"%1\"); }").arg(check);
     for (const auto &[icon, name] : {std::pair(QMessageBox::Warning, "warning"), std::pair(QMessageBox::Critical, "critical"),
                                      std::pair(QMessageBox::Information, "information"), std::pair(QMessageBox::Question, "question")}) {
         const QString path = dir + QStringLiteral("/message-%1-%2.png").arg(QLatin1String(name), accent.name().mid(1));

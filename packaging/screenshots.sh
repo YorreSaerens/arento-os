@@ -107,6 +107,11 @@ for theme in licht donker; do
     inside "$theme-50-rekenmachine-bits" calculator mousemove 631 212 click 1 sleep 1 key --delay 150 Down Down Down Down Return
     inside "$theme-50-rekenmachine-datum" calculator mousemove 631 212 click 1 sleep 1 key --delay 150 Down Down Down Down Down Return
     inside "$theme-50-terminal-zoeken" terminal key --delay 80 l s Return ctrl+shift+f l Return
+    inside "$theme-50-terminal-opdrachten" terminal key --delay 80 ctrl+shift+p
+    inside "$theme-50-rekenmachine-grafiek" calculator mousemove 631 212 click 1 sleep 1 key --delay 150 Down Down Down Return
+    xdotool key --clearmodifiers super+shift+s; sleep 3; shot "$theme-50-knipselbalk"
+    xdotool mousemove 500 300 mousedown 1 mousemove 900 600; sleep 1; xdotool mouseup 1; sleep 4; shot "$theme-50-knipsel"
+    pkill -f -- '--app=snip' ; sleep 1
     [ -s "$HOME/.local/share/arento/crash.log" ] && { echo "the shell crashed:"; cat "$HOME/.local/share/arento/crash.log"; }
     pkill -x -TERM arento; sleep 2
     pkill -x openbox; pkill -x picom
